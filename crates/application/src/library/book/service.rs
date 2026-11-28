@@ -70,6 +70,38 @@ fn available_restore_title(
     Err(BookApplicationError::TitleConflict.into())
 }
 
+macro_rules! book_metadata_mutations {
+    (
+        $(
+            $field:ident : {
+                change: $change_fn:ident($change_cmd:ty) via $parse:path => $domain_change:ident,
+                clear: $clear_fn:ident($clear_cmd:ty) => $domain_clear:ident $(,)?
+            }
+        ),* $(,)?
+    ) => {
+        $(
+            pub async fn $change_fn(
+                &mut self,
+                command: $change_cmd,
+            ) -> Result<(), LibraryApplicationError> {
+                let id = BookId::parse(command.id)?;
+                let value = $parse(command.$field)?;
+                self.mutate_book_metadata(id, |metadata| metadata.$domain_change(value))
+                    .await
+            }
+
+            pub async fn $clear_fn(
+                &mut self,
+                command: $clear_cmd,
+            ) -> Result<(), LibraryApplicationError> {
+                let id = BookId::parse(command.id)?;
+                self.mutate_book_metadata(id, BookMetadata::$domain_clear)
+                    .await
+            }
+        )*
+    };
+}
+
 impl<R, F> BookService<R, F>
 where
     R: BookRepository,
@@ -349,139 +381,43 @@ where
         Ok(())
     }
 
-    pub async fn change_book_subtitle(
-        &mut self,
-        command: ChangeBookSubtitleCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        let subtitle = BookSubtitle::parse(command.subtitle)?;
-        self.mutate_book_metadata(id, |metadata| metadata.change_subtitle(subtitle))
-            .await
-    }
-
-    pub async fn clear_book_subtitle(
-        &mut self,
-        command: ClearBookSubtitleCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        self.mutate_book_metadata(id, BookMetadata::clear_subtitle)
-            .await
-    }
-
-    pub async fn change_book_authors(
-        &mut self,
-        command: ChangeBookAuthorsCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        let authors = BookAuthor::parse_list(command.authors)?;
-        self.mutate_book_metadata(id, |metadata| metadata.change_authors(authors))
-            .await
-    }
-
-    pub async fn clear_book_authors(
-        &mut self,
-        command: ClearBookAuthorsCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        self.mutate_book_metadata(id, BookMetadata::clear_authors)
-            .await
-    }
-
-    pub async fn change_book_publisher(
-        &mut self,
-        command: ChangeBookPublisherCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        let publisher = BookPublisher::parse(command.publisher)?;
-        self.mutate_book_metadata(id, |metadata| metadata.change_publisher(publisher))
-            .await
-    }
-
-    pub async fn clear_book_publisher(
-        &mut self,
-        command: ClearBookPublisherCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        self.mutate_book_metadata(id, BookMetadata::clear_publisher)
-            .await
-    }
-
-    pub async fn change_book_published_date(
-        &mut self,
-        command: ChangeBookPublishedDateCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        let published_date = BookPublishedDate::parse(command.published_date)?;
-        self.mutate_book_metadata(id, |metadata| {
-            metadata.change_published_date(published_date)
-        })
-        .await
-    }
-
-    pub async fn clear_book_published_date(
-        &mut self,
-        command: ClearBookPublishedDateCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        self.mutate_book_metadata(id, BookMetadata::clear_published_date)
-            .await
-    }
-
-    pub async fn change_book_language(
-        &mut self,
-        command: ChangeBookLanguageCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        let language = BookLanguage::parse(command.language)?;
-        self.mutate_book_metadata(id, |metadata| metadata.change_language(language))
-            .await
-    }
-
-    pub async fn clear_book_language(
-        &mut self,
-        command: ClearBookLanguageCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        self.mutate_book_metadata(id, BookMetadata::clear_language)
-            .await
-    }
-
-    pub async fn change_book_description(
-        &mut self,
-        command: ChangeBookDescriptionCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        let description = BookDescription::parse(command.description)?;
-        self.mutate_book_metadata(id, |metadata| metadata.change_description(description))
-            .await
-    }
-
-    pub async fn clear_book_description(
-        &mut self,
-        command: ClearBookDescriptionCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        self.mutate_book_metadata(id, BookMetadata::clear_description)
-            .await
-    }
-
-    pub async fn change_book_identifier(
-        &mut self,
-        command: ChangeBookIdentifierCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        let identifier = BookIdentifier::parse(command.identifier)?;
-        self.mutate_book_metadata(id, |metadata| metadata.change_identifier(identifier))
-            .await
-    }
-
-    pub async fn clear_book_identifier(
-        &mut self,
-        command: ClearBookIdentifierCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        self.mutate_book_metadata(id, BookMetadata::clear_identifier)
-            .await
+    book_metadata_mutations! {
+        subtitle: {
+            change: change_book_subtitle(ChangeBookSubtitleCommand)
+                via BookSubtitle::parse => change_subtitle,
+            clear: clear_book_subtitle(ClearBookSubtitleCommand) => clear_subtitle,
+        },
+        authors: {
+            change: change_book_authors(ChangeBookAuthorsCommand)
+                via BookAuthor::parse_list => change_authors,
+            clear: clear_book_authors(ClearBookAuthorsCommand) => clear_authors,
+        },
+        publisher: {
+            change: change_book_publisher(ChangeBookPublisherCommand)
+                via BookPublisher::parse => change_publisher,
+            clear: clear_book_publisher(ClearBookPublisherCommand) => clear_publisher,
+        },
+        published_date: {
+            change: change_book_published_date(ChangeBookPublishedDateCommand)
+                via BookPublishedDate::parse => change_published_date,
+            clear: clear_book_published_date(ClearBookPublishedDateCommand)
+                => clear_published_date,
+        },
+        language: {
+            change: change_book_language(ChangeBookLanguageCommand)
+                via BookLanguage::parse => change_language,
+            clear: clear_book_language(ClearBookLanguageCommand) => clear_language,
+        },
+        description: {
+            change: change_book_description(ChangeBookDescriptionCommand)
+                via BookDescription::parse => change_description,
+            clear: clear_book_description(ClearBookDescriptionCommand) => clear_description,
+        },
+        identifier: {
+            change: change_book_identifier(ChangeBookIdentifierCommand)
+                via BookIdentifier::parse => change_identifier,
+            clear: clear_book_identifier(ClearBookIdentifierCommand) => clear_identifier,
+        },
     }
 
     pub async fn open_book_file_range(
