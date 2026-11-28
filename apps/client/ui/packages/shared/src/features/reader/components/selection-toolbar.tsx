@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -19,10 +20,19 @@ import {
   SelectionActionRegistry,
   selectionActionRegistry,
 } from "../selection/action-registry"
+import { useActiveHighlightColor } from "../annotations/palette"
 import {
   computeToolbarPosition,
   type SafeViewportInsets,
 } from "../selection/geometry"
+import { HighlightColorPickerSubpanel } from "./highlight-style-icons"
+
+const BUILTIN_HIGHLIGHT_STYLE_IDS: ReadonlySet<string> = new Set([
+  "builtin.highlight",
+  "builtin.underline",
+  "builtin.wavy_underline",
+  "builtin.strikethrough",
+])
 
 export interface SelectionToolbarViewportBounds {
   readonly left: number
@@ -53,6 +63,7 @@ export function SelectionToolbar({
   onDismiss,
 }: SelectionToolbarProps) {
   const { t } = useTranslation()
+  useActiveHighlightColor()
   const toolbarRef = useRef<HTMLDivElement | null>(null)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [toolbarSize, setToolbarSize] = useState<{
@@ -97,6 +108,11 @@ export function SelectionToolbar({
     return actions.find((plugin) => plugin.id === activeSubpanelId) ?? null
   }, [actions, activeSubpanelId])
 
+  const showHighlightColorRow = useMemo(
+    () => actions.some((plugin) => BUILTIN_HIGHLIGHT_STYLE_IDS.has(plugin.id)),
+    [actions]
+  )
+
   useLayoutEffect(() => {
     const el = toolbarRef.current
     if (!el || !selection) return
@@ -119,7 +135,7 @@ export function SelectionToolbar({
     return () => {
       observer.disconnect()
     }
-  }, [selection, actions.length, activeSubpanelId])
+  }, [selection, actions.length, activeSubpanelId, showHighlightColorRow])
 
   useEffect(() => {
     if (!selection || typeof document === "undefined") return
@@ -247,37 +263,69 @@ export function SelectionToolbar({
       )}
     >
       <div className="flex items-center gap-1 p-1">
-        {actions.map((plugin) => (
-          <button
-            key={plugin.id}
-            type="button"
-            disabled={executingId === plugin.id}
-            title={
-              plugin.shortcutHint
-                ? `${t(plugin.labelKey)} (${plugin.shortcutHint})`
-                : t(plugin.labelKey)
-            }
-            aria-label={t(plugin.labelKey)}
-            onMouseDown={(event) => {
-              // Preserve the active selection inside the chapter iframe when clicking.
-              event.preventDefault()
-            }}
-            onClick={() => {
-              void handleActionClick(plugin)
-            }}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              isDarkSurface ? "hover:bg-white/10" : "hover:bg-black/5",
-              activeSubpanelId === plugin.id &&
-                (isDarkSurface ? "bg-white/15" : "bg-black/10")
-            )}
-          >
-            {plugin.renderIcon()}
-            <span>{t(plugin.labelKey)}</span>
-          </button>
-        ))}
+        {actions.map((plugin, idx) => {
+          const prevPlugin = idx > 0 ? actions[idx - 1] : undefined
+          const showGroupDivider =
+            prevPlugin !== undefined &&
+            prevPlugin.group !== plugin.group &&
+            (BUILTIN_HIGHLIGHT_STYLE_IDS.has(plugin.id) ||
+              BUILTIN_HIGHLIGHT_STYLE_IDS.has(prevPlugin.id))
+          return (
+            <Fragment key={plugin.id}>
+              {showGroupDivider && (
+                <span
+                  aria-hidden="true"
+                  style={{
+                    backgroundColor:
+                      "var(--reader-chrome-border, var(--border))",
+                  }}
+                  className="mx-0.5 h-4 w-px"
+                />
+              )}
+              <button
+                type="button"
+                disabled={executingId === plugin.id}
+                title={
+                  plugin.shortcutHint
+                    ? `${t(plugin.labelKey)} (${plugin.shortcutHint})`
+                    : t(plugin.labelKey)
+                }
+                aria-label={t(plugin.labelKey)}
+                onMouseDown={(event) => {
+                  // Preserve the active selection inside the chapter iframe when clicking.
+                  event.preventDefault()
+                }}
+                onClick={() => {
+                  void handleActionClick(plugin)
+                }}
+                className={cn(
+                  "inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors",
+                  plugin.iconOnly ? "px-2" : "px-2.5",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  isDarkSurface ? "hover:bg-white/10" : "hover:bg-black/5",
+                  activeSubpanelId === plugin.id &&
+                    (isDarkSurface ? "bg-white/15" : "bg-black/10")
+                )}
+              >
+                {plugin.renderIcon()}
+                {!plugin.iconOnly && <span>{t(plugin.labelKey)}</span>}
+              </button>
+            </Fragment>
+          )
+        })}
       </div>
+
+      {showHighlightColorRow && !activeSubpanelPlugin && (
+        <div
+          data-testid="selection-toolbar-color-row"
+          style={{
+            borderColor: "var(--reader-chrome-border, var(--border))",
+          }}
+          className="border-t px-2.5 py-2"
+        >
+          <HighlightColorPickerSubpanel />
+        </div>
+      )}
 
       {activeSubpanelPlugin?.renderSubpanel && (
         <div

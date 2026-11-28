@@ -44,6 +44,14 @@ pub const BOOK_METADATA_PUBLISHED_DATE_ROUTE: &str =
 pub const BOOK_METADATA_LANGUAGE_ROUTE: &str = "/bookshelf/books/{book_id}/metadata/language";
 pub const BOOK_METADATA_DESCRIPTION_ROUTE: &str = "/bookshelf/books/{book_id}/metadata/description";
 pub const BOOK_METADATA_IDENTIFIER_ROUTE: &str = "/bookshelf/books/{book_id}/metadata/identifier";
+pub const BOOK_BOOKMARKS_ROUTE: &str = "/bookshelf/books/{book_id}/bookmarks";
+pub const BOOK_BOOKMARK_ROUTE: &str = "/bookshelf/books/{book_id}/bookmarks/{bookmark_id}";
+pub const BOOK_BOOKMARK_LABEL_ROUTE: &str =
+    "/bookshelf/books/{book_id}/bookmarks/{bookmark_id}/label";
+pub const BOOK_HIGHLIGHTS_ROUTE: &str = "/bookshelf/books/{book_id}/highlights";
+pub const BOOK_HIGHLIGHT_ROUTE: &str = "/bookshelf/books/{book_id}/highlights/{highlight_id}";
+pub const BOOK_HIGHLIGHT_APPEARANCE_ROUTE: &str =
+    "/bookshelf/books/{book_id}/highlights/{highlight_id}/appearance";
 
 pub fn book(book_id: &str) -> String {
     format!("{BOOKS}/{book_id}")
@@ -95,6 +103,30 @@ pub fn book_cover(book_id: &str) -> String {
 
 pub fn book_tags(book_id: &str) -> String {
     format!("{BOOKS}/{book_id}/tags")
+}
+
+pub fn book_bookmarks(book_id: &str) -> String {
+    format!("{BOOKS}/{book_id}/bookmarks")
+}
+
+pub fn book_bookmark(book_id: &str, bookmark_id: &str) -> String {
+    format!("{BOOKS}/{book_id}/bookmarks/{bookmark_id}")
+}
+
+pub fn book_bookmark_label(book_id: &str, bookmark_id: &str) -> String {
+    format!("{BOOKS}/{book_id}/bookmarks/{bookmark_id}/label")
+}
+
+pub fn book_highlights(book_id: &str) -> String {
+    format!("{BOOKS}/{book_id}/highlights")
+}
+
+pub fn book_highlight(book_id: &str, highlight_id: &str) -> String {
+    format!("{BOOKS}/{book_id}/highlights/{highlight_id}")
+}
+
+pub fn book_highlight_appearance(book_id: &str, highlight_id: &str) -> String {
+    format!("{BOOKS}/{book_id}/highlights/{highlight_id}/appearance")
 }
 
 pub fn trash_restore(book_id: &str) -> String {

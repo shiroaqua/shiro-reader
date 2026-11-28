@@ -1,17 +1,16 @@
 use shiro_domain::library::{
-    book::errors::BookDomainError,
+    book::errors::{BookDomainError, BookMetadataDomainError, BookmarkDomainError},
+    span::errors::BookSpanDomainError,
     tag::errors::TagDomainError,
 };
 use thiserror::Error;
 
 use crate::library::{
     book::{
-        errors::BookApplicationError,
+        errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
         file::errors::BookFileApplicationError,
     },
-    ports::{
-        BookFileStorageError, BookRepositoryError, TagRepositoryError,
-    },
+    ports::{BookFileStorageError, BookRepositoryError, TagRepositoryError},
     tag::errors::TagApplicationError,
 };
 
@@ -26,6 +25,11 @@ pub enum LibraryApplicationError {
     #[error("Tag error: {0}")]
     Tag(#[from] TagApplicationError),
 
+    #[error("Bookmark error: {0}")]
+    Bookmark(#[from] BookmarkApplicationError),
+
+    #[error("Highlight error: {0}")]
+    Highlight(#[from] HighlightApplicationError),
 }
 
 impl From<BookDomainError> for BookApplicationError {
@@ -37,32 +41,41 @@ impl From<BookDomainError> for BookApplicationError {
             BookDomainError::TitleUnchanged => Self::TitleUnchanged,
             BookDomainError::AlreadyDeleted => Self::AlreadyDeleted,
             BookDomainError::NotDeleted => Self::NotDeleted,
-            BookDomainError::InvalidSubtitle => Self::InvalidSubtitle,
-            BookDomainError::InvalidAuthor => Self::InvalidAuthor,
-            BookDomainError::InvalidPublisher => Self::InvalidPublisher,
-            BookDomainError::InvalidPublishedDate => Self::InvalidPublishedDate,
-            BookDomainError::InvalidLanguage => Self::InvalidLanguage,
-            BookDomainError::InvalidDescription => Self::InvalidDescription,
-            BookDomainError::InvalidIdentifier => Self::InvalidIdentifier,
-            BookDomainError::SubtitleUnchanged => Self::SubtitleUnchanged,
-            BookDomainError::AuthorsUnchanged => Self::AuthorsUnchanged,
-            BookDomainError::PublisherUnchanged => Self::PublisherUnchanged,
-            BookDomainError::PublishedDateUnchanged => Self::PublishedDateUnchanged,
-            BookDomainError::LanguageUnchanged => Self::LanguageUnchanged,
-            BookDomainError::DescriptionUnchanged => Self::DescriptionUnchanged,
-            BookDomainError::IdentifierUnchanged => Self::IdentifierUnchanged,
-            BookDomainError::InvalidReadingUnitOffset
-            | BookDomainError::InvalidBookProgression
-            | BookDomainError::InvalidEpubResourcePath
-            | BookDomainError::InvalidEpubFragment
-            | BookDomainError::InvalidEpubCfi
-            | BookDomainError::InvalidPdfDestination
-            | BookDomainError::InvalidNormalizedRect
-            | BookDomainError::InvalidPdfSelection
-            | BookDomainError::ReadingUnitOutOfBounds { .. }
+            BookDomainError::InvalidReadingUnitOffset => Self::InvalidReadingUnitOffset,
+            BookDomainError::InvalidBookProgression => Self::InvalidBookProgression,
+            BookDomainError::InvalidEpubResourcePath => Self::InvalidEpubResourcePath,
+            BookDomainError::InvalidEpubFragment => Self::InvalidEpubFragment,
+            BookDomainError::InvalidEpubCfi => Self::InvalidEpubCfi,
+            BookDomainError::InvalidPdfDestination => Self::InvalidPdfDestination,
+            BookDomainError::InvalidNormalizedRect => Self::InvalidNormalizedRect,
+            BookDomainError::InvalidPdfSelection => Self::InvalidPdfSelection,
+            BookDomainError::ReadingUnitOutOfBounds { .. }
             | BookDomainError::TooManyReadingUnits
             | BookDomainError::TooManyTocEntries
             | BookDomainError::TocMaxDepthExceeded => Self::Storage(value.into()),
+        }
+    }
+}
+
+impl From<BookMetadataDomainError> for BookApplicationError {
+    fn from(value: BookMetadataDomainError) -> Self {
+        match value {
+            BookMetadataDomainError::AlreadyDeleted => Self::AlreadyDeleted,
+            BookMetadataDomainError::NotDeleted => Self::NotDeleted,
+            BookMetadataDomainError::InvalidSubtitle => Self::InvalidSubtitle,
+            BookMetadataDomainError::InvalidAuthor => Self::InvalidAuthor,
+            BookMetadataDomainError::InvalidPublisher => Self::InvalidPublisher,
+            BookMetadataDomainError::InvalidPublishedDate => Self::InvalidPublishedDate,
+            BookMetadataDomainError::InvalidLanguage => Self::InvalidLanguage,
+            BookMetadataDomainError::InvalidDescription => Self::InvalidDescription,
+            BookMetadataDomainError::InvalidIdentifier => Self::InvalidIdentifier,
+            BookMetadataDomainError::SubtitleUnchanged => Self::SubtitleUnchanged,
+            BookMetadataDomainError::AuthorsUnchanged => Self::AuthorsUnchanged,
+            BookMetadataDomainError::PublisherUnchanged => Self::PublisherUnchanged,
+            BookMetadataDomainError::PublishedDateUnchanged => Self::PublishedDateUnchanged,
+            BookMetadataDomainError::LanguageUnchanged => Self::LanguageUnchanged,
+            BookMetadataDomainError::DescriptionUnchanged => Self::DescriptionUnchanged,
+            BookMetadataDomainError::IdentifierUnchanged => Self::IdentifierUnchanged,
         }
     }
 }
@@ -89,20 +102,28 @@ impl From<BookDomainError> for LibraryApplicationError {
     }
 }
 
-impl From<BookRepositoryError> for BookApplicationError {
-    fn from(value: BookRepositoryError) -> Self {
-        match value {
-            BookRepositoryError::NotFound => Self::NotFound,
-            BookRepositoryError::TitleConflict => Self::TitleConflict,
-            BookRepositoryError::Storage(error) => Self::Storage(error),
-        }
+impl From<BookMetadataDomainError> for LibraryApplicationError {
+    fn from(err: BookMetadataDomainError) -> Self {
+        Self::Book(err.into())
     }
 }
 
-
 impl From<BookRepositoryError> for LibraryApplicationError {
     fn from(error: BookRepositoryError) -> Self {
-        Self::Book(error.into())
+        match error {
+            BookRepositoryError::NotFound => Self::Book(BookApplicationError::NotFound),
+            BookRepositoryError::TitleConflict => Self::Book(BookApplicationError::TitleConflict),
+            BookRepositoryError::BookmarkNotFound => {
+                Self::Bookmark(BookmarkApplicationError::NotFound)
+            }
+            BookRepositoryError::BookmarkAlreadyExists => {
+                Self::Bookmark(BookmarkApplicationError::AlreadyExists)
+            }
+            BookRepositoryError::SpanNotFound => {
+                Self::Highlight(HighlightApplicationError::NotFound)
+            }
+            BookRepositoryError::Storage(error) => Self::Book(BookApplicationError::Storage(error)),
+        }
     }
 }
 
@@ -126,5 +147,17 @@ impl From<TagRepositoryError> for TagApplicationError {
 impl From<TagRepositoryError> for LibraryApplicationError {
     fn from(error: TagRepositoryError) -> Self {
         Self::Tag(error.into())
+    }
+}
+
+impl From<BookmarkDomainError> for LibraryApplicationError {
+    fn from(error: BookmarkDomainError) -> Self {
+        Self::Bookmark(error.into())
+    }
+}
+
+impl From<BookSpanDomainError> for LibraryApplicationError {
+    fn from(error: BookSpanDomainError) -> Self {
+        Self::Highlight(error.into())
     }
 }

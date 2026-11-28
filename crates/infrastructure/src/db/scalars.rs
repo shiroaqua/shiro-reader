@@ -1,6 +1,10 @@
 use jiff::Timestamp;
+use shiro_application::library::book::dto::{BookmarkLocatorDto, HighlightLocatorDto};
 use shiro_domain::library::{
-    book::value_objects::{BookAuthor, BookHash},
+    book::{
+        locator::{BookmarkLocator, HighlightLocator},
+        value_objects::{BookAuthor, BookHash},
+    },
     tag::value_objects::TagValueRule,
 };
 use toasty::{
@@ -336,3 +340,108 @@ impl Field for DbBookAuthors {
         target.eq(self.clone())
     }
 }
+
+macro_rules! impl_json_anchor_scalar {
+    ($wrapper:ident, $domain:ty, $dto:ty, $not_text_msg:literal, $ser_msg:literal) => {
+        #[derive(Debug, Clone, PartialEq)]
+        pub struct $wrapper(pub $domain);
+
+        impl From<$domain> for $wrapper {
+            fn from(value: $domain) -> Self {
+                Self(value)
+            }
+        }
+
+        impl From<$wrapper> for $domain {
+            fn from(value: $wrapper) -> Self {
+                value.0
+            }
+        }
+
+        impl Load for $wrapper {
+            type Output = Self;
+
+            fn ty() -> stmt::Type {
+                stmt::Type::String
+            }
+
+            fn load(value: Value) -> toasty::Result<Self> {
+                let Value::String(encoded) = value else {
+                    return Err(toasty::Error::invalid_result($not_text_msg));
+                };
+                let dto: $dto = serde_json::from_str(&encoded)
+                    .map_err(|error| toasty::Error::invalid_result(error.to_string()))?;
+                dto.try_into_domain()
+                    .map(Self)
+                    .map_err(|error| toasty::Error::invalid_result(error.to_string()))
+            }
+
+            fn reload(target: &mut Self, value: Value) -> toasty::Result<()> {
+                *target = Self::load(value)?;
+                Ok(())
+            }
+        }
+
+        impl IntoExpr<$wrapper> for $wrapper {
+            fn into_expr(self) -> Expr<$wrapper> {
+                self.by_ref()
+            }
+
+            fn by_ref(&self) -> Expr<$wrapper> {
+                let dto = <$dto>::from(&self.0);
+                let encoded = serde_json::to_string(&dto).expect($ser_msg);
+                Expr::from_untyped(Value::String(encoded))
+            }
+        }
+
+        impl Assign<$wrapper> for $wrapper {
+            fn into_assignment(self) -> Assignment<$wrapper> {
+                stmt::set(self.into_expr())
+            }
+        }
+
+        impl Field for $wrapper {
+            type ExprTarget = Self;
+            type Path<Origin> = Path<Origin, Self>;
+            type ListPath<Origin> = Path<Origin, List<Self>>;
+            type Update<'a> = ();
+            type Inner = Self;
+
+            fn new_path<Origin>(path: Path<Origin, Self>) -> Self::Path<Origin> {
+                path
+            }
+
+            fn new_list_path<Origin>(path: Path<Origin, List<Self>>) -> Self::ListPath<Origin> {
+                path
+            }
+
+            fn new_update<'a>(
+                _: &'a mut toasty_core::stmt::Assignments,
+                _: stmt::Projection,
+            ) -> Self::Update<'a> {
+            }
+
+            fn key_constraint<Origin>(&self, target: Path<Origin, Self::Inner>) -> Expr<bool> {
+                target.eq(self.clone())
+            }
+        }
+
+        impl toasty::codegen_support::index::IndexableField for $wrapper {}
+    };
+}
+
+impl_json_anchor_scalar!(
+    DbBookmarkLocator,
+    BookmarkLocator,
+    BookmarkLocatorDto,
+    "bookmark locator is not text",
+    "bookmark locator is serializable"
+);
+
+impl_json_anchor_scalar!(
+    DbHighlightLocator,
+    HighlightLocator,
+    HighlightLocatorDto,
+    "highlight locator is not text",
+    "highlight locator is serializable"
+);

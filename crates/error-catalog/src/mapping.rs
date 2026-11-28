@@ -1,9 +1,16 @@
 use shiro_application::library::{
-    book::{errors::BookApplicationError, file::errors::BookFileApplicationError},
+    book::{
+        errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
+        file::errors::BookFileApplicationError,
+    },
     errors::LibraryApplicationError,
     tag::errors::TagApplicationError,
 };
-use shiro_domain::library::tag::errors::TagDomainError;
+use shiro_domain::library::{
+    book::errors::BookmarkDomainError,
+    span::errors::BookSpanDomainError,
+    tag::errors::TagDomainError,
+};
 
 use crate::ErrorCode;
 
@@ -13,6 +20,8 @@ impl From<&LibraryApplicationError> for ErrorCode {
             LibraryApplicationError::Book(err) => Self::from(err),
             LibraryApplicationError::BookFile(err) => Self::from(err),
             LibraryApplicationError::Tag(err) => Self::from(err),
+            LibraryApplicationError::Bookmark(err) => Self::from(err),
+            LibraryApplicationError::Highlight(err) => Self::from(err),
         }
     }
 }
@@ -42,6 +51,16 @@ impl From<&BookApplicationError> for ErrorCode {
             BookApplicationError::LanguageUnchanged => Self::BookLanguageUnchanged,
             BookApplicationError::DescriptionUnchanged => Self::BookDescriptionUnchanged,
             BookApplicationError::IdentifierUnchanged => Self::BookIdentifierUnchanged,
+            BookApplicationError::InvalidReadingUnitOffset => Self::BookInvalidReadingUnitOffset,
+            BookApplicationError::InvalidBookProgression => Self::BookInvalidProgression,
+            BookApplicationError::InvalidEpubResourcePath => Self::BookInvalidEpubResourcePath,
+            BookApplicationError::InvalidEpubFragment => Self::BookInvalidEpubFragment,
+            BookApplicationError::InvalidEpubCfi => Self::BookInvalidEpubCfi,
+            BookApplicationError::InvalidPdfDestination => Self::BookInvalidPdfDestination,
+            BookApplicationError::InvalidNormalizedRect => Self::BookInvalidNormalizedRect,
+            BookApplicationError::InvalidPdfSelection => Self::BookInvalidPdfSelection,
+            BookApplicationError::ConflictingSectionFilter => Self::BookConflictingSectionFilter,
+            BookApplicationError::LocatorFormatMismatch => Self::BookLocatorFormatMismatch,
             BookApplicationError::Storage(_) => Self::CommonInternalServerError,
         }
     }
@@ -93,14 +112,54 @@ impl From<&TagApplicationError> for ErrorCode {
     }
 }
 
+impl From<&BookmarkApplicationError> for ErrorCode {
+    fn from(value: &BookmarkApplicationError) -> Self {
+        match value {
+            BookmarkApplicationError::Domain(err) => match err {
+                BookmarkDomainError::InvalidId => Self::BookmarkInvalidId,
+                BookmarkDomainError::InvalidLabel => Self::BookmarkInvalidLabel,
+                BookmarkDomainError::LabelUnchanged => Self::BookmarkLabelUnchanged,
+            },
+            BookmarkApplicationError::NotFound => Self::BookmarkNotFound,
+            BookmarkApplicationError::AlreadyExists => Self::BookmarkAlreadyExists,
+            BookmarkApplicationError::Storage(_) => Self::CommonInternalServerError,
+        }
+    }
+}
+
+impl From<&HighlightApplicationError> for ErrorCode {
+    fn from(value: &HighlightApplicationError) -> Self {
+        match value {
+            HighlightApplicationError::Domain(err) => match err {
+                BookSpanDomainError::InvalidId => Self::HighlightInvalidId,
+                BookSpanDomainError::InvalidQuote => Self::HighlightInvalidQuote,
+                BookSpanDomainError::InvalidColorFormat => Self::HighlightInvalidColorFormat,
+                BookSpanDomainError::ColorTooTransparent => Self::HighlightColorTooTransparent,
+                BookSpanDomainError::InvalidStyle => Self::HighlightInvalidStyle,
+                BookSpanDomainError::MissingColorForStyle => Self::HighlightMissingColor,
+                BookSpanDomainError::AppearanceUnchanged => Self::HighlightAppearanceUnchanged,
+            },
+            HighlightApplicationError::NotFound => Self::HighlightNotFound,
+            HighlightApplicationError::Storage(_) => Self::CommonInternalServerError,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use shiro_application::library::{
-        book::{errors::BookApplicationError, file::errors::BookFileApplicationError},
+        book::{
+            errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
+            file::errors::BookFileApplicationError,
+        },
         errors::LibraryApplicationError,
         tag::errors::TagApplicationError,
     };
-    use shiro_domain::library::tag::errors::TagDomainError;
+    use shiro_domain::library::{
+        book::errors::BookmarkDomainError,
+        span::errors::BookSpanDomainError,
+        tag::errors::TagDomainError,
+    };
 
     use crate::ErrorCode;
 
@@ -184,6 +243,46 @@ mod tests {
             (
                 BookApplicationError::IdentifierUnchanged,
                 ErrorCode::BookIdentifierUnchanged,
+            ),
+            (
+                BookApplicationError::InvalidReadingUnitOffset,
+                ErrorCode::BookInvalidReadingUnitOffset,
+            ),
+            (
+                BookApplicationError::InvalidBookProgression,
+                ErrorCode::BookInvalidProgression,
+            ),
+            (
+                BookApplicationError::InvalidEpubResourcePath,
+                ErrorCode::BookInvalidEpubResourcePath,
+            ),
+            (
+                BookApplicationError::InvalidEpubFragment,
+                ErrorCode::BookInvalidEpubFragment,
+            ),
+            (
+                BookApplicationError::InvalidEpubCfi,
+                ErrorCode::BookInvalidEpubCfi,
+            ),
+            (
+                BookApplicationError::InvalidPdfDestination,
+                ErrorCode::BookInvalidPdfDestination,
+            ),
+            (
+                BookApplicationError::InvalidNormalizedRect,
+                ErrorCode::BookInvalidNormalizedRect,
+            ),
+            (
+                BookApplicationError::InvalidPdfSelection,
+                ErrorCode::BookInvalidPdfSelection,
+            ),
+            (
+                BookApplicationError::ConflictingSectionFilter,
+                ErrorCode::BookConflictingSectionFilter,
+            ),
+            (
+                BookApplicationError::LocatorFormatMismatch,
+                ErrorCode::BookLocatorFormatMismatch,
             ),
             (
                 BookApplicationError::Storage(storage_err()),
@@ -324,6 +423,84 @@ mod tests {
         ];
         for (err, expected) in tag_cases {
             assert_eq!(ErrorCode::from(&LibraryApplicationError::Tag(err)), expected);
+        }
+
+        let bookmark_cases = [
+            (
+                BookmarkApplicationError::Domain(BookmarkDomainError::InvalidId),
+                ErrorCode::BookmarkInvalidId,
+            ),
+            (
+                BookmarkApplicationError::Domain(BookmarkDomainError::InvalidLabel),
+                ErrorCode::BookmarkInvalidLabel,
+            ),
+            (
+                BookmarkApplicationError::Domain(BookmarkDomainError::LabelUnchanged),
+                ErrorCode::BookmarkLabelUnchanged,
+            ),
+            (
+                BookmarkApplicationError::NotFound,
+                ErrorCode::BookmarkNotFound,
+            ),
+            (
+                BookmarkApplicationError::AlreadyExists,
+                ErrorCode::BookmarkAlreadyExists,
+            ),
+            (
+                BookmarkApplicationError::Storage(storage_err()),
+                ErrorCode::CommonInternalServerError,
+            ),
+        ];
+        for (err, expected) in bookmark_cases {
+            assert_eq!(
+                ErrorCode::from(&LibraryApplicationError::Bookmark(err)),
+                expected
+            );
+        }
+
+        let highlight_cases = [
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::InvalidId),
+                ErrorCode::HighlightInvalidId,
+            ),
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::InvalidQuote),
+                ErrorCode::HighlightInvalidQuote,
+            ),
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::InvalidColorFormat),
+                ErrorCode::HighlightInvalidColorFormat,
+            ),
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::ColorTooTransparent),
+                ErrorCode::HighlightColorTooTransparent,
+            ),
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::InvalidStyle),
+                ErrorCode::HighlightInvalidStyle,
+            ),
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::MissingColorForStyle),
+                ErrorCode::HighlightMissingColor,
+            ),
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::AppearanceUnchanged),
+                ErrorCode::HighlightAppearanceUnchanged,
+            ),
+            (
+                HighlightApplicationError::NotFound,
+                ErrorCode::HighlightNotFound,
+            ),
+            (
+                HighlightApplicationError::Storage(storage_err()),
+                ErrorCode::CommonInternalServerError,
+            ),
+        ];
+        for (err, expected) in highlight_cases {
+            assert_eq!(
+                ErrorCode::from(&LibraryApplicationError::Highlight(err)),
+                expected
+            );
         }
 
     }

@@ -53,6 +53,15 @@ pub enum BookDomainError {
 
     #[error("maximum toc depth exceeded")]
     TocMaxDepthExceeded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BookMetadataDomainError {
+    #[error("book metadata is already deleted")]
+    AlreadyDeleted,
+
+    #[error("book metadata is not deleted")]
+    NotDeleted,
 
     #[error("invalid book subtitle")]
     InvalidSubtitle,
@@ -95,4 +104,16 @@ pub enum BookDomainError {
 
     #[error("unchanged book identifier")]
     IdentifierUnchanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BookmarkDomainError {
+    #[error("invalid bookmark id")]
+    InvalidId,
+
+    #[error("invalid bookmark label")]
+    InvalidLabel,
+
+    #[error("unchanged bookmark label")]
+    LabelUnchanged,
 }

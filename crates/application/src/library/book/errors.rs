@@ -1,3 +1,8 @@
+use shiro_domain::library::{
+    book::errors::BookmarkDomainError,
+    span::errors::BookSpanDomainError,
+};
+
 #[derive(Debug, thiserror::Error)]
 pub enum BookApplicationError {
     #[error("invalid book id")]
@@ -65,6 +70,63 @@ pub enum BookApplicationError {
 
     #[error("unchanged book identifier")]
     IdentifierUnchanged,
+
+    #[error("reading unit offset must be finite and within [0.0, 1.0]")]
+    InvalidReadingUnitOffset,
+
+    #[error("book progression must be finite and within [0.0, 1.0]")]
+    InvalidBookProgression,
+
+    #[error("invalid epub resource path")]
+    InvalidEpubResourcePath,
+
+    #[error("invalid epub fragment")]
+    InvalidEpubFragment,
+
+    #[error("invalid epub cfi")]
+    InvalidEpubCfi,
+
+    #[error("invalid pdf destination coordinate")]
+    InvalidPdfDestination,
+
+    #[error("normalized rectangle coordinates must be finite within [0.0, 1.0] with positive dimensions")]
+    InvalidNormalizedRect,
+
+    #[error("invalid pdf selection target")]
+    InvalidPdfSelection,
+
+    #[error("href and page_index filters are mutually exclusive")]
+    ConflictingSectionFilter,
+
+    #[error("locator format does not match book file type")]
+    LocatorFormatMismatch,
+
+    #[error(transparent)]
+    Storage(#[from] anyhow::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BookmarkApplicationError {
+    #[error(transparent)]
+    Domain(#[from] BookmarkDomainError),
+
+    #[error("bookmark not found")]
+    NotFound,
+
+    #[error("bookmark already exists at this location")]
+    AlreadyExists,
+
+    #[error(transparent)]
+    Storage(#[from] anyhow::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HighlightApplicationError {
+    #[error(transparent)]
+    Domain(#[from] BookSpanDomainError),
+
+    #[error("highlight not found")]
+    NotFound,
 
     #[error(transparent)]
     Storage(#[from] anyhow::Error),

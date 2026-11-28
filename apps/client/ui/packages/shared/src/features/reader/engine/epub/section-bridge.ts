@@ -554,6 +554,16 @@ export interface SectionLifecycleBridgeOptions {
   readonly container: HTMLElement
   readonly outerContainer?: HTMLElement | undefined
   readonly onViewportTap: (normX: number, normY: number) => void
+  readonly onTapHitTest?:
+    | ((
+        sectionIndex: number,
+        point: { readonly x: number; readonly y: number },
+        doc: Document
+      ) => boolean)
+    | undefined
+  readonly onSectionPointerDown?:
+    | ((sectionIndex: number, event: PointerEvent) => void)
+    | undefined
   readonly onKeyCommand: (event: KeyboardEvent) => void
   readonly isBoundaryScrollEnabled?: (() => boolean) | undefined
   readonly getScrollBoundaryState?: (() => ScrollBoundaryState | null) | undefined
@@ -576,6 +586,16 @@ export class SectionLifecycleBridge {
   private readonly container: HTMLElement
   private readonly tapContainer: HTMLElement
   private readonly onViewportTap: (normX: number, normY: number) => void
+  private readonly onTapHitTest:
+    | ((
+        sectionIndex: number,
+        point: { readonly x: number; readonly y: number },
+        doc: Document
+      ) => boolean)
+    | undefined
+  private readonly onSectionPointerDown:
+    | ((sectionIndex: number, event: PointerEvent) => void)
+    | undefined
   private readonly onKeyCommand: (event: KeyboardEvent) => void
   private readonly isBoundaryScrollEnabled: () => boolean
   private readonly getScrollBoundaryState: () => ScrollBoundaryState | null
@@ -601,6 +621,8 @@ export class SectionLifecycleBridge {
     this.container = options.container
     this.tapContainer = options.outerContainer ?? options.container
     this.onViewportTap = options.onViewportTap
+    this.onTapHitTest = options.onTapHitTest
+    this.onSectionPointerDown = options.onSectionPointerDown
     this.onKeyCommand = options.onKeyCommand
     this.isBoundaryScrollEnabled = options.isBoundaryScrollEnabled ?? (() => false)
     this.getScrollBoundaryState = options.getScrollBoundaryState ?? (() => null)
@@ -700,6 +722,7 @@ export class SectionLifecycleBridge {
     doc.addEventListener(
       "pointerdown",
       (event: PointerEvent) => {
+        this.onSectionPointerDown?.(sectionIndex, event)
         if (event.button !== 0 || event.isPrimary === false) {
           pointerState = null
           return
@@ -736,6 +759,15 @@ export class SectionLifecycleBridge {
           return
         }
         if (isInsideInteractiveSelector(event.target, INTERACTIVE_TAP_SELECTOR)) {
+          return
+        }
+        if (
+          this.onTapHitTest?.(
+            sectionIndex,
+            { x: event.clientX, y: event.clientY },
+            doc
+          )
+        ) {
           return
         }
 

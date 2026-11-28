@@ -58,6 +58,7 @@ export interface SelectionObserverOptions {
   readonly resolver?: CanonicalCfiResolver | undefined
   readonly isAndroid?: (() => boolean) | undefined
   readonly getSafeInsets?: (() => SafeViewportInsets) | undefined
+  readonly getProgression?: (() => number | null) | undefined
   readonly debounceMs?: number | undefined
   readonly onSelectionChange: (selection: SelectionContext | null) => void
 }
@@ -101,6 +102,7 @@ export class SelectionObserver {
   private readonly resolver: CanonicalCfiResolver
   private readonly isAndroid: () => boolean
   private readonly getSafeInsets: () => SafeViewportInsets
+  private readonly getProgression: () => number | null
   private readonly debounceMs: number
   private readonly onSelectionChange: (selection: SelectionContext | null) => void
 
@@ -121,6 +123,7 @@ export class SelectionObserver {
     this.resolver = options.resolver ?? canonicalCfiResolver
     this.isAndroid = options.isAndroid ?? (() => false)
     this.getSafeInsets = options.getSafeInsets ?? (() => ({}))
+    this.getProgression = options.getProgression ?? (() => null)
     this.debounceMs = Math.max(
       0,
       options.debounceMs ?? DEFAULT_SELECTION_DEBOUNCE_MS
@@ -511,6 +514,7 @@ export class SelectionObserver {
       format: this.format,
       sectionIndex,
       locator,
+      progression: this.getProgression(),
       textOrigin: inspection.textOrigin,
       text,
       anchorBlockOriginalText: inspection.anchorBlockOriginalText,

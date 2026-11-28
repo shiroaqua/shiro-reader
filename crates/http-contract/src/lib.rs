@@ -11,8 +11,9 @@ pub use library::{
     BookFileQuery, BookIdsRequest, BooksQuery, ChangeBookAuthorsRequest,
     ChangeBookDescriptionRequest, ChangeBookIdentifierRequest, ChangeBookLanguageRequest,
     ChangeBookPublishedDateRequest, ChangeBookPublisherRequest, ChangeBookSubtitleRequest,
-    ChangeTagColorRequest, CreateBookRequest, DefineTagRequest, DeleteTagQuery, DeleteTagStrategy,
-    MoveTagRequest, RenameBookRequest, RenameTagRequest, UnbindBookTagRequest,
+    ChangeBookmarkLabelRequest, ChangeTagColorRequest, CreateBookRequest, DefineTagRequest,
+    DeleteTagQuery, DeleteTagStrategy, MoveTagRequest, RenameBookRequest, RenameTagRequest,
+    SectionFilterQuery, UnbindBookTagRequest,
 };
 pub use meta::ServerMetaResponse;
 
@@ -162,6 +163,54 @@ mod tests {
             "/api/v1/library/bookshelf/books/b1/tags"
         );
         assert_eq!(
+            paths::book_bookmarks("b1"),
+            "/api/v1/library/bookshelf/books/b1/bookmarks"
+        );
+        assert_eq!(
+            paths::BOOK_BOOKMARKS_ROUTE,
+            "/bookshelf/books/{book_id}/bookmarks"
+        );
+        assert_eq!(
+            paths::book_bookmark("b1", "bm1"),
+            "/api/v1/library/bookshelf/books/b1/bookmarks/bm1"
+        );
+        assert_eq!(
+            paths::BOOK_BOOKMARK_ROUTE,
+            "/bookshelf/books/{book_id}/bookmarks/{bookmark_id}"
+        );
+        assert_eq!(
+            paths::book_bookmark_label("b1", "bm1"),
+            "/api/v1/library/bookshelf/books/b1/bookmarks/bm1/label"
+        );
+        assert_eq!(
+            paths::BOOK_BOOKMARK_LABEL_ROUTE,
+            "/bookshelf/books/{book_id}/bookmarks/{bookmark_id}/label"
+        );
+        assert_eq!(
+            paths::book_highlights("b1"),
+            "/api/v1/library/bookshelf/books/b1/highlights"
+        );
+        assert_eq!(
+            paths::BOOK_HIGHLIGHTS_ROUTE,
+            "/bookshelf/books/{book_id}/highlights"
+        );
+        assert_eq!(
+            paths::book_highlight("b1", "hl1"),
+            "/api/v1/library/bookshelf/books/b1/highlights/hl1"
+        );
+        assert_eq!(
+            paths::BOOK_HIGHLIGHT_ROUTE,
+            "/bookshelf/books/{book_id}/highlights/{highlight_id}"
+        );
+        assert_eq!(
+            paths::book_highlight_appearance("b1", "hl1"),
+            "/api/v1/library/bookshelf/books/b1/highlights/hl1/appearance"
+        );
+        assert_eq!(
+            paths::BOOK_HIGHLIGHT_APPEARANCE_ROUTE,
+            "/bookshelf/books/{book_id}/highlights/{highlight_id}/appearance"
+        );
+        assert_eq!(
             paths::trash_restore("b1"),
             "/api/v1/library/bookshelf/trash/b1/restore"
         );
@@ -218,6 +267,28 @@ mod tests {
                 r#"{"identifier":"9780306406157","extra":true}"#
             )
             .is_err()
+        );
+        assert!(
+            serde_json::from_str::<ChangeBookmarkLabelRequest>(
+                r#"{"label":"Note","extra":true}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<SectionFilterQuery>(
+                r#"{"href":"OEBPS/ch1.xhtml","extra":true}"#
+            )
+            .is_err()
+        );
+        let empty_filter = SectionFilterQuery::default();
+        assert_eq!(serde_json::to_string(&empty_filter).unwrap(), "{}");
+        let epub_filter = SectionFilterQuery {
+            href: Some("OEBPS/ch1.xhtml".to_owned()),
+            page_index: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&epub_filter).unwrap(),
+            r#"{"href":"OEBPS/ch1.xhtml"}"#
         );
     }
 }

@@ -1,3 +1,7 @@
+use crate::library::book::dto::{
+    BookmarkLocatorDto, HighlightAppearanceDto, HighlightLocatorDto,
+};
+
 #[derive(Debug)]
 pub struct CreateBookCommand {
     pub title: String,
@@ -122,4 +126,53 @@ pub struct ChangeBookIdentifierCommand {
 #[derive(Debug, Clone)]
 pub struct ClearBookIdentifierCommand {
     pub id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateBookmarkCommand {
+    pub book_id: String,
+    pub locator: BookmarkLocatorDto,
+    pub progression: Option<f64>,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChangeBookmarkLabelCommand {
+    pub book_id: String,
+    pub bookmark_id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClearBookmarkLabelCommand {
+    pub book_id: String,
+    pub bookmark_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeleteBookmarkCommand {
+    pub book_id: String,
+    pub bookmark_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateHighlightCommand {
+    pub book_id: String,
+    pub locator: HighlightLocatorDto,
+    pub progression: Option<f64>,
+    pub quote: String,
+    pub appearance: HighlightAppearanceDto,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChangeHighlightAppearanceCommand {
+    pub book_id: String,
+    pub highlight_id: String,
+    pub appearance: HighlightAppearanceDto,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeleteHighlightCommand {
+    pub book_id: String,
+    pub highlight_id: String,
 }

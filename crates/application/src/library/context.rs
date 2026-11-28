@@ -32,11 +32,7 @@ where
     T: TagRepository,
     F: BookFileStore,
 {
-    pub fn new(
-        books: B,
-        tags: T,
-        book_files: Arc<BookFileService<F>>,
-    ) -> Self {
+    pub fn new(books: B, tags: T, book_files: Arc<BookFileService<F>>) -> Self {
         Self {
             books,
             tags,

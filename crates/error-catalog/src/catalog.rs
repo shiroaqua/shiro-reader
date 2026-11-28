@@ -156,6 +156,35 @@ define_error_catalog! {
     TagInvalidDeleteStrategy => (2217, "library.tag.invalid_delete_strategy", "标签删除方式无效。", "Invalid tag deletion strategy."),
     TagSiblingNameConflict => (2218, "library.tag.sibling_name_conflict", "同级标签不能使用相同名称。", "Tags at the same level must have different names."),
 
+    // Library book locator & section query (2301..2310)
+    BookInvalidReadingUnitOffset => (2301, "library.book.invalid_reading_unit_offset", "阅读单元偏移无效，必须在 [0.0, 1.0] 范围内。", "Invalid reading unit offset. Must be within [0.0, 1.0]."),
+    BookInvalidProgression => (2302, "library.book.invalid_progression", "书籍阅读进度无效，必须在 [0.0, 1.0] 范围内。", "Invalid book progression. Must be within [0.0, 1.0]."),
+    BookInvalidEpubResourcePath => (2303, "library.book.invalid_epub_resource_path", "EPUB 资源路径格式无效。", "Invalid EPUB resource path."),
+    BookInvalidEpubFragment => (2304, "library.book.invalid_epub_fragment", "EPUB 锚点片段格式无效。", "Invalid EPUB fragment."),
+    BookInvalidEpubCfi => (2305, "library.book.invalid_epub_cfi", "EPUB CFI 定位格式无效。", "Invalid EPUB CFI locator."),
+    BookInvalidPdfDestination => (2306, "library.book.invalid_pdf_destination", "PDF 目标位置或页码无效。", "Invalid PDF destination or page index."),
+    BookInvalidNormalizedRect => (2307, "library.book.invalid_normalized_rect", "PDF 归一化矩形坐标无效。", "Invalid PDF normalized rectangle coordinates."),
+    BookInvalidPdfSelection => (2308, "library.book.invalid_pdf_selection", "PDF 选区目标无效。", "Invalid PDF selection target."),
+    BookConflictingSectionFilter => (2309, "library.book.conflicting_section_filter", "章节路径与 PDF 页码过滤参数不能同时传入。", "Cannot specify both href and page_index filters."),
+    BookLocatorFormatMismatch => (2310, "library.book.locator_format_mismatch", "定位器格式与书籍文件类型不匹配。", "Locator format does not match the book file type."),
+
+    // Library bookmark (2351..2355)
+    BookmarkInvalidId => (2351, "library.bookmark.invalid_id", "书签 ID 无效。", "Invalid bookmark ID."),
+    BookmarkInvalidLabel => (2352, "library.bookmark.invalid_label", "书签标签格式无效。", "Invalid bookmark label."),
+    BookmarkLabelUnchanged => (2353, "library.bookmark.label_unchanged", "书签标签未发生变化。", "The bookmark label has not changed."),
+    BookmarkNotFound => (2354, "library.bookmark.not_found", "书签不存在。", "Bookmark not found."),
+    BookmarkAlreadyExists => (2355, "library.bookmark.already_exists", "该位置已存在书签。", "A bookmark already exists at this location."),
+
+    // Library highlight (2401..2408)
+    HighlightInvalidId => (2401, "library.highlight.invalid_id", "划线 ID 无效。", "Invalid highlight ID."),
+    HighlightInvalidQuote => (2402, "library.highlight.invalid_quote", "划线引用原文无效或超出长度限制。", "Invalid highlight quote text."),
+    HighlightInvalidColorFormat => (2403, "library.highlight.invalid_color_format", "划线颜色格式无效，请使用 #RRGGBB 或 #RRGGBBAA。", "Invalid highlight color format. Use #RRGGBB or #RRGGBBAA."),
+    HighlightColorTooTransparent => (2404, "library.highlight.color_too_transparent", "划线颜色透明度过高，不透明度不能低于 10%。", "Highlight color opacity must be at least 10%."),
+    HighlightInvalidStyle => (2405, "library.highlight.invalid_style", "划线样式无效。", "Invalid highlight style."),
+    HighlightMissingColor => (2406, "library.highlight.missing_color", "当前划线样式必须指定颜色。", "The selected highlight style requires a color."),
+    HighlightAppearanceUnchanged => (2407, "library.highlight.appearance_unchanged", "划线外观未发生变化。", "The highlight appearance has not changed."),
+    HighlightNotFound => (2408, "library.highlight.not_found", "划线不存在。", "Highlight not found."),
+
     // Client lifecycle, settings, local runtime, file import & platform (3001..3015)
     SetupRequired => (3001, "client.setup.required", "尚未完成初始设置，请先选择运行模式并保存配置。", "Initial setup is required before using ShiroReader."),
     ConfigInvalid => (3002, "client.config.invalid", "客户端配置文件损坏或格式无效，请检查或重新完成设置。", "The client configuration file is corrupted or invalid."),

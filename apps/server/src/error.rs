@@ -18,14 +18,20 @@ use crate::{
         },
         library::{
             book::{
-                errors::BookApplicationError,
+                errors::{
+                    BookApplicationError, BookmarkApplicationError, HighlightApplicationError,
+                },
                 file::errors::BookFileApplicationError,
             },
             errors::LibraryApplicationError,
             tag::errors::TagApplicationError,
         },
     },
-    domain::library::tag::errors::TagDomainError,
+    domain::library::{
+        book::errors::BookmarkDomainError,
+        span::errors::BookSpanDomainError,
+        tag::errors::TagDomainError,
+    },
 };
 
 #[derive(Debug)]
@@ -244,7 +250,86 @@ impl From<LibraryApplicationError> for AppError {
                 BookApplicationError::IdentifierUnchanged => AppError::BadRequest {
                     message: "library.book.identifier_unchanged",
                 },
+                BookApplicationError::InvalidReadingUnitOffset => AppError::BadRequest {
+                    message: ErrorCode::BookInvalidReadingUnitOffset.key(),
+                },
+                BookApplicationError::InvalidBookProgression => AppError::BadRequest {
+                    message: ErrorCode::BookInvalidProgression.key(),
+                },
+                BookApplicationError::InvalidEpubResourcePath => AppError::BadRequest {
+                    message: ErrorCode::BookInvalidEpubResourcePath.key(),
+                },
+                BookApplicationError::InvalidEpubFragment => AppError::BadRequest {
+                    message: ErrorCode::BookInvalidEpubFragment.key(),
+                },
+                BookApplicationError::InvalidEpubCfi => AppError::BadRequest {
+                    message: ErrorCode::BookInvalidEpubCfi.key(),
+                },
+                BookApplicationError::InvalidPdfDestination => AppError::BadRequest {
+                    message: ErrorCode::BookInvalidPdfDestination.key(),
+                },
+                BookApplicationError::InvalidNormalizedRect => AppError::BadRequest {
+                    message: ErrorCode::BookInvalidNormalizedRect.key(),
+                },
+                BookApplicationError::InvalidPdfSelection => AppError::BadRequest {
+                    message: ErrorCode::BookInvalidPdfSelection.key(),
+                },
+                BookApplicationError::ConflictingSectionFilter => AppError::BadRequest {
+                    message: ErrorCode::BookConflictingSectionFilter.key(),
+                },
+                BookApplicationError::LocatorFormatMismatch => AppError::BadRequest {
+                    message: ErrorCode::BookLocatorFormatMismatch.key(),
+                },
                 BookApplicationError::Storage(error) => AppError::Internal(error),
+            },
+            LibraryApplicationError::Bookmark(err) => match err {
+                BookmarkApplicationError::Domain(domain) => match domain {
+                    BookmarkDomainError::InvalidId => AppError::BadRequest {
+                        message: ErrorCode::BookmarkInvalidId.key(),
+                    },
+                    BookmarkDomainError::InvalidLabel => AppError::BadRequest {
+                        message: ErrorCode::BookmarkInvalidLabel.key(),
+                    },
+                    BookmarkDomainError::LabelUnchanged => AppError::BadRequest {
+                        message: ErrorCode::BookmarkLabelUnchanged.key(),
+                    },
+                },
+                BookmarkApplicationError::NotFound => AppError::NotFound {
+                    message: ErrorCode::BookmarkNotFound.key(),
+                },
+                BookmarkApplicationError::AlreadyExists => AppError::Conflict {
+                    message: ErrorCode::BookmarkAlreadyExists.key(),
+                },
+                BookmarkApplicationError::Storage(error) => AppError::Internal(error),
+            },
+            LibraryApplicationError::Highlight(err) => match err {
+                HighlightApplicationError::Domain(domain) => match domain {
+                    BookSpanDomainError::InvalidId => AppError::BadRequest {
+                        message: ErrorCode::HighlightInvalidId.key(),
+                    },
+                    BookSpanDomainError::InvalidQuote => AppError::BadRequest {
+                        message: ErrorCode::HighlightInvalidQuote.key(),
+                    },
+                    BookSpanDomainError::InvalidColorFormat => AppError::BadRequest {
+                        message: ErrorCode::HighlightInvalidColorFormat.key(),
+                    },
+                    BookSpanDomainError::ColorTooTransparent => AppError::BadRequest {
+                        message: ErrorCode::HighlightColorTooTransparent.key(),
+                    },
+                    BookSpanDomainError::InvalidStyle => AppError::BadRequest {
+                        message: ErrorCode::HighlightInvalidStyle.key(),
+                    },
+                    BookSpanDomainError::MissingColorForStyle => AppError::BadRequest {
+                        message: ErrorCode::HighlightMissingColor.key(),
+                    },
+                    BookSpanDomainError::AppearanceUnchanged => AppError::BadRequest {
+                        message: ErrorCode::HighlightAppearanceUnchanged.key(),
+                    },
+                },
+                HighlightApplicationError::NotFound => AppError::NotFound {
+                    message: ErrorCode::HighlightNotFound.key(),
+                },
+                HighlightApplicationError::Storage(error) => AppError::Internal(error),
             },
             LibraryApplicationError::BookFile(f) => match f {
                 BookFileApplicationError::UploadConflict => AppError::Conflict {
@@ -630,6 +715,56 @@ mod tests {
                 ErrorCode::BookIdentifierUnchanged,
             ),
             (
+                BookApplicationError::InvalidReadingUnitOffset,
+                StatusCode::BAD_REQUEST,
+                ErrorCode::BookInvalidReadingUnitOffset,
+            ),
+            (
+                BookApplicationError::InvalidBookProgression,
+                StatusCode::BAD_REQUEST,
+                ErrorCode::BookInvalidProgression,
+            ),
+            (
+                BookApplicationError::InvalidEpubResourcePath,
+                StatusCode::BAD_REQUEST,
+                ErrorCode::BookInvalidEpubResourcePath,
+            ),
+            (
+                BookApplicationError::InvalidEpubFragment,
+                StatusCode::BAD_REQUEST,
+                ErrorCode::BookInvalidEpubFragment,
+            ),
+            (
+                BookApplicationError::InvalidEpubCfi,
+                StatusCode::BAD_REQUEST,
+                ErrorCode::BookInvalidEpubCfi,
+            ),
+            (
+                BookApplicationError::InvalidPdfDestination,
+                StatusCode::BAD_REQUEST,
+                ErrorCode::BookInvalidPdfDestination,
+            ),
+            (
+                BookApplicationError::InvalidNormalizedRect,
+                StatusCode::BAD_REQUEST,
+                ErrorCode::BookInvalidNormalizedRect,
+            ),
+            (
+                BookApplicationError::InvalidPdfSelection,
+                StatusCode::BAD_REQUEST,
+                ErrorCode::BookInvalidPdfSelection,
+            ),
+            (
+                BookApplicationError::ConflictingSectionFilter,
+                StatusCode::BAD_REQUEST,
+                ErrorCode::BookConflictingSectionFilter,
+            ),
+            (
+                BookApplicationError::LocatorFormatMismatch,
+                StatusCode::BAD_REQUEST,
+                ErrorCode::BookLocatorFormatMismatch,
+            ),
+            (
                 BookApplicationError::Storage(storage_err()),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 ErrorCode::CommonInternalServerError,
@@ -796,6 +931,91 @@ mod tests {
             ),
         ] {
             assert_app_error(LibraryApplicationError::Tag(err), status, code).await;
+        }
+
+        for (err, status, code) in [
+            (
+                BookmarkApplicationError::Domain(BookmarkDomainError::InvalidId),
+                StatusCode::BAD_REQUEST,
+                ErrorCode::BookmarkInvalidId,
+            ),
+            (
+                BookmarkApplicationError::Domain(BookmarkDomainError::InvalidLabel),
+                StatusCode::BAD_REQUEST,
+                ErrorCode::BookmarkInvalidLabel,
+            ),
+            (
+                BookmarkApplicationError::Domain(BookmarkDomainError::LabelUnchanged),
+                StatusCode::BAD_REQUEST,
+                ErrorCode::BookmarkLabelUnchanged,
+            ),
+            (
+                BookmarkApplicationError::NotFound,
+                StatusCode::NOT_FOUND,
+                ErrorCode::BookmarkNotFound,
+            ),
+            (
+                BookmarkApplicationError::AlreadyExists,
+                StatusCode::CONFLICT,
+                ErrorCode::BookmarkAlreadyExists,
+            ),
+            (
+                BookmarkApplicationError::Storage(storage_err()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ErrorCode::CommonInternalServerError,
+            ),
+        ] {
+            assert_app_error(LibraryApplicationError::Bookmark(err), status, code).await;
+        }
+
+        for (err, status, code) in [
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::InvalidId),
+                StatusCode::BAD_REQUEST,
+                ErrorCode::HighlightInvalidId,
+            ),
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::InvalidQuote),
+                StatusCode::BAD_REQUEST,
+                ErrorCode::HighlightInvalidQuote,
+            ),
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::InvalidColorFormat),
+                StatusCode::BAD_REQUEST,
+                ErrorCode::HighlightInvalidColorFormat,
+            ),
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::ColorTooTransparent),
+                StatusCode::BAD_REQUEST,
+                ErrorCode::HighlightColorTooTransparent,
+            ),
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::InvalidStyle),
+                StatusCode::BAD_REQUEST,
+                ErrorCode::HighlightInvalidStyle,
+            ),
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::MissingColorForStyle),
+                StatusCode::BAD_REQUEST,
+                ErrorCode::HighlightMissingColor,
+            ),
+            (
+                HighlightApplicationError::Domain(BookSpanDomainError::AppearanceUnchanged),
+                StatusCode::BAD_REQUEST,
+                ErrorCode::HighlightAppearanceUnchanged,
+            ),
+            (
+                HighlightApplicationError::NotFound,
+                StatusCode::NOT_FOUND,
+                ErrorCode::HighlightNotFound,
+            ),
+            (
+                HighlightApplicationError::Storage(storage_err()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ErrorCode::CommonInternalServerError,
+            ),
+        ] {
+            assert_app_error(LibraryApplicationError::Highlight(err), status, code).await;
         }
 
         for (err, status, code) in [

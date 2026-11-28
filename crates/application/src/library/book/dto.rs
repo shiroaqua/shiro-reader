@@ -1,9 +1,22 @@
 use blake3::Hash;
 use serde::{Deserialize, Serialize};
-use shiro_domain::library::book::{
-    entity::{Book, BookMetadata}, errors::BookDomainError, locator::{
-        BookAnchor, EpubFragment, EpubNavTarget, EpubPointCfi, EpubPointTarget, EpubRangeCfi, EpubResourcePath, NormalizedRect, PdfDestination, PdfPageRects, PdfSelectionTarget, ReadingUnitOffset, ValidateEpubTarget, ValidatePdfTarget,
-    }, navigation::{BookNavigation, ReadingUnit, TocEntry}, value_objects::BookFileType,
+use shiro_domain::library::{
+    book::{
+        entity::{Book, BookMetadata, Bookmark},
+        errors::BookDomainError,
+        locator::{
+            BookAnchor, EpubFragment, EpubNavTarget, EpubPointCfi, EpubPointTarget, EpubRangeCfi,
+            EpubResourcePath, NormalizedRect, PdfDestination, PdfPageRects, PdfSelectionTarget,
+            ReadingUnitOffset, ValidateEpubTarget, ValidatePdfTarget,
+        },
+        navigation::{BookNavigation, ReadingUnit, TocEntry},
+        value_objects::BookFileType,
+    },
+    span::{
+        entity::BookSpan,
+        errors::BookSpanDomainError,
+        value_objects::{HighlightAppearance, HighlightColor, HighlightStyle},
+    },
 };
 
 use crate::library::ports::BookFileMetadata;
@@ -611,6 +624,165 @@ impl From<BookNavigation> for BookNavigationOutput {
             toc: nav.toc.into_iter().map(Into::into).collect(),
             linear_units: nav.reading_units.into_iter().map(Into::into).collect(),
             total_weight: nav.total_weight,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BookmarkOutput {
+    pub id: String,
+    pub book_id: String,
+    pub locator: BookmarkLocatorDto,
+    pub progression: Option<f64>,
+    pub label: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<Bookmark> for BookmarkOutput {
+    fn from(bookmark: Bookmark) -> Self {
+        let inner = bookmark.into_inner();
+        Self {
+            id: inner.id.to_string(),
+            book_id: inner.book_id.to_string(),
+            locator: inner.locator.into(),
+            progression: inner.progression.map(|p| p.value()),
+            label: inner.label.map(|l| l.into_inner()),
+            created_at: inner.created_at.to_string(),
+            updated_at: inner.updated_at.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HighlightStyleDto {
+    Highlight,
+    Underline,
+    WavyUnderline,
+    Strikethrough,
+}
+
+impl From<HighlightStyle> for HighlightStyleDto {
+    fn from(style: HighlightStyle) -> Self {
+        match style {
+            HighlightStyle::Highlight => Self::Highlight,
+            HighlightStyle::Underline => Self::Underline,
+            HighlightStyle::WavyUnderline => Self::WavyUnderline,
+            HighlightStyle::Strikethrough => Self::Strikethrough,
+        }
+    }
+}
+
+impl From<HighlightStyleDto> for HighlightStyle {
+    fn from(style: HighlightStyleDto) -> Self {
+        match style {
+            HighlightStyleDto::Highlight => Self::Highlight,
+            HighlightStyleDto::Underline => Self::Underline,
+            HighlightStyleDto::WavyUnderline => Self::WavyUnderline,
+            HighlightStyleDto::Strikethrough => Self::Strikethrough,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HighlightAppearanceDto {
+    pub style: HighlightStyleDto,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+impl HighlightAppearanceDto {
+    pub fn try_into_domain(self) -> Result<HighlightAppearance, BookSpanDomainError> {
+        let color = self.color.map(HighlightColor::parse).transpose()?;
+        HighlightAppearance::from_parts(self.style.into(), color)
+    }
+}
+
+impl From<HighlightAppearance> for HighlightAppearanceDto {
+    fn from(appearance: HighlightAppearance) -> Self {
+        let (style, color) = appearance.into_parts();
+        Self {
+            style: style.into(),
+            color: color.map(HighlightColor::into_inner),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HighlightOutput {
+    pub id: String,
+    pub book_id: String,
+    pub locator: HighlightLocatorDto,
+    pub progression: Option<f64>,
+    pub quote: String,
+    pub appearance: HighlightAppearanceDto,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl HighlightOutput {
+    pub fn try_from_span(span: BookSpan) -> Option<Self> {
+        let inner = span.into_inner();
+        let appearance = inner.appearance?;
+        Some(Self {
+            id: inner.id.to_string(),
+            book_id: inner.book_id.to_string(),
+            locator: inner.locator.into(),
+            progression: inner.progression.map(|p| p.value()),
+            quote: inner.quote.into_inner(),
+            appearance: appearance.into(),
+            created_at: inner.created_at.to_string(),
+            updated_at: inner.updated_at.to_string(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateBookmarkRequest {
+    pub locator: BookmarkLocatorDto,
+    #[serde(default)]
+    pub progression: Option<f64>,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateHighlightRequest {
+    pub locator: HighlightLocatorDto,
+    #[serde(default)]
+    pub progression: Option<f64>,
+    pub quote: String,
+    pub appearance: HighlightAppearanceDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeHighlightAppearanceRequest {
+    pub style: HighlightStyleDto,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+impl From<HighlightAppearanceDto> for ChangeHighlightAppearanceRequest {
+    fn from(value: HighlightAppearanceDto) -> Self {
+        Self {
+            style: value.style,
+            color: value.color,
+        }
+    }
+}
+
+impl From<ChangeHighlightAppearanceRequest> for HighlightAppearanceDto {
+    fn from(value: ChangeHighlightAppearanceRequest) -> Self {
+        Self {
+            style: value.style,
+            color: value.color,
         }
     }
 }

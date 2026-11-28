@@ -10,14 +10,24 @@ use shiro_application::library::{
         commands::{
             ChangeBookAuthorsCommand, ChangeBookDescriptionCommand, ChangeBookIdentifierCommand,
             ChangeBookLanguageCommand, ChangeBookPublishedDateCommand, ChangeBookPublisherCommand,
-            ChangeBookSubtitleCommand, ClearBookAuthorsCommand, ClearBookDescriptionCommand,
+            ChangeBookSubtitleCommand, ChangeBookmarkLabelCommand,
+            ChangeHighlightAppearanceCommand, ClearBookAuthorsCommand, ClearBookDescriptionCommand,
             ClearBookIdentifierCommand, ClearBookLanguageCommand, ClearBookPublishedDateCommand,
-            ClearBookPublisherCommand, ClearBookSubtitleCommand, DeleteBooksCommand,
-            GetBookCoverCommand, GetBookFileMetaCommand, PermanentlyDeleteBooksCommand,
-            RenameBookCommand, RestoreBookIdCommand,
+            ClearBookPublisherCommand, ClearBookSubtitleCommand, ClearBookmarkLabelCommand,
+            CreateBookmarkCommand, CreateHighlightCommand, DeleteBookmarkCommand,
+            DeleteBooksCommand, DeleteHighlightCommand, GetBookCoverCommand,
+            GetBookFileMetaCommand, PermanentlyDeleteBooksCommand, RenameBookCommand,
+            RestoreBookIdCommand,
         },
-        dto::{BookMetadataOutput, GetBookOutput, TrashedBookOutput},
-        queries::{GetBookMetadataQuery, GetBookNavigationQuery, GetBooksQuery},
+        dto::{
+            BookMetadataOutput, BookmarkLocatorDto, BookmarkOutput, CreateBookmarkRequest,
+            CreateHighlightRequest, GetBookOutput, HighlightAppearanceDto, HighlightLocatorDto,
+            HighlightOutput, TrashedBookOutput,
+        },
+        queries::{
+            GetBookMetadataQuery, GetBookNavigationQuery, GetBookmarkQuery, GetBooksQuery,
+            GetHighlightQuery, ListBookmarksQuery, ListHighlightsQuery,
+        },
     },
     ports::CoverByteStream,
     tag::{
@@ -1732,6 +1742,303 @@ impl ClientRuntime {
                 }),
             LibraryBackend::Cloud(cloud) => cloud
                 .clear_book_identifier(&id)
+                .await
+                .map_err(|code| self.error_dispatcher.dispatch_operation(code)),
+        }
+    }
+
+    pub async fn list_bookmarks(
+        &self,
+        book_id: String,
+        href: Option<String>,
+        page_index: Option<u32>,
+    ) -> Result<Vec<BookmarkOutput>, CommandErrorPayload> {
+        match self.require_ready_backend()? {
+            LibraryBackend::Local(lib) => lib
+                .book_service()
+                .list_bookmarks(ListBookmarksQuery {
+                    book_id,
+                    href,
+                    page_index,
+                })
+                .await
+                .map_err(|err| {
+                    self.error_dispatcher
+                        .dispatch_operation(ErrorCode::from(&err))
+                }),
+            LibraryBackend::Cloud(cloud) => cloud
+                .list_bookmarks(&book_id, href, page_index)
+                .await
+                .map_err(|code| self.error_dispatcher.dispatch_operation(code)),
+        }
+    }
+
+    pub async fn get_bookmark(
+        &self,
+        book_id: String,
+        bookmark_id: String,
+    ) -> Result<BookmarkOutput, CommandErrorPayload> {
+        match self.require_ready_backend()? {
+            LibraryBackend::Local(lib) => lib
+                .book_service()
+                .get_bookmark(GetBookmarkQuery {
+                    book_id,
+                    bookmark_id,
+                })
+                .await
+                .map_err(|err| {
+                    self.error_dispatcher
+                        .dispatch_operation(ErrorCode::from(&err))
+                }),
+            LibraryBackend::Cloud(cloud) => cloud
+                .get_bookmark(&book_id, &bookmark_id)
+                .await
+                .map_err(|code| self.error_dispatcher.dispatch_operation(code)),
+        }
+    }
+
+    pub async fn create_bookmark(
+        &self,
+        book_id: String,
+        locator: BookmarkLocatorDto,
+        progression: Option<f64>,
+        label: Option<String>,
+    ) -> Result<BookmarkOutput, CommandErrorPayload> {
+        match self.require_ready_backend()? {
+            LibraryBackend::Local(lib) => lib
+                .book_service()
+                .create_bookmark(CreateBookmarkCommand {
+                    book_id,
+                    locator,
+                    progression,
+                    label,
+                })
+                .await
+                .map_err(|err| {
+                    self.error_dispatcher
+                        .dispatch_operation(ErrorCode::from(&err))
+                }),
+            LibraryBackend::Cloud(cloud) => cloud
+                .create_bookmark(
+                    &book_id,
+                    &CreateBookmarkRequest {
+                        locator,
+                        progression,
+                        label,
+                    },
+                )
+                .await
+                .map_err(|code| self.error_dispatcher.dispatch_operation(code)),
+        }
+    }
+
+    pub async fn change_bookmark_label(
+        &self,
+        book_id: String,
+        bookmark_id: String,
+        label: String,
+    ) -> Result<BookmarkOutput, CommandErrorPayload> {
+        match self.require_ready_backend()? {
+            LibraryBackend::Local(lib) => lib
+                .book_service()
+                .change_bookmark_label(ChangeBookmarkLabelCommand {
+                    book_id,
+                    bookmark_id,
+                    label,
+                })
+                .await
+                .map_err(|err| {
+                    self.error_dispatcher
+                        .dispatch_operation(ErrorCode::from(&err))
+                }),
+            LibraryBackend::Cloud(cloud) => cloud
+                .change_bookmark_label(&book_id, &bookmark_id, label)
+                .await
+                .map_err(|code| self.error_dispatcher.dispatch_operation(code)),
+        }
+    }
+
+    pub async fn clear_bookmark_label(
+        &self,
+        book_id: String,
+        bookmark_id: String,
+    ) -> Result<BookmarkOutput, CommandErrorPayload> {
+        match self.require_ready_backend()? {
+            LibraryBackend::Local(lib) => lib
+                .book_service()
+                .clear_bookmark_label(ClearBookmarkLabelCommand {
+                    book_id,
+                    bookmark_id,
+                })
+                .await
+                .map_err(|err| {
+                    self.error_dispatcher
+                        .dispatch_operation(ErrorCode::from(&err))
+                }),
+            LibraryBackend::Cloud(cloud) => cloud
+                .clear_bookmark_label(&book_id, &bookmark_id)
+                .await
+                .map_err(|code| self.error_dispatcher.dispatch_operation(code)),
+        }
+    }
+
+    pub async fn delete_bookmark(
+        &self,
+        book_id: String,
+        bookmark_id: String,
+    ) -> Result<(), CommandErrorPayload> {
+        match self.require_ready_backend()? {
+            LibraryBackend::Local(lib) => lib
+                .book_service()
+                .delete_bookmark(DeleteBookmarkCommand {
+                    book_id,
+                    bookmark_id,
+                })
+                .await
+                .map_err(|err| {
+                    self.error_dispatcher
+                        .dispatch_operation(ErrorCode::from(&err))
+                }),
+            LibraryBackend::Cloud(cloud) => cloud
+                .delete_bookmark(&book_id, &bookmark_id)
+                .await
+                .map_err(|code| self.error_dispatcher.dispatch_operation(code)),
+        }
+    }
+
+    pub async fn list_highlights(
+        &self,
+        book_id: String,
+        href: Option<String>,
+        page_index: Option<u32>,
+    ) -> Result<Vec<HighlightOutput>, CommandErrorPayload> {
+        match self.require_ready_backend()? {
+            LibraryBackend::Local(lib) => lib
+                .book_service()
+                .list_highlights(ListHighlightsQuery {
+                    book_id,
+                    href,
+                    page_index,
+                })
+                .await
+                .map_err(|err| {
+                    self.error_dispatcher
+                        .dispatch_operation(ErrorCode::from(&err))
+                }),
+            LibraryBackend::Cloud(cloud) => cloud
+                .list_highlights(&book_id, href, page_index)
+                .await
+                .map_err(|code| self.error_dispatcher.dispatch_operation(code)),
+        }
+    }
+
+    pub async fn get_highlight(
+        &self,
+        book_id: String,
+        highlight_id: String,
+    ) -> Result<HighlightOutput, CommandErrorPayload> {
+        match self.require_ready_backend()? {
+            LibraryBackend::Local(lib) => lib
+                .book_service()
+                .get_highlight(GetHighlightQuery {
+                    book_id,
+                    highlight_id,
+                })
+                .await
+                .map_err(|err| {
+                    self.error_dispatcher
+                        .dispatch_operation(ErrorCode::from(&err))
+                }),
+            LibraryBackend::Cloud(cloud) => cloud
+                .get_highlight(&book_id, &highlight_id)
+                .await
+                .map_err(|code| self.error_dispatcher.dispatch_operation(code)),
+        }
+    }
+
+    pub async fn create_highlight(
+        &self,
+        book_id: String,
+        locator: HighlightLocatorDto,
+        progression: Option<f64>,
+        quote: String,
+        appearance: HighlightAppearanceDto,
+    ) -> Result<HighlightOutput, CommandErrorPayload> {
+        match self.require_ready_backend()? {
+            LibraryBackend::Local(lib) => lib
+                .book_service()
+                .create_highlight(CreateHighlightCommand {
+                    book_id,
+                    locator,
+                    progression,
+                    quote,
+                    appearance,
+                })
+                .await
+                .map_err(|err| {
+                    self.error_dispatcher
+                        .dispatch_operation(ErrorCode::from(&err))
+                }),
+            LibraryBackend::Cloud(cloud) => cloud
+                .create_highlight(
+                    &book_id,
+                    &CreateHighlightRequest {
+                        locator,
+                        progression,
+                        quote,
+                        appearance,
+                    },
+                )
+                .await
+                .map_err(|code| self.error_dispatcher.dispatch_operation(code)),
+        }
+    }
+
+    pub async fn change_highlight_appearance(
+        &self,
+        book_id: String,
+        highlight_id: String,
+        appearance: HighlightAppearanceDto,
+    ) -> Result<HighlightOutput, CommandErrorPayload> {
+        match self.require_ready_backend()? {
+            LibraryBackend::Local(lib) => lib
+                .book_service()
+                .change_highlight_appearance(ChangeHighlightAppearanceCommand {
+                    book_id,
+                    highlight_id,
+                    appearance,
+                })
+                .await
+                .map_err(|err| {
+                    self.error_dispatcher
+                        .dispatch_operation(ErrorCode::from(&err))
+                }),
+            LibraryBackend::Cloud(cloud) => cloud
+                .change_highlight_appearance(&book_id, &highlight_id, appearance)
+                .await
+                .map_err(|code| self.error_dispatcher.dispatch_operation(code)),
+        }
+    }
+
+    pub async fn delete_highlight(
+        &self,
+        book_id: String,
+        highlight_id: String,
+    ) -> Result<(), CommandErrorPayload> {
+        match self.require_ready_backend()? {
+            LibraryBackend::Local(lib) => lib
+                .book_service()
+                .delete_highlight(DeleteHighlightCommand {
+                    book_id,
+                    highlight_id,
+                })
+                .await
+                .map_err(|err| {
+                    self.error_dispatcher
+                        .dispatch_operation(ErrorCode::from(&err))
+                }),
+            LibraryBackend::Cloud(cloud) => cloud
+                .delete_highlight(&book_id, &highlight_id)
                 .await
                 .map_err(|code| self.error_dispatcher.dispatch_operation(code)),
         }

@@ -5,12 +5,17 @@ use bytes::Bytes;
 use futures_util::Stream;
 use shiro_domain::library::{
     book::{
-        entity::{Book, BookChange, BookMetadata, BookMetadataChange},
+        entity::{Book, BookChange, BookMetadata, BookMetadataChange, Bookmark, BookmarkChange},
+        locator::SectionKey,
         navigation::BookNavigation,
         value_objects::{
             BookAuthor, BookDescription, BookFileType, BookId, BookIdentifier, BookLanguage,
-            BookPublishedDate, BookPublisher, BookSubtitle,
+            BookPublishedDate, BookPublisher, BookSubtitle, BookmarkId,
         },
+    },
+    span::{
+        entity::{BookSpan, BookSpanChange},
+        value_objects::BookSpanId,
     },
     tag::{
         entity::{BookTag, BookTagChange, TagDefinition, TagDefinitionChange},
@@ -28,6 +33,15 @@ pub enum BookRepositoryError {
 
     #[error("book title conflict")]
     TitleConflict,
+
+    #[error("bookmark not found")]
+    BookmarkNotFound,
+
+    #[error("bookmark already exists at this location")]
+    BookmarkAlreadyExists,
+
+    #[error("book span not found")]
+    SpanNotFound,
 
     #[error(transparent)]
     Storage(#[from] anyhow::Error),
@@ -56,6 +70,38 @@ pub trait BookRepository: Clone + Send + Sync + 'static {
     fn list_trashed(
         &mut self,
     ) -> impl Future<Output = Result<Vec<Book>, BookRepositoryError>> + Send;
+
+    fn find_bookmark_by_id(
+        &mut self,
+        id: &BookmarkId,
+    ) -> impl Future<Output = Result<Bookmark, BookRepositoryError>> + Send;
+
+    fn list_bookmarks_by_book(
+        &mut self,
+        book_id: &BookId,
+    ) -> impl Future<Output = Result<Vec<Bookmark>, BookRepositoryError>> + Send;
+
+    fn list_bookmarks_by_book_and_section(
+        &mut self,
+        book_id: &BookId,
+        section: &SectionKey,
+    ) -> impl Future<Output = Result<Vec<Bookmark>, BookRepositoryError>> + Send;
+
+    fn find_span_by_id(
+        &mut self,
+        id: &BookSpanId,
+    ) -> impl Future<Output = Result<BookSpan, BookRepositoryError>> + Send;
+
+    fn list_spans_by_book(
+        &mut self,
+        book_id: &BookId,
+    ) -> impl Future<Output = Result<Vec<BookSpan>, BookRepositoryError>> + Send;
+
+    fn list_spans_by_book_and_section(
+        &mut self,
+        book_id: &BookId,
+        section: &SectionKey,
+    ) -> impl Future<Output = Result<Vec<BookSpan>, BookRepositoryError>> + Send;
 
     fn begin_transaction(
         &mut self,
@@ -120,6 +166,58 @@ pub trait BookTransaction: Send {
     fn apply_tag_binding_change(
         &mut self,
         change: BookTagChange<'_>,
+    ) -> impl Future<Output = Result<(), BookRepositoryError>> + Send;
+
+    fn find_bookmark_by_id(
+        &mut self,
+        id: &BookmarkId,
+    ) -> impl Future<Output = Result<Bookmark, BookRepositoryError>> + Send;
+
+    fn list_bookmarks_by_book_and_section(
+        &mut self,
+        book_id: &BookId,
+        section: &SectionKey,
+    ) -> impl Future<Output = Result<Vec<Bookmark>, BookRepositoryError>> + Send;
+
+    fn create_bookmark(
+        &mut self,
+        bookmark: Bookmark,
+    ) -> impl Future<Output = Result<Bookmark, BookRepositoryError>> + Send;
+
+    fn apply_bookmark_change(
+        &mut self,
+        change: BookmarkChange<'_>,
+    ) -> impl Future<Output = Result<(), BookRepositoryError>> + Send;
+
+    fn delete_bookmark(
+        &mut self,
+        id: &BookmarkId,
+    ) -> impl Future<Output = Result<(), BookRepositoryError>> + Send;
+
+    fn find_span_by_id(
+        &mut self,
+        id: &BookSpanId,
+    ) -> impl Future<Output = Result<BookSpan, BookRepositoryError>> + Send;
+
+    fn list_spans_by_book_and_section(
+        &mut self,
+        book_id: &BookId,
+        section: &SectionKey,
+    ) -> impl Future<Output = Result<Vec<BookSpan>, BookRepositoryError>> + Send;
+
+    fn create_span(
+        &mut self,
+        span: BookSpan,
+    ) -> impl Future<Output = Result<BookSpan, BookRepositoryError>> + Send;
+
+    fn apply_span_change(
+        &mut self,
+        change: BookSpanChange<'_>,
+    ) -> impl Future<Output = Result<(), BookRepositoryError>> + Send;
+
+    fn delete_span(
+        &mut self,
+        id: &BookSpanId,
     ) -> impl Future<Output = Result<(), BookRepositoryError>> + Send;
 
     fn commit(self) -> impl Future<Output = Result<(), BookRepositoryError>> + Send;

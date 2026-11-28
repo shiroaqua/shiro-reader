@@ -1141,3 +1141,220 @@ async fn local_runtime_reads_updates_clears_and_reports_errors_for_book_metadata
     assert_eq!(unchanged_err.code, ErrorCode::BookPublisherUnchanged.code());
     assert_eq!(sink.events().len(), 1);
 }
+
+#[tokio::test]
+async fn local_runtime_manages_bookmarks_and_highlights_and_dispatches_errors() {
+    use shiro_compatibility::{
+        BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto, HighlightAppearanceDto,
+        HighlightLocatorDto, HighlightStyleDto, NormalizedRectDto, PdfPageRectsDto,
+        PdfSelectionTargetDto,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("config");
+    let lib_root = tmp.path().join("library");
+    let sink = Arc::new(RecordingSink::default());
+
+    let runtime = ClientRuntime::initialize(
+        &config_dir,
+        desktop_caps(lib_root.clone()),
+        AppLocale::En,
+        None,
+        sink.clone(),
+    )
+    .await;
+    runtime
+        .complete_initial_setup(InitialSetupRequest {
+            mode: LaunchMode::Local,
+            locale: AppLocale::En,
+            local_library_root: Some(lib_root.display().to_string()),
+            cloud_origin: None,
+        })
+        .await
+        .expect("complete setup");
+
+    let samples_dir = workspace_root().join("apps/server/tests/samples");
+    let epub_bytes = fs::read(samples_dir.join("sample_document.epub")).expect("sample epub");
+    let pdf_bytes = fs::read(samples_dir.join("sample_document.pdf")).expect("sample pdf");
+
+    let epub = runtime
+        .import_stream(
+            "op-bm-epub",
+            "LocalBookmarkEpub.epub",
+            Cursor::new(epub_bytes),
+            None,
+            None,
+        )
+        .await
+        .expect("import epub");
+    let pdf = runtime
+        .import_stream(
+            "op-bm-pdf",
+            "LocalHighlightPdf.pdf",
+            Cursor::new(pdf_bytes),
+            None,
+            None,
+        )
+        .await
+        .expect("import pdf");
+
+    let bm = runtime
+        .create_bookmark(
+            epub.id.clone(),
+            BookmarkLocatorDto::Epub {
+                spine_index: Some(0),
+                href: "./EPUB/chapter1.xhtml".into(),
+                target: EpubPointTargetDto::UnitOffset { offset: 0.25 },
+            },
+            Some(0.1),
+            Some("Local bookmark".into()),
+        )
+        .await
+        .expect("create local bookmark");
+    assert_eq!(
+        runtime
+            .list_bookmarks(epub.id.clone(), Some("/EPUB/chapter1.xhtml".into()), None)
+            .await
+            .unwrap(),
+        vec![bm.clone()]
+    );
+    let renamed = runtime
+        .change_bookmark_label(epub.id.clone(), bm.id.clone(), "Updated".into())
+        .await
+        .unwrap();
+    assert_eq!(renamed.label.as_deref(), Some("Updated"));
+    let cleared = runtime
+        .clear_bookmark_label(epub.id.clone(), bm.id.clone())
+        .await
+        .unwrap();
+    assert_eq!(cleared.label, None);
+    runtime
+        .delete_bookmark(epub.id.clone(), bm.id.clone())
+        .await
+        .unwrap();
+    assert!(
+        runtime
+            .list_bookmarks(epub.id.clone(), None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let hl = runtime
+        .create_highlight(
+            pdf.id.clone(),
+            HighlightLocatorDto::Pdf {
+                page_index: 1,
+                target: PdfSelectionTargetDto {
+                    rects: vec![NormalizedRectDto {
+                        left: 0.1,
+                        top: 0.7,
+                        width: 0.5,
+                        height: 0.04,
+                    }],
+                    extra_pages: vec![PdfPageRectsDto {
+                        page_index: 2,
+                        rects: vec![NormalizedRectDto {
+                            left: 0.1,
+                            top: 0.1,
+                            width: 0.4,
+                            height: 0.04,
+                        }],
+                    }],
+                },
+            },
+            Some(0.25),
+            "PDF cross-page quote".into(),
+            HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#ffeb3b".into()),
+            },
+        )
+        .await
+        .expect("create local pdf highlight");
+    assert_eq!(
+        runtime
+            .list_highlights(pdf.id.clone(), None, Some(2))
+            .await
+            .unwrap(),
+        vec![hl.clone()]
+    );
+
+    let recolored = runtime
+        .change_highlight_appearance(
+            pdf.id.clone(),
+            hl.id.clone(),
+            HighlightAppearanceDto {
+                style: HighlightStyleDto::WavyUnderline,
+                color: Some("#4caf50".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(recolored.appearance.style, HighlightStyleDto::WavyUnderline);
+    assert_eq!(recolored.appearance.color.as_deref(), Some("#4CAF50FF"));
+
+    sink.clear();
+    let mismatch = runtime
+        .create_highlight(
+            epub.id.clone(),
+            HighlightLocatorDto::Pdf {
+                page_index: 0,
+                target: PdfSelectionTargetDto {
+                    rects: vec![NormalizedRectDto {
+                        left: 0.1,
+                        top: 0.1,
+                        width: 0.4,
+                        height: 0.04,
+                    }],
+                    extra_pages: vec![],
+                },
+            },
+            None,
+            "Wrong book type".into(),
+            HighlightAppearanceDto {
+                style: HighlightStyleDto::Strikethrough,
+                color: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch.code, ErrorCode::BookLocatorFormatMismatch.code());
+    assert_eq!(sink.events().len(), 1);
+    assert_eq!(
+        sink.events()[0].code,
+        ErrorCode::BookLocatorFormatMismatch.code()
+    );
+
+    sink.clear();
+    let bad_cfi = runtime
+        .create_highlight(
+            epub.id,
+            HighlightLocatorDto::Epub {
+                spine_index: Some(0),
+                href: "EPUB/chapter1.xhtml".into(),
+                target: EpubRangeTargetDto {
+                    cfi: "not-a-cfi".into(),
+                },
+            },
+            None,
+            "Invalid CFI".into(),
+            HighlightAppearanceDto {
+                style: HighlightStyleDto::Strikethrough,
+                color: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(bad_cfi.code, ErrorCode::BookInvalidEpubCfi.code());
+    assert_eq!(sink.events().len(), 1);
+
+    runtime.delete_highlight(pdf.id.clone(), hl.id).await.unwrap();
+    assert!(
+        runtime
+            .list_highlights(pdf.id, None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

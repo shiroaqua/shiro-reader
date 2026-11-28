@@ -1,14 +1,25 @@
 import {
+  BOOKMARK_ERROR_CODES,
+  HIGHLIGHT_ERROR_CODES,
+  LOCATOR_ERROR_CODES,
   READER_ERROR_CODES,
   setPreviewReaderBridge,
+  type BookmarkItem,
+  type HighlightAppearance,
+  type HighlightItem,
   type OpenEpubResponse,
   type ReaderBridge,
   type ReaderWindowSnapshot,
   type ReaderWindowTabDto,
+  type SectionFilterParams,
   type TabDropPreviewEvent,
 } from "./reader-bridge"
 import { CommandError } from "./tauri-bridge"
-import type { BookNavigationData } from "@shiro/ui-shared/features/reader/contracts/engine"
+import type {
+  BookNavigationData,
+  BookmarkLocator,
+  HighlightLocator,
+} from "@shiro/ui-shared/features/reader/contracts/engine"
 import type {
   CustomFontMeta,
   ReaderProfile,
@@ -377,6 +388,223 @@ function createReaderCommandError(code: number, key: string): CommandError {
   })
 }
 
+function normalizeEpubResourcePath(raw: string): string {
+  if (raw.endsWith("/") || /[\\#?\0]/.test(raw)) {
+    throw createReaderCommandError(
+      LOCATOR_ERROR_CODES.INVALID_EPUB_RESOURCE_PATH,
+      "library.book.invalid_epub_resource_path"
+    )
+  }
+  const trimmed = raw.replace(/^\/+/, "")
+  const segments: string[] = []
+  for (const seg of trimmed.split("/")) {
+    if (seg === "" || seg === ".") {
+      continue
+    }
+    if (seg === "..") {
+      if (segments.pop() === undefined) {
+        throw createReaderCommandError(
+          LOCATOR_ERROR_CODES.INVALID_EPUB_RESOURCE_PATH,
+          "library.book.invalid_epub_resource_path"
+        )
+      }
+      continue
+    }
+    segments.push(seg)
+  }
+  if (segments.length === 0) {
+    throw createReaderCommandError(
+      LOCATOR_ERROR_CODES.INVALID_EPUB_RESOURCE_PATH,
+      "library.book.invalid_epub_resource_path"
+    )
+  }
+  return segments.join("/")
+}
+
+function validateProgression(
+  progression: number | null | undefined
+): number | null {
+  if (progression === undefined || progression === null) {
+    return null
+  }
+  if (!Number.isFinite(progression) || progression < 0 || progression > 1) {
+    throw createReaderCommandError(
+      LOCATOR_ERROR_CODES.INVALID_PROGRESSION,
+      "library.book.invalid_progression"
+    )
+  }
+  return progression === 0 ? 0 : progression
+}
+
+function hasControlChars(raw: string, allowTabAndNewlines: boolean): boolean {
+  for (const ch of raw) {
+    if (allowTabAndNewlines && (ch === "\n" || ch === "\r" || ch === "\t")) {
+      continue
+    }
+    const code = ch.codePointAt(0) ?? 0
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      return true
+    }
+  }
+  return false
+}
+
+function validateBookmarkLabel(
+  raw: string | null | undefined
+): string | null {
+  if (raw === undefined || raw === null) {
+    return null
+  }
+  if (
+    raw.length === 0 ||
+    raw.trim() !== raw ||
+    hasControlChars(raw, false) ||
+    Array.from(raw).length > 256
+  ) {
+    throw createReaderCommandError(
+      BOOKMARK_ERROR_CODES.INVALID_LABEL,
+      "library.bookmark.invalid_label"
+    )
+  }
+  return raw
+}
+
+function validateHighlightQuote(raw: string): string {
+  if (
+    raw.trim().length === 0 ||
+    hasControlChars(raw, true) ||
+    Array.from(raw).length > 16384
+  ) {
+    throw createReaderCommandError(
+      HIGHLIGHT_ERROR_CODES.INVALID_QUOTE,
+      "library.highlight.invalid_quote"
+    )
+  }
+  return raw
+}
+
+function normalizeHighlightAppearance(
+  appearance: HighlightAppearance
+): HighlightAppearance {
+  const { style } = appearance
+  if (
+    style !== "highlight" &&
+    style !== "underline" &&
+    style !== "wavy_underline" &&
+    style !== "strikethrough"
+  ) {
+    throw createReaderCommandError(
+      HIGHLIGHT_ERROR_CODES.INVALID_STYLE,
+      "library.highlight.invalid_style"
+    )
+  }
+  const rawColor = appearance.color ?? null
+  let normalizedColor: string | null = null
+  if (rawColor !== null) {
+    if (!/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/.test(rawColor)) {
+      throw createReaderCommandError(
+        HIGHLIGHT_ERROR_CODES.INVALID_COLOR_FORMAT,
+        "library.highlight.invalid_color_format"
+      )
+    }
+    const alphaHex = rawColor.length === 9 ? rawColor.slice(7, 9) : "FF"
+    if (Number.parseInt(alphaHex, 16) < 0x1a) {
+      throw createReaderCommandError(
+        HIGHLIGHT_ERROR_CODES.COLOR_TOO_TRANSPARENT,
+        "library.highlight.color_too_transparent"
+      )
+    }
+    normalizedColor = `#${rawColor.slice(1, 7).toUpperCase()}${alphaHex.toUpperCase()}`
+  } else if (style !== "strikethrough") {
+    throw createReaderCommandError(
+      HIGHLIGHT_ERROR_CODES.MISSING_COLOR,
+      "library.highlight.missing_color"
+    )
+  }
+  return {
+    style,
+    color: normalizedColor,
+  }
+}
+
+function normalizeBookmarkLocator(locator: BookmarkLocator): BookmarkLocator {
+  if (locator.kind === "epub") {
+    return {
+      ...locator,
+      href: normalizeEpubResourcePath(locator.href),
+    }
+  }
+  return structuredClone(locator)
+}
+
+function normalizeHighlightLocator(locator: HighlightLocator): HighlightLocator {
+  if (locator.kind === "epub") {
+    return {
+      ...locator,
+      href: normalizeEpubResourcePath(locator.href),
+    }
+  }
+  return structuredClone(locator)
+}
+
+function appearancesEqual(
+  a: HighlightAppearance,
+  b: HighlightAppearance
+): boolean {
+  return a.style === b.style && (a.color ?? null) === (b.color ?? null)
+}
+
+type MockSectionFilter =
+  | { readonly kind: "epub"; readonly href: string }
+  | { readonly kind: "pdf"; readonly pageIndex: number }
+  | null
+
+function parseSectionFilter(filter?: SectionFilterParams): MockSectionFilter {
+  const hasHref = filter?.href !== undefined
+  const hasPage = filter?.pageIndex !== undefined
+  if (hasHref && hasPage) {
+    throw createReaderCommandError(
+      LOCATOR_ERROR_CODES.CONFLICTING_SECTION_FILTER,
+      "library.book.conflicting_section_filter"
+    )
+  }
+  if (filter?.href !== undefined) {
+    return { kind: "epub", href: normalizeEpubResourcePath(filter.href) }
+  }
+  if (filter?.pageIndex !== undefined) {
+    return { kind: "pdf", pageIndex: filter.pageIndex }
+  }
+  return null
+}
+
+function locatorMatchesSection(
+  locator: BookmarkLocator | HighlightLocator,
+  section: MockSectionFilter
+): boolean {
+  if (section === null) {
+    return true
+  }
+  if (section.kind === "epub") {
+    return locator.kind === "epub" && locator.href === section.href
+  }
+  if (locator.kind !== "pdf") {
+    return false
+  }
+  if (locator.page_index === section.pageIndex) {
+    return true
+  }
+  return (
+    "extra_pages" in locator.target &&
+    locator.target.extra_pages.some(
+      (page) => page.page_index === section.pageIndex
+    )
+  )
+}
+
+function stableLocatorKey(locator: BookmarkLocator | HighlightLocator): string {
+  return JSON.stringify(locator)
+}
+
 function isPatchEmpty(patch: ReaderProfilePatch): boolean {
   const keysEmpty = (obj: object | undefined): boolean =>
     obj === undefined ||
@@ -428,6 +656,11 @@ export function createMockReaderBridge(
   }
   const mockWindows = new Map<string, MockWindowEntry>()
   let windowTick = 1
+  const bookmarks: BookmarkItem[] = []
+  const highlights: HighlightItem[] = []
+  let annotationTick = 1
+  const nextMockTimestamp = (): string =>
+    new Date(Date.UTC(2026, 0, 1, 0, 0, annotationTick++)).toISOString()
 
   const buildWindowSnapshot = (win: MockWindowEntry): ReaderWindowSnapshot => {
     const otherWindows = Array.from(mockWindows.values())
@@ -543,6 +776,233 @@ export function createMockReaderBridge(
 
     async bookNavigation() {
       return structuredClone(sample.navigation)
+    },
+
+    async bookBookmarksList(bookId, filter) {
+      const section = parseSectionFilter(filter)
+      return bookmarks
+        .filter(
+          (item) =>
+            item.book_id === bookId &&
+            locatorMatchesSection(item.locator, section)
+        )
+        .map((item) => structuredClone(item))
+    },
+
+    async bookBookmarkGet(bookId, bookmarkId) {
+      const item = bookmarks.find(
+        (entry) => entry.id === bookmarkId && entry.book_id === bookId
+      )
+      if (!item) {
+        throw createReaderCommandError(
+          BOOKMARK_ERROR_CODES.NOT_FOUND,
+          "library.bookmark.not_found"
+        )
+      }
+      return structuredClone(item)
+    },
+
+    async bookBookmarkCreate(input) {
+      const locator = normalizeBookmarkLocator(input.locator)
+      const progression = validateProgression(input.progression)
+      const label = validateBookmarkLabel(input.label)
+      const locatorKey = stableLocatorKey(locator)
+      if (
+        bookmarks.some(
+          (entry) =>
+            entry.book_id === input.bookId &&
+            stableLocatorKey(entry.locator) === locatorKey
+        )
+      ) {
+        throw createReaderCommandError(
+          BOOKMARK_ERROR_CODES.ALREADY_EXISTS,
+          "library.bookmark.already_exists"
+        )
+      }
+      const now = nextMockTimestamp()
+      const created: BookmarkItem = {
+        id: crypto.randomUUID(),
+        book_id: input.bookId,
+        locator,
+        progression,
+        label,
+        created_at: now,
+        updated_at: now,
+      }
+      bookmarks.push(created)
+      return structuredClone(created)
+    },
+
+    async bookBookmarkLabelChange(bookId, bookmarkId, label) {
+      const nextLabel = validateBookmarkLabel(label)
+      const idx = bookmarks.findIndex(
+        (entry) => entry.id === bookmarkId && entry.book_id === bookId
+      )
+      const existing = bookmarks[idx]
+      if (!existing) {
+        throw createReaderCommandError(
+          BOOKMARK_ERROR_CODES.NOT_FOUND,
+          "library.bookmark.not_found"
+        )
+      }
+      if (existing.label === nextLabel) {
+        throw createReaderCommandError(
+          BOOKMARK_ERROR_CODES.LABEL_UNCHANGED,
+          "library.bookmark.label_unchanged"
+        )
+      }
+      const updated: BookmarkItem = {
+        ...existing,
+        label: nextLabel,
+        updated_at: nextMockTimestamp(),
+      }
+      bookmarks[idx] = updated
+      return structuredClone(updated)
+    },
+
+    async bookBookmarkLabelClear(bookId, bookmarkId) {
+      const idx = bookmarks.findIndex(
+        (entry) => entry.id === bookmarkId && entry.book_id === bookId
+      )
+      const existing = bookmarks[idx]
+      if (!existing) {
+        throw createReaderCommandError(
+          BOOKMARK_ERROR_CODES.NOT_FOUND,
+          "library.bookmark.not_found"
+        )
+      }
+      if (existing.label === null) {
+        throw createReaderCommandError(
+          BOOKMARK_ERROR_CODES.LABEL_UNCHANGED,
+          "library.bookmark.label_unchanged"
+        )
+      }
+      const updated: BookmarkItem = {
+        ...existing,
+        label: null,
+        updated_at: nextMockTimestamp(),
+      }
+      bookmarks[idx] = updated
+      return structuredClone(updated)
+    },
+
+    async bookBookmarkDelete(bookId, bookmarkId) {
+      const idx = bookmarks.findIndex(
+        (entry) => entry.id === bookmarkId && entry.book_id === bookId
+      )
+      if (idx < 0) {
+        throw createReaderCommandError(
+          BOOKMARK_ERROR_CODES.NOT_FOUND,
+          "library.bookmark.not_found"
+        )
+      }
+      bookmarks.splice(idx, 1)
+    },
+
+    async bookHighlightsList(bookId, filter) {
+      const section = parseSectionFilter(filter)
+      return highlights
+        .filter(
+          (item) =>
+            item.book_id === bookId &&
+            locatorMatchesSection(item.locator, section)
+        )
+        .map((item) => structuredClone(item))
+    },
+
+    async bookHighlightGet(bookId, highlightId) {
+      const item = highlights.find(
+        (entry) => entry.id === highlightId && entry.book_id === bookId
+      )
+      if (!item) {
+        throw createReaderCommandError(
+          HIGHLIGHT_ERROR_CODES.NOT_FOUND,
+          "library.highlight.not_found"
+        )
+      }
+      return structuredClone(item)
+    },
+
+    async bookHighlightCreate(input) {
+      const locator = normalizeHighlightLocator(input.locator)
+      const progression = validateProgression(input.progression)
+      const quote = validateHighlightQuote(input.quote)
+      const appearance = normalizeHighlightAppearance(input.appearance)
+      const locatorKey = stableLocatorKey(locator)
+      const matched = highlights.find(
+        (entry) =>
+          entry.book_id === input.bookId &&
+          stableLocatorKey(entry.locator) === locatorKey &&
+          appearancesEqual(entry.appearance, appearance)
+      )
+      if (matched) {
+        return structuredClone(matched)
+      }
+      const now = nextMockTimestamp()
+      const created: HighlightItem = {
+        id: crypto.randomUUID(),
+        book_id: input.bookId,
+        locator,
+        progression,
+        quote,
+        appearance,
+        created_at: now,
+        updated_at: now,
+      }
+      highlights.push(created)
+      return structuredClone(created)
+    },
+
+    async bookHighlightAppearanceChange(bookId, highlightId, appearance) {
+      const nextAppearance = normalizeHighlightAppearance(appearance)
+      const idx = highlights.findIndex(
+        (entry) => entry.id === highlightId && entry.book_id === bookId
+      )
+      const existing = highlights[idx]
+      if (!existing) {
+        throw createReaderCommandError(
+          HIGHLIGHT_ERROR_CODES.NOT_FOUND,
+          "library.highlight.not_found"
+        )
+      }
+      if (appearancesEqual(existing.appearance, nextAppearance)) {
+        throw createReaderCommandError(
+          HIGHLIGHT_ERROR_CODES.APPEARANCE_UNCHANGED,
+          "library.highlight.appearance_unchanged"
+        )
+      }
+      const existingKey = stableLocatorKey(existing.locator)
+      const target = highlights.find(
+        (other) =>
+          other.id !== existing.id &&
+          other.book_id === bookId &&
+          stableLocatorKey(other.locator) === existingKey &&
+          appearancesEqual(other.appearance, nextAppearance)
+      )
+      if (target) {
+        highlights.splice(idx, 1)
+        return structuredClone(target)
+      }
+      const updated: HighlightItem = {
+        ...existing,
+        appearance: nextAppearance,
+        updated_at: nextMockTimestamp(),
+      }
+      highlights[idx] = updated
+      return structuredClone(updated)
+    },
+
+    async bookHighlightDelete(bookId, highlightId) {
+      const idx = highlights.findIndex(
+        (entry) => entry.id === highlightId && entry.book_id === bookId
+      )
+      if (idx < 0) {
+        throw createReaderCommandError(
+          HIGHLIGHT_ERROR_CODES.NOT_FOUND,
+          "library.highlight.not_found"
+        )
+      }
+      highlights.splice(idx, 1)
     },
 
     async readerGetSettings() {

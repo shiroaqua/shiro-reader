@@ -87,6 +87,25 @@ pub struct BookIdsRequest {
 }
 
 // -----------------------------------------------------------------------------
+// Bookmarks & Highlights
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SectionFilterQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub href: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_index: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeBookmarkLabelRequest {
+    pub label: String,
+}
+
+// -----------------------------------------------------------------------------
 // Tags & Book-Tag Bindings
 // -----------------------------------------------------------------------------
 

@@ -48,6 +48,7 @@ export const copyActionPlugin: SelectionActionPlugin = {
   group: "clipboard",
   order: 10,
   labelKey: "local.reader.selection.copy",
+  iconOnly: true,
   shortcutHint: "Ctrl+C",
   renderIcon: () =>
     createElement(Copy, { className: "size-4", "aria-hidden": true }),

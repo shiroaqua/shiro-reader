@@ -4,7 +4,10 @@ use anyhow::{Context, bail};
 use toasty::{Db, sql};
 use toasty_driver_sqlite::Sqlite;
 
-use super::models::{BookMetadataRecord, BookRecord, BookTagRecord, TagDefinitionRecord};
+use super::models::{
+    BookBookmarkRecord, BookMetadataRecord, BookRecord, BookSpanRecord, BookSpanSectionRecord,
+    BookTagRecord, TagDefinitionRecord,
+};
 
 #[cfg(feature = "identity")]
 use super::models::{AuthAccessTokenRecord, AuthSessionRecord, UserRecord};
@@ -84,7 +87,10 @@ pub async fn connect_library(path: &Path) -> anyhow::Result<Db> {
             BookRecord,
             BookMetadataRecord,
             TagDefinitionRecord,
-            BookTagRecord
+            BookTagRecord,
+            BookBookmarkRecord,
+            BookSpanRecord,
+            BookSpanSectionRecord
         ))
         .max_pool_size(1)
         .build(Sqlite::open(path))
@@ -101,6 +107,8 @@ pub async fn connect_library(path: &Path) -> anyhow::Result<Db> {
             include_str!("../../migrations/library/01_create_books.sql"),
             include_str!("../../migrations/library/02_create_tags.sql"),
             include_str!("../../migrations/library/03_create_book_metadata.sql"),
+            include_str!("../../migrations/library/04_create_book_bookmarks.sql"),
+            include_str!("../../migrations/library/05_create_book_spans.sql"),
         ],
     )
     .await?;

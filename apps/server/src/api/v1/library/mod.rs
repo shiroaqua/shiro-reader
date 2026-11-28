@@ -71,6 +71,31 @@ pub fn standard_router() -> Router<AppState> {
                 .delete(tag::handlers::unbind_tag),
         )
         .route(
+            paths::BOOK_BOOKMARKS_ROUTE,
+            get(book::annotations::list_bookmarks).post(book::annotations::create_bookmark),
+        )
+        .route(
+            paths::BOOK_BOOKMARK_ROUTE,
+            get(book::annotations::get_bookmark).delete(book::annotations::delete_bookmark),
+        )
+        .route(
+            paths::BOOK_BOOKMARK_LABEL_ROUTE,
+            patch(book::annotations::change_bookmark_label)
+                .delete(book::annotations::clear_bookmark_label),
+        )
+        .route(
+            paths::BOOK_HIGHLIGHTS_ROUTE,
+            get(book::annotations::list_highlights).post(book::annotations::create_highlight),
+        )
+        .route(
+            paths::BOOK_HIGHLIGHT_ROUTE,
+            get(book::annotations::get_highlight).delete(book::annotations::delete_highlight),
+        )
+        .route(
+            paths::BOOK_HIGHLIGHT_APPEARANCE_ROUTE,
+            patch(book::annotations::change_highlight_appearance),
+        )
+        .route(
             paths::BOOKS_ROUTE,
             get(book::handlers::get_books)
                 .post(book::handlers::create_book)

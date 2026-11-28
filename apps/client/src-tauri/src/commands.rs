@@ -1,12 +1,13 @@
 use std::{io, path::PathBuf};
 
 use shiro_compatibility::{
-    AppTheme, BookMetadataOutput, BookNavigationOutput, BookTagOutput, BootstrapStateDto,
-    CloudOriginCheckResult, DeleteTagStrategyDto, EnqueueUploadItem, EpubSessionId, GetBookOutput,
-    InitialSetupRequest, NavigationLocatorDto, OpenEpubResponseDto, ReaderProfileDto,
-    ReaderProfilePatchDto, ReaderSettingsSnapshotDto, RestoreBooksResult, SystemFontFamilyDto,
-    TagDefinitionDto, TagTreeNodeDto, TagValueType, TrashedBookOutput, UpdateSettingsRequest,
-    UploadPanelSnapshotDto, UploadSourceLocator,
+    AppTheme, BookMetadataOutput, BookNavigationOutput, BookTagOutput, BookmarkLocatorDto,
+    BookmarkOutput, BootstrapStateDto, CloudOriginCheckResult, DeleteTagStrategyDto,
+    EnqueueUploadItem, EpubSessionId, GetBookOutput, HighlightAppearanceDto, HighlightLocatorDto,
+    HighlightOutput, InitialSetupRequest, NavigationLocatorDto, OpenEpubResponseDto,
+    ReaderProfileDto, ReaderProfilePatchDto, ReaderSettingsSnapshotDto, RestoreBooksResult,
+    SystemFontFamilyDto, TagDefinitionDto, TagTreeNodeDto, TagValueType, TrashedBookOutput,
+    UpdateSettingsRequest, UploadPanelSnapshotDto, UploadSourceLocator,
 };
 use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorCode};
 #[cfg(target_os = "android")]
@@ -533,6 +534,139 @@ pub async fn book_identifier_clear(
     id: String,
 ) -> Result<(), CommandErrorPayload> {
     state.runtime.clear_book_identifier(id).await
+}
+
+// -----------------------------------------------------------------------------
+// Bookmarks & Highlights IPC Commands
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn book_bookmarks_list(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+    href: Option<String>,
+    page_index: Option<u32>,
+) -> Result<Vec<BookmarkOutput>, CommandErrorPayload> {
+    state
+        .runtime
+        .list_bookmarks(book_id, href, page_index)
+        .await
+}
+
+#[tauri::command]
+pub async fn book_bookmark_get(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+    bookmark_id: String,
+) -> Result<BookmarkOutput, CommandErrorPayload> {
+    state.runtime.get_bookmark(book_id, bookmark_id).await
+}
+
+#[tauri::command]
+pub async fn book_bookmark_create(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+    locator: BookmarkLocatorDto,
+    progression: Option<f64>,
+    label: Option<String>,
+) -> Result<BookmarkOutput, CommandErrorPayload> {
+    state
+        .runtime
+        .create_bookmark(book_id, locator, progression, label)
+        .await
+}
+
+#[tauri::command]
+pub async fn book_bookmark_label_change(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+    bookmark_id: String,
+    label: String,
+) -> Result<BookmarkOutput, CommandErrorPayload> {
+    state
+        .runtime
+        .change_bookmark_label(book_id, bookmark_id, label)
+        .await
+}
+
+#[tauri::command]
+pub async fn book_bookmark_label_clear(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+    bookmark_id: String,
+) -> Result<BookmarkOutput, CommandErrorPayload> {
+    state
+        .runtime
+        .clear_bookmark_label(book_id, bookmark_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn book_bookmark_delete(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+    bookmark_id: String,
+) -> Result<(), CommandErrorPayload> {
+    state.runtime.delete_bookmark(book_id, bookmark_id).await
+}
+
+#[tauri::command]
+pub async fn book_highlights_list(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+    href: Option<String>,
+    page_index: Option<u32>,
+) -> Result<Vec<HighlightOutput>, CommandErrorPayload> {
+    state
+        .runtime
+        .list_highlights(book_id, href, page_index)
+        .await
+}
+
+#[tauri::command]
+pub async fn book_highlight_get(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+    highlight_id: String,
+) -> Result<HighlightOutput, CommandErrorPayload> {
+    state.runtime.get_highlight(book_id, highlight_id).await
+}
+
+#[tauri::command]
+pub async fn book_highlight_create(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+    locator: HighlightLocatorDto,
+    progression: Option<f64>,
+    quote: String,
+    appearance: HighlightAppearanceDto,
+) -> Result<HighlightOutput, CommandErrorPayload> {
+    state
+        .runtime
+        .create_highlight(book_id, locator, progression, quote, appearance)
+        .await
+}
+
+#[tauri::command]
+pub async fn book_highlight_appearance_change(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+    highlight_id: String,
+    appearance: HighlightAppearanceDto,
+) -> Result<HighlightOutput, CommandErrorPayload> {
+    state
+        .runtime
+        .change_highlight_appearance(book_id, highlight_id, appearance)
+        .await
+}
+
+#[tauri::command]
+pub async fn book_highlight_delete(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+    highlight_id: String,
+) -> Result<(), CommandErrorPayload> {
+    state.runtime.delete_highlight(book_id, highlight_id).await
 }
 
 // -----------------------------------------------------------------------------

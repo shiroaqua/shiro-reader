@@ -10,14 +10,24 @@ use shiro_application::library::{
         commands::{
             ChangeBookAuthorsCommand, ChangeBookDescriptionCommand, ChangeBookIdentifierCommand,
             ChangeBookLanguageCommand, ChangeBookPublishedDateCommand, ChangeBookPublisherCommand,
-            ChangeBookSubtitleCommand, ClearBookAuthorsCommand, ClearBookLanguageCommand,
-            ClearBookPublisherCommand, ClearBookSubtitleCommand, CreateBookCommand,
-            DeleteBookCommand, GetBookCoverCommand, PermanentlyDeleteBooksCommand,
-            RestoreBookIdCommand,
+            ChangeBookSubtitleCommand, ChangeBookmarkLabelCommand,
+            ChangeHighlightAppearanceCommand, ClearBookAuthorsCommand, ClearBookLanguageCommand,
+            ClearBookPublisherCommand, ClearBookSubtitleCommand, ClearBookmarkLabelCommand,
+            CreateBookCommand, CreateBookmarkCommand, CreateHighlightCommand, DeleteBookCommand,
+            DeleteBookmarkCommand, DeleteHighlightCommand, GetBookCoverCommand,
+            PermanentlyDeleteBooksCommand, RestoreBookIdCommand,
         },
-        errors::BookApplicationError,
+        dto::{
+            BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto, HighlightAppearanceDto,
+            HighlightLocatorDto, HighlightStyleDto, NormalizedRectDto, PdfDestDto, PdfPageRectsDto,
+            PdfSelectionTargetDto,
+        },
+        errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
         file::errors::BookFileApplicationError,
-        queries::{GetBookMetadataQuery, GetBooksQuery},
+        queries::{
+            GetBookMetadataQuery, GetBookmarkQuery, GetBooksQuery, GetHighlightQuery,
+            ListBookmarksQuery, ListHighlightsQuery,
+        },
     },
     errors::LibraryApplicationError,
     tag::commands::{BindBookTagCommand, CreateTagDefinitionCommand, UndefineTagCommand},
@@ -835,6 +845,605 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
         reopened
             .book_service()
             .get_book_metadata(GetBookMetadataQuery { id: created.id })
+            .await,
+        Err(LibraryApplicationError::Book(BookApplicationError::NotFound))
+    ));
+}
+
+#[tokio::test]
+async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade() {
+    let dir = tempfile::tempdir().unwrap();
+    let epub_bytes = fs::read(workspace_root().join("apps/server/tests/samples/sample_document.epub"))
+        .expect("sample_document.epub fixture");
+    let pdf_bytes = fs::read(workspace_root().join("apps/server/tests/samples/sample_document.pdf"))
+        .expect("sample_document.pdf fixture");
+
+    let library = LocalLibrary::open(dir.path(), None)
+        .await
+        .expect("open local library");
+
+    let epub_hash = upload_bytes(&library, &epub_bytes).await;
+    let pdf_hash = upload_bytes(&library, &pdf_bytes).await;
+
+    let epub_book = library
+        .book_service()
+        .create_book(CreateBookCommand {
+            title: "Bookmarks EPUB".into(),
+            hash: epub_hash,
+        })
+        .await
+        .expect("create epub book");
+    let pdf_book = library
+        .book_service()
+        .create_book(CreateBookCommand {
+            title: "Bookmarks PDF".into(),
+            hash: pdf_hash,
+        })
+        .await
+        .expect("create pdf book");
+
+    // 1. EPUB bookmarks normalize href, reject duplicates, support label updates & section queries.
+    let bm1 = library
+        .book_service()
+        .create_bookmark(CreateBookmarkCommand {
+            book_id: epub_book.id.clone(),
+            locator: BookmarkLocatorDto::Epub {
+                spine_index: Some(0),
+                href: "./OEBPS/ch1.xhtml".into(),
+                target: EpubPointTargetDto::Cfi {
+                    cfi: "epubcfi(/6/4[ch1]!/4/2/1:4)".into(),
+                },
+            },
+            progression: Some(0.15),
+            label: Some("Ch1 start".into()),
+        })
+        .await
+        .expect("create epub bookmark 1");
+    assert!(matches!(
+        &bm1.locator,
+        BookmarkLocatorDto::Epub { href, .. } if href == "OEBPS/ch1.xhtml"
+    ));
+
+    assert!(matches!(
+        library
+            .book_service()
+            .create_bookmark(CreateBookmarkCommand {
+                book_id: epub_book.id.clone(),
+                locator: BookmarkLocatorDto::Epub {
+                    spine_index: Some(0),
+                    href: "/OEBPS/ch1.xhtml".into(),
+                    target: EpubPointTargetDto::Cfi {
+                        cfi: "epubcfi(/6/4[ch1]!/4/2/1:4)".into(),
+                    },
+                },
+                progression: None,
+                label: None,
+            })
+            .await,
+        Err(LibraryApplicationError::Bookmark(
+            BookmarkApplicationError::AlreadyExists
+        ))
+    ));
+
+    let bm2 = library
+        .book_service()
+        .create_bookmark(CreateBookmarkCommand {
+            book_id: epub_book.id.clone(),
+            locator: BookmarkLocatorDto::Epub {
+                spine_index: Some(1),
+                href: "OEBPS/ch2.xhtml".into(),
+                target: EpubPointTargetDto::UnitOffset { offset: 0.5 },
+            },
+            progression: Some(0.65),
+            label: None,
+        })
+        .await
+        .expect("create epub bookmark 2");
+
+    let updated_bm1 = library
+        .book_service()
+        .change_bookmark_label(ChangeBookmarkLabelCommand {
+            book_id: epub_book.id.clone(),
+            bookmark_id: bm1.id.clone(),
+            label: "Updated Ch1".into(),
+        })
+        .await
+        .expect("update bookmark label");
+    assert_eq!(updated_bm1.label.as_deref(), Some("Updated Ch1"));
+
+    let ch1_bookmarks = library
+        .book_service()
+        .list_bookmarks(ListBookmarksQuery {
+            book_id: epub_book.id.clone(),
+            href: Some("/OEBPS/ch1.xhtml".into()),
+            page_index: None,
+        })
+        .await
+        .expect("list ch1 bookmarks");
+    assert_eq!(ch1_bookmarks.len(), 1);
+    assert_eq!(ch1_bookmarks[0].id, bm1.id);
+
+    // 2. PDF bookmarks canonicalize -0.0 and detect duplicates via SQLite unique index.
+    let pdf_bm = library
+        .book_service()
+        .create_bookmark(CreateBookmarkCommand {
+            book_id: pdf_book.id.clone(),
+            locator: BookmarkLocatorDto::Pdf {
+                page_index: 3,
+                target: PdfDestDto::Xyz {
+                    left: Some(-0.0),
+                    top: Some(120.0),
+                    zoom: Some(1.5),
+                    normalized_top: Some(0.4),
+                },
+            },
+            progression: Some(0.3),
+            label: Some("PDF Page 4".into()),
+        })
+        .await
+        .expect("create pdf bookmark");
+    assert!(matches!(
+        library
+            .book_service()
+            .create_bookmark(CreateBookmarkCommand {
+                book_id: pdf_book.id.clone(),
+                locator: BookmarkLocatorDto::Pdf {
+                    page_index: 3,
+                    target: PdfDestDto::Xyz {
+                        left: Some(0.0),
+                        top: Some(120.0),
+                        zoom: Some(1.5),
+                        normalized_top: Some(0.4),
+                    },
+                },
+                progression: None,
+                label: None,
+            })
+            .await,
+        Err(LibraryApplicationError::Bookmark(
+            BookmarkApplicationError::AlreadyExists
+        ))
+    ));
+
+    // 3. Multi-highlights stack across different styles/colors and merge idempotently when identical.
+    let shared_locator = HighlightLocatorDto::Epub {
+        spine_index: Some(0),
+        href: "./OEBPS/ch1.xhtml".into(),
+        target: EpubRangeTargetDto {
+            cfi: "epubcfi(/6/4[ch1]!/4/2,/1:0,/3:15)".into(),
+        },
+    };
+    let h1 = library
+        .book_service()
+        .create_highlight(CreateHighlightCommand {
+            book_id: epub_book.id.clone(),
+            locator: shared_locator.clone(),
+            progression: Some(0.12),
+            quote: "Highlighted sentence".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#ffeb3b".into()),
+            },
+        })
+        .await
+        .expect("create highlight h1");
+    assert_eq!(h1.appearance.color.as_deref(), Some("#FFEB3BFF"));
+
+    let h1_merged = library
+        .book_service()
+        .create_highlight(CreateHighlightCommand {
+            book_id: epub_book.id.clone(),
+            locator: shared_locator.clone(),
+            progression: Some(0.12),
+            quote: "Highlighted sentence".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#FFEB3BFF".into()),
+            },
+        })
+        .await
+        .expect("merge identical highlight");
+    assert_eq!(h1_merged.id, h1.id);
+
+    let h2 = library
+        .book_service()
+        .create_highlight(CreateHighlightCommand {
+            book_id: epub_book.id.clone(),
+            locator: shared_locator.clone(),
+            progression: Some(0.12),
+            quote: "Highlighted sentence".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Underline,
+                color: Some("#2196f380".into()),
+            },
+        })
+        .await
+        .expect("stack underline h2");
+    let h3 = library
+        .book_service()
+        .create_highlight(CreateHighlightCommand {
+            book_id: epub_book.id.clone(),
+            locator: shared_locator.clone(),
+            progression: Some(0.12),
+            quote: "Highlighted sentence".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::WavyUnderline,
+                color: Some("#e91e63".into()),
+            },
+        })
+        .await
+        .expect("stack wavy underline h3");
+    let h4 = library
+        .book_service()
+        .create_highlight(CreateHighlightCommand {
+            book_id: epub_book.id.clone(),
+            locator: shared_locator.clone(),
+            progression: Some(0.12),
+            quote: "Highlighted sentence".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Strikethrough,
+                color: None,
+            },
+        })
+        .await
+        .expect("stack uncolored strikethrough h4");
+    let h4_merged = library
+        .book_service()
+        .create_highlight(CreateHighlightCommand {
+            book_id: epub_book.id.clone(),
+            locator: shared_locator.clone(),
+            progression: Some(0.12),
+            quote: "Highlighted sentence".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Strikethrough,
+                color: None,
+            },
+        })
+        .await
+        .expect("merge identical uncolored strikethrough");
+    assert_eq!(h4_merged.id, h4.id);
+
+    let h5 = library
+        .book_service()
+        .create_highlight(CreateHighlightCommand {
+            book_id: epub_book.id.clone(),
+            locator: shared_locator.clone(),
+            progression: Some(0.12),
+            quote: "Highlighted sentence".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Strikethrough,
+                color: Some("#ff00001a".into()),
+            },
+        })
+        .await
+        .expect("stack colored strikethrough h5");
+    let h6 = library
+        .book_service()
+        .create_highlight(CreateHighlightCommand {
+            book_id: epub_book.id.clone(),
+            locator: HighlightLocatorDto::Epub {
+                spine_index: Some(0),
+                href: "OEBPS/ch1.xhtml".into(),
+                target: EpubRangeTargetDto {
+                    cfi: "epubcfi(/6/4[ch1]!/4/2,/1:5,/3:20)".into(),
+                },
+            },
+            progression: Some(0.13),
+            quote: "sentence".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#FFEB3BFF".into()),
+            },
+        })
+        .await
+        .expect("stack overlapping range h6");
+    assert_ne!(h6.id, h1.id);
+
+    let ch1_highlights = library
+        .book_service()
+        .list_highlights(ListHighlightsQuery {
+            book_id: epub_book.id.clone(),
+            href: Some("/OEBPS/ch1.xhtml".into()),
+            page_index: None,
+        })
+        .await
+        .expect("list ch1 highlights");
+    assert_eq!(ch1_highlights.len(), 6);
+
+    // 4. Multi-page PDF highlight populates book_span_sections across every covered page.
+    let pdf_hl = library
+        .book_service()
+        .create_highlight(CreateHighlightCommand {
+            book_id: pdf_book.id.clone(),
+            locator: HighlightLocatorDto::Pdf {
+                page_index: 2,
+                target: PdfSelectionTargetDto {
+                    rects: vec![NormalizedRectDto {
+                        left: 0.1,
+                        top: 0.7,
+                        width: 0.8,
+                        height: 0.05,
+                    }],
+                    extra_pages: vec![
+                        PdfPageRectsDto {
+                            page_index: 3,
+                            rects: vec![NormalizedRectDto {
+                                left: 0.1,
+                                top: 0.1,
+                                width: 0.8,
+                                height: 0.8,
+                            }],
+                        },
+                        PdfPageRectsDto {
+                            page_index: 4,
+                            rects: vec![NormalizedRectDto {
+                                left: 0.1,
+                                top: 0.1,
+                                width: 0.5,
+                                height: 0.05,
+                            }],
+                        },
+                    ],
+                },
+            },
+            progression: Some(0.5),
+            quote: "Multi-page PDF excerpt".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#00ff0080".into()),
+            },
+        })
+        .await
+        .expect("create multi-page pdf highlight");
+
+    for page in [2_u32, 3, 4] {
+        let items = library
+            .book_service()
+            .list_highlights(ListHighlightsQuery {
+                book_id: pdf_book.id.clone(),
+                href: None,
+                page_index: Some(page),
+            })
+            .await
+            .expect("query covered pdf page");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, pdf_hl.id);
+    }
+    for page in [1_u32, 5] {
+        let items = library
+            .book_service()
+            .list_highlights(ListHighlightsQuery {
+                book_id: pdf_book.id.clone(),
+                href: None,
+                page_index: Some(page),
+            })
+            .await
+            .expect("query uncovered pdf page");
+        assert!(items.is_empty());
+    }
+    let all_pdf_hl = library
+        .book_service()
+        .list_highlights(ListHighlightsQuery {
+            book_id: pdf_book.id.clone(),
+            href: None,
+            page_index: None,
+        })
+        .await
+        .expect("list all pdf highlights");
+    assert_eq!(all_pdf_hl.len(), 1);
+
+    // 5. Reopen library, verify persistence, appearance-change merge, and permanent hard deletes.
+    drop(library);
+    let reopened = LocalLibrary::open(dir.path(), None)
+        .await
+        .expect("reopen local library");
+
+    let persisted_bookmarks = reopened
+        .book_service()
+        .list_bookmarks(ListBookmarksQuery {
+            book_id: epub_book.id.clone(),
+            href: None,
+            page_index: None,
+        })
+        .await
+        .expect("list persisted epub bookmarks");
+    assert_eq!(persisted_bookmarks.len(), 2);
+    assert_eq!(persisted_bookmarks[0].label.as_deref(), Some("Updated Ch1"));
+    assert_eq!(persisted_bookmarks[1].id, bm2.id);
+
+    let cleared = reopened
+        .book_service()
+        .clear_bookmark_label(ClearBookmarkLabelCommand {
+            book_id: epub_book.id.clone(),
+            bookmark_id: bm1.id.clone(),
+        })
+        .await
+        .expect("clear bookmark label");
+    assert_eq!(cleared.label, None);
+
+    // Changing h2 to match h1 merges into h1 and hard-deletes h2.
+    let merged_on_update = reopened
+        .book_service()
+        .change_highlight_appearance(ChangeHighlightAppearanceCommand {
+            book_id: epub_book.id.clone(),
+            highlight_id: h2.id.clone(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#FFEB3B".into()),
+            },
+        })
+        .await
+        .expect("merge on appearance update");
+    assert_eq!(merged_on_update.id, h1.id);
+    assert!(matches!(
+        reopened
+            .book_service()
+            .get_highlight(GetHighlightQuery {
+                book_id: epub_book.id.clone(),
+                highlight_id: h2.id.clone(),
+            })
+            .await,
+        Err(LibraryApplicationError::Highlight(
+            HighlightApplicationError::NotFound
+        ))
+    ));
+
+    // Hard delete h3 and pdf_bm permanently.
+    reopened
+        .book_service()
+        .delete_highlight(DeleteHighlightCommand {
+            book_id: epub_book.id.clone(),
+            highlight_id: h3.id.clone(),
+        })
+        .await
+        .expect("hard delete h3");
+    reopened
+        .book_service()
+        .delete_bookmark(DeleteBookmarkCommand {
+            book_id: pdf_book.id.clone(),
+            bookmark_id: pdf_bm.id.clone(),
+        })
+        .await
+        .expect("hard delete pdf bookmark");
+
+    drop(reopened);
+    let reopened_again = LocalLibrary::open(dir.path(), None)
+        .await
+        .expect("reopen local library second time");
+
+    assert!(matches!(
+        reopened_again
+            .book_service()
+            .get_highlight(GetHighlightQuery {
+                book_id: epub_book.id.clone(),
+                highlight_id: h3.id,
+            })
+            .await,
+        Err(LibraryApplicationError::Highlight(
+            HighlightApplicationError::NotFound
+        ))
+    ));
+    assert!(matches!(
+        reopened_again
+            .book_service()
+            .get_bookmark(GetBookmarkQuery {
+                book_id: pdf_book.id.clone(),
+                bookmark_id: pdf_bm.id,
+            })
+            .await,
+        Err(LibraryApplicationError::Bookmark(
+            BookmarkApplicationError::NotFound
+        ))
+    ));
+    let remaining_epub_hl = reopened_again
+        .book_service()
+        .list_highlights(ListHighlightsQuery {
+            book_id: epub_book.id.clone(),
+            href: None,
+            page_index: None,
+        })
+        .await
+        .expect("list remaining epub highlights");
+    assert_eq!(remaining_epub_hl.len(), 4);
+    assert!(remaining_epub_hl.iter().any(|h| h.id == h1.id));
+    assert!(remaining_epub_hl.iter().any(|h| h.id == h4.id));
+    assert!(remaining_epub_hl.iter().any(|h| h.id == h5.id));
+    assert!(remaining_epub_hl.iter().any(|h| h.id == h6.id));
+
+    // 6. Book soft-delete blocks access, restore retains annotations, permanent delete cascades.
+    reopened_again
+        .book_service()
+        .delete_book(DeleteBookCommand {
+            id: epub_book.id.clone(),
+        })
+        .await
+        .expect("soft delete epub book");
+    assert!(matches!(
+        reopened_again
+            .book_service()
+            .list_bookmarks(ListBookmarksQuery {
+                book_id: epub_book.id.clone(),
+                href: None,
+                page_index: None,
+            })
+            .await,
+        Err(LibraryApplicationError::Book(
+            BookApplicationError::AlreadyDeleted
+        ))
+    ));
+    assert!(matches!(
+        reopened_again
+            .book_service()
+            .list_highlights(ListHighlightsQuery {
+                book_id: epub_book.id.clone(),
+                href: None,
+                page_index: None,
+            })
+            .await,
+        Err(LibraryApplicationError::Book(
+            BookApplicationError::AlreadyDeleted
+        ))
+    ));
+
+    reopened_again
+        .book_service()
+        .restore_book(RestoreBookIdCommand {
+            id: epub_book.id.clone(),
+        })
+        .await
+        .expect("restore epub book");
+    let restored_hl = reopened_again
+        .book_service()
+        .list_highlights(ListHighlightsQuery {
+            book_id: epub_book.id.clone(),
+            href: None,
+            page_index: None,
+        })
+        .await
+        .expect("highlights preserved after restore");
+    assert_eq!(restored_hl.len(), 4);
+
+    reopened_again
+        .book_service()
+        .delete_book(DeleteBookCommand {
+            id: epub_book.id.clone(),
+        })
+        .await
+        .expect("soft delete epub before permanent delete");
+    reopened_again
+        .book_service()
+        .delete_book(DeleteBookCommand {
+            id: pdf_book.id.clone(),
+        })
+        .await
+        .expect("soft delete pdf before permanent delete");
+    reopened_again
+        .book_service()
+        .permanently_delete_books(PermanentlyDeleteBooksCommand {
+            ids: vec![epub_book.id.clone(), pdf_book.id.clone()],
+        })
+        .await
+        .expect("permanently delete books");
+
+    assert!(matches!(
+        reopened_again
+            .book_service()
+            .list_bookmarks(ListBookmarksQuery {
+                book_id: epub_book.id,
+                href: None,
+                page_index: None,
+            })
+            .await,
+        Err(LibraryApplicationError::Book(BookApplicationError::NotFound))
+    ));
+    assert!(matches!(
+        reopened_again
+            .book_service()
+            .list_highlights(ListHighlightsQuery {
+                book_id: pdf_book.id,
+                href: None,
+                page_index: None,
+            })
             .await,
         Err(LibraryApplicationError::Book(BookApplicationError::NotFound))
     ));

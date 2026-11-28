@@ -2,6 +2,7 @@ import type { CSSProperties } from "react"
 import { Fragment, useEffect, useRef, useState } from "react"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import {
+  Bookmark,
   BookOpen,
   Copy,
   List,
@@ -39,6 +40,8 @@ export interface ReaderTabStripProps {
   readonly tocOpen: boolean
   readonly settingsOpen: boolean
   readonly zenMode: boolean
+  readonly isBookmarked?: boolean | undefined
+  readonly bookmarkDisabled?: boolean | undefined
   readonly onActivateTab: (tabId: string) => void
   readonly onReorderTabs: (tabIds: string[]) => void
   readonly onCloseTab: (tabId: string) => void
@@ -52,6 +55,7 @@ export interface ReaderTabStripProps {
   readonly onDragCancel: (windowId: string) => void
   readonly onReportMetrics: (heightPx: number, dragWidthPx: number) => void
   readonly onToggleToc: () => void
+  readonly onToggleBookmark?: (() => void) | undefined
   readonly onToggleSettings: () => void
   readonly onToggleZen: () => void
   readonly surfaceCssVars?: Readonly<Record<string, string>> | undefined
@@ -70,6 +74,8 @@ export function ReaderTabStrip({
   tocOpen,
   settingsOpen,
   zenMode,
+  isBookmarked = false,
+  bookmarkDisabled = false,
   onActivateTab,
   onReorderTabs,
   onCloseTab,
@@ -83,6 +89,7 @@ export function ReaderTabStrip({
   onDragCancel,
   onReportMetrics,
   onToggleToc,
+  onToggleBookmark,
   onToggleSettings,
   onToggleZen,
   surfaceCssVars,
@@ -409,6 +416,24 @@ export function ReaderTabStrip({
           onClick={onToggleToc}
         >
           <List aria-hidden="true" />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          disabled={bookmarkDisabled}
+          aria-label={
+            isBookmarked
+              ? t("local.reader.bookmark.remove")
+              : t("local.reader.bookmark.add")
+          }
+          aria-pressed={isBookmarked}
+          onClick={onToggleBookmark}
+        >
+          <Bookmark
+            aria-hidden="true"
+            className={cn(isBookmarked && "fill-current")}
+          />
         </Button>
         <Button
           type="button"

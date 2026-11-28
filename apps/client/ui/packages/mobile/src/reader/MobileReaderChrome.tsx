@@ -1,5 +1,12 @@
 import { useEffect, useRef } from "react"
-import { ArrowLeft, BookOpen, List, SlidersHorizontal, X } from "lucide-react"
+import {
+  ArrowLeft,
+  Bookmark,
+  BookOpen,
+  List,
+  SlidersHorizontal,
+  X,
+} from "lucide-react"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { ProgressScrubber } from "@shiro/ui-shared/features/reader/components/progress-scrubber"
 import type { ReaderPageStats } from "@shiro/ui-shared/features/reader/contracts/engine"
@@ -17,9 +24,12 @@ export interface MobileReaderChromeProps {
   readonly canGoBack: boolean
   readonly backFraction?: number | null | undefined
   readonly disabled?: boolean | undefined
+  readonly isBookmarked?: boolean | undefined
+  readonly bookmarkDisabled?: boolean | undefined
   readonly onBackToLibrary: () => void
   readonly onSelectTab: (tabId: string) => void
   readonly onCloseTab: (tabId: string) => void
+  readonly onToggleBookmark?: (() => void) | undefined
   readonly onOpenToc: () => void
   readonly onOpenSettings: () => void
   readonly onCommitFraction: (fraction: number) => void
@@ -36,9 +46,12 @@ export function MobileReaderChrome({
   canGoBack,
   backFraction,
   disabled = false,
+  isBookmarked = false,
+  bookmarkDisabled = false,
   onBackToLibrary,
   onSelectTab,
   onCloseTab,
+  onToggleBookmark,
   onOpenToc,
   onOpenSettings,
   onCommitFraction,
@@ -133,6 +146,33 @@ export function MobileReaderChrome({
               )
             })}
           </div>
+        </div>
+        <div
+          data-testid="mobile-reader-toolbar"
+          style={{ borderColor: "var(--reader-chrome-border, var(--border))" }}
+          className="flex h-9 items-center justify-end border-t px-2 select-none"
+        >
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            disabled={bookmarkDisabled}
+            aria-pressed={isBookmarked}
+            aria-label={
+              isBookmarked
+                ? t("local.reader.bookmark.remove")
+                : t("local.reader.bookmark.add")
+            }
+            onClick={onToggleBookmark}
+          >
+            <Bookmark
+              aria-hidden="true"
+              className={cn(
+                "size-4",
+                isBookmarked && "fill-current"
+              )}
+            />
+          </Button>
         </div>
       </header>
 

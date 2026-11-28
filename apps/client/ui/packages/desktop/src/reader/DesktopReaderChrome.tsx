@@ -18,13 +18,24 @@ import { ApiErrorAlerts } from "@shiro/ui-shared/components/api-error-alerts"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import {
+  bookAnnotationStore,
+  useBookAnnotations,
+} from "@shiro/ui-shared/features/reader/annotations/book-annotation-store"
+import {
+  findMatchingBookmark,
+  highlightLocatorToNavigationLocator,
+} from "@shiro/ui-shared/features/reader/annotations/locators"
+import {
   ExternalLinkConfirmDialog,
   type PendingExternalLink,
 } from "@shiro/ui-shared/features/reader/components/external-link-confirm-dialog"
 import { ProgressScrubber } from "@shiro/ui-shared/features/reader/components/progress-scrubber"
+import {
+  ReaderNavigationPanel,
+  type ReaderNavigationTab,
+} from "@shiro/ui-shared/features/reader/components/reader-navigation-panel"
 import { ReaderViewport } from "@shiro/ui-shared/features/reader/components/reader-viewport"
 import { ReaderSettingsPanel } from "@shiro/ui-shared/features/reader/components/settings-panel/ReaderSettingsPanel"
-import { TocTree } from "@shiro/ui-shared/features/reader/components/toc-tree"
 import type {
   EngineCapabilities,
   ReaderDocumentInstance,
@@ -79,6 +90,7 @@ export function DesktopReaderChrome({
     null
   )
   const [tocOpen, setTocOpen] = useState(false)
+  const [navPanelTab, setNavPanelTab] = useState<ReaderNavigationTab>("toc")
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [zenMode, setZenMode] = useState(false)
   const [zenTopHover, setZenTopHover] = useState(false)
@@ -412,6 +424,11 @@ export function DesktopReaderChrome({
   const activeRelocation = activeTab
     ? relocationByTab[activeTab.tabId] ?? null
     : null
+  const annotations = useBookAnnotations(activeTab?.bookId)
+  const activeBookmark = useMemo(
+    () => findMatchingBookmark(annotations.bookmarks, activeRelocation),
+    [annotations.bookmarks, activeRelocation]
+  )
   const activeFraction = activeRelocation?.fraction ?? activeTab?.fraction ?? 0
   const activeHistory = activeTab ? historyByTab[activeTab.tabId] ?? [] : []
   const activeChapterTitle = useMemo(() => {
@@ -523,6 +540,8 @@ export function DesktopReaderChrome({
             tocOpen={tocOpen}
             settingsOpen={settingsOpen}
             zenMode={zenMode}
+            isBookmarked={activeBookmark !== null}
+            bookmarkDisabled={!activeTab || !instance || !activeRelocation}
             surfaceCssVars={compiledStyle.viewportCssVars}
             isDarkSurface={compiledStyle.isDarkSurface}
             onContextMenuOpenChange={handleTabContextMenuOpenChange}
@@ -596,6 +615,13 @@ export function DesktopReaderChrome({
             }}
             onReportMetrics={handleReportMetrics}
             onToggleToc={() => setTocOpen((v) => !v)}
+            onToggleBookmark={() => {
+              if (!activeTab || !activeRelocation) return
+              void bookAnnotationStore.toggleBookmark(
+                activeTab.bookId,
+                activeRelocation
+              )
+            }}
             onToggleSettings={() => setSettingsOpen((v) => !v)}
             onToggleZen={toggleZenMode}
             onCloseWindowFallback={handleCloseWindowFallback}
@@ -646,15 +672,40 @@ export function DesktopReaderChrome({
             className="flex w-72 shrink-0 flex-col border-r"
           >
             <div className="flex items-center justify-between border-b px-3 py-2 text-xs font-semibold">
-              <span>{t("local.reader.toc.title")}</span>
+              <span>
+                {navPanelTab === "bookmarks"
+                  ? t("local.reader.bookmark.title")
+                  : navPanelTab === "highlights"
+                    ? t("local.reader.highlight.title")
+                    : t("local.reader.toc.title")}
+              </span>
             </div>
-            <TocTree
+            <ReaderNavigationPanel
+              bookId={activeTab.bookId}
               toc={instance?.navigation.toc ?? []}
+              navigation={instance?.navigation ?? null}
               activeTocIndex={activeRelocation?.activeTocIndex ?? null}
-              onSelectNode={(node) => {
+              activeTab={navPanelTab}
+              onActiveTabChange={setNavPanelTab}
+              onSelectTocNode={(node) => {
                 if (!node.locator || !instance) return
                 pushTabHistory(activeTab.tabId)
                 void instance.goToLocator(node.locator).catch(() => {})
+              }}
+              onSelectBookmark={(bookmark) => {
+                if (!instance) return
+                pushTabHistory(activeTab.tabId)
+                void instance.goToLocator(bookmark.locator).catch(() => {})
+              }}
+              onSelectHighlight={(highlight) => {
+                if (!instance) return
+                pushTabHistory(activeTab.tabId)
+                void instance
+                  .goToLocator(
+                    highlightLocatorToNavigationLocator(highlight.locator),
+                    { align: "center" }
+                  )
+                  .catch(() => {})
               }}
               onExternalLink={(url, title) =>
                 setPendingExternalLink({ url, title })

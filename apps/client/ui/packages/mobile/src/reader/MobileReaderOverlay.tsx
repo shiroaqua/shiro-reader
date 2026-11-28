@@ -8,12 +8,23 @@ import {
 } from "@shiro/ui-shared/components/ui/sheet"
 import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import {
+  bookAnnotationStore,
+  useBookAnnotations,
+} from "@shiro/ui-shared/features/reader/annotations/book-annotation-store"
+import {
+  findMatchingBookmark,
+  highlightLocatorToNavigationLocator,
+} from "@shiro/ui-shared/features/reader/annotations/locators"
+import {
   ExternalLinkConfirmDialog,
   type PendingExternalLink,
 } from "@shiro/ui-shared/features/reader/components/external-link-confirm-dialog"
+import {
+  ReaderNavigationPanel,
+  type ReaderNavigationTab,
+} from "@shiro/ui-shared/features/reader/components/reader-navigation-panel"
 import { ReaderViewport } from "@shiro/ui-shared/features/reader/components/reader-viewport"
 import { ReaderSettingsPanel } from "@shiro/ui-shared/features/reader/components/settings-panel/ReaderSettingsPanel"
-import { TocTree } from "@shiro/ui-shared/features/reader/components/toc-tree"
 import type {
   EngineCapabilities,
   ReaderDocumentInstance,
@@ -147,6 +158,7 @@ function MobileReaderOverlayContent({
     useState<SelectionContext | null>(null)
   const [chromeVisible, setChromeVisible] = useState(false)
   const [tocOpen, setTocOpen] = useState(false)
+  const [navPanelTab, setNavPanelTab] = useState<ReaderNavigationTab>("toc")
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [pendingExternalLink, setPendingExternalLink] =
     useState<PendingExternalLink | null>(null)
@@ -244,6 +256,11 @@ function MobileReaderOverlayContent({
 
   const capabilities = instance?.capabilities ?? MOBILE_FALLBACK_CAPS
   const activeRelocation = activeTab.lastRelocation ?? null
+  const annotations = useBookAnnotations(activeTab.bookId)
+  const activeBookmark = useMemo(
+    () => findMatchingBookmark(annotations.bookmarks, activeRelocation),
+    [annotations.bookmarks, activeRelocation]
+  )
   const activeFraction = activeRelocation?.fraction ?? 0
   const activeHistory = activeTab.history
   const activeChapterTitle = useMemo(() => {
@@ -364,12 +381,21 @@ function MobileReaderOverlayContent({
         canGoBack={activeHistory.length > 0}
         backFraction={activeHistory[activeHistory.length - 1]?.fraction}
         disabled={!instance}
+        isBookmarked={activeBookmark !== null}
+        bookmarkDisabled={!instance || !activeRelocation}
         onBackToLibrary={closeOverlayAndResetDrawers}
         onSelectTab={(tabId) => {
           mobileReaderStore.activateTab(tabId)
         }}
         onCloseTab={(tabId) => {
           mobileReaderStore.closeTab(tabId)
+        }}
+        onToggleBookmark={() => {
+          if (!activeRelocation) return
+          void bookAnnotationStore.toggleBookmark(
+            activeTab.bookId,
+            activeRelocation
+          )
         }}
         onOpenToc={() => setTocOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -399,17 +425,43 @@ function MobileReaderOverlayContent({
           />
           <SheetHeader className="border-b px-4 py-3">
             <SheetTitle className="text-sm font-semibold">
-              {t("local.reader.toc.title")}
+              {navPanelTab === "bookmarks"
+                ? t("local.reader.bookmark.title")
+                : navPanelTab === "highlights"
+                  ? t("local.reader.highlight.title")
+                  : t("local.reader.toc.title")}
             </SheetTitle>
           </SheetHeader>
-          <TocTree
+          <ReaderNavigationPanel
+            bookId={activeTab.bookId}
             toc={instance?.navigation.toc ?? []}
+            navigation={instance?.navigation ?? null}
             activeTocIndex={activeRelocation?.activeTocIndex ?? null}
-            onSelectNode={(node) => {
+            activeTab={navPanelTab}
+            onActiveTabChange={setNavPanelTab}
+            onSelectTocNode={(node) => {
               if (!node.locator || !instance) return
               pushActiveHistory()
               void instance.goToLocator(node.locator)
               setTocOpen(false)
+              setChromeVisible(false)
+            }}
+            onSelectBookmark={(bookmark) => {
+              if (!instance) return
+              pushActiveHistory()
+              void instance.goToLocator(bookmark.locator)
+              setTocOpen(false)
+              setChromeVisible(false)
+            }}
+            onSelectHighlight={(highlight) => {
+              if (!instance) return
+              pushActiveHistory()
+              void instance.goToLocator(
+                highlightLocatorToNavigationLocator(highlight.locator),
+                { align: "center" }
+              )
+              setTocOpen(false)
+              setChromeVisible(false)
             }}
             onExternalLink={(url, title) => {
               setTocOpen(false)

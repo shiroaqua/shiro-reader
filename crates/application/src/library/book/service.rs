@@ -5,12 +5,19 @@ use std::{
 
 use shiro_domain::library::{
     book::{
-        entity::{Book, BookMetadata, BookMetadataChange},
-        errors::BookDomainError,
+        entity::{Book, BookMetadata, BookMetadataChange, Bookmark},
+        errors::{BookDomainError, BookMetadataDomainError},
+        locator::{BookAnchor, BookProgression, EpubResourcePath, SectionKey},
         value_objects::{
-            BookAuthor, BookDescription, BookHash, BookId, BookIdentifier, BookLanguage,
-            BookPublishedDate, BookPublisher, BookStatus, BookSubtitle, BookTitle,
+            BookAuthor, BookDescription, BookFileType, BookHash, BookId, BookIdentifier,
+            BookLanguage, BookPublishedDate, BookPublisher, BookStatus, BookSubtitle, BookTitle,
+            BookmarkId, BookmarkLabel,
         },
+    },
+    span::{
+        entity::BookSpan,
+        errors::BookSpanDomainError,
+        value_objects::{BookSpanId, SpanQuote},
     },
     tag::value_objects::BookTagStatus,
 };
@@ -20,20 +27,25 @@ use crate::library::{
         commands::{
             ChangeBookAuthorsCommand, ChangeBookDescriptionCommand, ChangeBookIdentifierCommand,
             ChangeBookLanguageCommand, ChangeBookPublishedDateCommand, ChangeBookPublisherCommand,
-            ChangeBookSubtitleCommand, ClearBookAuthorsCommand, ClearBookDescriptionCommand,
+            ChangeBookSubtitleCommand, ChangeBookmarkLabelCommand,
+            ChangeHighlightAppearanceCommand, ClearBookAuthorsCommand, ClearBookDescriptionCommand,
             ClearBookIdentifierCommand, ClearBookLanguageCommand, ClearBookPublishedDateCommand,
-            ClearBookPublisherCommand, ClearBookSubtitleCommand, CreateBookCommand,
-            DeleteBookCommand, DeleteBooksCommand, GetBookCoverCommand, GetBookFileMetaCommand,
-            OpenBookFileRangeCommand, PermanentlyDeleteBooksCommand, RenameBookCommand,
-            RestoreBookIdCommand,
+            ClearBookPublisherCommand, ClearBookSubtitleCommand, ClearBookmarkLabelCommand,
+            CreateBookCommand, CreateBookmarkCommand, CreateHighlightCommand, DeleteBookCommand,
+            DeleteBookmarkCommand, DeleteBooksCommand, DeleteHighlightCommand, GetBookCoverCommand,
+            GetBookFileMetaCommand, OpenBookFileRangeCommand, PermanentlyDeleteBooksCommand,
+            RenameBookCommand, RestoreBookIdCommand,
         },
         dto::{
-            BookFileDescriptor, BookMetadataOutput, BookNavigationOutput, CreateBookOutput,
-            GetBookOutput, TrashedBookOutput,
+            BookFileDescriptor, BookMetadataOutput, BookNavigationOutput, BookmarkOutput,
+            CreateBookOutput, GetBookOutput, HighlightOutput, TrashedBookOutput,
         },
-        errors::BookApplicationError,
+        errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
         file::{errors::BookFileApplicationError, service::BookFileService},
-        queries::{GetBookMetadataQuery, GetBookNavigationQuery, GetBooksQuery},
+        queries::{
+            GetBookMetadataQuery, GetBookNavigationQuery, GetBookmarkQuery, GetBooksQuery,
+            GetHighlightQuery, ListBookmarksQuery, ListHighlightsQuery,
+        },
     },
     errors::LibraryApplicationError,
     ports::{BookFileStore, BookRepository, BookTransaction, CoverByteStream, OpenedBookFile},
@@ -371,7 +383,7 @@ where
         id: BookId,
         mutate: impl for<'a> FnOnce(
             &'a mut BookMetadata,
-        ) -> Result<BookMetadataChange<'a>, BookDomainError>,
+        ) -> Result<BookMetadataChange<'a>, BookMetadataDomainError>,
     ) -> Result<(), LibraryApplicationError> {
         let mut tx = self.repository.begin_transaction().await?;
         let mut metadata = tx.find_metadata_by_book_id(&id).await?;
@@ -447,4 +459,353 @@ where
             opened,
         ))
     }
+
+    pub async fn create_bookmark(
+        &mut self,
+        command: CreateBookmarkCommand,
+    ) -> Result<BookmarkOutput, LibraryApplicationError> {
+        let book_id = BookId::parse(command.book_id)?;
+        let locator = command.locator.try_into_domain()?;
+        let progression = command.progression.map(BookProgression::new).transpose()?;
+        let label = command.label.map(BookmarkLabel::parse).transpose()?;
+
+        let mut tx = self.repository.begin_transaction().await?;
+        let book = tx.find_by_id(&book_id).await?;
+        ensure_active_book(&book)?;
+
+        let meta = self
+            .bookfile
+            .get_book_meta(book.hash())
+            .ok_or(BookFileApplicationError::Unsupported)?;
+        if locator.file_type() != meta.file_type {
+            return Err(BookApplicationError::LocatorFormatMismatch.into());
+        }
+        if let BookAnchor::Pdf(pdf) = &locator
+            && meta.page_count.is_some_and(|count| pdf.page_index >= count)
+        {
+            return Err(BookApplicationError::InvalidPdfDestination.into());
+        }
+
+        let existing = tx
+            .list_bookmarks_by_book_and_section(&book_id, &locator.section_key())
+            .await?;
+        if existing.iter().any(|item| item.locator() == &locator) {
+            return Err(BookmarkApplicationError::AlreadyExists.into());
+        }
+
+        let bookmark = Bookmark::new(book_id, locator, progression, label)?;
+        let created = tx.create_bookmark(bookmark).await?;
+        tx.commit().await?;
+        Ok(created.into())
+    }
+
+    pub async fn get_bookmark(
+        &mut self,
+        query: GetBookmarkQuery,
+    ) -> Result<BookmarkOutput, LibraryApplicationError> {
+        let book_id = BookId::parse(query.book_id)?;
+        let bookmark_id = BookmarkId::parse(query.bookmark_id)?;
+
+        let book = self.repository.find_by_id(&book_id).await?;
+        ensure_active_book(&book)?;
+
+        let bookmark = self.repository.find_bookmark_by_id(&bookmark_id).await?;
+        if bookmark.book_id() != &book_id {
+            return Err(BookmarkApplicationError::NotFound.into());
+        }
+        Ok(bookmark.into())
+    }
+
+    pub async fn list_bookmarks(
+        &mut self,
+        query: ListBookmarksQuery,
+    ) -> Result<Vec<BookmarkOutput>, LibraryApplicationError> {
+        let book_id = BookId::parse(query.book_id)?;
+        let section = parse_section_filter(query.href, query.page_index)?;
+
+        let book = self.repository.find_by_id(&book_id).await?;
+        ensure_active_book(&book)?;
+
+        let meta = self
+            .bookfile
+            .get_book_meta(book.hash())
+            .ok_or(BookFileApplicationError::Unsupported)?;
+        if let Some(section_key) = &section {
+            ensure_section_matches_file_type(section_key, meta.file_type)?;
+        }
+
+        let mut bookmarks = match section {
+            Some(section_key) => {
+                self.repository
+                    .list_bookmarks_by_book_and_section(&book_id, &section_key)
+                    .await?
+            }
+            None => self.repository.list_bookmarks_by_book(&book_id).await?,
+        };
+        bookmarks.sort_by(|a, b| {
+            (a.created_at(), a.id().as_uuid()).cmp(&(b.created_at(), b.id().as_uuid()))
+        });
+        Ok(bookmarks.into_iter().map(Into::into).collect())
+    }
+
+    pub async fn change_bookmark_label(
+        &mut self,
+        command: ChangeBookmarkLabelCommand,
+    ) -> Result<BookmarkOutput, LibraryApplicationError> {
+        let book_id = BookId::parse(command.book_id)?;
+        let bookmark_id = BookmarkId::parse(command.bookmark_id)?;
+        let label = BookmarkLabel::parse(command.label)?;
+        self.mutate_bookmark_label(&book_id, &bookmark_id, Some(label))
+            .await
+    }
+
+    pub async fn clear_bookmark_label(
+        &mut self,
+        command: ClearBookmarkLabelCommand,
+    ) -> Result<BookmarkOutput, LibraryApplicationError> {
+        let book_id = BookId::parse(command.book_id)?;
+        let bookmark_id = BookmarkId::parse(command.bookmark_id)?;
+        self.mutate_bookmark_label(&book_id, &bookmark_id, None)
+            .await
+    }
+
+    pub async fn delete_bookmark(
+        &mut self,
+        command: DeleteBookmarkCommand,
+    ) -> Result<(), LibraryApplicationError> {
+        let book_id = BookId::parse(command.book_id)?;
+        let bookmark_id = BookmarkId::parse(command.bookmark_id)?;
+
+        let mut tx = self.repository.begin_transaction().await?;
+        let book = tx.find_by_id(&book_id).await?;
+        ensure_active_book(&book)?;
+
+        let bookmark = tx.find_bookmark_by_id(&bookmark_id).await?;
+        if bookmark.book_id() != &book_id {
+            return Err(BookmarkApplicationError::NotFound.into());
+        }
+        tx.delete_bookmark(&bookmark_id).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn mutate_bookmark_label(
+        &mut self,
+        book_id: &BookId,
+        bookmark_id: &BookmarkId,
+        label: Option<BookmarkLabel>,
+    ) -> Result<BookmarkOutput, LibraryApplicationError> {
+        let mut tx = self.repository.begin_transaction().await?;
+        let book = tx.find_by_id(book_id).await?;
+        ensure_active_book(&book)?;
+
+        let mut bookmark = tx.find_bookmark_by_id(bookmark_id).await?;
+        if bookmark.book_id() != book_id {
+            return Err(BookmarkApplicationError::NotFound.into());
+        }
+        let change = bookmark.set_label(label)?;
+        tx.apply_bookmark_change(change).await?;
+        tx.commit().await?;
+        Ok(bookmark.into())
+    }
+
+    pub async fn create_highlight(
+        &mut self,
+        command: CreateHighlightCommand,
+    ) -> Result<HighlightOutput, LibraryApplicationError> {
+        let book_id = BookId::parse(command.book_id)?;
+        let locator = command.locator.try_into_domain()?;
+        let progression = command.progression.map(BookProgression::new).transpose()?;
+        let quote = SpanQuote::parse(command.quote)?;
+        let appearance = command.appearance.try_into_domain()?;
+
+        let mut tx = self.repository.begin_transaction().await?;
+        let book = tx.find_by_id(&book_id).await?;
+        ensure_active_book(&book)?;
+
+        let meta = self
+            .bookfile
+            .get_book_meta(book.hash())
+            .ok_or(BookFileApplicationError::Unsupported)?;
+        if locator.file_type() != meta.file_type {
+            return Err(BookApplicationError::LocatorFormatMismatch.into());
+        }
+        if let BookAnchor::Pdf(pdf) = &locator
+            && let Some(count) = meta.page_count
+            && (pdf.page_index >= count
+                || pdf
+                    .target
+                    .extra_pages()
+                    .iter()
+                    .any(|extra| extra.page_index() >= count))
+        {
+            return Err(BookApplicationError::InvalidPdfSelection.into());
+        }
+
+        let existing = tx
+            .list_spans_by_book_and_section(&book_id, &locator.section_key())
+            .await?;
+        if let Some(matched) = existing
+            .into_iter()
+            .find(|span| span.locator() == &locator && span.appearance() == Some(&appearance))
+        {
+            tx.commit().await?;
+            return Ok(
+                HighlightOutput::try_from_span(matched).expect("matched highlight has appearance")
+            );
+        }
+
+        let span = BookSpan::new_highlight(book_id, locator, progression, quote, appearance)?;
+        let created = tx.create_span(span).await?;
+        tx.commit().await?;
+        Ok(HighlightOutput::try_from_span(created).expect("created highlight has appearance"))
+    }
+
+    pub async fn get_highlight(
+        &mut self,
+        query: GetHighlightQuery,
+    ) -> Result<HighlightOutput, LibraryApplicationError> {
+        let book_id = BookId::parse(query.book_id)?;
+        let span_id = BookSpanId::parse(query.highlight_id)?;
+
+        let book = self.repository.find_by_id(&book_id).await?;
+        ensure_active_book(&book)?;
+
+        let span = self.repository.find_span_by_id(&span_id).await?;
+        if span.book_id() != &book_id {
+            return Err(HighlightApplicationError::NotFound.into());
+        }
+        HighlightOutput::try_from_span(span)
+            .ok_or_else(|| HighlightApplicationError::NotFound.into())
+    }
+
+    pub async fn list_highlights(
+        &mut self,
+        query: ListHighlightsQuery,
+    ) -> Result<Vec<HighlightOutput>, LibraryApplicationError> {
+        let book_id = BookId::parse(query.book_id)?;
+        let section = parse_section_filter(query.href, query.page_index)?;
+
+        let book = self.repository.find_by_id(&book_id).await?;
+        ensure_active_book(&book)?;
+
+        let meta = self
+            .bookfile
+            .get_book_meta(book.hash())
+            .ok_or(BookFileApplicationError::Unsupported)?;
+        if let Some(section_key) = &section {
+            ensure_section_matches_file_type(section_key, meta.file_type)?;
+        }
+
+        let mut spans = match section {
+            Some(section_key) => {
+                self.repository
+                    .list_spans_by_book_and_section(&book_id, &section_key)
+                    .await?
+            }
+            None => self.repository.list_spans_by_book(&book_id).await?,
+        };
+        spans.sort_by(|a, b| {
+            (a.created_at(), a.id().as_uuid()).cmp(&(b.created_at(), b.id().as_uuid()))
+        });
+        Ok(spans
+            .into_iter()
+            .filter_map(HighlightOutput::try_from_span)
+            .collect())
+    }
+
+    pub async fn change_highlight_appearance(
+        &mut self,
+        command: ChangeHighlightAppearanceCommand,
+    ) -> Result<HighlightOutput, LibraryApplicationError> {
+        let book_id = BookId::parse(command.book_id)?;
+        let span_id = BookSpanId::parse(command.highlight_id)?;
+        let new_appearance = command.appearance.try_into_domain()?;
+
+        let mut tx = self.repository.begin_transaction().await?;
+        let book = tx.find_by_id(&book_id).await?;
+        ensure_active_book(&book)?;
+
+        let mut span = tx.find_span_by_id(&span_id).await?;
+        if span.book_id() != &book_id || !span.is_highlight() {
+            return Err(HighlightApplicationError::NotFound.into());
+        }
+
+        if span.appearance() == Some(&new_appearance) {
+            return Err(BookSpanDomainError::AppearanceUnchanged.into());
+        }
+        let existing = tx
+            .list_spans_by_book_and_section(&book_id, &span.locator().section_key())
+            .await?;
+        if let Some(target) = existing.into_iter().find(|other| {
+            other.id() != span.id()
+                && other.locator() == span.locator()
+                && other.appearance() == Some(&new_appearance)
+        }) {
+            tx.delete_span(span.id()).await?;
+            tx.commit().await?;
+            return Ok(
+                HighlightOutput::try_from_span(target).expect("matched highlight has appearance")
+            );
+        }
+
+        let change = span.change_appearance(new_appearance)?;
+        tx.apply_span_change(change).await?;
+        tx.commit().await?;
+        Ok(HighlightOutput::try_from_span(span).expect("updated highlight has appearance"))
+    }
+
+    pub async fn delete_highlight(
+        &mut self,
+        command: DeleteHighlightCommand,
+    ) -> Result<(), LibraryApplicationError> {
+        let book_id = BookId::parse(command.book_id)?;
+        let span_id = BookSpanId::parse(command.highlight_id)?;
+
+        let mut tx = self.repository.begin_transaction().await?;
+        let book = tx.find_by_id(&book_id).await?;
+        ensure_active_book(&book)?;
+
+        let span = tx.find_span_by_id(&span_id).await?;
+        if span.book_id() != &book_id || !span.is_highlight() {
+            return Err(HighlightApplicationError::NotFound.into());
+        }
+
+        tx.delete_span(span.id()).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+fn ensure_active_book(book: &Book) -> Result<(), LibraryApplicationError> {
+    if book.status() != BookStatus::Active {
+        return Err(BookApplicationError::AlreadyDeleted.into());
+    }
+    Ok(())
+}
+
+fn parse_section_filter(
+    href: Option<String>,
+    page_index: Option<u32>,
+) -> Result<Option<SectionKey>, LibraryApplicationError> {
+    match (href, page_index) {
+        (Some(_), Some(_)) => Err(BookApplicationError::ConflictingSectionFilter.into()),
+        (Some(raw_href), None) => Ok(Some(SectionKey::Epub(EpubResourcePath::normalize(raw_href)?))),
+        (None, Some(page)) => Ok(Some(SectionKey::Pdf(page))),
+        (None, None) => Ok(None),
+    }
+}
+
+fn ensure_section_matches_file_type(
+    section: &SectionKey,
+    expected_type: BookFileType,
+) -> Result<(), LibraryApplicationError> {
+    let actual_type = match section {
+        SectionKey::Epub(_) => BookFileType::EPUB,
+        SectionKey::Pdf(_) => BookFileType::PDF,
+    };
+    if actual_type != expected_type {
+        return Err(BookApplicationError::LocatorFormatMismatch.into());
+    }
+    Ok(())
 }

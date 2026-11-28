@@ -2,6 +2,15 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { CommandError, isCommandErrorPayload } from "./tauri-bridge"
 import type {
+  BookmarkItem,
+  CreateBookmarkInput,
+  CreateHighlightInput,
+  HighlightAppearance,
+  HighlightItem,
+  HighlightStyle,
+  SectionFilterParams,
+} from "@shiro/ui-shared/features/reader/contracts/annotations"
+import type {
   BookFormat,
   BookNavigationData,
   NavigationLocator,
@@ -13,6 +22,16 @@ import type {
   ReaderSettingsSnapshot,
   SystemFontFamily,
 } from "@shiro/ui-shared/features/reader/contracts/settings"
+
+export type {
+  BookmarkItem,
+  CreateBookmarkInput,
+  CreateHighlightInput,
+  HighlightAppearance,
+  HighlightItem,
+  HighlightStyle,
+  SectionFilterParams,
+}
 
 export const RUST_READER_SETTINGS_EVENT = "shiro://reader-settings"
 export const RUST_READER_WINDOW_STATE_EVENT = "shiro://reader-window-state"
@@ -28,6 +47,38 @@ export const READER_ERROR_CODES = {
   INVALID_FONT_FILE: 3106,
   FONT_TOO_LARGE: 3107,
   FONT_NOT_FOUND: 3108,
+} as const
+
+export const LOCATOR_ERROR_CODES = {
+  INVALID_READING_UNIT_OFFSET: 2301,
+  INVALID_PROGRESSION: 2302,
+  INVALID_EPUB_RESOURCE_PATH: 2303,
+  INVALID_EPUB_FRAGMENT: 2304,
+  INVALID_EPUB_CFI: 2305,
+  INVALID_PDF_DESTINATION: 2306,
+  INVALID_NORMALIZED_RECT: 2307,
+  INVALID_PDF_SELECTION: 2308,
+  CONFLICTING_SECTION_FILTER: 2309,
+  LOCATOR_FORMAT_MISMATCH: 2310,
+} as const
+
+export const BOOKMARK_ERROR_CODES = {
+  INVALID_ID: 2351,
+  INVALID_LABEL: 2352,
+  LABEL_UNCHANGED: 2353,
+  NOT_FOUND: 2354,
+  ALREADY_EXISTS: 2355,
+} as const
+
+export const HIGHLIGHT_ERROR_CODES = {
+  INVALID_ID: 2401,
+  INVALID_QUOTE: 2402,
+  INVALID_COLOR_FORMAT: 2403,
+  COLOR_TOO_TRANSPARENT: 2404,
+  INVALID_STYLE: 2405,
+  MISSING_COLOR: 2406,
+  APPEARANCE_UNCHANGED: 2407,
+  NOT_FOUND: 2408,
 } as const
 
 export interface OpenEpubResponse {
@@ -142,6 +193,34 @@ export interface ReaderBridge {
   epubReadEntry(sessionId: string, path: string): Promise<ArrayBuffer>
   epubClose(sessionId: string): Promise<void>
   bookNavigation(bookId: string): Promise<BookNavigationData>
+  bookBookmarksList(
+    bookId: string,
+    filter?: SectionFilterParams
+  ): Promise<BookmarkItem[]>
+  bookBookmarkGet(bookId: string, bookmarkId: string): Promise<BookmarkItem>
+  bookBookmarkCreate(input: CreateBookmarkInput): Promise<BookmarkItem>
+  bookBookmarkLabelChange(
+    bookId: string,
+    bookmarkId: string,
+    label: string
+  ): Promise<BookmarkItem>
+  bookBookmarkLabelClear(
+    bookId: string,
+    bookmarkId: string
+  ): Promise<BookmarkItem>
+  bookBookmarkDelete(bookId: string, bookmarkId: string): Promise<void>
+  bookHighlightsList(
+    bookId: string,
+    filter?: SectionFilterParams
+  ): Promise<HighlightItem[]>
+  bookHighlightGet(bookId: string, highlightId: string): Promise<HighlightItem>
+  bookHighlightCreate(input: CreateHighlightInput): Promise<HighlightItem>
+  bookHighlightAppearanceChange(
+    bookId: string,
+    highlightId: string,
+    appearance: HighlightAppearance
+  ): Promise<HighlightItem>
+  bookHighlightDelete(bookId: string, highlightId: string): Promise<void>
   readerGetSettings(): Promise<ReaderSettingsSnapshot>
   readerUpdateGlobalSettings(
     settings: ReaderProfile
@@ -228,6 +307,61 @@ export const tauriReaderBridge: ReaderBridge = {
   epubClose: (sessionId) => invokeReader<void>("epub_close", { sessionId }),
   bookNavigation: (bookId) =>
     invokeReader<BookNavigationData>("book_navigation", { id: bookId }),
+  bookBookmarksList: (bookId, filter) =>
+    invokeReader<BookmarkItem[]>("book_bookmarks_list", {
+      bookId,
+      href: filter?.href ?? null,
+      pageIndex: filter?.pageIndex ?? null,
+    }),
+  bookBookmarkGet: (bookId, bookmarkId) =>
+    invokeReader<BookmarkItem>("book_bookmark_get", { bookId, bookmarkId }),
+  bookBookmarkCreate: (input) =>
+    invokeReader<BookmarkItem>("book_bookmark_create", {
+      bookId: input.bookId,
+      locator: input.locator,
+      progression: input.progression ?? null,
+      label: input.label ?? null,
+    }),
+  bookBookmarkLabelChange: (bookId, bookmarkId, label) =>
+    invokeReader<BookmarkItem>("book_bookmark_label_change", {
+      bookId,
+      bookmarkId,
+      label,
+    }),
+  bookBookmarkLabelClear: (bookId, bookmarkId) =>
+    invokeReader<BookmarkItem>("book_bookmark_label_clear", {
+      bookId,
+      bookmarkId,
+    }),
+  bookBookmarkDelete: (bookId, bookmarkId) =>
+    invokeReader<void>("book_bookmark_delete", { bookId, bookmarkId }),
+  bookHighlightsList: (bookId, filter) =>
+    invokeReader<HighlightItem[]>("book_highlights_list", {
+      bookId,
+      href: filter?.href ?? null,
+      pageIndex: filter?.pageIndex ?? null,
+    }),
+  bookHighlightGet: (bookId, highlightId) =>
+    invokeReader<HighlightItem>("book_highlight_get", {
+      bookId,
+      highlightId,
+    }),
+  bookHighlightCreate: (input) =>
+    invokeReader<HighlightItem>("book_highlight_create", {
+      bookId: input.bookId,
+      locator: input.locator,
+      progression: input.progression ?? null,
+      quote: input.quote,
+      appearance: input.appearance,
+    }),
+  bookHighlightAppearanceChange: (bookId, highlightId, appearance) =>
+    invokeReader<HighlightItem>("book_highlight_appearance_change", {
+      bookId,
+      highlightId,
+      appearance,
+    }),
+  bookHighlightDelete: (bookId, highlightId) =>
+    invokeReader<void>("book_highlight_delete", { bookId, highlightId }),
   readerGetSettings: () =>
     invokeReader<ReaderSettingsSnapshot>("reader_get_settings"),
   readerUpdateGlobalSettings: (settings) =>

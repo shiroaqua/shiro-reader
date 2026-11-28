@@ -143,6 +143,10 @@ declare module "foliate-js/view.js" {
     href: string
   }
 
+  export interface FoliateCreateOverlayDetail {
+    index: number
+  }
+
   export class View extends HTMLElement {
     renderer: FoliateRendererElement
     book?: EPUB | undefined
@@ -241,6 +245,17 @@ declare module "foliate-js/overlayer.js" {
     hitTest(point: { x: number; y: number }): [string, Range] | []
     static highlight: OverlayerDrawFn<{ color?: string | undefined; padding?: number | undefined }>
     static underline: OverlayerDrawFn<{
+      color?: string | undefined
+      width?: number | undefined
+      padding?: number | undefined
+      writingMode?: string | undefined
+    }>
+    static strikethrough: OverlayerDrawFn<{
+      color?: string | undefined
+      width?: number | undefined
+      writingMode?: string | undefined
+    }>
+    static squiggly: OverlayerDrawFn<{
       color?: string | undefined
       width?: number | undefined
       padding?: number | undefined

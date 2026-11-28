@@ -12,3 +12,29 @@ pub struct GetBookNavigationQuery {
 pub struct GetBookMetadataQuery {
     pub id: String,
 }
+
+#[derive(Debug, Clone)]
+pub struct GetBookmarkQuery {
+    pub book_id: String,
+    pub bookmark_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ListBookmarksQuery {
+    pub book_id: String,
+    pub href: Option<String>,
+    pub page_index: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GetHighlightQuery {
+    pub book_id: String,
+    pub highlight_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ListHighlightsQuery {
+    pub book_id: String,
+    pub href: Option<String>,
+    pub page_index: Option<u32>,
+}

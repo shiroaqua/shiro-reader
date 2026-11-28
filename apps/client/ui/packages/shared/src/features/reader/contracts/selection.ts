@@ -22,6 +22,7 @@ export interface SelectionContext {
   readonly format: BookFormat
   readonly sectionIndex: number
   readonly locator: HighlightLocator | null
+  readonly progression?: number | null | undefined
   readonly textOrigin: SelectionTextOrigin
   readonly text: string
   readonly anchorBlockOriginalText: string | null
@@ -51,6 +52,7 @@ export interface SelectionActionPlugin {
   readonly group: SelectionActionGroup
   readonly order: number
   readonly labelKey: LocalTranslationKey
+  readonly iconOnly?: boolean | undefined
   readonly renderIcon: () => ReactNode
   readonly shortcutHint?: string | undefined
   readonly isAvailable?:

@@ -453,6 +453,7 @@ impl PdfDestination {
         zoom: Option<f32>,
         normalized_top: Option<ReadingUnitOffset>,
     ) -> Result<Self, BookDomainError> {
+        let norm = |v: f32| if v == 0.0 { 0.0 } else { v };
         let destination = Self::Xyz {
             left,
             top,
@@ -460,19 +461,28 @@ impl PdfDestination {
             normalized_top,
         };
         destination.validate()?;
-        Ok(destination)
+        Ok(Self::Xyz {
+            left: left.map(norm),
+            top: top.map(norm),
+            zoom: zoom.map(norm),
+            normalized_top,
+        })
     }
 
     pub fn fit_h(
         top: Option<f32>,
         normalized_top: Option<ReadingUnitOffset>,
     ) -> Result<Self, BookDomainError> {
+        let norm = |v: f32| if v == 0.0 { 0.0 } else { v };
         let destination = Self::FitH {
             top,
             normalized_top,
         };
         destination.validate()?;
-        Ok(destination)
+        Ok(Self::FitH {
+            top: top.map(norm),
+            normalized_top,
+        })
     }
 
     pub fn validate(&self) -> Result<(), BookDomainError> {
@@ -844,6 +854,7 @@ impl<E: ValidateEpubTarget, P: ValidatePdfTarget> BookAnchor<E, P> {
 pub type NavigationLocator = BookAnchor<EpubNavTarget, PdfDestination>;
 pub type BookmarkLocator = BookAnchor<EpubPointTarget, PdfDestination>;
 pub type HighlightLocator = BookAnchor<EpubRangeCfi, PdfSelectionTarget>;
+pub type BookRangeLocator = HighlightLocator;
 
 impl NavigationLocator {
     pub const fn default_unit_offset(&self) -> ReadingUnitOffset {

@@ -1416,3 +1416,266 @@ async fn cloud_client_roundtrips_book_metadata_update_and_clear_with_real_server
         ErrorCode::BookPublisherUnchanged
     );
 }
+
+#[tokio::test]
+async fn cloud_client_roundtrips_bookmarks_and_highlights_with_real_server() {
+    use shiro_compatibility::{
+        BookmarkLocatorDto, CreateBookmarkRequest, CreateHighlightRequest, EpubPointTargetDto,
+        EpubRangeTargetDto, HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
+        NormalizedRectDto, PdfDestDto, PdfPageRectsDto, PdfSelectionTargetDto,
+    };
+
+    let server_root = tempfile::tempdir().unwrap();
+    let state = build_real_v1_server_state(server_root.path()).await;
+    state
+        .user_service
+        .register(UserRegisterCommand {
+            name: "AnnotationUser".into(),
+            password: "password123".into(),
+        })
+        .await
+        .unwrap();
+
+    let server = RunningHttpServer::start(build_router(state)).await;
+    let client_dir = tempfile::tempdir().unwrap();
+    let (client, _) = new_client(&server.origin, client_dir.path(), None);
+    client
+        .login("AnnotationUser".into(), "password123".into())
+        .await
+        .unwrap();
+
+    let samples_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/server/tests/samples");
+    let epub_bytes = fs::read(samples_dir.join("sample_document.epub")).expect("sample epub");
+    let pdf_bytes = fs::read(samples_dir.join("sample_document.pdf")).expect("sample pdf");
+
+    let epub = client
+        .import_reader_into_cloud("AnnotationEpub.epub", Cursor::new(epub_bytes), None, None)
+        .await
+        .expect("import epub");
+    let pdf = client
+        .import_reader_into_cloud("AnnotationPdf.pdf", Cursor::new(pdf_bytes), None, None)
+        .await
+        .expect("import pdf");
+
+    // 1. EPUB Bookmark create, URL-encoded ?href= filtering, label update & clear, dedup, delete
+    let b1 = client
+        .create_bookmark(
+            &epub.id,
+            &CreateBookmarkRequest {
+                locator: BookmarkLocatorDto::Epub {
+                    spine_index: Some(0),
+                    href: "./EPUB/chapter1.xhtml".into(),
+                    target: EpubPointTargetDto::Cfi {
+                        cfi: "epubcfi(/6/4[ch1]!/4/2/1:4)".into(),
+                    },
+                },
+                progression: Some(0.1),
+                label: Some("Start".into()),
+            },
+        )
+        .await
+        .expect("create epub bookmark");
+    assert_eq!(
+        client.get_bookmark(&epub.id, &b1.id).await.unwrap(),
+        b1
+    );
+
+    let filtered = client
+        .list_bookmarks(&epub.id, Some("./EPUB/chapter1.xhtml".into()), None)
+        .await
+        .expect("filter bookmarks by non-normalized href");
+    assert_eq!(filtered, vec![b1.clone()]);
+
+    assert_eq!(
+        client
+            .list_bookmarks(&epub.id, Some("EPUB/chapter1.xhtml".into()), Some(0))
+            .await
+            .unwrap_err(),
+        ErrorCode::BookConflictingSectionFilter
+    );
+
+    let updated_b1 = client
+        .change_bookmark_label(&epub.id, &b1.id, "Renamed".into())
+        .await
+        .expect("rename bookmark label");
+    assert_eq!(updated_b1.label.as_deref(), Some("Renamed"));
+    let cleared_b1 = client
+        .clear_bookmark_label(&epub.id, &b1.id)
+        .await
+        .expect("clear bookmark label");
+    assert_eq!(cleared_b1.label, None);
+
+    assert_eq!(
+        client
+            .create_bookmark(
+                &epub.id,
+                &CreateBookmarkRequest {
+                    locator: BookmarkLocatorDto::Epub {
+                        spine_index: Some(0),
+                        href: "EPUB/chapter1.xhtml".into(),
+                        target: EpubPointTargetDto::Cfi {
+                            cfi: "epubcfi(/6/4[ch1]!/4/2/1:4)".into(),
+                        },
+                    },
+                    progression: None,
+                    label: None,
+                },
+            )
+            .await
+            .unwrap_err(),
+        ErrorCode::BookmarkAlreadyExists
+    );
+
+    client
+        .delete_bookmark(&epub.id, &b1.id)
+        .await
+        .expect("delete bookmark");
+    assert_eq!(
+        client.get_bookmark(&epub.id, &b1.id).await.unwrap_err(),
+        ErrorCode::BookmarkNotFound
+    );
+
+    // 2. EPUB + cross-page PDF Highlights, appearance merge, and page_index filtering
+    let epub_hl_loc = HighlightLocatorDto::Epub {
+        spine_index: Some(0),
+        href: "EPUB/chapter1.xhtml".into(),
+        target: EpubRangeTargetDto {
+            cfi: "epubcfi(/6/4[ch1]!/4/2,/1:0,/3:10)".into(),
+        },
+    };
+    let h1 = client
+        .create_highlight(
+            &epub.id,
+            &CreateHighlightRequest {
+                locator: epub_hl_loc.clone(),
+                progression: Some(0.15),
+                quote: "Quoted passage".into(),
+                appearance: HighlightAppearanceDto {
+                    style: HighlightStyleDto::Highlight,
+                    color: Some("#ffeb3b".into()),
+                },
+            },
+        )
+        .await
+        .expect("create highlight 1");
+    let h2 = client
+        .create_highlight(
+            &epub.id,
+            &CreateHighlightRequest {
+                locator: epub_hl_loc,
+                progression: Some(0.15),
+                quote: "Quoted passage".into(),
+                appearance: HighlightAppearanceDto {
+                    style: HighlightStyleDto::Underline,
+                    color: Some("#2196f3".into()),
+                },
+            },
+        )
+        .await
+        .expect("create highlight 2");
+    assert_ne!(h1.id, h2.id);
+
+    let merged = client
+        .change_highlight_appearance(
+            &epub.id,
+            &h2.id,
+            HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#FFEB3B".into()),
+            },
+        )
+        .await
+        .expect("merge highlight appearance");
+    assert_eq!(merged.id, h1.id);
+    assert_eq!(
+        client.get_highlight(&epub.id, &h2.id).await.unwrap_err(),
+        ErrorCode::HighlightNotFound
+    );
+
+    let pdf_hl = client
+        .create_highlight(
+            &pdf.id,
+            &CreateHighlightRequest {
+                locator: HighlightLocatorDto::Pdf {
+                    page_index: 2,
+                    target: PdfSelectionTargetDto {
+                        rects: vec![NormalizedRectDto {
+                            left: 0.1,
+                            top: 0.8,
+                            width: 0.6,
+                            height: 0.04,
+                        }],
+                        extra_pages: vec![PdfPageRectsDto {
+                            page_index: 3,
+                            rects: vec![NormalizedRectDto {
+                                left: 0.1,
+                                top: 0.1,
+                                width: 0.5,
+                                height: 0.04,
+                            }],
+                        }],
+                    },
+                },
+                progression: Some(0.3),
+                quote: "Cross-page PDF".into(),
+                appearance: HighlightAppearanceDto {
+                    style: HighlightStyleDto::Strikethrough,
+                    color: None,
+                },
+            },
+        )
+        .await
+        .expect("create pdf cross-page highlight");
+
+    assert_eq!(
+        client
+            .list_highlights(&pdf.id, None, Some(2))
+            .await
+            .unwrap(),
+        vec![pdf_hl.clone()]
+    );
+    assert_eq!(
+        client
+            .list_highlights(&pdf.id, None, Some(3))
+            .await
+            .unwrap(),
+        vec![pdf_hl.clone()]
+    );
+    assert!(
+        client
+            .list_highlights(&pdf.id, None, Some(4))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    assert_eq!(
+        client
+            .create_bookmark(
+                &pdf.id,
+                &CreateBookmarkRequest {
+                    locator: BookmarkLocatorDto::Pdf {
+                        page_index: 99,
+                        target: PdfDestDto::FitPage,
+                    },
+                    progression: None,
+                    label: None,
+                },
+            )
+            .await
+            .unwrap_err(),
+        ErrorCode::BookInvalidPdfDestination
+    );
+
+    client
+        .delete_highlight(&pdf.id, &pdf_hl.id)
+        .await
+        .expect("delete highlight");
+    assert!(
+        client
+            .list_highlights(&pdf.id, None, None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

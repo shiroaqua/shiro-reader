@@ -6,7 +6,7 @@ use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::library::book::errors::BookDomainError;
+use crate::library::book::errors::{BookDomainError, BookMetadataDomainError, BookmarkDomainError};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Display, From, AsRef, Into, Serialize, Deserialize)]
 pub struct BookId(Uuid);
@@ -121,14 +121,14 @@ pub const MAX_BOOK_AUTHORS: usize = 64;
 pub struct BookSubtitle(String);
 
 impl BookSubtitle {
-    pub fn parse(value: impl AsRef<str> + Into<String>) -> Result<Self, BookDomainError> {
+    pub fn parse(value: impl AsRef<str> + Into<String>) -> Result<Self, BookMetadataDomainError> {
         let raw = value.as_ref();
         if raw.is_empty()
             || raw.trim() != raw
             || raw.chars().any(char::is_control)
             || raw.chars().count() > 256
         {
-            return Err(BookDomainError::InvalidSubtitle);
+            return Err(BookMetadataDomainError::InvalidSubtitle);
         }
         Ok(Self(value.into()))
     }
@@ -146,42 +146,42 @@ impl BookSubtitle {
 pub struct BookAuthor(String);
 
 impl BookAuthor {
-    pub fn parse(value: impl AsRef<str> + Into<String>) -> Result<Self, BookDomainError> {
+    pub fn parse(value: impl AsRef<str> + Into<String>) -> Result<Self, BookMetadataDomainError> {
         let raw = value.as_ref();
         if raw.is_empty()
             || raw.trim() != raw
             || raw.chars().any(char::is_control)
             || raw.chars().count() > 256
         {
-            return Err(BookDomainError::InvalidAuthor);
+            return Err(BookMetadataDomainError::InvalidAuthor);
         }
         Ok(Self(value.into()))
     }
 
-    pub fn parse_list(values: Vec<String>) -> Result<Vec<Self>, BookDomainError> {
+    pub fn parse_list(values: Vec<String>) -> Result<Vec<Self>, BookMetadataDomainError> {
         if values.is_empty() || values.len() > MAX_BOOK_AUTHORS {
-            return Err(BookDomainError::InvalidAuthor);
+            return Err(BookMetadataDomainError::InvalidAuthor);
         }
         let mut seen = HashSet::with_capacity(values.len());
         let mut authors = Vec::with_capacity(values.len());
         for raw in values {
             let author = Self::parse(raw)?;
             if !seen.insert(author.clone()) {
-                return Err(BookDomainError::InvalidAuthor);
+                return Err(BookMetadataDomainError::InvalidAuthor);
             }
             authors.push(author);
         }
         Ok(authors)
     }
 
-    pub fn validate_list(authors: &[Self]) -> Result<(), BookDomainError> {
+    pub fn validate_list(authors: &[Self]) -> Result<(), BookMetadataDomainError> {
         if authors.is_empty() || authors.len() > MAX_BOOK_AUTHORS {
-            return Err(BookDomainError::InvalidAuthor);
+            return Err(BookMetadataDomainError::InvalidAuthor);
         }
         let mut seen = HashSet::with_capacity(authors.len());
         for author in authors {
             if !seen.insert(author) {
-                return Err(BookDomainError::InvalidAuthor);
+                return Err(BookMetadataDomainError::InvalidAuthor);
             }
         }
         Ok(())
@@ -200,14 +200,14 @@ impl BookAuthor {
 pub struct BookPublisher(String);
 
 impl BookPublisher {
-    pub fn parse(value: impl AsRef<str> + Into<String>) -> Result<Self, BookDomainError> {
+    pub fn parse(value: impl AsRef<str> + Into<String>) -> Result<Self, BookMetadataDomainError> {
         let raw = value.as_ref();
         if raw.is_empty()
             || raw.trim() != raw
             || raw.chars().any(char::is_control)
             || raw.chars().count() > 256
         {
-            return Err(BookDomainError::InvalidPublisher);
+            return Err(BookMetadataDomainError::InvalidPublisher);
         }
         Ok(Self(value.into()))
     }
@@ -225,7 +225,7 @@ impl BookPublisher {
 pub struct BookDescription(String);
 
 impl BookDescription {
-    pub fn parse(value: impl AsRef<str> + Into<String>) -> Result<Self, BookDomainError> {
+    pub fn parse(value: impl AsRef<str> + Into<String>) -> Result<Self, BookMetadataDomainError> {
         let raw = value.as_ref();
         if raw.is_empty()
             || raw.trim() != raw
@@ -234,7 +234,7 @@ impl BookDescription {
                 .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
             || raw.chars().count() > 16_384
         {
-            return Err(BookDomainError::InvalidDescription);
+            return Err(BookMetadataDomainError::InvalidDescription);
         }
         Ok(Self(value.into()))
     }
@@ -256,40 +256,42 @@ pub enum BookPublishedDate {
 }
 
 impl BookPublishedDate {
-    pub fn parse(value: impl AsRef<str>) -> Result<Self, BookDomainError> {
+    pub fn parse(value: impl AsRef<str>) -> Result<Self, BookMetadataDomainError> {
         let raw = value.as_ref();
         if raw.is_empty() || raw.trim() != raw || !raw.is_ascii() {
-            return Err(BookDomainError::InvalidPublishedDate);
+            return Err(BookMetadataDomainError::InvalidPublishedDate);
         }
 
         let bytes = raw.as_bytes();
         match bytes.len() {
             4 => {
                 let year = parse_ascii_int::<i16>(raw, 1..=9999)
-                    .ok_or(BookDomainError::InvalidPublishedDate)?;
-                Date::new(year, 1, 1).map_err(|_| BookDomainError::InvalidPublishedDate)?;
+                    .ok_or(BookMetadataDomainError::InvalidPublishedDate)?;
+                Date::new(year, 1, 1)
+                    .map_err(|_| BookMetadataDomainError::InvalidPublishedDate)?;
                 Ok(Self::Year(year))
             }
             7 if bytes[4] == b'-' => {
                 let year = parse_ascii_int::<i16>(&raw[0..4], 1..=9999)
-                    .ok_or(BookDomainError::InvalidPublishedDate)?;
+                    .ok_or(BookMetadataDomainError::InvalidPublishedDate)?;
                 let month = parse_ascii_int::<i8>(&raw[5..7], 1..=12)
-                    .ok_or(BookDomainError::InvalidPublishedDate)?;
-                Date::new(year, month, 1).map_err(|_| BookDomainError::InvalidPublishedDate)?;
+                    .ok_or(BookMetadataDomainError::InvalidPublishedDate)?;
+                Date::new(year, month, 1)
+                    .map_err(|_| BookMetadataDomainError::InvalidPublishedDate)?;
                 Ok(Self::YearMonth { year, month })
             }
             10 if bytes[4] == b'-' && bytes[7] == b'-' => {
                 let year = parse_ascii_int::<i16>(&raw[0..4], 1..=9999)
-                    .ok_or(BookDomainError::InvalidPublishedDate)?;
+                    .ok_or(BookMetadataDomainError::InvalidPublishedDate)?;
                 let month = parse_ascii_int::<i8>(&raw[5..7], 1..=12)
-                    .ok_or(BookDomainError::InvalidPublishedDate)?;
+                    .ok_or(BookMetadataDomainError::InvalidPublishedDate)?;
                 let day = parse_ascii_int::<i8>(&raw[8..10], 1..=31)
-                    .ok_or(BookDomainError::InvalidPublishedDate)?;
-                let date =
-                    Date::new(year, month, day).map_err(|_| BookDomainError::InvalidPublishedDate)?;
+                    .ok_or(BookMetadataDomainError::InvalidPublishedDate)?;
+                let date = Date::new(year, month, day)
+                    .map_err(|_| BookMetadataDomainError::InvalidPublishedDate)?;
                 Ok(Self::Date(date))
             }
-            _ => Err(BookDomainError::InvalidPublishedDate),
+            _ => Err(BookMetadataDomainError::InvalidPublishedDate),
         }
     }
 
@@ -343,20 +345,20 @@ pub struct BookLanguage(String);
 
 impl BookLanguage {
     /// Validates and canonicalizes a BCP 47 (RFC 5646) language tag using Section 2.1.1 casing.
-    pub fn parse(value: impl AsRef<str>) -> Result<Self, BookDomainError> {
+    pub fn parse(value: impl AsRef<str>) -> Result<Self, BookMetadataDomainError> {
         let raw = value.as_ref();
         if raw.is_empty() || raw.trim() != raw || !raw.is_ascii() || raw.len() > 64 {
-            return Err(BookDomainError::InvalidLanguage);
+            return Err(BookMetadataDomainError::InvalidLanguage);
         }
 
         let parts: Vec<&str> = raw.split('-').collect();
         if parts.iter().any(|part| part.is_empty()) {
-            return Err(BookDomainError::InvalidLanguage);
+            return Err(BookMetadataDomainError::InvalidLanguage);
         }
 
         let primary = parts[0];
         if !(2..=3).contains(&primary.len()) || !primary.bytes().all(|b| b.is_ascii_alphabetic()) {
-            return Err(BookDomainError::InvalidLanguage);
+            return Err(BookMetadataDomainError::InvalidLanguage);
         }
 
         let mut canonical = Vec::with_capacity(parts.len());
@@ -395,7 +397,7 @@ impl BookLanguage {
         while idx < parts.len() && is_bcp47_variant(parts[idx]) {
             let lowered = parts[idx].to_ascii_lowercase();
             if seen_variants.contains(&lowered) {
-                return Err(BookDomainError::InvalidLanguage);
+                return Err(BookMetadataDomainError::InvalidLanguage);
             }
             seen_variants.push(lowered.clone());
             canonical.push(lowered);
@@ -407,7 +409,7 @@ impl BookLanguage {
         while idx < parts.len() && is_bcp47_extension_singleton(parts[idx]) {
             let singleton = parts[idx].to_ascii_lowercase();
             if seen_singletons.contains(&singleton) {
-                return Err(BookDomainError::InvalidLanguage);
+                return Err(BookMetadataDomainError::InvalidLanguage);
             }
             seen_singletons.push(singleton.clone());
             canonical.push(singleton);
@@ -423,7 +425,7 @@ impl BookLanguage {
                 ext_parts += 1;
             }
             if ext_parts == 0 {
-                return Err(BookDomainError::InvalidLanguage);
+                return Err(BookMetadataDomainError::InvalidLanguage);
             }
         }
 
@@ -441,12 +443,12 @@ impl BookLanguage {
                 priv_parts += 1;
             }
             if priv_parts == 0 {
-                return Err(BookDomainError::InvalidLanguage);
+                return Err(BookMetadataDomainError::InvalidLanguage);
             }
         }
 
         if idx != parts.len() {
-            return Err(BookDomainError::InvalidLanguage);
+            return Err(BookMetadataDomainError::InvalidLanguage);
         }
 
         Ok(Self(canonical.join("-")))
@@ -494,14 +496,14 @@ pub struct BookIdentifier {
 }
 
 impl BookIdentifier {
-    pub fn parse(value: impl AsRef<str>) -> Result<Self, BookDomainError> {
+    pub fn parse(value: impl AsRef<str>) -> Result<Self, BookMetadataDomainError> {
         let raw = value.as_ref();
         if raw.is_empty()
             || raw.trim() != raw
             || raw.chars().any(char::is_control)
             || raw.len() > 128
         {
-            return Err(BookDomainError::InvalidIdentifier);
+            return Err(BookMetadataDomainError::InvalidIdentifier);
         }
 
         if let Some(rest) = strip_prefix_ci(raw, "urn:nbn:") {
@@ -647,7 +649,7 @@ impl BookIdentifier {
             }
         }
 
-        Err(BookDomainError::InvalidIdentifier)
+        Err(BookMetadataDomainError::InvalidIdentifier)
     }
 
     pub const fn scheme(&self) -> BookIdentifierScheme {
@@ -866,8 +868,8 @@ fn is_issn_mod11_valid(chars: &[u8]) -> bool {
     sum % 11 == 0
 }
 
-fn parse_isbn13(raw: &str) -> Result<BookIdentifier, BookDomainError> {
-    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookDomainError::InvalidIdentifier)?;
+fn parse_isbn13(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
+    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     if (clean.starts_with("978") || (clean.starts_with("979") && !clean.starts_with("9790")))
         && is_ean13_valid(&clean)
     {
@@ -876,23 +878,23 @@ fn parse_isbn13(raw: &str) -> Result<BookIdentifier, BookDomainError> {
             canonical: clean,
         })
     } else {
-        Err(BookDomainError::InvalidIdentifier)
+        Err(BookMetadataDomainError::InvalidIdentifier)
     }
 }
 
-fn parse_isbn10(raw: &str) -> Result<BookIdentifier, BookDomainError> {
-    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookDomainError::InvalidIdentifier)?;
+fn parse_isbn10(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
+    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     if is_isbn10_mod11_valid(clean.as_bytes()) {
         Ok(BookIdentifier {
             scheme: BookIdentifierScheme::Isbn10,
             canonical: clean.to_ascii_uppercase(),
         })
     } else {
-        Err(BookDomainError::InvalidIdentifier)
+        Err(BookMetadataDomainError::InvalidIdentifier)
     }
 }
 
-fn parse_isbn_any(raw: &str) -> Result<BookIdentifier, BookDomainError> {
+fn parse_isbn_any(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
     parse_isbn13(raw).or_else(|_| parse_isbn10(raw))
 }
 
@@ -901,8 +903,8 @@ fn is_bare_issn_shape(raw: &str) -> bool {
     b.len() == 9 && b[4] == b'-'
 }
 
-fn parse_issn_strict(raw: &str) -> Result<BookIdentifier, BookDomainError> {
-    let clean = strip_clean_separators(raw, &['-']).ok_or(BookDomainError::InvalidIdentifier)?;
+fn parse_issn_strict(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
+    let clean = strip_clean_separators(raw, &['-']).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     if is_issn_mod11_valid(clean.as_bytes()) {
         let upper = clean.to_ascii_uppercase();
         Ok(BookIdentifier {
@@ -910,24 +912,24 @@ fn parse_issn_strict(raw: &str) -> Result<BookIdentifier, BookDomainError> {
             canonical: format!("{}-{}", &upper[..4], &upper[4..]),
         })
     } else {
-        Err(BookDomainError::InvalidIdentifier)
+        Err(BookMetadataDomainError::InvalidIdentifier)
     }
 }
 
-fn parse_issn13(raw: &str) -> Result<BookIdentifier, BookDomainError> {
-    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookDomainError::InvalidIdentifier)?;
+fn parse_issn13(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
+    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     if clean.starts_with("977") && is_ean13_valid(&clean) {
         Ok(BookIdentifier {
             scheme: BookIdentifierScheme::Issn13,
             canonical: clean,
         })
     } else {
-        Err(BookDomainError::InvalidIdentifier)
+        Err(BookMetadataDomainError::InvalidIdentifier)
     }
 }
 
-fn parse_issn_any(raw: &str) -> Result<BookIdentifier, BookDomainError> {
-    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookDomainError::InvalidIdentifier)?;
+fn parse_issn_any(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
+    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     if clean.len() == 8 && is_issn_mod11_valid(clean.as_bytes()) {
         let upper = clean.to_ascii_uppercase();
         return Ok(BookIdentifier {
@@ -938,26 +940,26 @@ fn parse_issn_any(raw: &str) -> Result<BookIdentifier, BookDomainError> {
     parse_issn13(raw)
 }
 
-fn parse_ismn13(raw: &str) -> Result<BookIdentifier, BookDomainError> {
-    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookDomainError::InvalidIdentifier)?;
+fn parse_ismn13(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
+    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     if clean.starts_with("9790") && is_ean13_valid(&clean) {
         Ok(BookIdentifier {
             scheme: BookIdentifierScheme::Ismn13,
             canonical: clean,
         })
     } else {
-        Err(BookDomainError::InvalidIdentifier)
+        Err(BookMetadataDomainError::InvalidIdentifier)
     }
 }
 
-fn parse_ismn10(raw: &str) -> Result<BookIdentifier, BookDomainError> {
-    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookDomainError::InvalidIdentifier)?;
+fn parse_ismn10(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
+    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     let bytes = clean.as_bytes();
     if bytes.len() != 10
         || !matches!(bytes[0], b'M' | b'm')
         || !bytes[1..].iter().all(u8::is_ascii_digit)
     {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     // In ISMN-10, 'M' carries value 3 at odd position (weight 3 -> 9).
     let sum: u32 = 9 + bytes[1..]
@@ -966,7 +968,7 @@ fn parse_ismn10(raw: &str) -> Result<BookIdentifier, BookDomainError> {
         .map(|(i, &b)| u32::from(b - b'0') * if i % 2 == 0 { 1 } else { 3 })
         .sum::<u32>();
     if sum % 10 != 0 {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     Ok(BookIdentifier {
         scheme: BookIdentifierScheme::Ismn10,
@@ -974,35 +976,35 @@ fn parse_ismn10(raw: &str) -> Result<BookIdentifier, BookDomainError> {
     })
 }
 
-fn parse_ismn_any(raw: &str) -> Result<BookIdentifier, BookDomainError> {
+fn parse_ismn_any(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
     parse_ismn13(raw).or_else(|_| parse_ismn10(raw))
 }
 
-fn parse_doi(raw: &str) -> Result<BookIdentifier, BookDomainError> {
+fn parse_doi(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
     let after_10 = raw
         .strip_prefix("10.")
-        .ok_or(BookDomainError::InvalidIdentifier)?;
+        .ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     let (registrant, suffix) = after_10
         .split_once('/')
-        .ok_or(BookDomainError::InvalidIdentifier)?;
+        .ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     if registrant.is_empty() || suffix.is_empty() {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     let mut segs = registrant.split('.');
-    let first = segs.next().ok_or(BookDomainError::InvalidIdentifier)?;
+    let first = segs.next().ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     if !(4..=9).contains(&first.len()) || !first.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     for seg in segs {
         if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(BookDomainError::InvalidIdentifier);
+            return Err(BookMetadataDomainError::InvalidIdentifier);
         }
     }
     if suffix
         .chars()
         .any(|c| c.is_whitespace() || c.is_control())
     {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     Ok(BookIdentifier {
         scheme: BookIdentifierScheme::Doi,
@@ -1015,25 +1017,25 @@ fn is_bare_istc_shape(raw: &str) -> bool {
     b.len() == 19 && b[3] == b'-' && b[8] == b'-' && b[17] == b'-'
 }
 
-fn parse_istc(raw: &str, require_hyphenated: bool) -> Result<BookIdentifier, BookDomainError> {
+fn parse_istc(raw: &str, require_hyphenated: bool) -> Result<BookIdentifier, BookMetadataDomainError> {
     if require_hyphenated && !is_bare_istc_shape(raw) {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
-    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookDomainError::InvalidIdentifier)?;
+    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     let bytes = clean.as_bytes();
     if bytes.len() != 16 || !bytes.iter().all(u8::is_ascii_hexdigit) {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
-    parse_ascii_int::<u16>(&clean[3..7], 1000..=2999).ok_or(BookDomainError::InvalidIdentifier)?;
+    parse_ascii_int::<u16>(&clean[3..7], 1000..=2999).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
 
     let mut acc: u8 = 0;
     for &b in &bytes[..15] {
-        let d = hex_digit_val(b).ok_or(BookDomainError::InvalidIdentifier)?;
+        let d = hex_digit_val(b).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
         acc = ((acc + d) * 3) % 16;
     }
-    let expected = hex_digit_val(bytes[15]).ok_or(BookDomainError::InvalidIdentifier)?;
+    let expected = hex_digit_val(bytes[15]).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     if acc != expected {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
 
     let upper = clean.to_ascii_uppercase();
@@ -1066,11 +1068,11 @@ fn is_bare_isan_shape(raw: &str) -> bool {
     }
 }
 
-fn parse_isan(raw: &str, require_hyphenated: bool) -> Result<BookIdentifier, BookDomainError> {
+fn parse_isan(raw: &str, require_hyphenated: bool) -> Result<BookIdentifier, BookMetadataDomainError> {
     if require_hyphenated && !is_bare_isan_shape(raw) {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
-    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookDomainError::InvalidIdentifier)?;
+    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     let upper = clean.to_ascii_uppercase();
     let bytes = upper.as_bytes();
 
@@ -1079,7 +1081,7 @@ fn parse_isan(raw: &str, require_hyphenated: bool) -> Result<BookIdentifier, Boo
             if !bytes[..16].iter().all(u8::is_ascii_hexdigit)
                 || !iso7064_mod37_36_matches(&bytes[..16], bytes[16])
             {
-                return Err(BookDomainError::InvalidIdentifier);
+                return Err(BookMetadataDomainError::InvalidIdentifier);
             }
             Ok(BookIdentifier {
                 scheme: BookIdentifierScheme::Isan,
@@ -1098,13 +1100,13 @@ fn parse_isan(raw: &str, require_hyphenated: bool) -> Result<BookIdentifier, Boo
                 || !iso7064_mod37_36_matches(&bytes[..16], bytes[16])
                 || !bytes[17..25].iter().all(u8::is_ascii_hexdigit)
             {
-                return Err(BookDomainError::InvalidIdentifier);
+                return Err(BookMetadataDomainError::InvalidIdentifier);
             }
             let mut combined = [0u8; 24];
             combined[..16].copy_from_slice(&bytes[..16]);
             combined[16..24].copy_from_slice(&bytes[17..25]);
             if !iso7064_mod37_36_matches(&combined, bytes[25]) {
-                return Err(BookDomainError::InvalidIdentifier);
+                return Err(BookMetadataDomainError::InvalidIdentifier);
             }
             Ok(BookIdentifier {
                 scheme: BookIdentifierScheme::Isan,
@@ -1121,7 +1123,7 @@ fn parse_isan(raw: &str, require_hyphenated: bool) -> Result<BookIdentifier, Boo
                 ),
             })
         }
-        _ => Err(BookDomainError::InvalidIdentifier),
+        _ => Err(BookMetadataDomainError::InvalidIdentifier),
     }
 }
 
@@ -1161,12 +1163,12 @@ fn iso7064_mod37_36_matches(data: &[u8], check: u8) -> bool {
     ((37 - p) % 36) == expected
 }
 
-fn parse_urn_nbn(rest: &str) -> Result<BookIdentifier, BookDomainError> {
+fn parse_urn_nbn(rest: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
     let (ns, specific) = rest
         .split_once(':')
-        .ok_or(BookDomainError::InvalidIdentifier)?;
+        .ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     if ns.is_empty() || specific.is_empty() {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     if let Some((cc, subns)) = ns.split_once('-') {
         if cc.len() != 2
@@ -1179,16 +1181,16 @@ fn parse_urn_nbn(rest: &str) -> Result<BookIdentifier, BookDomainError> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         {
-            return Err(BookDomainError::InvalidIdentifier);
+            return Err(BookMetadataDomainError::InvalidIdentifier);
         }
     } else if ns.len() != 2 || !ns.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
 
     if !specific.bytes().all(|b| {
         b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'+' | b'-')
     }) {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
 
     Ok(BookIdentifier {
@@ -1197,7 +1199,7 @@ fn parse_urn_nbn(rest: &str) -> Result<BookIdentifier, BookDomainError> {
     })
 }
 
-fn parse_cn(raw: &str, allow_inner_cn_prefix: bool) -> Result<BookIdentifier, BookDomainError> {
+fn parse_cn(raw: &str, allow_inner_cn_prefix: bool) -> Result<BookIdentifier, BookMetadataDomainError> {
     const VALID_CN_REGIONS: &[&str] = &[
         "09", "10", "11", "12", "13", "14", "15", "21", "22", "23", "30", "31", "32", "33", "34",
         "35", "36", "37", "41", "42", "43", "44", "45", "46", "50", "51", "52", "53", "54", "61",
@@ -1226,7 +1228,7 @@ fn parse_cn(raw: &str, allow_inner_cn_prefix: bool) -> Result<BookIdentifier, Bo
 
     let base_bytes = base.as_bytes();
     if base_bytes.len() != 7 || base_bytes[2] != b'-' {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     let region = &base[0..2];
     let seq = &base[3..7];
@@ -1234,7 +1236,7 @@ fn parse_cn(raw: &str, allow_inner_cn_prefix: bool) -> Result<BookIdentifier, Bo
         || !seq.bytes().all(|b| b.is_ascii_digit())
         || seq == "0000"
     {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
 
     if let Some(suf) = suffix {
@@ -1246,12 +1248,12 @@ fn parse_cn(raw: &str, allow_inner_cn_prefix: bool) -> Result<BookIdentifier, Bo
                 _ => ch,
             };
             if !mapped.is_ascii_alphanumeric() && !matches!(mapped, '(' | ')' | '-') {
-                return Err(BookDomainError::InvalidIdentifier);
+                return Err(BookMetadataDomainError::InvalidIdentifier);
             }
             normalized.push(mapped.to_ascii_uppercase());
         }
         if normalized.is_empty() || normalized.len() > 16 {
-            return Err(BookDomainError::InvalidIdentifier);
+            return Err(BookMetadataDomainError::InvalidIdentifier);
         }
         Ok(BookIdentifier {
             scheme: BookIdentifierScheme::Cn,
@@ -1265,14 +1267,14 @@ fn parse_cn(raw: &str, allow_inner_cn_prefix: bool) -> Result<BookIdentifier, Bo
     }
 }
 
-fn parse_csbn(raw: &str, allow_ascii_sep: bool) -> Result<BookIdentifier, BookDomainError> {
+fn parse_csbn(raw: &str, allow_ascii_sep: bool) -> Result<BookIdentifier, BookMetadataDomainError> {
     let sep_pos = raw
         .find(|c| {
             c == '·'
                 || c == '•'
                 || (allow_ascii_sep && (c == '.' || c == '-'))
         })
-        .ok_or(BookDomainError::InvalidIdentifier)?;
+        .ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     let sep_len = raw[sep_pos..].chars().next().expect("separator exists").len_utf8();
     let left = &raw[..sep_pos];
     let right = &raw[sep_pos + sep_len..];
@@ -1283,7 +1285,7 @@ fn parse_csbn(raw: &str, allow_ascii_sep: bool) -> Result<BookIdentifier, BookDo
         || !right.bytes().all(|b| b.is_ascii_digit())
         || right.bytes().all(|b| b == b'0')
     {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
 
     let left_bytes = left.as_bytes();
@@ -1300,7 +1302,7 @@ fn parse_csbn(raw: &str, allow_ascii_sep: bool) -> Result<BookIdentifier, BookDo
         || !pub_digits.bytes().all(|b| b.is_ascii_digit())
         || pub_digits.bytes().all(|b| b == b'0')
     {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
 
     let canonical = match prefix {
@@ -1313,27 +1315,27 @@ fn parse_csbn(raw: &str, allow_ascii_sep: bool) -> Result<BookIdentifier, BookDo
     })
 }
 
-fn parse_cip(raw: &str) -> Result<BookIdentifier, BookDomainError> {
+fn parse_cip(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
     let (year, seq) = if (9..=12).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_digit()) {
         (&raw[..4], &raw[4..])
     } else {
         let rest = raw
             .strip_prefix('(')
             .or_else(|| raw.strip_prefix('（'))
-            .ok_or(BookDomainError::InvalidIdentifier)?;
+            .ok_or(BookMetadataDomainError::InvalidIdentifier)?;
         let close_pos = rest
             .find(['(', ')', '（', '）'])
-            .ok_or(BookDomainError::InvalidIdentifier)?;
+            .ok_or(BookMetadataDomainError::InvalidIdentifier)?;
         let close_ch = rest[close_pos..].chars().next().expect("close char");
         if !matches!(close_ch, ')' | '）') {
-            return Err(BookDomainError::InvalidIdentifier);
+            return Err(BookMetadataDomainError::InvalidIdentifier);
         }
         let year = &rest[..close_pos];
         let tail = &rest[close_pos + close_ch.len_utf8()..];
         let seq = if let Some(after_di) = tail.strip_prefix('第') {
             after_di
                 .strip_suffix('号')
-                .ok_or(BookDomainError::InvalidIdentifier)?
+                .ok_or(BookMetadataDomainError::InvalidIdentifier)?
         } else {
             tail
         };
@@ -1341,13 +1343,13 @@ fn parse_cip(raw: &str) -> Result<BookIdentifier, BookDomainError> {
     };
 
     if year.len() != 4 || parse_ascii_int::<u16>(year, 1990..=2100).is_none() {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     if !(5..=8).contains(&seq.len())
         || !seq.bytes().all(|b| b.is_ascii_digit())
         || seq.bytes().all(|b| b == b'0')
     {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
 
     Ok(BookIdentifier {
@@ -1356,14 +1358,14 @@ fn parse_cip(raw: &str) -> Result<BookIdentifier, BookDomainError> {
     })
 }
 
-fn parse_lccn(raw: &str) -> Result<BookIdentifier, BookDomainError> {
-    let clean = strip_clean_separators(raw, &[' ']).ok_or(BookDomainError::InvalidIdentifier)?;
+fn parse_lccn(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
+    let clean = strip_clean_separators(raw, &[' ']).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     let prefix_len = clean
         .bytes()
         .take_while(u8::is_ascii_alphabetic)
         .count();
     if prefix_len > 3 {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     let prefix = clean[..prefix_len].to_ascii_lowercase();
     let rest = &clean[prefix_len..];
@@ -1373,7 +1375,7 @@ fn parse_lccn(raw: &str) -> Result<BookIdentifier, BookDomainError> {
             || !s.bytes().all(|b| b.is_ascii_digit())
             || s.bytes().all(|b| b == b'0')
         {
-            return Err(BookDomainError::InvalidIdentifier);
+            return Err(BookMetadataDomainError::InvalidIdentifier);
         }
         if y.len() == 2 && y.bytes().all(|b| b.is_ascii_digit()) {
             (y, format!("{s:0>6}"))
@@ -1383,12 +1385,12 @@ fn parse_lccn(raw: &str) -> Result<BookIdentifier, BookDomainError> {
         {
             (y, format!("{s:0>6}"))
         } else {
-            return Err(BookDomainError::InvalidIdentifier);
+            return Err(BookMetadataDomainError::InvalidIdentifier);
         }
     } else if rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_digit()) {
         let (y, s) = rest.split_at(2);
         if s == "000000" {
-            return Err(BookDomainError::InvalidIdentifier);
+            return Err(BookMetadataDomainError::InvalidIdentifier);
         }
         (y, s.to_owned())
     } else if rest.len() == 10
@@ -1398,11 +1400,11 @@ fn parse_lccn(raw: &str) -> Result<BookIdentifier, BookDomainError> {
     {
         let (y, s) = rest.split_at(4);
         if s == "000000" {
-            return Err(BookDomainError::InvalidIdentifier);
+            return Err(BookMetadataDomainError::InvalidIdentifier);
         }
         (y, s.to_owned())
     } else {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     };
 
     Ok(BookIdentifier {
@@ -1411,13 +1413,13 @@ fn parse_lccn(raw: &str) -> Result<BookIdentifier, BookDomainError> {
     })
 }
 
-fn parse_jpnb(raw: &str) -> Result<BookIdentifier, BookDomainError> {
+fn parse_jpnb(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
     let digits = strip_prefix_ci(raw, "jp").unwrap_or(raw);
     if !(8..=10).contains(&digits.len())
         || !digits.bytes().all(|b| b.is_ascii_digit())
         || digits.bytes().all(|b| b == b'0')
     {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     Ok(BookIdentifier {
         scheme: BookIdentifierScheme::Jpnb,
@@ -1425,18 +1427,18 @@ fn parse_jpnb(raw: &str) -> Result<BookIdentifier, BookDomainError> {
     })
 }
 
-fn parse_jpmag_13(clean: &str) -> Result<BookIdentifier, BookDomainError> {
+fn parse_jpmag_13(clean: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
     if clean.starts_with("4910") && is_ean13_valid(clean) {
         Ok(BookIdentifier {
             scheme: BookIdentifierScheme::JpMagazine,
             canonical: format!("JPMAG:{clean}"),
         })
     } else {
-        Err(BookDomainError::InvalidIdentifier)
+        Err(BookMetadataDomainError::InvalidIdentifier)
     }
 }
 
-fn parse_jpmag(raw: &str) -> Result<BookIdentifier, BookDomainError> {
+fn parse_jpmag(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
     if let Some(clean) = strip_clean_separators(raw, &['-', ' '])
         && clean.len() == 13
     {
@@ -1455,7 +1457,7 @@ fn parse_jpmag(raw: &str) -> Result<BookIdentifier, BookDomainError> {
                     canonical: format!("JPMAG:{code}-{issue}"),
                 })
             } else {
-                Err(BookDomainError::InvalidIdentifier)
+                Err(BookMetadataDomainError::InvalidIdentifier)
             }
         }
         None => {
@@ -1465,13 +1467,13 @@ fn parse_jpmag(raw: &str) -> Result<BookIdentifier, BookDomainError> {
                     canonical: format!("JPMAG:{raw}"),
                 })
             } else {
-                Err(BookDomainError::InvalidIdentifier)
+                Err(BookMetadataDomainError::InvalidIdentifier)
             }
         }
     }
 }
 
-fn parse_gpn(raw: &str) -> Result<BookIdentifier, BookDomainError> {
+fn parse_gpn(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
     if raw.len() == 10
         && raw.bytes().all(|b| b.is_ascii_digit())
         && raw.bytes().any(|b| b != b'0')
@@ -1481,11 +1483,11 @@ fn parse_gpn(raw: &str) -> Result<BookIdentifier, BookDomainError> {
             canonical: format!("GPN:{raw}"),
         })
     } else {
-        Err(BookDomainError::InvalidIdentifier)
+        Err(BookMetadataDomainError::InvalidIdentifier)
     }
 }
 
-fn parse_ecn(raw: &str) -> Result<BookIdentifier, BookDomainError> {
+fn parse_ecn(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
     let body = strip_prefix_ci(raw, "ecn-").unwrap_or(raw);
     let clean = if body.len() == 20 && body.bytes().all(|b| b.is_ascii_digit()) {
         body.to_owned()
@@ -1498,7 +1500,7 @@ fn parse_ecn(raw: &str) -> Result<BookIdentifier, BookDomainError> {
             || parts[3].len() != 9
             || !parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit()))
         {
-            return Err(BookDomainError::InvalidIdentifier);
+            return Err(BookMetadataDomainError::InvalidIdentifier);
         }
         parts.concat()
     };
@@ -1506,7 +1508,7 @@ fn parse_ecn(raw: &str) -> Result<BookIdentifier, BookDomainError> {
     if parse_ascii_int::<u16>(&clean[4..8], 1990..=2100).is_none()
         || clean[11..20].bytes().all(|b| b == b'0')
     {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
 
     Ok(BookIdentifier {
@@ -1521,10 +1523,10 @@ fn parse_ecn(raw: &str) -> Result<BookIdentifier, BookDomainError> {
     })
 }
 
-fn parse_sbn(raw: &str) -> Result<BookIdentifier, BookDomainError> {
-    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookDomainError::InvalidIdentifier)?;
+fn parse_sbn(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
+    let clean = strip_clean_separators(raw, &['-', ' ']).ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     if clean.len() != 9 {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     let prefixed = format!("0{clean}");
     if is_isbn10_mod11_valid(prefixed.as_bytes()) {
@@ -1533,21 +1535,21 @@ fn parse_sbn(raw: &str) -> Result<BookIdentifier, BookDomainError> {
             canonical: format!("SBN:{}", clean.to_ascii_uppercase()),
         })
     } else {
-        Err(BookDomainError::InvalidIdentifier)
+        Err(BookMetadataDomainError::InvalidIdentifier)
     }
 }
 
-fn parse_bnb(raw: &str) -> Result<BookIdentifier, BookDomainError> {
-    let rest = strip_prefix_ci(raw, "gb").ok_or(BookDomainError::InvalidIdentifier)?;
+fn parse_bnb(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
+    let rest = strip_prefix_ci(raw, "gb").ok_or(BookMetadataDomainError::InvalidIdentifier)?;
     if rest.len() != 7 {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     let bytes = rest.as_bytes();
     let valid = (bytes[0].is_ascii_alphabetic() || bytes[0].is_ascii_digit())
         && bytes[1..].iter().all(u8::is_ascii_digit)
         && bytes[1..].iter().any(|&b| b != b'0');
     if !valid {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     Ok(BookIdentifier {
         scheme: BookIdentifierScheme::Bnb,
@@ -1555,17 +1557,17 @@ fn parse_bnb(raw: &str) -> Result<BookIdentifier, BookDomainError> {
     })
 }
 
-fn parse_dnb(raw: &str) -> Result<BookIdentifier, BookDomainError> {
+fn parse_dnb(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
     let bytes = raw.as_bytes();
     if !(8..=10).contains(&bytes.len()) {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     let (body, last) = bytes.split_at(bytes.len() - 1);
     if !body.iter().all(u8::is_ascii_digit)
         || body.iter().all(|&b| b == b'0')
         || !(last[0].is_ascii_digit() || last[0] == b'X' || last[0] == b'x')
     {
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     Ok(BookIdentifier {
         scheme: BookIdentifierScheme::Dnb,
@@ -1573,7 +1575,7 @@ fn parse_dnb(raw: &str) -> Result<BookIdentifier, BookDomainError> {
     })
 }
 
-fn parse_bnf(raw: &str) -> Result<BookIdentifier, BookDomainError> {
+fn parse_bnf(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
     let body = strip_prefix_ci(raw, "ark:/12148/").unwrap_or(raw);
     if let Some(cb_rest) = strip_prefix_ci(body, "cb") {
         let bytes = cb_rest.as_bytes();
@@ -1587,7 +1589,7 @@ fn parse_bnf(raw: &str) -> Result<BookIdentifier, BookDomainError> {
                 canonical: format!("BNF:cb{}", cb_rest.to_ascii_lowercase()),
             });
         }
-        return Err(BookDomainError::InvalidIdentifier);
+        return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     if let Some(fr_rest) = strip_prefix_ci(body, "frbnf")
         && (8..=9).contains(&fr_rest.len())
@@ -1599,7 +1601,7 @@ fn parse_bnf(raw: &str) -> Result<BookIdentifier, BookDomainError> {
             canonical: format!("BNF:FRBNF{fr_rest}"),
         });
     }
-    Err(BookDomainError::InvalidIdentifier)
+    Err(BookMetadataDomainError::InvalidIdentifier)
 }
 
 
@@ -1611,5 +1613,69 @@ bitflags! {
         const DEFAULT_COLLAPSED = 1 << 0;
         /// Entry points to an external link/URI rather than an in-book location.
         const EXTERNAL_LINK = 1 << 1;
+    }
+}
+
+pub const MAX_BOOKMARK_LABEL_CHARS: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Display, From, AsRef, Into)]
+pub struct BookmarkId(Uuid);
+
+impl BookmarkId {
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+
+    pub const fn from_uuid(id: Uuid) -> Self {
+        Self(id)
+    }
+
+    pub const fn as_uuid(&self) -> Uuid {
+        self.0
+    }
+
+    pub const fn into_inner(self) -> Uuid {
+        self.0
+    }
+
+    pub fn parse(value: impl AsRef<str>) -> Result<Self, BookmarkDomainError> {
+        let raw = value.as_ref();
+        if raw.is_empty() {
+            return Err(BookmarkDomainError::InvalidId);
+        }
+        Uuid::parse_str(raw)
+            .map(Self)
+            .map_err(|_| BookmarkDomainError::InvalidId)
+    }
+}
+
+impl Default for BookmarkId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Display, AsRef, Into)]
+pub struct BookmarkLabel(String);
+
+impl BookmarkLabel {
+    pub fn parse(value: impl AsRef<str> + Into<String>) -> Result<Self, BookmarkDomainError> {
+        let raw = value.as_ref();
+        if raw.is_empty()
+            || raw.trim() != raw
+            || raw.chars().any(char::is_control)
+            || raw.chars().count() > MAX_BOOKMARK_LABEL_CHARS
+        {
+            return Err(BookmarkDomainError::InvalidLabel);
+        }
+        Ok(Self(value.into()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_inner(self) -> String {
+        self.0
     }
 }

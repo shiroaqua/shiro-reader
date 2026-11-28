@@ -145,10 +145,22 @@ export interface ReaderPageStats {
 export interface RelocationSnapshot {
   readonly locator: NavigationLocator
   readonly fraction: number
+  readonly unitOffset?: number | undefined
   readonly sectionIndex: number
   readonly sectionTotal: number
   readonly activeTocIndex: number | null
   readonly pageStats: ReaderPageStats | null
+}
+
+export interface ActiveHighlightTapPayload {
+  readonly highlightId: UUID
+  readonly sectionIndex: number
+  readonly anchor: {
+    readonly preferredPlacement: "top" | "bottom" | "inside-top"
+    readonly anchorX: number
+    readonly topY: number
+    readonly bottomY: number
+  }
 }
 
 export interface ReaderBookMetadata {
@@ -187,6 +199,8 @@ export interface FootnotePayload {
 export interface ReaderEngineEvents {
   onRelocate: (snapshot: RelocationSnapshot) => void
   onSelectionChange: (selection: SelectionContext | null) => void
+  onHighlightTap?: ((payload: ActiveHighlightTapPayload) => void) | undefined
+  onSectionPointerDown?: (() => void) | undefined
   onViewportTap: (normX: number, normY: number) => void
   onExternalLink: (url: string) => void
   onInternalLink?: ((href: string, before: RelocationSnapshot | null) => void) | undefined
@@ -215,6 +229,10 @@ export interface OpenDocumentParams {
   readonly events: ReaderEngineEvents
 }
 
+export interface NavigateLocatorOptions {
+  readonly align?: "start" | "center" | undefined
+}
+
 export interface ReaderDocumentInstance {
   readonly format: BookFormat
   readonly capabilities: EngineCapabilities
@@ -231,7 +249,10 @@ export interface ReaderDocumentInstance {
   goRight(): Promise<void>
   goPrev(): Promise<void>
   goNext(): Promise<void>
-  goToLocator(locator: NavigationLocator): Promise<void>
+  goToLocator(
+    locator: NavigationLocator | BookmarkLocator,
+    options?: NavigateLocatorOptions
+  ): Promise<void>
   goToFraction(fraction: number): Promise<void>
 
   clearSelection(): void

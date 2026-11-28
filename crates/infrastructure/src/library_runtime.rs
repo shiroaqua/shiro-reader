@@ -14,10 +14,7 @@ use shiro_application::library::{
 
 use crate::{
     db::pool::connect_library,
-    repositories::{
-        book_repository::SqliteBookRepository,
-        tag_repository::SqliteTagRepository,
-    },
+    repositories::{book_repository::SqliteBookRepository, tag_repository::SqliteTagRepository},
     storage::book_file_storage::LocalBookFileStorage,
 };
 

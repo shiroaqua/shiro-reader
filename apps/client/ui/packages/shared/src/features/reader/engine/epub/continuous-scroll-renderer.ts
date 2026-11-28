@@ -1,5 +1,7 @@
+import { Overlayer } from "foliate-js/overlayer.js"
 import type { EPUB, EpubSection } from "foliate-js/epub.js"
 import type { CompiledReaderStyle } from "../../contracts/settings"
+import { measureTargetVerticalBounds } from "./overlayer-renderer"
 
 export interface ContinuousScrollRelocateDetail {
   readonly sectionIndex: number
@@ -40,6 +42,7 @@ interface MountedContinuousSlot {
   readonly section: EpubSection
   readonly wrapper: HTMLElement
   readonly iframe: HTMLIFrameElement
+  readonly overlayer: Overlayer
   readonly doc: Document
   readonly styleEl: HTMLStyleElement | SVGStyleElement
   readonly controller: AbortController
@@ -412,21 +415,24 @@ export class ContinuousScrollRenderer {
     return this.slots.map((slot) => ({
       index: slot.index,
       doc: slot.doc,
+      overlayer: slot.overlayer,
     }))
   }
 
   async goTo(target: {
     index: number
     anchor?: ((doc: Document) => Range | Element | number | null) | undefined
+    align?: "start" | "center" | undefined
   }): Promise<void> {
     if (this.destroyed) return
     const sectionCount = this.book.sections.length
     if (sectionCount === 0) return
 
+    const align = target.align ?? "start"
     const targetIndex = Math.min(sectionCount - 1, Math.max(0, target.index))
     const existing = this.slots.find((slot) => slot.index === targetIndex)
     if (existing) {
-      this.scrollToSlotAnchor(existing, target.anchor)
+      this.scrollToSlotAnchor(existing, target.anchor, align)
       this.emitRelocationNow()
       void this.ensureAdjacentLoaded()
       return
@@ -442,7 +448,7 @@ export class ContinuousScrollRenderer {
       return
     }
 
-    this.scrollToSlotAnchor(mounted, target.anchor)
+    this.scrollToSlotAnchor(mounted, target.anchor, align)
     this.emitRelocationNow()
     await this.ensureAdjacentLoaded()
   }
@@ -757,12 +763,21 @@ export class ContinuousScrollRenderer {
 
     if (widthPx !== null) {
       slot.iframe.style.width = `${widthPx}px`
+      slot.overlayer.element.style.width = `${widthPx}px`
     } else {
       slot.iframe.style.width = "100%"
+      slot.overlayer.element.style.width = "100%"
     }
     slot.iframe.style.height = `${measured}px`
+    slot.overlayer.element.style.top = `${slot.verticalPaddingPx}px`
+    slot.overlayer.element.style.height = `${measured}px`
     slot.measuredHeight = measured
     slot.totalSlotHeight = measured + slot.verticalPaddingPx * 2
+    try {
+      slot.overlayer.redraw()
+    } catch {
+      // Ignore overlay redraw error if DOM is unmounted.
+    }
 
     if (
       slot.verticalMode === "vertical-rl" &&
@@ -840,6 +855,7 @@ export class ContinuousScrollRenderer {
       this.currentStyle.paginatorAttributes.margin
     )
     Object.assign(wrapper.style, {
+      position: "relative",
       width: "100%",
       flex: "0 0 auto",
       boxSizing: "border-box",
@@ -920,11 +936,23 @@ export class ContinuousScrollRenderer {
         doc.documentElement.setAttribute("dir", "rtl")
       }
 
+      const overlayer = new Overlayer(doc)
+      Object.assign(overlayer.element.style, {
+        position: "absolute",
+        top: `${verticalPaddingPx}px`,
+        left: "0",
+        width: "100%",
+        height: "0px",
+        pointerEvents: "none",
+      })
+      wrapper.appendChild(overlayer.element)
+
       const slot: MountedContinuousSlot = {
         index: sectionIndex,
         section,
         wrapper,
         iframe,
+        overlayer,
         doc,
         styleEl,
         controller: slotController,
@@ -949,8 +977,11 @@ export class ContinuousScrollRenderer {
       const { widthPx, heightPx: measured } = this.measureSlotDimensions(slot)
       if (widthPx !== null) {
         iframe.style.width = `${widthPx}px`
+        overlayer.element.style.width = `${widthPx}px`
       }
       iframe.style.height = `${measured}px`
+      overlayer.element.style.top = `${slot.verticalPaddingPx}px`
+      overlayer.element.style.height = `${measured}px`
       slot.measuredHeight = measured
       slot.totalSlotHeight = measured + slot.verticalPaddingPx * 2
 
@@ -1161,7 +1192,8 @@ export class ContinuousScrollRenderer {
 
   private scrollToSlotAnchor(
     slot: MountedContinuousSlot,
-    anchor?: ((doc: Document) => Range | Element | number | null) | undefined
+    anchor?: ((doc: Document) => Range | Element | number | null) | undefined,
+    align: "start" | "center" = "start"
   ): void {
     const idx = this.slots.indexOf(slot)
     if (idx < 0) return
@@ -1177,6 +1209,24 @@ export class ContinuousScrollRenderer {
     }
 
     if (resolved && typeof resolved === "object") {
+      if (align === "center" && !slot.isVerticalWriting) {
+        const verticalBounds = measureTargetVerticalBounds(resolved)
+        if (verticalBounds) {
+          const anchorCenter =
+            bounds.top +
+            slot.verticalPaddingPx +
+            (verticalBounds.top + verticalBounds.bottom) / 2
+          const maxScroll = Math.max(
+            0,
+            this.getTotalStackHeight() - viewportHeight
+          )
+          this.scroller.scrollTop = Math.min(
+            maxScroll,
+            Math.max(0, anchorCenter - viewportHeight / 2)
+          )
+          return
+        }
+      }
       const rect = findFirstNonEmptyRect(resolved)
       if (rect) {
         this.scroller.scrollTop = Math.max(

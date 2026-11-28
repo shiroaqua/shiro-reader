@@ -5,6 +5,8 @@ import { resetLibraryBridge } from "@shiro/ui-shared/api/library"
 import { resetReaderBridge } from "@shiro/ui-shared/api/reader-bridge"
 import { setCoverUrlBase } from "@shiro/ui-shared/api/tauri-bridge"
 import { resetBookImportState } from "@shiro/ui-shared/features/books/book-import-store"
+import { resetBookAnnotationStoreForTest } from "@shiro/ui-shared/features/reader/annotations/book-annotation-store"
+import { resetHighlightPreferencesForTest } from "@shiro/ui-shared/features/reader/annotations/palette"
 import { resetReaderSettingsStoreForTest } from "@shiro/ui-shared/features/reader/settings/reader-settings-store"
 import { resetErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
@@ -113,6 +115,8 @@ afterEach(() => {
   resetLibraryBridge()
   resetReaderBridge()
   resetReaderSettingsStoreForTest()
+  resetBookAnnotationStoreForTest()
+  resetHighlightPreferencesForTest()
   localStorage.clear()
   resetMediaMocks()
   tauriTestHost.reset()

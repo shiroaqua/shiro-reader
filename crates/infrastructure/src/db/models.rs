@@ -1,9 +1,16 @@
 use shiro_domain::library::{
     book::{
-        entity::{Book, BookMetadata},
+        entity::{Book, BookMetadata, Bookmark},
+        locator::{BookProgression, BookmarkLocator, HighlightLocator},
         value_objects::{
             BookDescription, BookId, BookIdentifier, BookLanguage, BookPublishedDate,
-            BookPublisher, BookSubtitle, BookTitle,
+            BookPublisher, BookSubtitle, BookTitle, BookmarkId, BookmarkLabel,
+        },
+    },
+    span::{
+        entity::BookSpan,
+        value_objects::{
+            BookSpanId, HighlightAppearance, HighlightColor, HighlightStyle, SpanQuote,
         },
     },
     tag::{
@@ -22,7 +29,9 @@ use shiro_domain::identity::{
     },
 };
 
-use super::scalars::{DbBookAuthors, DbBookHash, DbTagValueRule, DbTimestamp};
+use super::scalars::{
+    DbBookAuthors, DbBookHash, DbBookmarkLocator, DbHighlightLocator, DbTagValueRule, DbTimestamp,
+};
 
 #[derive(Debug, Clone, toasty::Model)]
 #[table = "books"]
@@ -271,6 +280,206 @@ impl From<BookTagRecord> for BookTag {
             record.updated_at.into(),
             record.deleted_at.map(Into::into),
         )
+    }
+}
+
+#[derive(Debug, Clone, toasty::Model)]
+#[table = "book_bookmarks"]
+#[index(book_id, section_key)]
+#[unique(book_id, locator)]
+pub struct BookBookmarkRecord {
+    #[key]
+    pub id: Uuid,
+    pub book_id: Uuid,
+    pub section_key: String,
+    pub unit_index: Option<u32>,
+    pub progression: Option<f64>,
+    pub locator: DbBookmarkLocator,
+    pub label: Option<String>,
+    pub created_at: DbTimestamp,
+    pub updated_at: DbTimestamp,
+}
+
+impl BookBookmarkRecord {
+    pub fn into_create(self) -> <Self as toasty::codegen_support::Model>::Create {
+        Self::create()
+            .id(self.id)
+            .book_id(self.book_id)
+            .section_key(self.section_key)
+            .unit_index(self.unit_index)
+            .progression(self.progression)
+            .locator(self.locator)
+            .label(self.label)
+            .created_at(self.created_at)
+            .updated_at(self.updated_at)
+    }
+}
+
+impl From<Bookmark> for BookBookmarkRecord {
+    fn from(bookmark: Bookmark) -> Self {
+        let inner = bookmark.into_inner();
+        let section_key = inner.locator.section_key().as_key_str().into_owned();
+        let unit_index = inner.locator.unit_index();
+        Self {
+            id: inner.id.as_uuid(),
+            book_id: inner.book_id.as_uuid(),
+            section_key,
+            unit_index,
+            progression: inner.progression.map(BookProgression::value),
+            locator: DbBookmarkLocator(inner.locator),
+            label: inner.label.map(BookmarkLabel::into_inner),
+            created_at: DbTimestamp(inner.created_at),
+            updated_at: DbTimestamp(inner.updated_at),
+        }
+    }
+}
+
+impl TryFrom<BookBookmarkRecord> for Bookmark {
+    type Error = anyhow::Error;
+
+    fn try_from(record: BookBookmarkRecord) -> Result<Self, Self::Error> {
+        let locator: BookmarkLocator = record.locator.into();
+        anyhow::ensure!(
+            record.section_key == locator.section_key().as_key_str(),
+            "bookmark section_key mismatch"
+        );
+        anyhow::ensure!(
+            record.unit_index == locator.unit_index(),
+            "bookmark unit_index mismatch"
+        );
+        let progression = record.progression.map(BookProgression::new).transpose()?;
+        let label = record.label.map(BookmarkLabel::parse).transpose()?;
+        Ok(Bookmark::reconstruct(
+            BookmarkId::from_uuid(record.id),
+            BookId::from_uuid(record.book_id),
+            locator,
+            progression,
+            label,
+            record.created_at.into(),
+            record.updated_at.into(),
+        )?)
+    }
+}
+
+#[derive(Debug, Clone, toasty::Model)]
+#[table = "book_spans"]
+#[index(book_id, section_key)]
+pub struct BookSpanRecord {
+    #[key]
+    pub id: Uuid,
+    pub book_id: Uuid,
+    pub section_key: String,
+    pub unit_index: Option<u32>,
+    pub progression: Option<f64>,
+    pub locator: DbHighlightLocator,
+    pub quote: String,
+    pub style: Option<String>,
+    pub color: Option<String>,
+    pub created_at: DbTimestamp,
+    pub updated_at: DbTimestamp,
+}
+
+impl BookSpanRecord {
+    pub fn into_create(self) -> <Self as toasty::codegen_support::Model>::Create {
+        Self::create()
+            .id(self.id)
+            .book_id(self.book_id)
+            .section_key(self.section_key)
+            .unit_index(self.unit_index)
+            .progression(self.progression)
+            .locator(self.locator)
+            .quote(self.quote)
+            .style(self.style)
+            .color(self.color)
+            .created_at(self.created_at)
+            .updated_at(self.updated_at)
+    }
+}
+
+impl From<BookSpan> for BookSpanRecord {
+    fn from(span: BookSpan) -> Self {
+        let inner = span.into_inner();
+        let section_key = inner.locator.section_key().as_key_str().into_owned();
+        let unit_index = inner.locator.unit_index();
+        let (style, color) = match inner.appearance {
+            Some(appearance) => {
+                let (style, color) = appearance.into_parts();
+                (
+                    Some(style.as_str().to_owned()),
+                    color.map(HighlightColor::into_inner),
+                )
+            }
+            None => (None, None),
+        };
+        Self {
+            id: inner.id.as_uuid(),
+            book_id: inner.book_id.as_uuid(),
+            section_key,
+            unit_index,
+            progression: inner.progression.map(BookProgression::value),
+            locator: DbHighlightLocator(inner.locator),
+            quote: inner.quote.into_inner(),
+            style,
+            color,
+            created_at: DbTimestamp(inner.created_at),
+            updated_at: DbTimestamp(inner.updated_at),
+        }
+    }
+}
+
+impl TryFrom<BookSpanRecord> for BookSpan {
+    type Error = anyhow::Error;
+
+    fn try_from(record: BookSpanRecord) -> Result<Self, Self::Error> {
+        let locator: HighlightLocator = record.locator.into();
+        anyhow::ensure!(
+            record.section_key == locator.section_key().as_key_str(),
+            "book span section_key mismatch"
+        );
+        anyhow::ensure!(
+            record.unit_index == locator.unit_index(),
+            "book span unit_index mismatch"
+        );
+        let progression = record.progression.map(BookProgression::new).transpose()?;
+        let quote = SpanQuote::parse(record.quote)?;
+        let appearance = match (record.style, record.color) {
+            (None, None) => None,
+            (Some(style), color) => {
+                let style = HighlightStyle::parse(&style)?;
+                let color = color.map(HighlightColor::parse).transpose()?;
+                Some(HighlightAppearance::from_parts(style, color)?)
+            }
+            (None, Some(_)) => anyhow::bail!("book span has color without style"),
+        };
+        Ok(BookSpan::reconstruct(
+            BookSpanId::from_uuid(record.id),
+            BookId::from_uuid(record.book_id),
+            locator,
+            progression,
+            quote,
+            appearance,
+            record.created_at.into(),
+            record.updated_at.into(),
+        )?)
+    }
+}
+
+#[derive(Debug, Clone, toasty::Model)]
+#[table = "book_span_sections"]
+#[key(span_id, section_key)]
+#[index(book_id, section_key)]
+pub struct BookSpanSectionRecord {
+    pub span_id: Uuid,
+    pub book_id: Uuid,
+    pub section_key: String,
+}
+
+impl BookSpanSectionRecord {
+    pub fn into_create(self) -> <Self as toasty::codegen_support::Model>::Create {
+        Self::create()
+            .span_id(self.span_id)
+            .book_id(self.book_id)
+            .section_key(self.section_key)
     }
 }
 

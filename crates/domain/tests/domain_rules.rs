@@ -1,7 +1,7 @@
 use shiro_domain::library::{
     book::{
-        entity::{Book, BookFields},
-        errors::BookDomainError,
+        entity::{Book, BookFields, Bookmark, BookmarkFields},
+        errors::{BookDomainError, BookMetadataDomainError, BookmarkDomainError},
         locator::{
             BookAnchor, BookProgression, BookmarkLocator, EpubAnchor, EpubCfi, EpubFragment,
             EpubNavTarget, EpubPointCfi, EpubPointTarget, EpubRangeCfi, EpubResourcePath,
@@ -12,7 +12,16 @@ use shiro_domain::library::{
         value_objects::{
             BookAuthor, BookDescription, BookFileType, BookHash, BookId, BookIdentifier,
             BookIdentifierScheme, BookLanguage, BookPublishedDate, BookPublisher, BookStatus,
-            BookSubtitle, BookTitle, MAX_BOOK_AUTHORS, TocEntryFlags,
+            BookSubtitle, BookTitle, BookmarkId, BookmarkLabel, MAX_BOOKMARK_LABEL_CHARS,
+            MAX_BOOK_AUTHORS, TocEntryFlags,
+        },
+    },
+    span::{
+        entity::{BookSpan, BookSpanFields},
+        errors::BookSpanDomainError,
+        value_objects::{
+            BookSpanId, HighlightAppearance, HighlightColor, HighlightStyle,
+            MAX_SPAN_QUOTE_CHARS, SpanQuote,
         },
     },
     tag::{
@@ -1033,19 +1042,19 @@ fn book_metadata_value_objects_validate_and_canonicalize_correctly() {
     );
     assert_eq!(
         BookPublisher::parse("").unwrap_err(),
-        BookDomainError::InvalidPublisher
+        BookMetadataDomainError::InvalidPublisher
     );
     assert_eq!(
         BookPublisher::parse(" Shiro ").unwrap_err(),
-        BookDomainError::InvalidPublisher
+        BookMetadataDomainError::InvalidPublisher
     );
     assert_eq!(
         BookPublisher::parse("Shiro\nPress").unwrap_err(),
-        BookDomainError::InvalidPublisher
+        BookMetadataDomainError::InvalidPublisher
     );
     assert_eq!(
         BookPublisher::parse("x".repeat(257)).unwrap_err(),
-        BookDomainError::InvalidPublisher
+        BookMetadataDomainError::InvalidPublisher
     );
 
     // Description (allows newlines & tabs, rejects other control chars)
@@ -1055,19 +1064,19 @@ fn book_metadata_value_objects_validate_and_canonicalize_correctly() {
     );
     assert_eq!(
         BookDescription::parse("").unwrap_err(),
-        BookDomainError::InvalidDescription
+        BookMetadataDomainError::InvalidDescription
     );
     assert_eq!(
         BookDescription::parse("  padded  ").unwrap_err(),
-        BookDomainError::InvalidDescription
+        BookMetadataDomainError::InvalidDescription
     );
     assert_eq!(
         BookDescription::parse("bad\x00char").unwrap_err(),
-        BookDomainError::InvalidDescription
+        BookMetadataDomainError::InvalidDescription
     );
     assert_eq!(
         BookDescription::parse("a".repeat(16_385)).unwrap_err(),
-        BookDomainError::InvalidDescription
+        BookMetadataDomainError::InvalidDescription
     );
 
     // Published date (YYYY / YYYY-MM / YYYY-MM-DD)
@@ -1101,7 +1110,7 @@ fn book_metadata_value_objects_validate_and_canonicalize_correctly() {
     ] {
         assert_eq!(
             BookPublishedDate::parse(bad_date).unwrap_err(),
-            BookDomainError::InvalidPublishedDate,
+            BookMetadataDomainError::InvalidPublishedDate,
             "date {bad_date:?} should fail"
         );
     }
@@ -1136,7 +1145,7 @@ fn book_metadata_value_objects_validate_and_canonicalize_correctly() {
     ] {
         assert_eq!(
             BookLanguage::parse(bad_lang).unwrap_err(),
-            BookDomainError::InvalidLanguage,
+            BookMetadataDomainError::InvalidLanguage,
             "language {bad_lang:?} should fail"
         );
     }
@@ -1229,7 +1238,7 @@ fn book_identifier_validates_all_international_and_national_schemes_with_round_t
     for bad in invalid_cases {
         assert_eq!(
             BookIdentifier::parse(bad).unwrap_err(),
-            BookDomainError::InvalidIdentifier,
+            BookMetadataDomainError::InvalidIdentifier,
             "expected {bad:?} to be rejected"
         );
     }
@@ -1255,35 +1264,38 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
     // Clearing already-empty fields is rejected as unchanged for every field.
     assert_eq!(
         meta.clear_subtitle().unwrap_err(),
-        BookDomainError::SubtitleUnchanged
+        BookMetadataDomainError::SubtitleUnchanged
     );
     assert_eq!(
         meta.clear_authors().unwrap_err(),
-        BookDomainError::AuthorsUnchanged
+        BookMetadataDomainError::AuthorsUnchanged
     );
     assert_eq!(
         meta.clear_publisher().unwrap_err(),
-        BookDomainError::PublisherUnchanged
+        BookMetadataDomainError::PublisherUnchanged
     );
     assert_eq!(
         meta.clear_published_date().unwrap_err(),
-        BookDomainError::PublishedDateUnchanged
+        BookMetadataDomainError::PublishedDateUnchanged
     );
     assert_eq!(
         meta.clear_language().unwrap_err(),
-        BookDomainError::LanguageUnchanged
+        BookMetadataDomainError::LanguageUnchanged
     );
     assert_eq!(
         meta.clear_description().unwrap_err(),
-        BookDomainError::DescriptionUnchanged
+        BookMetadataDomainError::DescriptionUnchanged
     );
     assert_eq!(
         meta.clear_identifier().unwrap_err(),
-        BookDomainError::IdentifierUnchanged
+        BookMetadataDomainError::IdentifierUnchanged
     );
 
     // Restoring active metadata fails.
-    assert_eq!(meta.restore().unwrap_err(), BookDomainError::NotDeleted);
+    assert_eq!(
+        meta.restore().unwrap_err(),
+        BookMetadataDomainError::NotDeleted
+    );
 
     let sub_change = meta
         .change_subtitle(BookSubtitle::parse("Shadow of the Moon").unwrap())
@@ -1359,7 +1371,7 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
     assert_eq!(
         meta.change_subtitle(BookSubtitle::parse("Shadow of the Moon").unwrap())
             .unwrap_err(),
-        BookDomainError::SubtitleUnchanged
+        BookMetadataDomainError::SubtitleUnchanged
     );
     assert_eq!(
         meta.change_authors(vec![
@@ -1367,11 +1379,11 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
             BookAuthor::parse("Fuyumi Ono").unwrap(),
         ])
         .unwrap_err(),
-        BookDomainError::AuthorsUnchanged
+        BookMetadataDomainError::AuthorsUnchanged
     );
     assert_eq!(
         meta.change_authors(vec![]).unwrap_err(),
-        BookDomainError::InvalidAuthor
+        BookMetadataDomainError::InvalidAuthor
     );
     assert_eq!(
         meta.change_authors(vec![
@@ -1379,32 +1391,32 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
             BookAuthor::parse("Dup").unwrap(),
         ])
         .unwrap_err(),
-        BookDomainError::InvalidAuthor
+        BookMetadataDomainError::InvalidAuthor
     );
     assert_eq!(
         meta.change_publisher(BookPublisher::parse("O'Reilly").unwrap())
             .unwrap_err(),
-        BookDomainError::PublisherUnchanged
+        BookMetadataDomainError::PublisherUnchanged
     );
     assert_eq!(
         meta.change_published_date(BookPublishedDate::parse("2025-01-15").unwrap())
             .unwrap_err(),
-        BookDomainError::PublishedDateUnchanged
+        BookMetadataDomainError::PublishedDateUnchanged
     );
     assert_eq!(
         meta.change_language(BookLanguage::parse("en-US").unwrap())
             .unwrap_err(),
-        BookDomainError::LanguageUnchanged
+        BookMetadataDomainError::LanguageUnchanged
     );
     assert_eq!(
         meta.change_description(BookDescription::parse("Systems handbook").unwrap())
             .unwrap_err(),
-        BookDomainError::DescriptionUnchanged
+        BookMetadataDomainError::DescriptionUnchanged
     );
     assert_eq!(
         meta.change_identifier(BookIdentifier::parse("978-0-306-40615-7").unwrap())
             .unwrap_err(),
-        BookDomainError::IdentifierUnchanged
+        BookMetadataDomainError::IdentifierUnchanged
     );
 
     // Clearing populated fields succeeds, tracks dirty fields, and rejects duplicate clear.
@@ -1416,7 +1428,7 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
     assert_eq!(meta.subtitle(), None);
     assert_eq!(
         meta.clear_subtitle().unwrap_err(),
-        BookDomainError::SubtitleUnchanged
+        BookMetadataDomainError::SubtitleUnchanged
     );
 
     let clear_authors = meta.clear_authors().unwrap();
@@ -1427,7 +1439,7 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
     assert!(meta.authors().is_empty());
     assert_eq!(
         meta.clear_authors().unwrap_err(),
-        BookDomainError::AuthorsUnchanged
+        BookMetadataDomainError::AuthorsUnchanged
     );
 
     let clear_pub = meta.clear_publisher().unwrap();
@@ -1438,7 +1450,7 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
     assert_eq!(meta.publisher(), None);
     assert_eq!(
         meta.clear_publisher().unwrap_err(),
-        BookDomainError::PublisherUnchanged
+        BookMetadataDomainError::PublisherUnchanged
     );
 
     let clear_date = meta.clear_published_date().unwrap();
@@ -1449,7 +1461,7 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
     assert_eq!(meta.published_date(), None);
     assert_eq!(
         meta.clear_published_date().unwrap_err(),
-        BookDomainError::PublishedDateUnchanged
+        BookMetadataDomainError::PublishedDateUnchanged
     );
 
     let clear_lang = meta.clear_language().unwrap();
@@ -1460,7 +1472,7 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
     assert_eq!(meta.language(), None);
     assert_eq!(
         meta.clear_language().unwrap_err(),
-        BookDomainError::LanguageUnchanged
+        BookMetadataDomainError::LanguageUnchanged
     );
 
     let clear_desc = meta.clear_description().unwrap();
@@ -1471,7 +1483,7 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
     assert_eq!(meta.description(), None);
     assert_eq!(
         meta.clear_description().unwrap_err(),
-        BookDomainError::DescriptionUnchanged
+        BookMetadataDomainError::DescriptionUnchanged
     );
 
     let clear_id = meta.clear_identifier().unwrap();
@@ -1482,7 +1494,7 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
     assert_eq!(meta.identifier(), None);
     assert_eq!(
         meta.clear_identifier().unwrap_err(),
-        BookDomainError::IdentifierUnchanged
+        BookMetadataDomainError::IdentifierUnchanged
     );
 
     // Re-populate fields so reconstruct round-trip exercises mixed Some/None and multi-author state.
@@ -1506,69 +1518,72 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
         BookMetadataFields::DELETED_AT | BookMetadataFields::UPDATED_AT
     );
     assert!(matches!(meta.status(), BookStatus::Deleted { .. }));
-    assert_eq!(meta.mark_deleted().unwrap_err(), BookDomainError::AlreadyDeleted);
+    assert_eq!(
+        meta.mark_deleted().unwrap_err(),
+        BookMetadataDomainError::AlreadyDeleted
+    );
     assert_eq!(
         meta.change_subtitle(BookSubtitle::parse("Blocked").unwrap())
             .unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
     assert_eq!(
         meta.change_authors(vec![BookAuthor::parse("Blocked").unwrap()])
             .unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
     assert_eq!(
         meta.clear_subtitle().unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
     assert_eq!(
         meta.clear_authors().unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
     assert_eq!(
         meta.change_publisher(BookPublisher::parse("Blocked").unwrap())
             .unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
     assert_eq!(
         meta.change_published_date(BookPublishedDate::parse("2025").unwrap())
             .unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
     assert_eq!(
         meta.change_language(BookLanguage::parse("en").unwrap())
             .unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
     assert_eq!(
         meta.change_description(BookDescription::parse("Blocked").unwrap())
             .unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
     assert_eq!(
         meta.change_identifier(BookIdentifier::parse("978-0-306-40615-7").unwrap())
             .unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
     assert_eq!(
         meta.clear_publisher().unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
     assert_eq!(
         meta.clear_published_date().unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
     assert_eq!(
         meta.clear_language().unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
     assert_eq!(
         meta.clear_description().unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
     assert_eq!(
         meta.clear_identifier().unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyDeleted
     );
 
     // Restore clears deleted_at and tracks DELETED_AT | UPDATED_AT.
@@ -1613,11 +1628,11 @@ fn book_subtitle_and_author_value_objects_enforce_validation_and_uniqueness() {
     for bad in ["", " Leading", "Trailing ", "Line\nBreak", "Null\0Char", &too_long] {
         assert_eq!(
             BookSubtitle::parse(bad).unwrap_err(),
-            BookDomainError::InvalidSubtitle
+            BookMetadataDomainError::InvalidSubtitle
         );
         assert_eq!(
             BookAuthor::parse(bad).unwrap_err(),
-            BookDomainError::InvalidAuthor
+            BookMetadataDomainError::InvalidAuthor
         );
     }
 
@@ -1629,21 +1644,254 @@ fn book_subtitle_and_author_value_objects_enforce_validation_and_uniqueness() {
 
     assert_eq!(
         BookAuthor::parse_list(vec![]).unwrap_err(),
-        BookDomainError::InvalidAuthor
+        BookMetadataDomainError::InvalidAuthor
     );
     assert_eq!(
         BookAuthor::parse_list(vec!["Alice".into(), "Alice".into()]).unwrap_err(),
-        BookDomainError::InvalidAuthor
+        BookMetadataDomainError::InvalidAuthor
     );
     assert_eq!(
         BookAuthor::parse_list(vec!["Alice".into(), " ".into()]).unwrap_err(),
-        BookDomainError::InvalidAuthor
+        BookMetadataDomainError::InvalidAuthor
     );
     let too_many: Vec<String> = (0..=MAX_BOOK_AUTHORS)
         .map(|index| format!("Author {index}"))
         .collect();
     assert_eq!(
         BookAuthor::parse_list(too_many).unwrap_err(),
-        BookDomainError::InvalidAuthor
+        BookMetadataDomainError::InvalidAuthor
     );
+}
+
+#[test]
+fn pdf_destination_canonicalizes_negative_zero_coordinates() {
+    let xyz = PdfDestination::xyz(Some(-0.0), Some(-0.0), Some(1.0), None).unwrap();
+    let PdfDestination::Xyz {
+        left,
+        top,
+        zoom,
+        normalized_top,
+    } = xyz
+    else {
+        panic!("expected xyz");
+    };
+    assert!(left.unwrap().is_sign_positive());
+    assert!(top.unwrap().is_sign_positive());
+    assert_eq!(zoom, Some(1.0));
+    assert_eq!(normalized_top, None);
+
+    let fit_h = PdfDestination::fit_h(Some(-0.0), None).unwrap();
+    let PdfDestination::FitH { top, .. } = fit_h else {
+        panic!("expected fit_h");
+    };
+    assert!(top.unwrap().is_sign_positive());
+}
+
+#[test]
+fn bookmark_value_objects_and_lifecycle_enforce_invariants() {
+    let parsed_id = BookmarkId::parse(BookmarkId::new().to_string()).unwrap();
+    assert_eq!(BookmarkId::from_uuid(parsed_id.as_uuid()), parsed_id);
+    assert_eq!(BookmarkId::parse("").unwrap_err(), BookmarkDomainError::InvalidId);
+    assert_eq!(
+        BookmarkId::parse("not-a-uuid").unwrap_err(),
+        BookmarkDomainError::InvalidId
+    );
+
+    let max_label = "b".repeat(MAX_BOOKMARK_LABEL_CHARS);
+    assert_eq!(BookmarkLabel::parse(max_label.clone()).unwrap().as_str(), max_label);
+    let too_long = "b".repeat(MAX_BOOKMARK_LABEL_CHARS + 1);
+    for bad in ["", " Leading", "Trailing ", "Line\nBreak", &too_long] {
+        assert_eq!(
+            BookmarkLabel::parse(bad).unwrap_err(),
+            BookmarkDomainError::InvalidLabel
+        );
+    }
+
+    let locator = BookmarkLocator::epub(
+        Some(1),
+        EpubResourcePath::normalize("/OEBPS/ch1.xhtml").unwrap(),
+        EpubPointTarget::Cfi(EpubPointCfi::parse("epubcfi(/6/4[ch1]!/4/2/1:4)").unwrap()),
+    )
+    .unwrap();
+    let mut bookmark = Bookmark::new(
+        BookId::new(),
+        locator,
+        Some(BookProgression::new(0.25).unwrap()),
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(
+        bookmark.clear_label().unwrap_err(),
+        BookmarkDomainError::LabelUnchanged
+    );
+
+    let first_label = BookmarkLabel::parse("Important passage").unwrap();
+    let change = bookmark.change_label(first_label.clone()).unwrap();
+    assert_eq!(
+        change.fields(),
+        BookmarkFields::LABEL | BookmarkFields::UPDATED_AT
+    );
+    assert_eq!(bookmark.label(), Some(&first_label));
+    assert_eq!(
+        bookmark.change_label(first_label).unwrap_err(),
+        BookmarkDomainError::LabelUnchanged
+    );
+
+    let clear_change = bookmark.clear_label().unwrap();
+    assert_eq!(
+        clear_change.fields(),
+        BookmarkFields::LABEL | BookmarkFields::UPDATED_AT
+    );
+    assert_eq!(bookmark.label(), None);
+
+    let expected = bookmark.clone();
+    let inner = bookmark.into_inner();
+    let reconstructed = Bookmark::reconstruct(
+        inner.id,
+        inner.book_id,
+        inner.locator,
+        inner.progression,
+        inner.label,
+        inner.created_at,
+        inner.updated_at,
+    )
+    .unwrap();
+    assert_eq!(reconstructed, expected);
+}
+
+#[test]
+fn book_span_colors_styles_appearances_and_lifecycle_enforce_invariants() {
+    assert_eq!(
+        BookSpanId::parse("").unwrap_err(),
+        BookSpanDomainError::InvalidId
+    );
+    assert_eq!(
+        BookSpanId::parse("invalid").unwrap_err(),
+        BookSpanDomainError::InvalidId
+    );
+
+    // HighlightColor normalizes #RRGGBB -> #RRGGBBFF and uppercase, and enforces >= 10% opacity.
+    let solid = HighlightColor::parse("#1a2b3c").unwrap();
+    assert_eq!(solid.as_str(), "#1A2B3CFF");
+    assert_eq!(solid.rgba(), (0x1A, 0x2B, 0x3C, 0xFF));
+
+    let min_alpha = HighlightColor::parse("#abcdef1a").unwrap();
+    assert_eq!(min_alpha.as_str(), "#ABCDEF1A");
+    assert_eq!(min_alpha.rgba(), (0xAB, 0xCD, 0xEF, 0x1A));
+
+    for too_transparent in ["#11223300", "#11223319", "#00000001"] {
+        assert_eq!(
+            HighlightColor::parse(too_transparent).unwrap_err(),
+            BookSpanDomainError::ColorTooTransparent
+        );
+    }
+    for malformed in ["", "112233", "#12345", "#1234567", "#123456789", "#GGGGGG", "#112233ZZ"] {
+        assert_eq!(
+            HighlightColor::parse(malformed).unwrap_err(),
+            BookSpanDomainError::InvalidColorFormat
+        );
+    }
+
+    assert_eq!(
+        HighlightStyle::parse("highlight").unwrap(),
+        HighlightStyle::Highlight
+    );
+    assert_eq!(
+        HighlightStyle::parse("underline").unwrap(),
+        HighlightStyle::Underline
+    );
+    assert_eq!(
+        HighlightStyle::parse("wavy_underline").unwrap(),
+        HighlightStyle::WavyUnderline
+    );
+    assert_eq!(
+        HighlightStyle::parse("strikethrough").unwrap(),
+        HighlightStyle::Strikethrough
+    );
+    assert_eq!(
+        HighlightStyle::parse("unknown").unwrap_err(),
+        BookSpanDomainError::InvalidStyle
+    );
+
+    for required_style in [
+        HighlightStyle::Highlight,
+        HighlightStyle::Underline,
+        HighlightStyle::WavyUnderline,
+    ] {
+        assert_eq!(
+            HighlightAppearance::from_parts(required_style, None).unwrap_err(),
+            BookSpanDomainError::MissingColorForStyle
+        );
+        let appearance = HighlightAppearance::from_parts(required_style, Some(solid.clone())).unwrap();
+        assert_eq!(appearance.style(), required_style);
+        assert_eq!(appearance.color(), Some(&solid));
+    }
+
+    let strike_no_color =
+        HighlightAppearance::from_parts(HighlightStyle::Strikethrough, None).unwrap();
+    assert_eq!(strike_no_color.style(), HighlightStyle::Strikethrough);
+    assert_eq!(strike_no_color.color(), None);
+    let strike_colored =
+        HighlightAppearance::from_parts(HighlightStyle::Strikethrough, Some(min_alpha.clone()))
+            .unwrap();
+    assert_eq!(strike_colored.color(), Some(&min_alpha));
+
+    // SpanQuote allows leading/trailing spaces if non-whitespace content exists, rejects blank & control chars.
+    assert_eq!(SpanQuote::parse(" quoted text ").unwrap().as_str(), " quoted text ");
+    assert_eq!(
+        SpanQuote::parse(" \n\t ").unwrap_err(),
+        BookSpanDomainError::InvalidQuote
+    );
+    assert_eq!(
+        SpanQuote::parse("bad\0quote").unwrap_err(),
+        BookSpanDomainError::InvalidQuote
+    );
+    assert_eq!(
+        SpanQuote::parse("q".repeat(MAX_SPAN_QUOTE_CHARS + 1)).unwrap_err(),
+        BookSpanDomainError::InvalidQuote
+    );
+
+    let locator = HighlightLocator::epub(
+        Some(0),
+        EpubResourcePath::parse("OEBPS/ch1.xhtml").unwrap(),
+        EpubRangeCfi::parse("epubcfi(/6/4[ch1]!/4/2,/1:0,/3:10)").unwrap(),
+    )
+    .unwrap();
+    let quote = SpanQuote::parse("Some highlighted text").unwrap();
+
+    let mut anchor = BookSpan::new_anchor(BookId::new(), locator.clone(), None, quote.clone()).unwrap();
+    assert!(!anchor.is_highlight());
+    assert_eq!(
+        anchor.clear_appearance().unwrap_err(),
+        BookSpanDomainError::AppearanceUnchanged
+    );
+
+    let mut span = BookSpan::new_highlight(
+        BookId::new(),
+        locator,
+        Some(BookProgression::new(0.4).unwrap()),
+        quote,
+        strike_no_color.clone(),
+    )
+    .unwrap();
+    assert!(span.is_highlight());
+    assert_eq!(
+        span.change_appearance(strike_no_color).unwrap_err(),
+        BookSpanDomainError::AppearanceUnchanged
+    );
+
+    let change = span.change_appearance(strike_colored.clone()).unwrap();
+    assert_eq!(
+        change.fields(),
+        BookSpanFields::APPEARANCE | BookSpanFields::UPDATED_AT
+    );
+    assert_eq!(span.appearance(), Some(&strike_colored));
+
+    let clear_change = span.clear_appearance().unwrap();
+    assert_eq!(
+        clear_change.fields(),
+        BookSpanFields::APPEARANCE | BookSpanFields::UPDATED_AT
+    );
+    assert!(!span.is_highlight());
 }

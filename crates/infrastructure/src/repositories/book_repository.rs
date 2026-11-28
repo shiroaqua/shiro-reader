@@ -5,8 +5,16 @@ use shiro_application::library::ports::{
 };
 use shiro_domain::library::{
     book::{
-        entity::{Book, BookChange, BookFields, BookMetadata, BookMetadataChange, BookMetadataFields},
-        value_objects::{BookId, BookStatus},
+        entity::{
+            Book, BookChange, BookFields, BookMetadata, BookMetadataChange, BookMetadataFields,
+            Bookmark, BookmarkChange, BookmarkFields,
+        },
+        locator::SectionKey,
+        value_objects::{BookId, BookStatus, BookmarkId},
+    },
+    span::{
+        entity::{BookSpan, BookSpanChange, BookSpanFields},
+        value_objects::BookSpanId,
     },
     tag::entity::{BookTag, BookTagChange, BookTagFields},
 };
@@ -14,7 +22,10 @@ use toasty::{Db, Executor, Transaction};
 use uuid::Uuid;
 
 use crate::db::{
-    models::{BookMetadataRecord, BookRecord, BookTagRecord},
+    models::{
+        BookBookmarkRecord, BookMetadataRecord, BookRecord, BookSpanRecord, BookSpanSectionRecord,
+        BookTagRecord,
+    },
     scalars::{DbBookAuthors, DbTimestamp},
     sqlite::sqlite_error,
 };
@@ -76,6 +87,71 @@ impl BookRepository for SqliteBookRepository {
             .into_iter()
             .filter(|book| book.status() != BookStatus::Active)
             .collect())
+    }
+
+    async fn find_bookmark_by_id(
+        &mut self,
+        id: &BookmarkId,
+    ) -> Result<Bookmark, BookRepositoryError> {
+        find_bookmark_by_id(&mut self.db, id).await
+    }
+
+    async fn list_bookmarks_by_book(
+        &mut self,
+        book_id: &BookId,
+    ) -> Result<Vec<Bookmark>, BookRepositoryError> {
+        let records = BookBookmarkRecord::filter(
+            BookBookmarkRecord::fields()
+                .book_id()
+                .eq(book_id.as_uuid()),
+        )
+        .exec(&mut self.db)
+        .await
+        .map_err(map_bookmark_db_error)?;
+        records
+            .into_iter()
+            .map(Bookmark::try_from)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(BookRepositoryError::Storage)
+    }
+
+    async fn list_bookmarks_by_book_and_section(
+        &mut self,
+        book_id: &BookId,
+        section: &SectionKey,
+    ) -> Result<Vec<Bookmark>, BookRepositoryError> {
+        list_bookmarks_by_book_and_section(&mut self.db, book_id, section).await
+    }
+
+    async fn find_span_by_id(
+        &mut self,
+        id: &BookSpanId,
+    ) -> Result<BookSpan, BookRepositoryError> {
+        find_span_by_id(&mut self.db, id).await
+    }
+
+    async fn list_spans_by_book(
+        &mut self,
+        book_id: &BookId,
+    ) -> Result<Vec<BookSpan>, BookRepositoryError> {
+        let records =
+            BookSpanRecord::filter(BookSpanRecord::fields().book_id().eq(book_id.as_uuid()))
+                .exec(&mut self.db)
+                .await
+                .map_err(map_span_db_error)?;
+        records
+            .into_iter()
+            .map(BookSpan::try_from)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(BookRepositoryError::Storage)
+    }
+
+    async fn list_spans_by_book_and_section(
+        &mut self,
+        book_id: &BookId,
+        section: &SectionKey,
+    ) -> Result<Vec<BookSpan>, BookRepositoryError> {
+        list_spans_by_book_and_section(&mut self.db, book_id, section).await
     }
 
     async fn begin_transaction(
@@ -283,6 +359,139 @@ impl BookTransaction for SqliteBookTransaction<'_> {
             .map_err(map_book_db_error)
     }
 
+    async fn find_bookmark_by_id(
+        &mut self,
+        id: &BookmarkId,
+    ) -> Result<Bookmark, BookRepositoryError> {
+        find_bookmark_by_id(&mut self.tx, id).await
+    }
+
+    async fn list_bookmarks_by_book_and_section(
+        &mut self,
+        book_id: &BookId,
+        section: &SectionKey,
+    ) -> Result<Vec<Bookmark>, BookRepositoryError> {
+        list_bookmarks_by_book_and_section(&mut self.tx, book_id, section).await
+    }
+
+    async fn create_bookmark(
+        &mut self,
+        bookmark: Bookmark,
+    ) -> Result<Bookmark, BookRepositoryError> {
+        let record = BookBookmarkRecord::from(bookmark)
+            .into_create()
+            .exec(&mut self.tx)
+            .await
+            .map_err(map_bookmark_db_error)?;
+        Bookmark::try_from(record).map_err(BookRepositoryError::Storage)
+    }
+
+    async fn apply_bookmark_change(
+        &mut self,
+        change: BookmarkChange<'_>,
+    ) -> Result<(), BookRepositoryError> {
+        if change.is_empty() {
+            return Ok(());
+        }
+        let entity = change.entity();
+        let fields = change.fields();
+        let mut update = BookBookmarkRecord::filter(
+            BookBookmarkRecord::fields().id().eq(entity.id().as_uuid()),
+        )
+        .update();
+        if fields.contains(BookmarkFields::LABEL) {
+            update.set_label(entity.label().map(|label| label.as_str().to_owned()));
+        }
+        if fields.contains(BookmarkFields::UPDATED_AT) {
+            update.set_updated_at(DbTimestamp(entity.updated_at()));
+        }
+        update
+            .exec(&mut self.tx)
+            .await
+            .map_err(map_bookmark_db_error)
+    }
+
+    async fn delete_bookmark(&mut self, id: &BookmarkId) -> Result<(), BookRepositoryError> {
+        BookBookmarkRecord::filter(BookBookmarkRecord::fields().id().eq(id.as_uuid()))
+            .delete()
+            .exec(&mut self.tx)
+            .await
+            .map_err(map_bookmark_db_error)
+    }
+
+    async fn find_span_by_id(
+        &mut self,
+        id: &BookSpanId,
+    ) -> Result<BookSpan, BookRepositoryError> {
+        find_span_by_id(&mut self.tx, id).await
+    }
+
+    async fn list_spans_by_book_and_section(
+        &mut self,
+        book_id: &BookId,
+        section: &SectionKey,
+    ) -> Result<Vec<BookSpan>, BookRepositoryError> {
+        list_spans_by_book_and_section(&mut self.tx, book_id, section).await
+    }
+
+    async fn create_span(&mut self, span: BookSpan) -> Result<BookSpan, BookRepositoryError> {
+        let covered_sections = span.locator().covered_section_keys();
+        let record = BookSpanRecord::from(span)
+            .into_create()
+            .exec(&mut self.tx)
+            .await
+            .map_err(map_span_db_error)?;
+        for section in covered_sections {
+            BookSpanSectionRecord {
+                span_id: record.id,
+                book_id: record.book_id,
+                section_key: section.as_key_str().into_owned(),
+            }
+            .into_create()
+            .exec(&mut self.tx)
+            .await
+            .map_err(map_span_db_error)?;
+        }
+        BookSpan::try_from(record).map_err(BookRepositoryError::Storage)
+    }
+
+    async fn apply_span_change(
+        &mut self,
+        change: BookSpanChange<'_>,
+    ) -> Result<(), BookRepositoryError> {
+        if change.is_empty() {
+            return Ok(());
+        }
+        let entity = change.entity();
+        let fields = change.fields();
+        let mut update =
+            BookSpanRecord::filter(BookSpanRecord::fields().id().eq(entity.id().as_uuid()))
+                .update();
+        if fields.contains(BookSpanFields::APPEARANCE) {
+            let (style, color) = match entity.appearance() {
+                Some(appearance) => (
+                    Some(appearance.style().as_str().to_owned()),
+                    appearance.color().map(|color| color.as_str().to_owned()),
+                ),
+                None => (None, None),
+            };
+            update.set_style(style);
+            update.set_color(color);
+        }
+        if fields.contains(BookSpanFields::UPDATED_AT) {
+            update.set_updated_at(DbTimestamp(entity.updated_at()));
+        }
+        update.exec(&mut self.tx).await.map_err(map_span_db_error)
+    }
+
+    async fn delete_span(&mut self, id: &BookSpanId) -> Result<(), BookRepositoryError> {
+        BookSpanRecord::filter(BookSpanRecord::fields().id().eq(id.as_uuid()))
+            .delete()
+            .exec(&mut self.tx)
+            .await
+            .map_err(map_span_db_error)
+    }
+
     async fn commit(self) -> Result<(), BookRepositoryError> {
         self.tx.commit().await.map_err(map_book_db_error)
     }
@@ -375,6 +584,117 @@ fn map_book_db_error(error: toasty::Error) -> BookRepositoryError {
             .is_some_and(|msg| msg.contains("books.title"))
     {
         return BookRepositoryError::TitleConflict;
+    }
+    BookRepositoryError::Storage(error.into())
+}
+
+async fn find_bookmark_by_id(
+    executor: &mut impl Executor,
+    id: &BookmarkId,
+) -> Result<Bookmark, BookRepositoryError> {
+    let record = BookBookmarkRecord::get_by_id(executor, id.as_uuid())
+        .await
+        .map_err(map_bookmark_db_error)?;
+    Bookmark::try_from(record).map_err(BookRepositoryError::Storage)
+}
+
+async fn list_bookmarks_by_book_and_section(
+    executor: &mut impl Executor,
+    book_id: &BookId,
+    section: &SectionKey,
+) -> Result<Vec<Bookmark>, BookRepositoryError> {
+    let records = BookBookmarkRecord::filter(
+        BookBookmarkRecord::fields()
+            .book_id()
+            .eq(book_id.as_uuid())
+            .and(
+                BookBookmarkRecord::fields()
+                    .section_key()
+                    .eq(section.as_key_str().into_owned()),
+            ),
+    )
+    .exec(executor)
+    .await
+    .map_err(map_bookmark_db_error)?;
+    records
+        .into_iter()
+        .map(Bookmark::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(BookRepositoryError::Storage)
+}
+
+fn map_bookmark_db_error(error: toasty::Error) -> BookRepositoryError {
+    if error.is_record_not_found() {
+        return BookRepositoryError::BookmarkNotFound;
+    }
+    if let Some(rusqlite::Error::SqliteFailure(code, _)) = sqlite_error(&error) {
+        if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY {
+            return BookRepositoryError::NotFound;
+        }
+        if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE {
+            return BookRepositoryError::BookmarkAlreadyExists;
+        }
+    }
+    BookRepositoryError::Storage(error.into())
+}
+
+async fn find_span_by_id(
+    executor: &mut impl Executor,
+    id: &BookSpanId,
+) -> Result<BookSpan, BookRepositoryError> {
+    let record = BookSpanRecord::get_by_id(executor, id.as_uuid())
+        .await
+        .map_err(map_span_db_error)?;
+    BookSpan::try_from(record).map_err(BookRepositoryError::Storage)
+}
+
+async fn list_spans_by_book_and_section(
+    executor: &mut impl Executor,
+    book_id: &BookId,
+    section: &SectionKey,
+) -> Result<Vec<BookSpan>, BookRepositoryError> {
+    let section_records = BookSpanSectionRecord::filter(
+        BookSpanSectionRecord::fields()
+            .book_id()
+            .eq(book_id.as_uuid())
+            .and(
+                BookSpanSectionRecord::fields()
+                    .section_key()
+                    .eq(section.as_key_str().into_owned()),
+            ),
+    )
+    .exec(executor)
+    .await
+    .map_err(map_span_db_error)?;
+
+    let span_ids: Vec<Uuid> = section_records.into_iter().map(|r| r.span_id).collect();
+    let span_records = match span_ids.as_slice() {
+        [] => Vec::new(),
+        [id] => BookSpanRecord::filter(BookSpanRecord::fields().id().eq(*id))
+            .exec(executor)
+            .await
+            .map_err(map_span_db_error)?,
+        ids => BookSpanRecord::filter(BookSpanRecord::fields().id().in_list(ids.to_vec()))
+            .exec(executor)
+            .await
+            .map_err(map_span_db_error)?,
+    };
+
+    span_records
+        .into_iter()
+        .map(BookSpan::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(BookRepositoryError::Storage)
+}
+
+fn map_span_db_error(error: toasty::Error) -> BookRepositoryError {
+    if error.is_record_not_found() {
+        return BookRepositoryError::SpanNotFound;
+    }
+    if let Some(rusqlite::Error::SqliteFailure(code, _)) = sqlite_error(&error)
+        && code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
+    {
+        return BookRepositoryError::NotFound;
     }
     BookRepositoryError::Storage(error.into())
 }

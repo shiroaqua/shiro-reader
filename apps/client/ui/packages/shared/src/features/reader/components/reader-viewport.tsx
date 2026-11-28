@@ -11,9 +11,17 @@ import { READER_ERROR_CODES } from "@shiro/ui-shared/api/reader-bridge"
 import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
+import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
+import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { cn } from "cn"
+import {
+  bookAnnotationStore,
+  useBookAnnotations,
+} from "../annotations/book-annotation-store"
+import { isSameRelocationPosition } from "../annotations/locators"
 import type {
+  ActiveHighlightTapPayload,
   BookFormat,
   EngineCapabilities,
   EphemeralReaderViewState,
@@ -32,6 +40,7 @@ import {
   selectionActionRegistry,
 } from "../selection/action-registry"
 import type { SafeViewportInsets } from "../selection/geometry"
+import { writeTextToClipboard } from "../selection/plugins/copy-action"
 import {
   resolveReaderKeyCommand,
   resolveViewportTapCommand,
@@ -44,6 +53,7 @@ import {
 } from "./external-link-confirm-dialog"
 import { FixedZoomControls } from "./fixed-zoom-controls"
 import { FootnotePopover } from "./footnote-popover"
+import { HighlightEditPopover } from "./highlight-edit-popover"
 import {
   SelectionToolbar,
   type SelectionToolbarViewportBounds,
@@ -134,10 +144,32 @@ export function ReaderViewport({
   const [activeFootnote, setActiveFootnote] = useState<FootnotePayload | null>(
     null
   )
+  const [activeHighlightTap, setActiveHighlightTap] =
+    useState<ActiveHighlightTapPayload | null>(null)
   const [fixedZoom, setFixedZoom] = useState<FixedZoomMode>("fit-page")
   const [viewportBounds, setViewportBounds] =
     useState<SelectionToolbarViewportBounds | null>(null)
   const [openAttempt, setOpenAttempt] = useState(0)
+
+  const annotations = useBookAnnotations(bookId)
+  const activeHighlight = useMemo(
+    () =>
+      activeHighlightTap
+        ? annotations.highlights.find(
+            (item) => item.id === activeHighlightTap.highlightId
+          ) ?? null
+        : null,
+    [annotations.highlights, activeHighlightTap]
+  )
+
+  useBackHandler(
+    activeHighlight !== null && activeHighlightTap !== null,
+    BACK_PRIORITY.readerSelection,
+    () => {
+      setActiveHighlightTap(null)
+      return true
+    }
+  )
 
   // Keep latest callbacks and style in refs so open effect only restarts when document identity changes.
   const latestStyleRef = useRef(compiledStyle)
@@ -147,6 +179,10 @@ export function ReaderViewport({
   const initialViewStateRef = useRef(initialViewState)
   const titleRef = useRef(title)
   const selectionRef = useRef(selection)
+  const activeHighlightTapRef = useRef(activeHighlightTap)
+  const latestRelocationRef = useRef<RelocationSnapshot | null>(null)
+  const highlightTapRelocationRef = useRef<RelocationSnapshot | null>(null)
+  const suppressNextTapRef = useRef(false)
   const selectionRegistryRef = useRef(selectionRegistry)
   const tRef = useRef(t)
   const callbacksRef = useRef({
@@ -170,6 +206,7 @@ export function ReaderViewport({
     initialViewStateRef.current = initialViewState
     titleRef.current = title
     selectionRef.current = selection
+    activeHighlightTapRef.current = activeHighlightTap
     selectionRegistryRef.current = selectionRegistry
     tRef.current = t
     callbacksRef.current = {
@@ -253,6 +290,10 @@ export function ReaderViewport({
     setSelection(null)
     setRelocation(null)
     setActiveFootnote(null)
+    setActiveHighlightTap(null)
+    latestRelocationRef.current = null
+    highlightTapRelocationRef.current = null
+    suppressNextTapRef.current = false
     setFixedZoom("fit-page")
     setInstance(null)
     instanceRef.current = null
@@ -276,19 +317,59 @@ export function ReaderViewport({
         events: {
           onRelocate: (snapshot) => {
             if (disposed) return
+            latestRelocationRef.current = snapshot
+            if (activeHighlightTapRef.current !== null) {
+              if (highlightTapRelocationRef.current === null) {
+                highlightTapRelocationRef.current = snapshot
+              } else if (
+                !isSameRelocationPosition(
+                  highlightTapRelocationRef.current,
+                  snapshot
+                )
+              ) {
+                setActiveHighlightTap(null)
+                highlightTapRelocationRef.current = null
+              }
+            }
+            suppressNextTapRef.current = false
             setRelocation(snapshot)
             callbacksRef.current.onRelocate?.(snapshot)
           },
           onSelectionChange: (sel) => {
             if (disposed) return
+            if (sel !== null) {
+              setActiveHighlightTap(null)
+              highlightTapRelocationRef.current = null
+              suppressNextTapRef.current = false
+            }
             setSelection(sel)
             callbacksRef.current.onSelectionChange?.(sel)
+          },
+          onHighlightTap: (payload) => {
+            if (disposed) return
+            suppressNextTapRef.current = false
+            highlightTapRelocationRef.current = latestRelocationRef.current
+            setActiveHighlightTap(payload)
+          },
+          onSectionPointerDown: () => {
+            if (disposed) return
+            if (activeHighlightTapRef.current !== null) {
+              suppressNextTapRef.current = true
+              highlightTapRelocationRef.current = null
+              setActiveHighlightTap(null)
+            } else {
+              suppressNextTapRef.current = false
+            }
           },
           onSessionChange: (sid) => {
             if (!disposed) callbacksRef.current.onSessionChange?.(sid)
           },
           onViewportTap: (normX, normY) => {
             if (disposed || !activeInstance) return
+            if (suppressNextTapRef.current) {
+              suppressNextTapRef.current = false
+              return
+            }
             const flow = latestStyleRef.current.paginatorAttributes.flow
             const command = resolveViewportTapCommand(
               normX,
@@ -315,6 +396,7 @@ export function ReaderViewport({
           onInternalLink: (href, before) => {
             if (disposed) return
             setActiveFootnote(null)
+            setActiveHighlightTap(null)
             callbacksRef.current.onInternalLink?.(href, before)
           },
           onFootnote: (footnote) => {
@@ -348,6 +430,10 @@ export function ReaderViewport({
             } else if (cmd === "escape" && selectionRef.current) {
               activeInstance.clearSelection()
               setSelection(null)
+              event.preventDefault()
+              return
+            } else if (cmd === "escape" && activeHighlightTapRef.current) {
+              setActiveHighlightTap(null)
               event.preventDefault()
               return
             }
@@ -415,6 +501,10 @@ export function ReaderViewport({
       setRelocation(null)
       setSelection(null)
       setActiveFootnote(null)
+      setActiveHighlightTap(null)
+      latestRelocationRef.current = null
+      highlightTapRelocationRef.current = null
+      suppressNextTapRef.current = false
       callbacksRef.current.onInstanceReady?.(null)
       callbacksRef.current.onSelectionChange?.(null)
       if (current) {
@@ -615,6 +705,35 @@ export function ReaderViewport({
         viewportBounds={viewportBounds}
         viewportCssVars={compiledStyle.viewportCssVars}
         isDarkSurface={compiledStyle.isDarkSurface}
+      />
+
+      <HighlightEditPopover
+        highlight={activeHighlight}
+        anchor={activeHighlightTap?.anchor ?? null}
+        viewportBounds={viewportBounds}
+        safeInsets={safeInsets}
+        viewportCssVars={compiledStyle.viewportCssVars}
+        isDarkSurface={compiledStyle.isDarkSurface}
+        onChangeAppearance={async (item, appearance) => {
+          const updated = await bookAnnotationStore.changeHighlightAppearance(
+            bookId,
+            item.id,
+            appearance
+          )
+          if (updated && updated.id !== item.id) {
+            setActiveHighlightTap((prev) =>
+              prev ? { ...prev, highlightId: updated.id } : null
+            )
+          }
+        }}
+        onCopy={async (quote) => {
+          await writeTextToClipboard(quote)
+        }}
+        onDelete={async (item) => {
+          await bookAnnotationStore.deleteHighlight(bookId, item.id)
+          setActiveHighlightTap(null)
+        }}
+        onClose={() => setActiveHighlightTap(null)}
       />
     </div>
   )

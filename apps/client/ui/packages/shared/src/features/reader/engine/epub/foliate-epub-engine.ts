@@ -1,6 +1,7 @@
 import * as CFI from "foliate-js/epubcfi.js"
 import type { EPUB, EpubSection, EpubTocEntry } from "foliate-js/epub.js"
 import type {
+  FoliateCreateOverlayDetail,
   FoliateExternalLinkDetail,
   FoliateLinkDetail,
   FoliateLoadDetail,
@@ -10,12 +11,16 @@ import type {
 } from "foliate-js/view.js"
 import { readerBridge, type ReaderBridge } from "@shiro/ui-shared/api/reader-bridge"
 import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
+import { bookAnnotationStore } from "../../annotations/book-annotation-store"
+import { isSameRelocationPosition } from "../../annotations/locators"
 import type { SectionAugmenter } from "../../contracts/augmentation"
 import type {
   BookNavigationData,
+  BookmarkLocator,
   EngineCapabilities,
   EphemeralReaderViewState,
   FixedZoomMode,
+  NavigateLocatorOptions,
   NavigationLocator,
   OpenDocumentParams,
   ReaderBookMetadata,
@@ -49,6 +54,13 @@ import {
   isFootnoteReference,
 } from "./footnote-extractor"
 import { inferEpubEntryMime } from "./mime"
+import {
+  SectionHighlightOverlayRegistry,
+  createDocumentFallbackOverlayer,
+  detectHighlightWritingMode,
+  isOverlayerLike,
+  measureTargetVerticalBounds,
+} from "./overlayer-renderer"
 import { RelayoutCoordinator } from "./relayout-coordinator"
 import {
   SectionLifecycleBridge,
@@ -56,7 +68,24 @@ import {
   sanitizeMarkupDocumentWithType,
 } from "./section-bridge"
 import { selectionActionRegistry } from "../../selection/action-registry"
+import {
+  projectSelectionGeometry,
+  type SafeViewportInsets,
+} from "../../selection/geometry"
 import { SelectionObserver } from "../../selection/selection-observer"
+
+function readDocumentSafeInsets(): SafeViewportInsets {
+  if (typeof document === "undefined" || typeof getComputedStyle === "undefined") {
+    return {}
+  }
+  const style = getComputedStyle(document.documentElement)
+  return {
+    top: Number.parseFloat(style.getPropertyValue("--shiro-safe-top")) || 0,
+    bottom: Number.parseFloat(style.getPropertyValue("--shiro-safe-bottom")) || 0,
+    left: Number.parseFloat(style.getPropertyValue("--shiro-safe-left")) || 0,
+    right: Number.parseFloat(style.getPropertyValue("--shiro-safe-right")) || 0,
+  }
+}
 
 export interface FoliateModules {
   readonly View: typeof FoliateView
@@ -881,6 +910,8 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
     let augmentationPipeline: AugmentationPipeline | null = null
     let relayoutCoordinator: RelayoutCoordinator | null = null
     let continuousRenderer: ContinuousScrollRenderer | null = null
+    let unsubscribeAnnotations: (() => void) | null = null
+    const overlayRegistry = new SectionHighlightOverlayRegistry(this.resolver)
     const sectionSelectionControllers = new Map<number, AbortController>()
     const abortSectionSelectionListener = (sectionIndex: number): void => {
       const existing = sectionSelectionControllers.get(sectionIndex)
@@ -910,6 +941,9 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
       abortSignal?.removeEventListener("abort", onExternalAbort)
       lifecycleController.abort()
       abortAllSectionSelectionListeners()
+      unsubscribeAnnotations?.()
+      unsubscribeAnnotations = null
+      overlayRegistry.clear()
       selectionObserver?.dispose()
       sectionBridge?.dispose()
       augmentationPipeline?.dispose()
@@ -1210,33 +1244,32 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         pipeline.updateViewState(params.initialViewState)
       }
 
+      const resolveSectionHref = (idx: number): string => {
+        const id = activeBook.sections[idx]?.id
+        return typeof id === "string" ? id : ""
+      }
+
+      unsubscribeAnnotations = bookAnnotationStore.subscribe(
+        params.bookId,
+        () => {
+          if (destroyed) return
+          overlayRegistry.syncAll(
+            bookAnnotationStore.getSnapshot(params.bookId).highlights
+          )
+        }
+      )
+
       const observer = new SelectionObserver({
         tabId: params.tabId,
         bookId: params.bookId,
         bookHash: params.bookHash,
         format: "EPUB",
         getContainer: () => params.container,
-        getSectionHref: (idx) => {
-          const id = activeBook.sections[idx]?.id
-          return typeof id === "string" ? id : ""
-        },
+        getSectionHref: resolveSectionHref,
         resolver: this.resolver,
         isAndroid: () => isMobilePlatform(),
-        getSafeInsets: () => {
-          if (typeof document === "undefined" || typeof getComputedStyle === "undefined") {
-            return {}
-          }
-          const style = getComputedStyle(document.documentElement)
-          return {
-            top: Number.parseFloat(style.getPropertyValue("--shiro-safe-top")) || 0,
-            bottom:
-              Number.parseFloat(style.getPropertyValue("--shiro-safe-bottom")) || 0,
-            left:
-              Number.parseFloat(style.getPropertyValue("--shiro-safe-left")) || 0,
-            right:
-              Number.parseFloat(style.getPropertyValue("--shiro-safe-right")) || 0,
-          }
-        },
+        getSafeInsets: readDocumentSafeInsets,
+        getProgression: () => lastEmittedRelocation?.fraction ?? null,
         onSelectionChange: (sel) => {
           if (sel === null) {
             relayout.notifySelectionCleared()
@@ -1250,6 +1283,37 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         container: params.container,
         outerContainer: params.outerContainer,
         onViewportTap: (normX, normY) => params.events.onViewportTap(normX, normY),
+        onSectionPointerDown: () => {
+          params.events.onSectionPointerDown?.()
+        },
+        onTapHitTest: (sectionIndex, point, doc) => {
+          if (!params.events.onHighlightTap) return false
+          const hit = overlayRegistry.hitTest(sectionIndex, point)
+          if (!hit) return false
+          const iframe =
+            (doc.defaultView?.frameElement as HTMLIFrameElement | null | undefined) ??
+            null
+          const safeInsets = readDocumentSafeInsets()
+          const anchor = projectSelectionGeometry(
+            hit.range,
+            iframe,
+            params.container.getBoundingClientRect(),
+            {
+              isAndroid: isMobilePlatform(),
+              safeTopPx: safeInsets.top,
+              safeBottomPx: safeInsets.bottom,
+              viewportHeightPx:
+                typeof window !== "undefined" ? window.innerHeight : undefined,
+            }
+          )
+          if (!anchor) return false
+          params.events.onHighlightTap({
+            highlightId: hit.highlightId,
+            sectionIndex,
+            anchor,
+          })
+          return true
+        },
         onKeyCommand: (event) => {
           if (
             (event.ctrlKey || event.metaKey) &&
@@ -1365,6 +1429,29 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         }
       }
 
+      const tryAttachOverlayerFromContents = (index: number): boolean => {
+        const contents =
+          (continuousRenderer ?? activeView.renderer)?.getContents?.() ?? []
+        const doc = mountedDocs.get(index)
+        const matched = contents.find(
+          (item) =>
+            (item.index !== undefined
+              ? item.index === index
+              : doc !== undefined && item.doc === doc) &&
+            isOverlayerLike(item.overlayer)
+        )
+        if (!matched || !isOverlayerLike(matched.overlayer)) {
+          return false
+        }
+        overlayRegistry.attachOverlayer(
+          index,
+          matched.overlayer,
+          false,
+          bookAnnotationStore.getSnapshot(params.bookId).highlights
+        )
+        return true
+      }
+
       const attachMountedSection = (index: number, doc: Document): void => {
         const isSectionFixed =
           isFixedLayout || prePaginatedSectionIndices.has(index)
@@ -1412,6 +1499,42 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
           pipeline.mountSection(index, doc)
         }
 
+        const sectionHref = resolveSectionHref(index)
+        overlayRegistry.mountSection(index, sectionHref, doc)
+        if (!tryAttachOverlayerFromContents(index)) {
+          queueMicrotask(() => {
+            if (
+              destroyed ||
+              !overlayRegistry.hasSection(index, doc) ||
+              overlayRegistry.hasOverlayer(index)
+            ) {
+              return
+            }
+            if (!tryAttachOverlayerFromContents(index)) {
+              const fallback = createDocumentFallbackOverlayer(doc)
+              overlayRegistry.attachOverlayer(
+                index,
+                fallback,
+                true,
+                bookAnnotationStore.getSnapshot(params.bookId).highlights
+              )
+            }
+          })
+        }
+        if (sectionHref.trim().length > 0) {
+          void bookAnnotationStore
+            .loadSectionHighlights(params.bookId, sectionHref, this.bridge)
+            .then(() => {
+              if (!destroyed) {
+                overlayRegistry.syncSection(
+                  index,
+                  bookAnnotationStore.getSnapshot(params.bookId).highlights
+                )
+              }
+            })
+            .catch(() => {})
+        }
+
         if (currentStyle.customFontFace && currentStyle.usesFontFaceFallback) {
           void ensureDocCustomFont(doc, currentStyle.customFontFace)
         }
@@ -1419,6 +1542,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
 
       const detachMountedSection = (index: number): void => {
         mountedDocs.delete(index)
+        overlayRegistry.unmountSection(index)
         abortSectionSelectionListener(index)
         observer.detachSection(index)
         bridge.unmountSection(index)
@@ -1448,7 +1572,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
           pageStats,
         } = opts
         currentSectionIndex = sectionIndex
-        observer.handleRelocate()
 
         const doc =
           mountedDocs.get(sectionIndex) ??
@@ -1499,10 +1622,17 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         const emittedSnapshot: RelocationSnapshot = {
           locator,
           fraction: clamp01(bookFraction),
+          unitOffset: clamp01(unitOffset),
           sectionIndex,
           sectionTotal,
           activeTocIndex,
           pageStats,
+        }
+        if (
+          lastEmittedRelocation === null ||
+          !isSameRelocationPosition(lastEmittedRelocation, emittedSnapshot)
+        ) {
+          observer.handleRelocate()
         }
         lastEmittedRelocation = emittedSnapshot
         params.events.onRelocate(emittedSnapshot)
@@ -1510,15 +1640,61 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
 
       const navigateToLocatorWithRenderer = async (
         targetRenderer:
+          | ContinuousScrollRenderer
           | Pick<FoliateRendererElement, "goTo">
           | null
           | undefined,
-        locator: NavigationLocator
+        locator: NavigationLocator | BookmarkLocator,
+        options?: NavigateLocatorOptions
       ): Promise<boolean> => {
         if (destroyed || locator.kind !== "epub" || !targetRenderer?.goTo) {
           return false
         }
         const sectionCount = activeBook.sections.length
+        const goToSection = async (target: {
+          readonly index: number
+          readonly anchor?:
+            | ((doc: Document) => Range | Element | number | null)
+            | undefined
+        }): Promise<void> => {
+          if (continuousRenderer && targetRenderer === continuousRenderer) {
+            await continuousRenderer.goTo({
+              index: target.index,
+              anchor: target.anchor,
+              align: options?.align,
+            })
+            return
+          }
+          await targetRenderer.goTo?.(target)
+        }
+
+        if (locator.target.kind === "unit_offset") {
+          const explicitIndex =
+            locator.spine_index !== null &&
+            locator.spine_index >= 0 &&
+            locator.spine_index < sectionCount
+              ? locator.spine_index
+              : null
+          const resolved = locator.href
+            ? activeBook.resolveHref?.(locator.href) ?? null
+            : null
+          const sectionIndex =
+            explicitIndex ??
+            (resolved &&
+            Number.isFinite(resolved.index) &&
+            resolved.index >= 0 &&
+            resolved.index < sectionCount
+              ? resolved.index
+              : null)
+          if (sectionIndex !== null) {
+            const offset = clamp01(locator.target.offset)
+            await goToSection({
+              index: sectionIndex,
+              anchor: () => offset,
+            })
+            return true
+          }
+        }
 
         if (locator.target.kind === "cfi") {
           const explicitIndex =
@@ -1532,10 +1708,51 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
             explicitIndex ??
             safeResolveCfiIndex(activeView, targetCfi, sectionCount)
           if (sectionIndex !== null) {
-            await targetRenderer.goTo({
+            await goToSection({
               index: sectionIndex,
-              anchor: (doc: Document) =>
-                this.resolver.resolveVisualAnchor(doc, targetCfi),
+              anchor: (doc: Document) => {
+                const visualTarget = this.resolver.resolveVisualAnchor(
+                  doc,
+                  targetCfi
+                )
+                if (
+                  options?.align === "center" &&
+                  visualTarget &&
+                  !(continuousRenderer && targetRenderer === continuousRenderer) &&
+                  activeView.renderer?.scrolled === true &&
+                  detectHighlightWritingMode(doc) === undefined
+                ) {
+                  const viewSize = activeView.renderer.viewSize
+                  const viewportSize = activeView.renderer.size
+                  if (
+                    typeof viewSize === "number" &&
+                    typeof viewportSize === "number" &&
+                    Number.isFinite(viewSize) &&
+                    Number.isFinite(viewportSize) &&
+                    viewSize > 0 &&
+                    viewportSize > 0
+                  ) {
+                    const verticalBounds =
+                      measureTargetVerticalBounds(visualTarget)
+                    if (verticalBounds) {
+                      const marginPx =
+                        Number.parseFloat(
+                          currentStyle.paginatorAttributes.margin
+                        ) || 0
+                      const maxScroll = Math.max(0, viewSize - viewportSize)
+                      const targetCenterY =
+                        marginPx +
+                        (verticalBounds.top + verticalBounds.bottom) / 2
+                      const desiredTop = Math.min(
+                        maxScroll,
+                        Math.max(0, targetCenterY - viewportSize / 2)
+                      )
+                      return clamp01(desiredTop / viewSize)
+                    }
+                  }
+                }
+                return visualTarget
+              },
             })
             return true
           }
@@ -1554,7 +1771,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
             resolved.index < sectionCount
           ) {
             const resolvedAnchor = resolved.anchor
-            await targetRenderer.goTo({
+            await goToSection({
               index: resolved.index,
               anchor: resolvedAnchor
                 ? (doc: Document) =>
@@ -1570,7 +1787,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
           locator.spine_index >= 0 &&
           locator.spine_index < sectionCount
         ) {
-          await targetRenderer.goTo({ index: locator.spine_index })
+          await goToSection({ index: locator.spine_index })
           return true
         }
         return false
@@ -1774,6 +1991,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
             renderer.setStyles?.(style.chapterCss)
           }
         }
+        overlayRegistry.redrawFallbackOverlayers()
         if (style.customFontFace && style.usesFontFaceFallback) {
           for (const doc of mountedDocs.values()) {
             void ensureDocCustomFont(doc, style.customFontFace)
@@ -1919,6 +2137,18 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
       )
 
       activeView.addEventListener(
+        "create-overlay",
+        (event: Event) => {
+          if (destroyed || continuousRenderer !== null) return
+          const detail = (event as CustomEvent<FoliateCreateOverlayDetail>).detail
+          if (typeof detail?.index === "number") {
+            tryAttachOverlayerFromContents(detail.index)
+          }
+        },
+        { signal: lifecycleController.signal }
+      )
+
+      activeView.addEventListener(
         "relocate",
         (event: Event) => {
           if (destroyed || continuousRenderer !== null) return
@@ -1995,10 +2225,14 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         { signal: lifecycleController.signal }
       )
 
-      const goToLocator = async (locator: NavigationLocator): Promise<void> => {
+      const goToLocator = async (
+        locator: NavigationLocator | BookmarkLocator,
+        options?: NavigateLocatorOptions
+      ): Promise<void> => {
         await navigateToLocatorWithRenderer(
           continuousRenderer ?? activeView.renderer,
-          locator
+          locator,
+          options
         )
       }
 
@@ -2099,6 +2333,9 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
           abortSignal?.removeEventListener("abort", onExternalAbort)
           lifecycleController.abort()
           abortAllSectionSelectionListeners()
+          unsubscribeAnnotations?.()
+          unsubscribeAnnotations = null
+          overlayRegistry.clear()
           observer.dispose()
           bridge.dispose()
           pipeline.dispose()

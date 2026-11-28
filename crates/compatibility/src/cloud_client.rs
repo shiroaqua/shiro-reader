@@ -25,7 +25,9 @@ use shiro_application::{
     },
     library::{
         book::dto::{
-            BookMetadataOutput, BookNavigationOutput, CreateBookOutput, GetBookOutput,
+            BookMetadataOutput, BookNavigationOutput, BookmarkOutput,
+            ChangeHighlightAppearanceRequest, CreateBookOutput, CreateBookmarkRequest,
+            CreateHighlightRequest, GetBookOutput, HighlightAppearanceDto, HighlightOutput,
             TrashedBookOutput,
         },
         ports::CoverByteStream,
@@ -37,10 +39,11 @@ use shiro_error_catalog::ErrorCode;
 use shiro_http_contract::{
     BindBookTagRequest, BookIdsRequest, ChangeBookAuthorsRequest, ChangeBookDescriptionRequest,
     ChangeBookIdentifierRequest, ChangeBookLanguageRequest, ChangeBookPublishedDateRequest,
-    ChangeBookPublisherRequest, ChangeBookSubtitleRequest, ChangeTagColorRequest,
-    CreateBookRequest, DEFAULT_MAX_UPLOAD_BYTES, DefineTagRequest, DeleteTagStrategy,
-    ErrorResponse, LoginRequest, LogoutRequest, MoveTagRequest, RefreshAccessTokenRequest,
-    RenameBookRequest, RenameTagRequest, ServerMetaResponse, UnbindBookTagRequest, paths,
+    ChangeBookPublisherRequest, ChangeBookSubtitleRequest, ChangeBookmarkLabelRequest,
+    ChangeTagColorRequest, CreateBookRequest, DEFAULT_MAX_UPLOAD_BYTES, DefineTagRequest,
+    DeleteTagStrategy, ErrorResponse, LoginRequest, LogoutRequest, MoveTagRequest,
+    RefreshAccessTokenRequest, RenameBookRequest, RenameTagRequest, ServerMetaResponse,
+    UnbindBookTagRequest, paths,
 };
 use tokio::{
     fs::File,
@@ -595,6 +598,172 @@ impl CloudClient {
         .await
     }
 
+    // -------------------------------------------------------------------------
+    // Bookmarks & Highlights
+    // -------------------------------------------------------------------------
+
+    pub async fn create_bookmark(
+        &self,
+        book_id: &str,
+        request: &CreateBookmarkRequest,
+    ) -> Result<BookmarkOutput, ErrorCode> {
+        self.send_authorized_json(
+            Method::POST,
+            &paths::book_bookmarks(book_id),
+            Some(request),
+        )
+        .await
+    }
+
+    pub async fn list_bookmarks(
+        &self,
+        book_id: &str,
+        href: Option<String>,
+        page_index: Option<u32>,
+    ) -> Result<Vec<BookmarkOutput>, ErrorCode> {
+        self.list_section_annotations(
+            &paths::book_bookmarks(book_id),
+            href.as_deref(),
+            page_index,
+        )
+        .await
+    }
+
+    pub async fn get_bookmark(
+        &self,
+        book_id: &str,
+        bookmark_id: &str,
+    ) -> Result<BookmarkOutput, ErrorCode> {
+        self.send_authorized_json::<(), BookmarkOutput>(
+            Method::GET,
+            &paths::book_bookmark(book_id, bookmark_id),
+            None,
+        )
+        .await
+    }
+
+    pub async fn change_bookmark_label(
+        &self,
+        book_id: &str,
+        bookmark_id: &str,
+        label: String,
+    ) -> Result<BookmarkOutput, ErrorCode> {
+        self.send_authorized_json(
+            Method::PATCH,
+            &paths::book_bookmark_label(book_id, bookmark_id),
+            Some(&ChangeBookmarkLabelRequest { label }),
+        )
+        .await
+    }
+
+    pub async fn clear_bookmark_label(
+        &self,
+        book_id: &str,
+        bookmark_id: &str,
+    ) -> Result<BookmarkOutput, ErrorCode> {
+        self.send_authorized_json::<(), BookmarkOutput>(
+            Method::DELETE,
+            &paths::book_bookmark_label(book_id, bookmark_id),
+            None,
+        )
+        .await
+    }
+
+    pub async fn delete_bookmark(&self, book_id: &str, bookmark_id: &str) -> Result<(), ErrorCode> {
+        self.send_authorized_empty::<()>(
+            Method::DELETE,
+            &paths::book_bookmark(book_id, bookmark_id),
+            None,
+        )
+        .await
+    }
+
+    pub async fn create_highlight(
+        &self,
+        book_id: &str,
+        request: &CreateHighlightRequest,
+    ) -> Result<HighlightOutput, ErrorCode> {
+        self.send_authorized_json(
+            Method::POST,
+            &paths::book_highlights(book_id),
+            Some(request),
+        )
+        .await
+    }
+
+    pub async fn list_highlights(
+        &self,
+        book_id: &str,
+        href: Option<String>,
+        page_index: Option<u32>,
+    ) -> Result<Vec<HighlightOutput>, ErrorCode> {
+        self.list_section_annotations(
+            &paths::book_highlights(book_id),
+            href.as_deref(),
+            page_index,
+        )
+        .await
+    }
+
+    async fn list_section_annotations<Resp: DeserializeOwned>(
+        &self,
+        path: &str,
+        href: Option<&str>,
+        page_index: Option<u32>,
+    ) -> Result<Vec<Resp>, ErrorCode> {
+        let mut pairs: Vec<(&'static str, String)> = Vec::new();
+        if let Some(raw_href) = href {
+            pairs.push(("href", raw_href.to_owned()));
+        }
+        if let Some(page) = page_index {
+            pairs.push(("page_index", page.to_string()));
+        }
+        let query_refs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        self.send_authorized_json_with_query::<(), Vec<Resp>>(method_get(), path, &query_refs, None)
+            .await
+    }
+
+    pub async fn get_highlight(
+        &self,
+        book_id: &str,
+        highlight_id: &str,
+    ) -> Result<HighlightOutput, ErrorCode> {
+        self.send_authorized_json::<(), HighlightOutput>(
+            Method::GET,
+            &paths::book_highlight(book_id, highlight_id),
+            None,
+        )
+        .await
+    }
+
+    pub async fn change_highlight_appearance(
+        &self,
+        book_id: &str,
+        highlight_id: &str,
+        appearance: HighlightAppearanceDto,
+    ) -> Result<HighlightOutput, ErrorCode> {
+        let req = ChangeHighlightAppearanceRequest::from(appearance);
+        self.send_authorized_json(
+            Method::PATCH,
+            &paths::book_highlight_appearance(book_id, highlight_id),
+            Some(&req),
+        )
+        .await
+    }
+
+    pub async fn delete_highlight(
+        &self,
+        book_id: &str,
+        highlight_id: &str,
+    ) -> Result<(), ErrorCode> {
+        self.send_authorized_empty::<()>(
+            Method::DELETE,
+            &paths::book_highlight(book_id, highlight_id),
+            None,
+        )
+        .await
+    }
+
     pub async fn create_book(
         &self,
         title: String,
@@ -1142,8 +1311,23 @@ impl CloudClient {
         Req: Serialize + ?Sized,
         Resp: DeserializeOwned,
     {
+        self.send_authorized_json_with_query(method, path, &[], body)
+            .await
+    }
+
+    async fn send_authorized_json_with_query<Req, Resp>(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Req>,
+    ) -> Result<Resp, ErrorCode>
+    where
+        Req: Serialize + ?Sized,
+        Resp: DeserializeOwned,
+    {
         let resp = self
-            .send_authorized_replayable(method, path, body, true)
+            .send_authorized_replayable_with_options(method, path, query, body, &[], true)
             .await?;
         resp.json::<Resp>()
             .await
@@ -1198,6 +1382,30 @@ impl CloudClient {
     where
         Req: Serialize + ?Sized,
     {
+        self.send_authorized_replayable_with_options(
+            method,
+            path,
+            &[],
+            body,
+            extra_headers,
+            apply_standard_timeout,
+        )
+        .await
+    }
+
+    async fn send_authorized_replayable_with_options<Req>(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+        body: Option<&Req>,
+        extra_headers: &[(&str, &str)],
+        apply_standard_timeout: bool,
+    ) -> Result<Response, ErrorCode>
+    where
+        Req: Serialize + ?Sized,
+    {
+        let request_url = self.build_request_url(path, query)?;
         let serialized_body: Option<Bytes> = match body {
             Some(payload) => Some(Bytes::from(
                 serde_json::to_vec(payload).map_err(|_| ErrorCode::CommonInternalServerError)?,
@@ -1210,7 +1418,7 @@ impl CloudClient {
             let (access_token, attempt_epoch) = self.current_access_token_and_epoch()?;
             let mut builder = self
                 .http
-                .request(method.clone(), self.url(path))
+                .request(method.clone(), &request_url)
                 .header(AUTHORIZATION, format!("Bearer {access_token}"));
             for &(name, value) in extra_headers {
                 builder = builder.header(name, value);
@@ -1365,6 +1573,24 @@ impl CloudClient {
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.origin, path)
     }
+
+    fn build_request_url(&self, path: &str, query: &[(&str, &str)]) -> Result<String, ErrorCode> {
+        if query.is_empty() {
+            return Ok(self.url(path));
+        }
+        let mut parsed = Url::parse(&self.url(path)).map_err(|_| ErrorCode::CloudInvalidOrigin)?;
+        {
+            let mut pairs = parsed.query_pairs_mut();
+            for &(k, v) in query {
+                pairs.append_pair(k, v);
+            }
+        }
+        Ok(parsed.into())
+    }
+}
+
+fn method_get() -> Method {
+    Method::GET
 }
 
 fn build_http_client(origin_key: &OriginKey) -> anyhow::Result<Client> {

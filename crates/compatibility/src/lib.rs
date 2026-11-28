@@ -50,10 +50,11 @@ pub use runtime::ClientRuntime;
 pub use shiro_application::library::{
     book::dto::{
         BookAnchorDto, BookMetadataOutput, BookNavigationOutput, BookmarkLocatorDto,
-        CreateBookOutput, EpubNavTargetDto, EpubPointTargetDto, EpubRangeTargetDto,
-        GetBookOutput, HighlightLocatorDto, LinearUnitOutput, NavigationLocatorDto,
-        NormalizedRectDto, PdfDestDto, PdfPageRectsDto, PdfSelectionTargetDto, TocNodeOutput,
-        TrashedBookOutput,
+        BookmarkOutput, ChangeHighlightAppearanceRequest, CreateBookOutput, CreateBookmarkRequest,
+        CreateHighlightRequest, EpubNavTargetDto, EpubPointTargetDto, EpubRangeTargetDto,
+        GetBookOutput, HighlightAppearanceDto, HighlightLocatorDto, HighlightOutput,
+        HighlightStyleDto, LinearUnitOutput, NavigationLocatorDto, NormalizedRectDto, PdfDestDto,
+        PdfPageRectsDto, PdfSelectionTargetDto, TocNodeOutput, TrashedBookOutput,
     },
     tag::dto::BookTagOutput,
 };
