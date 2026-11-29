@@ -15,7 +15,7 @@ use blake3::Hash;
 use bytes::Bytes;
 use dashmap::{DashMap, mapref::entry::Entry};
 use shiro_domain::library::book::{
-    navigation::BookNavigation, value_objects::BookFileType,
+    navigation::BookNavigation, value_objects::BookType,
 };
 use tokio::{
     io::{AsyncRead, ReadBuf},
@@ -26,8 +26,8 @@ use crate::library::{
     book::file::errors::BookFileApplicationError,
     errors::LibraryApplicationError,
     ports::{
-        BookFileMetadata, BookFileStorageError, BookFileStore, CoverByteStream,
-        ExtractedBookMetadata, OpenedBookFile,
+        BookFileInformation, BookFileMetadata, BookFileStorageError, BookFileStore,
+        CoverByteStream, OpenedBookFile,
     },
 };
 
@@ -193,8 +193,8 @@ impl<S: BookFileStore> BookFileService<S> {
         }
     }
 
-    pub fn get_book_meta(&self, hash: &Hash) -> Option<BookFileMetadata> {
-        self.storage.get_meta(hash)
+    pub fn get_book_file_info(&self, hash: &Hash) -> Option<BookFileInformation> {
+        self.storage.get_info(hash)
     }
 
     pub async fn open_book_file_range(
@@ -236,7 +236,7 @@ impl<S: BookFileStore> BookFileService<S> {
         self.storage.extract_navigation(hash).await
     }
 
-    pub async fn extract_book_metadata(&self, hash: &Hash) -> ExtractedBookMetadata {
+    pub async fn extract_book_file_metadata(&self, hash: &Hash) -> BookFileMetadata {
         self.storage.extract_metadata(hash).await
     }
 
@@ -265,7 +265,7 @@ impl<S: BookFileStore> BookFileService<S> {
         Err(BookFileApplicationError::NotFound.into())
     }
 
-    pub fn get_book_type(&self, hash: &Hash) -> Option<BookFileType> {
+    pub fn get_book_type(&self, hash: &Hash) -> Option<BookType> {
         self.storage.get_type(hash)
     }
 

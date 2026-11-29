@@ -12,9 +12,9 @@ use rbook::{
     ebook::metadata::TitleKind,
     epub::metadata::EpubMetadata,
 };
-use shiro_application::library::ports::{BookFileMetadata, ExtractedBookMetadata};
+use shiro_application::library::ports::{BookFileInformation, BookFileMetadata};
 use shiro_domain::library::book::value_objects::{
-    BookAuthor, BookDescription, BookFileType, BookIdentifier, BookLanguage, BookPublishedDate,
+    BookAuthor, BookDescription, BookType, BookIdentifier, BookLanguage, BookPublishedDate,
     BookPublisher, BookSubtitle, MAX_BOOK_AUTHORS,
 };
 
@@ -29,18 +29,18 @@ use super::{
 
 /// Attempts to extract an embedded document title from a staged book file (e.g. EPUB `<dc:title>`)
 /// when the source URI (such as an Android SAF `msf:<id>` pipe) does not carry a real file name.
-pub fn extract_book_metadata_title(file: &mut std::fs::File) -> Option<String> {
+pub fn extract_book_file_metadata_title(file: &mut std::fs::File) -> Option<String> {
     let file_type = detect_book_file_type(file).ok()?;
     file.seek(SeekFrom::Start(0)).ok()?;
     match file_type {
-        BookFileType::EPUB => {
+        BookType::EPUB => {
             let epub = Epub::read(file.try_clone().ok()?).ok()?;
             epub.metadata()
                 .title()
                 .map(|title| title.value().trim().to_owned())
                 .filter(|t| !t.is_empty())
         }
-        BookFileType::PDF => None,
+        BookType::PDF => None,
     }
 }
 
@@ -48,17 +48,17 @@ pub fn extract_book_metadata_title(file: &mut std::fs::File) -> Option<String> {
 // Stored Book Metadata Dispatch
 // -----------------------------------------------------------------------------
 
-pub(super) fn extract_book_metadata_from_file(
+pub(super) fn extract_book_file_metadata_from_file(
     path: &Path,
-    meta: BookFileMetadata,
+    info: BookFileInformation,
     pdfium: Option<&Mutex<Pdfium>>,
-) -> anyhow::Result<ExtractedBookMetadata> {
-    let content = open_book_content_reader(path, meta.size)?;
-    match meta.file_type {
-        BookFileType::EPUB => extract_epub_metadata(content),
-        BookFileType::PDF => match pdfium {
+) -> anyhow::Result<BookFileMetadata> {
+    let content = open_book_content_reader(path, info.file_size)?;
+    match info.book_type {
+        BookType::EPUB => extract_epub_metadata(content),
+        BookType::PDF => match pdfium {
             Some(pdfium) => extract_pdf_metadata(content, pdfium),
-            None => Ok(ExtractedBookMetadata::default()),
+            None => Ok(BookFileMetadata::default()),
         },
     }
 }
@@ -69,7 +69,7 @@ pub(super) fn extract_book_metadata_from_file(
 
 pub(super) fn extract_epub_metadata(
     content: BookFileContentReader,
-) -> anyhow::Result<ExtractedBookMetadata> {
+) -> anyhow::Result<BookFileMetadata> {
     let epub = Epub::read(content).context("failed to parse EPUB archive")?;
     let meta = epub.metadata();
 
@@ -123,7 +123,8 @@ pub(super) fn extract_epub_metadata(
             None
         });
 
-    Ok(ExtractedBookMetadata {
+    Ok(BookFileMetadata {
+        page_count: None,
         subtitle,
         authors,
         publisher,
@@ -167,7 +168,7 @@ fn extract_epub_published_date(metadata: &EpubMetadata<'_>) -> Option<BookPublis
 fn extract_pdf_metadata(
     content: BookFileContentReader,
     pdfium: &Mutex<Pdfium>,
-) -> anyhow::Result<ExtractedBookMetadata> {
+) -> anyhow::Result<BookFileMetadata> {
     let pdfium = pdfium
         .lock()
         .map_err(|_| anyhow::anyhow!("Pdfium lock poisoned"))?;
@@ -175,6 +176,7 @@ fn extract_pdf_metadata(
         .load_pdf_from_reader(content, None)
         .context("failed to load PDF document with Pdfium")?;
     let meta = doc.metadata();
+    let page_count = u32::try_from(doc.pages().len()).ok().filter(|&n| n > 0);
 
     let authors = meta
         .get(PdfDocumentMetadataTagType::Author)
@@ -190,7 +192,8 @@ fn extract_pdf_metadata(
         .get(PdfDocumentMetadataTagType::CreationDate)
         .and_then(|tag| parse_pdf_creation_date(tag.value()));
 
-    Ok(ExtractedBookMetadata {
+    Ok(BookFileMetadata {
+        page_count,
         subtitle: None,
         authors,
         publisher: None,

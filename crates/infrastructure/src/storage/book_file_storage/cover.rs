@@ -37,7 +37,7 @@ pub(super) fn blank_cover() -> Bytes {
 }
 
 // -----------------------------------------------------------------------------
-// PDF Cover & Page Count Inspection
+// PDF Cover Inspection
 // -----------------------------------------------------------------------------
 
 const PDF_COVER_TARGET_WIDTH: i32 = 2000;
@@ -46,16 +46,15 @@ const PDF_COVER_MAX_HEIGHT: i32 = 2000;
 pub(super) fn inspect_pdf_on_import(
     content: BookFileContentReader,
     pdfium: &Mutex<Pdfium>,
-) -> (Option<u32>, anyhow::Result<Vec<u8>>) {
+) -> anyhow::Result<Vec<u8>> {
     let Ok(pdfium) = pdfium.lock() else {
-        return (None, Err(anyhow::anyhow!("Pdfium lock poisoned")));
+        return Err(anyhow::anyhow!("Pdfium lock poisoned"));
     };
     let doc = match pdfium.load_pdf_from_reader(content, None) {
         Ok(doc) => doc,
-        Err(err) => return (None, Err(err.into())),
+        Err(err) => return Err(err.into()),
     };
-    let page_count = u32::try_from(doc.pages().len()).ok().filter(|&n| n > 0);
-    let cover_res = (|| -> anyhow::Result<Vec<u8>> {
+    (|| -> anyhow::Result<Vec<u8>> {
         let page = doc.pages().first()?;
         let render_config = PdfRenderConfig::new()
             .set_target_width(PDF_COVER_TARGET_WIDTH)
@@ -67,8 +66,7 @@ pub(super) fn inspect_pdf_on_import(
         let mut png_bytes = Vec::new();
         image.write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)?;
         Ok(png_bytes)
-    })();
-    (page_count, cover_res)
+    })()
 }
 
 // -----------------------------------------------------------------------------

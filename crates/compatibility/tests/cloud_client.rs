@@ -1033,7 +1033,7 @@ async fn cloud_import_respects_server_max_upload_bytes_and_reports_upload_progre
 async fn cloud_client_head_and_range_verify_headers_refresh_redirects_and_tampering() {
     use axum::{http::header, response::IntoResponse};
     use shiro_compatibility::epub_reader::ByteRange;
-    use shiro_domain::library::book::value_objects::BookFileType;
+    use shiro_domain::library::book::value_objects::BookType;
 
     let server_root = tempfile::tempdir().unwrap();
     let state = build_real_v1_server_state(server_root.path()).await;
@@ -1087,10 +1087,10 @@ async fn cloud_client_head_and_range_verify_headers_refresh_redirects_and_tamper
         .unwrap();
 
     // 1. Real server HEAD returns exact non-zero Content-Length, hash, and EPUB type.
-    let meta = client.head_book_file(&book.id).await.expect("head book file");
-    assert_eq!(meta.hash, expected_hash);
-    assert_eq!(meta.file_type, BookFileType::EPUB);
-    assert_eq!(meta.size, epub_bytes.len() as u64);
+    let info = client.head_book_file(&book.id).await.expect("head book file");
+    assert_eq!(info.hash, expected_hash);
+    assert_eq!(info.file_type, BookType::EPUB);
+    assert_eq!(info.size, epub_bytes.len() as u64);
 
     // HEAD missing book -> BookNotFound; trashed book -> BookAlreadyDeleted.
     assert_eq!(
@@ -1102,17 +1102,17 @@ async fn cloud_client_head_and_range_verify_headers_refresh_redirects_and_tamper
     );
 
     // 2. Real server Range 206 + automatic 401 single-flight refresh.
-    let slice_range = ByteRange::try_within(10, 137, meta.size).unwrap();
+    let slice_range = ByteRange::try_within(10, 137, info.size).unwrap();
     let slice = client
-        .get_book_file_range(&book.id, &meta.hash, slice_range)
+        .get_book_file_range(&book.id, &info.hash, slice_range)
         .await
         .expect("get range 206");
     assert_eq!(slice.as_ref(), &epub_bytes[10..=137]);
 
     client.replace_access_token_for_test("expired-token".into());
-    let tail_range = ByteRange::try_within(meta.size - 64, meta.size - 1, meta.size).unwrap();
+    let tail_range = ByteRange::try_within(info.size - 64, info.size - 1, info.size).unwrap();
     let tail = client
-        .get_book_file_range(&book.id, &meta.hash, tail_range)
+        .get_book_file_range(&book.id, &info.hash, tail_range)
         .await
         .expect("get range after 401 refresh");
     assert_eq!(tail.as_ref(), &epub_bytes[epub_bytes.len() - 64..]);
@@ -1126,7 +1126,7 @@ async fn cloud_client_head_and_range_verify_headers_refresh_redirects_and_tamper
     );
     assert_eq!(
         client
-            .get_book_file_range(&book.id, &meta.hash, slice_range)
+            .get_book_file_range(&book.id, &info.hash, slice_range)
             .await
             .unwrap_err(),
         ErrorCode::BookAlreadyDeleted

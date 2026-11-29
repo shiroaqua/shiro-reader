@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use derive_more::{AsRef, Display, Into};
 
-use crate::library::book::value_objects::BookFileType;
+use crate::library::book::value_objects::BookType;
 
 use super::{errors::BookDomainError};
 
@@ -772,10 +772,10 @@ pub enum BookAnchor<EpubT, PdfT> {
 }
 
 impl<E, P> BookAnchor<E, P> {
-    pub const fn file_type(&self) -> BookFileType {
+    pub const fn file_type(&self) -> BookType {
         match self {
-            Self::Epub(_) => BookFileType::EPUB,
-            Self::Pdf(_) => BookFileType::PDF,
+            Self::Epub(_) => BookType::EPUB,
+            Self::Pdf(_) => BookType::PDF,
         }
     }
 

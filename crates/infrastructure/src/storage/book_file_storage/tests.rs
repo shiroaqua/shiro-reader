@@ -9,7 +9,7 @@ use shiro_application::library::ports::BookFileStore;
 use shiro_domain::library::book::{
     locator::{BookAnchor, EpubAnchor, EpubNavTarget, NavigationLocator},
     value_objects::{
-        BookAuthor, BookDescription, BookFileType, BookIdentifier, BookLanguage, BookPublisher,
+        BookAuthor, BookDescription, BookType, BookIdentifier, BookLanguage, BookPublisher,
         BookSubtitle, TocEntryFlags,
     },
 };
@@ -250,7 +250,7 @@ fn extract_navigation_logs_warning_reasons_on_failures_and_stays_silent_for_empt
         let logs = capture.take_entries();
         assert!(
             logs.iter().any(|(level, msg)| {
-                *level == Level::WARN && msg.contains("book file metadata not found in storage")
+                *level == Level::WARN && msg.contains("book file information not found in storage")
             }),
             "expected WARN log for missing hash, got {logs:?}"
         );
@@ -484,14 +484,14 @@ fn detect_book_file_type_accepts_reordered_extra_and_data_descriptor_epubs_and_r
         build_custom_stored_zip(&[("mimetype", EPUB_MIMETYPE, 0x0008, &[], true)]);
     assert_eq!(
         detect_book_file_type(&mut Cursor::new(&dd_epub)).unwrap(),
-        BookFileType::EPUB
+        BookType::EPUB
     );
 
     let extra_epub =
         build_custom_stored_zip(&[("mimetype", EPUB_MIMETYPE, 0, &[0x55; 36], false)]);
     assert_eq!(
         detect_book_file_type(&mut Cursor::new(&extra_epub)).unwrap(),
-        BookFileType::EPUB
+        BookType::EPUB
     );
 
     let reordered_epub = build_custom_stored_zip(&[
@@ -501,7 +501,7 @@ fn detect_book_file_type_accepts_reordered_extra_and_data_descriptor_epubs_and_r
     ]);
     assert_eq!(
         detect_book_file_type(&mut Cursor::new(&reordered_epub)).unwrap(),
-        BookFileType::EPUB
+        BookType::EPUB
     );
 
     let container_only_epub = build_custom_stored_zip(&[
@@ -510,7 +510,7 @@ fn detect_book_file_type_accepts_reordered_extra_and_data_descriptor_epubs_and_r
     ]);
     assert_eq!(
         detect_book_file_type(&mut Cursor::new(&container_only_epub)).unwrap(),
-        BookFileType::EPUB
+        BookType::EPUB
     );
 
     let plain_zip = build_stored_zip(&[("readme.txt", b"not an epub")]);
@@ -595,7 +595,7 @@ fn extract_epub_cover_falls_back_to_cover_xhtml_and_manifest_cover_image() {
 // -----------------------------------------------------------------------------
 
 #[test]
-fn scan_book_storage_persists_pdf_page_count_and_keeps_epub_none() {
+fn scan_book_storage_reads_container_without_page_count() {
     let dir = tempfile::tempdir().unwrap();
     let books_dir = dir.path().join("books");
     let storage = LocalBookFileStorage::new(books_dir.clone(), "book", None).unwrap();
@@ -627,14 +627,13 @@ fn scan_book_storage_persists_pdf_page_count_and_keeps_epub_none() {
     rt.block_on(storage.import(&epub_hash, Cursor::new(epub.clone())))
         .unwrap();
 
-    // Synthesize a stored PDF .book file with an explicit 42-page header field.
+    // Synthesize a stored PDF .book file with only the fixed container fields.
     let pdf_payload = b"%PDF-1.4\n%fake\n";
     let pdf_hash = blake3::hash(pdf_payload);
     let header = container::encode_book_file_header(
-        BookFileType::PDF,
+        BookType::PDF,
         &pdf_hash,
         pdf_payload.len() as u64,
-        Some(42),
     );
     let mut pdf_stored =
         Vec::with_capacity(container::BOOK_FILE_HEADER_SIZE as usize + pdf_payload.len());
@@ -647,15 +646,13 @@ fn scan_book_storage_persists_pdf_page_count_and_keeps_epub_none() {
     .unwrap();
 
     let (scanned, _) = scan_book_storage(&books_dir, "book").unwrap();
-    let epub_meta = *scanned.get(&epub_hash).unwrap();
-    assert_eq!(epub_meta.file_type, BookFileType::EPUB);
-    assert_eq!(epub_meta.size, epub.len() as u64);
-    assert_eq!(epub_meta.page_count, None);
+    let epub_info = *scanned.get(&epub_hash).unwrap();
+    assert_eq!(epub_info.book_type, BookType::EPUB);
+    assert_eq!(epub_info.file_size, epub.len() as u64);
 
-    let pdf_meta = *scanned.get(&pdf_hash).unwrap();
-    assert_eq!(pdf_meta.file_type, BookFileType::PDF);
-    assert_eq!(pdf_meta.size, pdf_payload.len() as u64);
-    assert_eq!(pdf_meta.page_count, Some(42));
+    let pdf_info = *scanned.get(&pdf_hash).unwrap();
+    assert_eq!(pdf_info.book_type, BookType::PDF);
+    assert_eq!(pdf_info.file_size, pdf_payload.len() as u64);
 }
 
 // -----------------------------------------------------------------------------

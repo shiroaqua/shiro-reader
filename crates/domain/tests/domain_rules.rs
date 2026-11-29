@@ -10,7 +10,7 @@ use shiro_domain::library::{
         },
         navigation::{BookNavigation, ReadingUnitDraft, TocEntryDraft},
         value_objects::{
-            BookAuthor, BookDescription, BookFileType, BookHash, BookId, BookIdentifier,
+            BookAuthor, BookDescription, BookType, BookHash, BookId, BookIdentifier,
             BookIdentifierScheme, BookLanguage, BookPublishedDate, BookPublisher, BookStatus,
             BookSubtitle, BookTitle, BookmarkId, BookmarkLabel, MAX_BOOKMARK_LABEL_CHARS,
             MAX_BOOK_AUTHORS, TocEntryFlags,
@@ -511,13 +511,13 @@ fn book_navigation_validates_value_objects_and_unit_bounds() {
     let pdf_loc = NavigationLocator::pdf(3, PdfDestination::FitPage).unwrap();
     assert_eq!(pdf_loc.unit_index(), Some(3));
     assert_eq!(pdf_loc.default_unit_offset(), ReadingUnitOffset::ZERO);
-    assert_eq!(pdf_loc.file_type(), BookFileType::PDF);
+    assert_eq!(pdf_loc.file_type(), BookType::PDF);
     assert_eq!(pdf_loc.section_key(), SectionKey::Pdf(3));
     assert_eq!(pdf_loc.epub_href(), None);
 
     let epub_loc =
         NavigationLocator::epub(Some(0), href, EpubNavTarget::Start).unwrap();
-    assert_eq!(epub_loc.file_type(), BookFileType::EPUB);
+    assert_eq!(epub_loc.file_type(), BookType::EPUB);
     assert_eq!(
         epub_loc.section_key(),
         SectionKey::Epub(EpubResourcePath::parse("ch1.xhtml").unwrap())

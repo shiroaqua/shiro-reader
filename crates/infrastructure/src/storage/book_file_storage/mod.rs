@@ -7,7 +7,7 @@ mod tests;
 
 pub(super) use container::BookFileContentReader;
 pub use detection::detect_book_file_type;
-pub use metadata::extract_book_metadata_title;
+pub use metadata::extract_book_file_metadata_title;
 
 use std::{
     io::{self, Read, Seek, SeekFrom, Write},
@@ -23,10 +23,10 @@ use image::ImageFormat;
 use pdfium_render::prelude::Pdfium;
 use rayon::prelude::*;
 use shiro_application::library::ports::{
-    BookFileMetadata, BookFileStorageError, BookFileStore, CoverByteStream,
-    ExtractedBookMetadata, OpenedBookFile,
+    BookFileInformation, BookFileMetadata, BookFileStorageError, BookFileStore,
+    CoverByteStream, OpenedBookFile,
 };
-use shiro_domain::library::book::{navigation::BookNavigation, value_objects::BookFileType};
+use shiro_domain::library::book::{navigation::BookNavigation, value_objects::BookType};
 use tokio::{
     fs::File,
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, Take},
@@ -39,7 +39,7 @@ use container::{
     read_book_file_exact_at, read_book_file_hash, read_book_file_type,
 };
 use cover::{blank_cover, extract_epub_cover, inspect_pdf_on_import};
-use metadata::extract_book_metadata_from_file;
+use metadata::extract_book_file_metadata_from_file;
 
 // -----------------------------------------------------------------------------
 // Storage Types & Lifecycle
@@ -54,7 +54,7 @@ pub type StorageResult<T> = Result<T, BookFileStorageError>;
 pub struct LocalBookFileStorage {
     dir: PathBuf,
     ext: String,
-    files: Arc<DashMap<Hash, BookFileMetadata>>,
+    files: Arc<DashMap<Hash, BookFileInformation>>,
     covers: Arc<DashMap<Hash, (PathBuf, ImageFormat)>>,
     pdfium: Option<Arc<Mutex<Pdfium>>>,
 }
@@ -113,10 +113,10 @@ impl LocalBookFileStorage {
     /// Returns an empty [`BookNavigation`] if the file is missing or parsing fails,
     /// logging a warning with the failure reason.
     pub async fn extract_navigation(&self, hash: &Hash) -> BookNavigation {
-        let Some(meta) = self.get_meta(hash) else {
+        let Some(info) = self.get_info(hash) else {
             tracing::warn!(
                 hash = %hash.to_hex(),
-                reason = "book file metadata not found in storage",
+                reason = "book file information not found in storage",
                 "failed to extract book navigation, returning empty navigation"
             );
             return BookNavigation::empty();
@@ -129,7 +129,7 @@ impl LocalBookFileStorage {
         let log_path = path.display().to_string();
 
         match tokio::task::spawn_blocking(move || {
-            extract_book_navigation_from_file(&path, meta, pdfium.as_deref(), &hash_hex)
+            extract_book_navigation_from_file(&path, info, pdfium.as_deref(), &hash_hex)
         })
         .await
         {
@@ -137,7 +137,7 @@ impl LocalBookFileStorage {
             Ok(Err(err)) => {
                 tracing::warn!(
                     hash = %log_hash,
-                    file_type = %meta.file_type,
+                    file_type = %info.book_type,
                     path = %log_path,
                     reason = %format!("{err:#}"),
                     "failed to extract book navigation, returning empty navigation"
@@ -147,7 +147,7 @@ impl LocalBookFileStorage {
             Err(err) => {
                 tracing::warn!(
                     hash = %log_hash,
-                    file_type = %meta.file_type,
+                    file_type = %info.book_type,
                     path = %log_path,
                     reason = %err,
                     "book navigation extraction task failed, returning empty navigation"
@@ -159,15 +159,15 @@ impl LocalBookFileStorage {
 
     /// Best-effort extracts embedded descriptive metadata from a stored book file.
     ///
-    /// Returns an empty [`ExtractedBookMetadata`] if the file is missing or parsing fails.
-    pub async fn extract_metadata(&self, hash: &Hash) -> ExtractedBookMetadata {
-        let Some(meta) = self.get_meta(hash) else {
+    /// Returns an empty [`BookFileMetadata`] if the file is missing or parsing fails.
+    pub async fn extract_metadata(&self, hash: &Hash) -> BookFileMetadata {
+        let Some(info) = self.get_info(hash) else {
             tracing::warn!(
                 hash = %hash.to_hex(),
-                reason = "book file metadata not found in storage",
+                reason = "book file information not found in storage",
                 "failed to extract book metadata, returning empty metadata"
             );
-            return ExtractedBookMetadata::default();
+            return BookFileMetadata::default();
         };
 
         let path = self.book_file_path(hash);
@@ -176,7 +176,7 @@ impl LocalBookFileStorage {
         let log_path = path.display().to_string();
 
         match tokio::task::spawn_blocking(move || {
-            extract_book_metadata_from_file(&path, meta, pdfium.as_deref())
+            extract_book_file_metadata_from_file(&path, info, pdfium.as_deref())
         })
         .await
         {
@@ -184,22 +184,22 @@ impl LocalBookFileStorage {
             Ok(Err(err)) => {
                 tracing::warn!(
                     hash = %log_hash,
-                    file_type = %meta.file_type,
+                    file_type = %info.book_type,
                     path = %log_path,
                     reason = %format!("{err:#}"),
                     "failed to extract book metadata, returning empty metadata"
                 );
-                ExtractedBookMetadata::default()
+                BookFileMetadata::default()
             }
             Err(err) => {
                 tracing::warn!(
                     hash = %log_hash,
-                    file_type = %meta.file_type,
+                    file_type = %info.book_type,
                     path = %log_path,
                     reason = %err,
                     "book metadata extraction task failed, returning empty metadata"
                 );
-                ExtractedBookMetadata::default()
+                BookFileMetadata::default()
             }
         }
     }
@@ -212,8 +212,11 @@ impl LocalBookFileStorage {
 impl BookFileStore for LocalBookFileStorage {
     type Reader = Take<File>;
 
-    fn get_meta(&self, hash: &Hash) -> Option<BookFileMetadata> {
-        // 书籍永不删除，因此这边的线程安全问题无需在意。
+    fn contains(&self, hash: &Hash) -> bool {
+        self.files.contains_key(hash)
+    }
+
+    fn get_info(&self, hash: &Hash) -> Option<BookFileInformation> {
         self.files.get(hash).map(|entry| *entry.value())
     }
 
@@ -261,7 +264,7 @@ impl BookFileStore for LocalBookFileStorage {
             let temp_dir = dir.join(TEMP_DIR_NAME);
 
             // 独立作用域确保克隆句柄在回填 Header 和 persist_noclobber 前关闭（兼容 Windows）。
-            let (file_type, page_count, extracted_cover) = {
+            let (file_type, extracted_cover) = {
                 let mut content = BookFileContentReader::new(
                     temp_file.as_file().try_clone()?,
                     BOOK_FILE_HEADER_SIZE,
@@ -277,17 +280,17 @@ impl BookFileStore for LocalBookFileStorage {
                 };
 
                 content.seek(SeekFrom::Start(0))?;
-                let (page_count, cover) = match file_type {
-                    BookFileType::PDF => match pdfium.as_deref() {
+                let cover = match file_type {
+                    BookType::PDF => match pdfium.as_deref() {
                         Some(pdfium) => inspect_pdf_on_import(content, pdfium),
-                        None => (None, Err(anyhow::anyhow!("Pdfium library is not loaded"))),
+                        None => Err(anyhow::anyhow!("Pdfium library is not loaded")),
                     },
-                    BookFileType::EPUB => (None, extract_epub_cover(content)),
+                    BookType::EPUB => extract_epub_cover(content),
                 };
                 let cover =
                     cover.and_then(|bytes| Ok((image::guess_format(&bytes)?, Bytes::from(bytes))));
 
-                (file_type, page_count, cover)
+                (file_type, cover)
             };
 
             let (cover_format, cover) = match extracted_cover {
@@ -303,7 +306,7 @@ impl BookFileStore for LocalBookFileStorage {
                 }
             };
 
-            let header = encode_book_file_header(file_type, &file_hash, file_size, page_count);
+            let header = encode_book_file_header(file_type, &file_hash, file_size);
 
             temp_file.seek(SeekFrom::Start(0))?;
             temp_file.write_all(&header)?;
@@ -333,10 +336,9 @@ impl BookFileStore for LocalBookFileStorage {
                     covers.insert(file_hash, (cover_path, cover_format));
                     files.insert(
                         file_hash,
-                        BookFileMetadata {
-                            file_type,
-                            size: file_size,
-                            page_count,
+                        BookFileInformation {
+                            book_type: file_type,
+                            file_size,
                         },
                     );
                     Ok(())
@@ -361,22 +363,22 @@ impl BookFileStore for LocalBookFileStorage {
         offset: u64,
         length: Option<u64>,
     ) -> Result<OpenedBookFile<Self::Reader>, BookFileStorageError> {
-        let meta = self.get_meta(hash).ok_or(BookFileStorageError::NotFound)?;
-        let is_empty_req = length == Some(0) || (meta.size == 0 && offset == 0 && length.is_none());
+        let info = self.get_info(hash).ok_or(BookFileStorageError::NotFound)?;
+        let is_empty_req = length == Some(0) || (info.file_size == 0 && offset == 0 && length.is_none());
         let in_bounds = if is_empty_req {
-            offset <= meta.size
+            offset <= info.file_size
         } else {
-            offset < meta.size
+            offset < info.file_size
         };
         if !in_bounds {
             return Err(BookFileStorageError::RangeOutOfBounds {
                 offset,
                 len: length,
-                size: meta.size,
+                size: info.file_size,
             });
         }
 
-        let remaining = meta.size - offset;
+        let remaining = info.file_size - offset;
         let actual_len = length.map_or(remaining, |n| n.min(remaining));
         let physical_offset = BOOK_FILE_HEADER_SIZE.checked_add(offset).ok_or_else(|| {
             BookFileStorageError::Io(io::Error::from(io::ErrorKind::InvalidInput))
@@ -400,7 +402,7 @@ impl BookFileStore for LocalBookFileStorage {
         file.seek(SeekFrom::Start(physical_offset)).await?;
         Ok(OpenedBookFile {
             reader: file.take(actual_len),
-            total_size: meta.size,
+            total_size: info.file_size,
             offset,
             length: actual_len,
         })
@@ -412,15 +414,15 @@ impl BookFileStore for LocalBookFileStorage {
         offset: u64,
         len: usize,
     ) -> Result<Bytes, BookFileStorageError> {
-        let meta = self.get_meta(hash).ok_or(BookFileStorageError::NotFound)?;
+        let info = self.get_info(hash).ok_or(BookFileStorageError::NotFound)?;
         if len == 0 {
-            return if offset <= meta.size {
+            return if offset <= info.file_size {
                 Ok(Bytes::new())
             } else {
                 Err(BookFileStorageError::RangeOutOfBounds {
                     offset,
                     len: Some(0),
-                    size: meta.size,
+                    size: info.file_size,
                 })
             };
         }
@@ -428,16 +430,16 @@ impl BookFileStore for LocalBookFileStorage {
         let len_u64 = u64::try_from(len).map_err(|_| BookFileStorageError::RangeOutOfBounds {
             offset,
             len: Some(u64::MAX),
-            size: meta.size,
+            size: info.file_size,
         })?;
         if offset
             .checked_add(len_u64)
-            .is_none_or(|end| end > meta.size)
+            .is_none_or(|end| end > info.file_size)
         {
             return Err(BookFileStorageError::RangeOutOfBounds {
                 offset,
                 len: Some(len_u64),
-                size: meta.size,
+                size: info.file_size,
             });
         }
 
@@ -482,9 +484,10 @@ impl BookFileStore for LocalBookFileStorage {
         LocalBookFileStorage::extract_navigation(self, hash).await
     }
 
-    async fn extract_metadata(&self, hash: &Hash) -> ExtractedBookMetadata {
+    async fn extract_metadata(&self, hash: &Hash) -> BookFileMetadata {
         LocalBookFileStorage::extract_metadata(self, hash).await
     }
+    
 }
 
 // -----------------------------------------------------------------------------
@@ -493,14 +496,14 @@ impl BookFileStore for LocalBookFileStorage {
 
 fn extract_book_navigation_from_file(
     path: &Path,
-    meta: BookFileMetadata,
+    info: BookFileInformation,
     pdfium: Option<&Mutex<Pdfium>>,
     hash_hex: &str,
 ) -> anyhow::Result<BookNavigation> {
-    let content = open_book_content_reader(path, meta.size)?;
-    match meta.file_type {
-        BookFileType::EPUB => book_navigation::extract_epub_navigation(content, hash_hex),
-        BookFileType::PDF => match pdfium {
+    let content = open_book_content_reader(path, info.file_size)?;
+    match info.book_type {
+        BookType::EPUB => book_navigation::extract_epub_navigation(content, hash_hex),
+        BookType::PDF => match pdfium {
             Some(pdfium) => book_navigation::extract_pdf_navigation(content, pdfium, hash_hex),
             None => Err(anyhow::anyhow!("Pdfium library is not loaded")),
         },
@@ -512,7 +515,7 @@ fn extract_book_navigation_from_file(
 // -----------------------------------------------------------------------------
 
 type ScannedBookStorage = (
-    DashMap<Hash, BookFileMetadata>,
+    DashMap<Hash, BookFileInformation>,
     DashMap<Hash, (PathBuf, ImageFormat)>,
 );
 
@@ -566,17 +569,6 @@ fn scan_book_storage(dir: &Path, ext: &str) -> io::Result<ScannedBookStorage> {
             }
             let file_size = u64::from_be_bytes(size_bytes);
 
-            let mut page_count_bytes = [0u8; 4];
-            if let Err(err) = file.read_exact(&mut page_count_bytes) {
-                tracing::warn!("Skipped: Cannot read page count from {}: {}", file_name, err);
-                return;
-            }
-            let raw_page_count = u32::from_be_bytes(page_count_bytes);
-            let page_count = match file_type {
-                BookFileType::PDF => (raw_page_count > 0).then_some(raw_page_count),
-                BookFileType::EPUB => None,
-            };
-
             let actual_size = match std::io::copy(
                 &mut Read::by_ref(&mut file).take(file_size),
                 &mut hasher,
@@ -608,10 +600,9 @@ fn scan_book_storage(dir: &Path, ext: &str) -> io::Result<ScannedBookStorage> {
             {
                 files.insert(
                     calculated_hash,
-                    BookFileMetadata {
-                        file_type,
-                        size: file_size,
-                        page_count,
+                    BookFileInformation {
+                        book_type: file_type,
+                        file_size,
                     },
                 );
                 tracing::debug!("loaded: {}", file_name);

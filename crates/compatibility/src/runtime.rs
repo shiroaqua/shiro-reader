@@ -16,7 +16,7 @@ use shiro_application::library::{
             ClearBookPublisherCommand, ClearBookSubtitleCommand, ClearBookmarkLabelCommand,
             CreateBookmarkCommand, CreateHighlightCommand, DeleteBookmarkCommand,
             DeleteBooksCommand, DeleteHighlightCommand, GetBookCoverCommand,
-            GetBookFileMetaCommand, PermanentlyDeleteBooksCommand, RenameBookCommand,
+            PermanentlyDeleteBooksCommand, RenameBookCommand,
             RestoreBookIdCommand,
         },
         dto::{
@@ -25,8 +25,8 @@ use shiro_application::library::{
             HighlightOutput, TrashedBookOutput,
         },
         queries::{
-            GetBookMetadataQuery, GetBookNavigationQuery, GetBookmarkQuery, GetBooksQuery,
-            GetHighlightQuery, ListBookmarksQuery, ListHighlightsQuery,
+            GetBookFileInfoQuery, GetBookMetadataQuery, GetBookNavigationQuery, GetBookmarkQuery,
+            GetBooksQuery, GetHighlightQuery, ListBookmarksQuery, ListHighlightsQuery,
         },
     },
     ports::CoverByteStream,
@@ -38,7 +38,7 @@ use shiro_application::library::{
         dto::BookTagOutput,
     },
 };
-use shiro_domain::library::book::value_objects::{BookFileType, BookId};
+use shiro_domain::library::book::value_objects::{BookType, BookId};
 use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorCode, PairedClientError};
 use shiro_http_contract::ServerMetaResponse;
 use shiro_infrastructure::{db::pool::checkpoint_library_wal, library_runtime::LocalLibrary};
@@ -2205,7 +2205,7 @@ impl ClientRuntime {
             LibraryBackend::Local(lib) => {
                 let descriptor = lib
                     .book_service()
-                    .get_book_file_meta(GetBookFileMetaCommand {
+                    .get_book_file_info(GetBookFileInfoQuery {
                         id: book_id.to_owned(),
                     })
                     .await
@@ -2213,7 +2213,7 @@ impl ClientRuntime {
                         self.error_dispatcher
                             .dispatch_operation(ErrorCode::from(&err))
                     })?;
-                if descriptor.file_type != BookFileType::EPUB {
+                if descriptor.file_type != BookType::EPUB {
                     return Err(self
                         .error_dispatcher
                         .dispatch_operation(ErrorCode::ReaderUnsupportedFormat));
@@ -2226,11 +2226,11 @@ impl ClientRuntime {
                 Ok((source, descriptor.hash, descriptor.size))
             }
             LibraryBackend::Cloud(cloud) => {
-                let meta = cloud
+                let info = cloud
                     .head_book_file(book_id)
                     .await
                     .map_err(|code| self.error_dispatcher.dispatch_operation(code))?;
-                if meta.file_type != BookFileType::EPUB {
+                if info.file_type != BookType::EPUB {
                     return Err(self
                         .error_dispatcher
                         .dispatch_operation(ErrorCode::ReaderUnsupportedFormat));
@@ -2239,10 +2239,10 @@ impl ClientRuntime {
                     client: Arc::clone(cloud),
                     cache: Arc::clone(self.epub_sessions.chunk_cache()),
                     book_id: Arc::from(book_id),
-                    hash: meta.hash,
-                    total_size: meta.size,
+                    hash: info.hash,
+                    total_size: info.size,
                 };
-                Ok((source, meta.hash, meta.size))
+                Ok((source, info.hash, info.size))
             }
         }
     }

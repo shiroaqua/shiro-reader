@@ -9,7 +9,7 @@ use shiro_domain::library::{
         locator::SectionKey,
         navigation::BookNavigation,
         value_objects::{
-            BookAuthor, BookDescription, BookFileType, BookId, BookIdentifier, BookLanguage,
+            BookAuthor, BookDescription, BookType, BookId, BookIdentifier, BookLanguage,
             BookPublishedDate, BookPublisher, BookSubtitle, BookmarkId,
         },
     },
@@ -321,15 +321,17 @@ pub trait TagTransaction: Send {
     fn commit(self) -> impl Future<Output = Result<(), TagRepositoryError>> + Send;
 }
 
+/// Basic storage information for a book file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BookFileMetadata {
-    pub file_type: BookFileType,
-    pub size: u64,
-    pub page_count: Option<u32>,
+pub struct BookFileInformation {
+    pub book_type: BookType,
+    pub file_size: u64,
 }
 
+/// Descriptive metadata extracted from a book file's contents.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExtractedBookMetadata {
+pub struct BookFileMetadata {
+    pub page_count: Option<u32>,
     pub subtitle: Option<BookSubtitle>,
     pub authors: Vec<BookAuthor>,
     pub publisher: Option<BookPublisher>,
@@ -377,16 +379,14 @@ pub enum BookFileStorageError {
 /// Validated and persisted book files are never deleted.
 pub trait BookFileStore: Send + Sync + 'static {
     type Reader: AsyncRead + Unpin + Send + 'static;
+    
+    fn contains(&self, hash: &Hash) -> bool;
 
-    fn contains(&self, hash: &Hash) -> bool {
-        self.get_meta(hash).is_some()
+    fn get_info(&self, hash: &Hash) -> Option<BookFileInformation>;
+
+    fn get_type(&self, hash: &Hash) -> Option<BookType> {
+        self.get_info(hash).map(|info| info.book_type)
     }
-
-    fn get_type(&self, hash: &Hash) -> Option<BookFileType> {
-        self.get_meta(hash).map(|meta| meta.file_type)
-    }
-
-    fn get_meta(&self, hash: &Hash) -> Option<BookFileMetadata>;
 
     fn import<R>(
         &self,
@@ -434,9 +434,9 @@ pub trait BookFileStore: Send + Sync + 'static {
 
     /// Best-effort extracts embedded descriptive metadata from a stored book file.
     ///
-    /// Returns an empty [`ExtractedBookMetadata`] if extraction fails or fields are invalid.
+    /// Returns an empty [`BookFileMetadata`] if extraction fails or fields are invalid.
     fn extract_metadata(
         &self,
         hash: &Hash,
-    ) -> impl Future<Output = ExtractedBookMetadata> + Send;
+    ) -> impl Future<Output = BookFileMetadata> + Send;
 }

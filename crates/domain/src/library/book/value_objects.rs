@@ -24,7 +24,7 @@ pub enum BookStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display)]
-pub enum BookFileType {
+pub enum BookType {
     PDF,
     EPUB,
 }

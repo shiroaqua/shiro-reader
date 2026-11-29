@@ -34,7 +34,7 @@ use shiro_application::{
         tag::dto::{BookTagOutput, TagDefinitionOutput, TagTreeNodeOutput},
     },
 };
-use shiro_domain::library::book::value_objects::BookFileType;
+use shiro_domain::library::book::value_objects::BookType;
 use shiro_error_catalog::ErrorCode;
 use shiro_http_contract::{
     BindBookTagRequest, BookIdsRequest, ChangeBookAuthorsRequest, ChangeBookDescriptionRequest,
@@ -65,9 +65,9 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RemoteBookFileMeta {
+pub struct RemoteBookFileInformation {
     pub hash: blake3::Hash,
-    pub file_type: BookFileType,
+    pub file_type: BookType,
     pub size: u64,
 }
 
@@ -831,7 +831,7 @@ impl CloudClient {
         Ok((stream, mime))
     }
 
-    pub async fn head_book_file(&self, book_id: &str) -> Result<RemoteBookFileMeta, ErrorCode> {
+    pub async fn head_book_file(&self, book_id: &str) -> Result<RemoteBookFileInformation, ErrorCode> {
         let resp = self
             .send_authorized_replayable_with_headers(
                 Method::HEAD,
@@ -868,12 +868,12 @@ impl CloudClient {
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
         {
-            Some("EPUB") => BookFileType::EPUB,
-            Some("PDF") => BookFileType::PDF,
+            Some("EPUB") => BookType::EPUB,
+            Some("PDF") => BookType::PDF,
             _ => return Err(ErrorCode::CloudInvalidResponse),
         };
 
-        Ok(RemoteBookFileMeta {
+        Ok(RemoteBookFileInformation {
             hash,
             file_type,
             size,

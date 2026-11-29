@@ -11,7 +11,7 @@ use axum::{
     },
 };
 use axum_extra::extract::Query;
-use shiro_domain::library::book::value_objects::BookFileType;
+use shiro_domain::library::book::value_objects::BookType;
 use shiro_error_catalog::ErrorCode;
 use shiro_http_contract::{
     BookIdsRequest, BooksQuery, ChangeBookAuthorsRequest, ChangeBookDescriptionRequest,
@@ -29,7 +29,7 @@ use crate::{
             ChangeBookSubtitleCommand, ClearBookAuthorsCommand, ClearBookDescriptionCommand,
             ClearBookIdentifierCommand, ClearBookLanguageCommand, ClearBookPublishedDateCommand,
             ClearBookPublisherCommand, ClearBookSubtitleCommand, CreateBookCommand,
-            DeleteBookCommand, DeleteBooksCommand, GetBookCoverCommand, GetBookFileMetaCommand,
+            DeleteBookCommand, DeleteBooksCommand, GetBookCoverCommand,
             OpenBookFileRangeCommand, PermanentlyDeleteBooksCommand, RenameBookCommand,
             RestoreBookIdCommand,
         },
@@ -37,7 +37,7 @@ use crate::{
             BookFileDescriptor, BookMetadataOutput, BookNavigationOutput, CreateBookOutput,
             GetBookOutput, TrashedBookOutput,
         },
-        queries::{GetBookMetadataQuery, GetBookNavigationQuery, GetBooksQuery},
+        queries::{GetBookFileInfoQuery, GetBookMetadataQuery, GetBookNavigationQuery, GetBooksQuery},
     },
     error::AppError,
 };
@@ -374,7 +374,7 @@ pub async fn head_book_file(
 ) -> Result<Response<Body>, AppError> {
     let descriptor = state
         .book_service()
-        .get_book_file_meta(GetBookFileMetaCommand { id: book_id })
+        .get_book_file_info(GetBookFileInfoQuery { id: book_id })
         .await?;
     build_book_file_response(
         StatusCode::OK,
@@ -412,7 +412,7 @@ pub async fn download_book_file(
 
     let mut book_service = state.book_service();
     let descriptor = book_service
-        .get_book_file_meta(GetBookFileMetaCommand {
+        .get_book_file_info(GetBookFileInfoQuery {
             id: book_id.clone(),
         })
         .await?;
@@ -499,10 +499,10 @@ pub async fn download_book_file(
     )
 }
 
-fn content_type_for_book(file_type: BookFileType) -> &'static str {
+fn content_type_for_book(file_type: BookType) -> &'static str {
     match file_type {
-        BookFileType::EPUB => "application/epub+zip",
-        BookFileType::PDF => "application/pdf",
+        BookType::EPUB => "application/epub+zip",
+        BookType::PDF => "application/pdf",
     }
 }
 

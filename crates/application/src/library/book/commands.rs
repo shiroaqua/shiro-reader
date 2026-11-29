@@ -40,11 +40,6 @@ pub struct GetBookCoverCommand {
 }
 
 #[derive(Debug, Clone)]
-pub struct GetBookFileMetaCommand {
-    pub id: String,
-}
-
-#[derive(Debug, Clone)]
 pub struct OpenBookFileRangeCommand {
     pub id: String,
     pub offset: u64,

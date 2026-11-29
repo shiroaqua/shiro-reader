@@ -21,7 +21,7 @@ use shiro_application::library::{
 use shiro_error_catalog::ErrorCode;
 use shiro_infrastructure::{
     library_runtime::LocalLibrary,
-    storage::book_file_storage::{detect_book_file_type, extract_book_metadata_title},
+    storage::book_file_storage::{detect_book_file_type, extract_book_file_metadata_title},
 };
 use tokio::{
     fs::File,
@@ -312,7 +312,7 @@ pub(crate) async fn resolve_staged_book_title(
         .await;
     let embedded = tokio::task::spawn_blocking(move || {
         let mut std_file = std_clone;
-        extract_book_metadata_title(&mut std_file)
+        extract_book_file_metadata_title(&mut std_file)
     })
     .await
     .ok()

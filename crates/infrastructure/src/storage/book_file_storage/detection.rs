@@ -1,6 +1,6 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
-use shiro_domain::library::book::value_objects::BookFileType;
+use shiro_domain::library::book::value_objects::BookType;
 
 // -----------------------------------------------------------------------------
 // Format & ZIP Constants
@@ -35,7 +35,7 @@ const MAX_CD_ENTRIES: u64 = 50_000;
 // Public File Type Detection
 // -----------------------------------------------------------------------------
 
-pub fn detect_book_file_type(file: &mut (impl Read + Seek)) -> io::Result<BookFileType> {
+pub fn detect_book_file_type(file: &mut (impl Read + Seek)) -> io::Result<BookType> {
     if compare_bytes_from_file(file, &ZIP_LFH_SIG, 0)? {
         // 1. 快速路径：偏移 0 为未压缩 `mimetype`（允许非零 extra_len 与 Data Descriptor）。
         let mut lfh = [0u8; ZIP_LFH_FIXED_LEN];
@@ -62,13 +62,13 @@ pub fn detect_book_file_type(file: &mut (impl Read + Seek)) -> io::Result<BookFi
                         && payload.trim_ascii() == EPUB_MIMETYPE_VALUE
                     {
                         let _ = file.seek(SeekFrom::Start(0));
-                        return Ok(BookFileType::EPUB);
+                        return Ok(BookType::EPUB);
                     }
                 } else if (flags & ZIP_FLAG_DATA_DESCRIPTOR) != 0
                     && compare_bytes_from_file(file, EPUB_MIMETYPE_VALUE, payload_offset)?
                 {
                     let _ = file.seek(SeekFrom::Start(0));
-                    return Ok(BookFileType::EPUB);
+                    return Ok(BookType::EPUB);
                 }
             }
         }
@@ -76,11 +76,11 @@ pub fn detect_book_file_type(file: &mut (impl Read + Seek)) -> io::Result<BookFi
         // 2. 回退路径：扫描 ZIP / ZIP64 Central Directory，兼容重排条目顺序或流式打包的 EPUB。
         if has_epub_central_directory_markers(file)? {
             let _ = file.seek(SeekFrom::Start(0));
-            return Ok(BookFileType::EPUB);
+            return Ok(BookType::EPUB);
         }
     } else if compare_bytes_from_file(file, PDF_MAGIC_PREFIX, 0)? {
         let _ = file.seek(SeekFrom::Start(0));
-        return Ok(BookFileType::PDF);
+        return Ok(BookType::PDF);
     }
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }

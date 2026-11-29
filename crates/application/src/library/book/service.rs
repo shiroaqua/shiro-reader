@@ -9,7 +9,7 @@ use shiro_domain::library::{
         errors::{BookDomainError, BookMetadataDomainError},
         locator::{BookAnchor, BookProgression, EpubResourcePath, SectionKey},
         value_objects::{
-            BookAuthor, BookDescription, BookFileType, BookHash, BookId, BookIdentifier,
+            BookAuthor, BookDescription, BookType, BookHash, BookId, BookIdentifier,
             BookLanguage, BookPublishedDate, BookPublisher, BookStatus, BookSubtitle, BookTitle,
             BookmarkId, BookmarkLabel,
         },
@@ -33,7 +33,7 @@ use crate::library::{
             ClearBookPublisherCommand, ClearBookSubtitleCommand, ClearBookmarkLabelCommand,
             CreateBookCommand, CreateBookmarkCommand, CreateHighlightCommand, DeleteBookCommand,
             DeleteBookmarkCommand, DeleteBooksCommand, DeleteHighlightCommand, GetBookCoverCommand,
-            GetBookFileMetaCommand, OpenBookFileRangeCommand, PermanentlyDeleteBooksCommand,
+            OpenBookFileRangeCommand, PermanentlyDeleteBooksCommand,
             RenameBookCommand, RestoreBookIdCommand,
         },
         dto::{
@@ -43,8 +43,8 @@ use crate::library::{
         errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
         file::{errors::BookFileApplicationError, service::BookFileService},
         queries::{
-            GetBookMetadataQuery, GetBookNavigationQuery, GetBookmarkQuery, GetBooksQuery,
-            GetHighlightQuery, ListBookmarksQuery, ListHighlightsQuery,
+            GetBookFileInfoQuery, GetBookMetadataQuery, GetBookNavigationQuery, GetBookmarkQuery,
+            GetBooksQuery, GetHighlightQuery, ListBookmarksQuery, ListHighlightsQuery,
         },
     },
     errors::LibraryApplicationError,
@@ -129,17 +129,17 @@ where
             .bookfile
             .get_book_type(&hash)
             .ok_or(BookFileApplicationError::Unsupported)?;
-        let extracted = self.bookfile.extract_book_metadata(&hash).await;
+        let file_metadata = self.bookfile.extract_book_file_metadata(&hash).await;
         let book = Book::new(BookId::new(), title, BookHash::new(hash));
         let metadata = BookMetadata::new(
             book.id().clone(),
-            extracted.subtitle,
-            extracted.authors,
-            extracted.publisher,
-            extracted.published_date,
-            extracted.language,
-            extracted.description,
-            extracted.identifier,
+            file_metadata.subtitle,
+            file_metadata.authors,
+            file_metadata.publisher,
+            file_metadata.published_date,
+            file_metadata.language,
+            file_metadata.description,
+            file_metadata.identifier,
         );
         let mut tx = self.repository.begin_transaction().await?;
         let book = tx.create_book(book).await?;
@@ -333,31 +333,31 @@ where
             return Err(BookApplicationError::AlreadyDeleted.into());
         }
         let hash = *book.hash();
-        if self.bookfile.get_book_meta(&hash).is_none() {
+        if self.bookfile.get_book_file_info(&hash).is_none() {
             return Err(BookFileApplicationError::NotFound.into());
         }
         let navigation = self.bookfile.extract_book_navigation(&hash).await;
         Ok(navigation.into())
     }
 
-    pub async fn get_book_file_meta(
+    pub async fn get_book_file_info(
         &mut self,
-        command: GetBookFileMetaCommand,
+        query: GetBookFileInfoQuery,
     ) -> Result<BookFileDescriptor, LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
+        let id = BookId::parse(query.id)?;
         let book = self.repository.find_by_id(&id).await?;
         if book.status() != BookStatus::Active {
             return Err(BookApplicationError::AlreadyDeleted.into());
         }
         let hash = *book.hash();
-        let meta = self
+        let file_info = self
             .bookfile
-            .get_book_meta(&hash)
+            .get_book_file_info(&hash)
             .ok_or(BookFileApplicationError::NotFound)?;
         Ok(BookFileDescriptor {
             hash,
-            file_type: meta.file_type,
-            size: meta.size,
+            file_type: file_info.book_type,
+            size: file_info.file_size,
         })
     }
 
@@ -370,12 +370,13 @@ where
         if book.status() != BookStatus::Active {
             return Err(BookApplicationError::AlreadyDeleted.into());
         }
-        let file_meta = self
+        let file_info = self
             .bookfile
-            .get_book_meta(book.hash())
+            .get_book_file_info(book.hash())
             .ok_or(BookFileApplicationError::NotFound)?;
+        let file_metadata = self.bookfile.extract_book_file_metadata(book.hash()).await;
         let metadata = self.repository.find_metadata_by_book_id(&id).await?;
-        Ok((book, metadata, file_meta).into())
+        Ok((book, metadata, file_info, file_metadata).into())
     }
 
     async fn mutate_book_metadata(
@@ -442,9 +443,9 @@ where
             return Err(BookApplicationError::AlreadyDeleted.into());
         }
         let hash = *book.hash();
-        let meta = self
+        let file_info = self
             .bookfile
-            .get_book_meta(&hash)
+            .get_book_file_info(&hash)
             .ok_or(BookFileApplicationError::NotFound)?;
         let opened = self
             .bookfile
@@ -453,8 +454,8 @@ where
         Ok((
             BookFileDescriptor {
                 hash,
-                file_type: meta.file_type,
-                size: meta.size,
+                file_type: file_info.book_type,
+                size: file_info.file_size,
             },
             opened,
         ))
@@ -473,17 +474,21 @@ where
         let book = tx.find_by_id(&book_id).await?;
         ensure_active_book(&book)?;
 
-        let meta = self
+        let file_info = self
             .bookfile
-            .get_book_meta(book.hash())
+            .get_book_file_info(book.hash())
             .ok_or(BookFileApplicationError::Unsupported)?;
-        if locator.file_type() != meta.file_type {
+        if locator.file_type() != file_info.book_type {
             return Err(BookApplicationError::LocatorFormatMismatch.into());
         }
-        if let BookAnchor::Pdf(pdf) = &locator
-            && meta.page_count.is_some_and(|count| pdf.page_index >= count)
-        {
-            return Err(BookApplicationError::InvalidPdfDestination.into());
+        if let BookAnchor::Pdf(pdf) = &locator {
+            let file_metadata = self.bookfile.extract_book_file_metadata(book.hash()).await;
+            if file_metadata
+                .page_count
+                .is_some_and(|count| pdf.page_index >= count)
+            {
+                return Err(BookApplicationError::InvalidPdfDestination.into());
+            }
         }
 
         let existing = tx
@@ -526,12 +531,12 @@ where
         let book = self.repository.find_by_id(&book_id).await?;
         ensure_active_book(&book)?;
 
-        let meta = self
+        let file_info = self
             .bookfile
-            .get_book_meta(book.hash())
+            .get_book_file_info(book.hash())
             .ok_or(BookFileApplicationError::Unsupported)?;
         if let Some(section_key) = &section {
-            ensure_section_matches_file_type(section_key, meta.file_type)?;
+            ensure_section_matches_file_type(section_key, file_info.book_type)?;
         }
 
         let mut bookmarks = match section {
@@ -623,23 +628,25 @@ where
         let book = tx.find_by_id(&book_id).await?;
         ensure_active_book(&book)?;
 
-        let meta = self
+        let file_info = self
             .bookfile
-            .get_book_meta(book.hash())
+            .get_book_file_info(book.hash())
             .ok_or(BookFileApplicationError::Unsupported)?;
-        if locator.file_type() != meta.file_type {
+        if locator.file_type() != file_info.book_type {
             return Err(BookApplicationError::LocatorFormatMismatch.into());
         }
-        if let BookAnchor::Pdf(pdf) = &locator
-            && let Some(count) = meta.page_count
-            && (pdf.page_index >= count
-                || pdf
-                    .target
-                    .extra_pages()
-                    .iter()
-                    .any(|extra| extra.page_index() >= count))
-        {
-            return Err(BookApplicationError::InvalidPdfSelection.into());
+        if let BookAnchor::Pdf(pdf) = &locator {
+            let file_metadata = self.bookfile.extract_book_file_metadata(book.hash()).await;
+            if let Some(count) = file_metadata.page_count
+                && (pdf.page_index >= count
+                    || pdf
+                        .target
+                        .extra_pages()
+                        .iter()
+                        .any(|extra| extra.page_index() >= count))
+            {
+                return Err(BookApplicationError::InvalidPdfSelection.into());
+            }
         }
 
         let existing = tx
@@ -689,12 +696,12 @@ where
         let book = self.repository.find_by_id(&book_id).await?;
         ensure_active_book(&book)?;
 
-        let meta = self
+        let file_info = self
             .bookfile
-            .get_book_meta(book.hash())
+            .get_book_file_info(book.hash())
             .ok_or(BookFileApplicationError::Unsupported)?;
         if let Some(section_key) = &section {
-            ensure_section_matches_file_type(section_key, meta.file_type)?;
+            ensure_section_matches_file_type(section_key, file_info.book_type)?;
         }
 
         let mut spans = match section {
@@ -798,11 +805,11 @@ fn parse_section_filter(
 
 fn ensure_section_matches_file_type(
     section: &SectionKey,
-    expected_type: BookFileType,
+    expected_type: BookType,
 ) -> Result<(), LibraryApplicationError> {
     let actual_type = match section {
-        SectionKey::Epub(_) => BookFileType::EPUB,
-        SectionKey::Pdf(_) => BookFileType::PDF,
+        SectionKey::Epub(_) => BookType::EPUB,
+        SectionKey::Pdf(_) => BookType::PDF,
     };
     if actual_type != expected_type {
         return Err(BookApplicationError::LocatorFormatMismatch.into());

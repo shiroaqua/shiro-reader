@@ -10,7 +10,7 @@ use shiro_domain::library::{
             ReadingUnitOffset, ValidateEpubTarget, ValidatePdfTarget,
         },
         navigation::{BookNavigation, ReadingUnit, TocEntry},
-        value_objects::BookFileType,
+        value_objects::BookType,
     },
     span::{
         entity::BookSpan,
@@ -19,7 +19,7 @@ use shiro_domain::library::{
     },
 };
 
-use crate::library::ports::BookFileMetadata;
+use crate::library::ports::{BookFileInformation, BookFileMetadata};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,8 +65,8 @@ pub struct TrashedBookOutput {
     pub deleted_at: String,
 }
 
-impl From<(Book, BookFileType)> for CreateBookOutput {
-    fn from((book, file_type): (Book, BookFileType)) -> Self {
+impl From<(Book, BookType)> for CreateBookOutput {
+    fn from((book, file_type): (Book, BookType)) -> Self {
         let book = book.into_inner();
         Self {
             id: book.id.to_string(),
@@ -79,8 +79,8 @@ impl From<(Book, BookFileType)> for CreateBookOutput {
     }
 }
 
-impl From<(Book, BookFileType)> for GetBookOutput {
-    fn from((book, file_type): (Book, BookFileType)) -> Self {
+impl From<(Book, BookType)> for GetBookOutput {
+    fn from((book, file_type): (Book, BookType)) -> Self {
         let book = book.into_inner();
         Self {
             id: book.id.to_string(),
@@ -97,7 +97,7 @@ impl From<(Book, BookFileType)> for GetBookOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BookFileDescriptor {
     pub hash: Hash,
-    pub file_type: BookFileType,
+    pub file_type: BookType,
     pub size: u64,
 }
 
@@ -120,8 +120,15 @@ pub struct BookMetadataOutput {
     pub updated_at: String,
 }
 
-impl From<(Book, BookMetadata, BookFileMetadata)> for BookMetadataOutput {
-    fn from((book, metadata, file_meta): (Book, BookMetadata, BookFileMetadata)) -> Self {
+impl From<(Book, BookMetadata, BookFileInformation, BookFileMetadata)> for BookMetadataOutput {
+    fn from(
+        (book, metadata, file_info, file_metadata): (
+            Book,
+            BookMetadata,
+            BookFileInformation,
+            BookFileMetadata,
+        ),
+    ) -> Self {
         let updated_at = if book.updated_at() > metadata.updated_at() {
             book.updated_at()
         } else {
@@ -138,9 +145,9 @@ impl From<(Book, BookMetadata, BookFileMetadata)> for BookMetadataOutput {
             language: metadata.language.map(Into::into),
             description: metadata.description.map(Into::into),
             identifier: metadata.identifier.map(Into::into),
-            file_type: file_meta.file_type.to_string(),
-            size: file_meta.size,
-            page_count: file_meta.page_count,
+            file_type: file_info.book_type.to_string(),
+            size: file_info.file_size,
+            page_count: file_metadata.page_count,
             created_at: created_at.to_string(),
             updated_at: updated_at.to_string(),
         }

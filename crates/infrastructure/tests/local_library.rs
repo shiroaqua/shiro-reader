@@ -35,7 +35,7 @@ use shiro_application::library::{
 use shiro_domain::library::{
     book::{
         locator::NavigationLocator,
-        value_objects::BookFileType,
+        value_objects::BookType,
     },
     tag::value_objects::TagDeleteStrategy,
 };
@@ -393,7 +393,7 @@ async fn undefine_tag_promote_allows_child_with_same_name_as_deleted_parent() {
 }
 
 #[tokio::test]
-async fn local_book_file_storage_supports_meta_open_range_and_positional_read_within_container_bounds() {
+async fn local_book_file_storage_supports_info_open_range_and_positional_read_within_container_bounds() {
     let dir = tempfile::tempdir().unwrap();
     let epub_bytes = fs::read(workspace_root().join("scripts/packaging/fixtures/smoke_cover.epub"))
         .expect("smoke_cover.epub fixture");
@@ -412,19 +412,19 @@ async fn local_book_file_storage_supports_meta_open_range_and_positional_read_wi
     let epub_size = epub_bytes.len() as u64;
     let pdf_size = pdf_bytes.len() as u64;
 
-    let epub_meta = library
+    let epub_info = library
         .book_file_service()
-        .get_book_meta(&epub_hash)
-        .expect("epub metadata");
-    assert_eq!(epub_meta.file_type, BookFileType::EPUB);
-    assert_eq!(epub_meta.size, epub_size);
+        .get_book_file_info(&epub_hash)
+        .expect("epub file info");
+    assert_eq!(epub_info.book_type, BookType::EPUB);
+    assert_eq!(epub_info.file_size, epub_size);
 
-    let pdf_meta = library
+    let pdf_info = library
         .book_file_service()
-        .get_book_meta(&pdf_hash)
-        .expect("pdf metadata");
-    assert_eq!(pdf_meta.file_type, BookFileType::PDF);
-    assert_eq!(pdf_meta.size, pdf_size);
+        .get_book_file_info(&pdf_hash)
+        .expect("pdf file info");
+    assert_eq!(pdf_info.book_type, BookType::PDF);
+    assert_eq!(pdf_info.file_size, pdf_size);
 
     // open_range across head, middle, clamped tail, and zero-length at EOF.
     for (offset, req_len, expected_slice) in [
