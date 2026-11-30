@@ -44,14 +44,14 @@ describe("BookPropertiesDialog integration", () => {
     const book = makeBook({
       id: "b-epub",
       title: "Twelve Kingdoms",
-      type: "epub",
+      book_type: "epub",
       created_at: "2026-11-23T08:00:00.000Z",
       updated_at: "2026-11-27T08:00:00.000Z",
     })
     const pdfBook = makeBook({
       id: "b-pdf",
       title: "Sample PDF",
-      type: "pdf",
+      book_type: "pdf",
       created_at: "2026-11-20T08:00:00.000Z",
       updated_at: "2026-11-21T08:00:00.000Z",
     })
@@ -64,7 +64,7 @@ describe("BookPropertiesDialog integration", () => {
       language: "zh-TW",
       description: "Classic fantasy epic",
       identifier: null,
-      type: "EPUB",
+      book_type: "EPUB",
       size: 10_905_190,
       page_count: null,
       created_at: book.created_at,
@@ -72,7 +72,7 @@ describe("BookPropertiesDialog integration", () => {
     })
     const pdfMeta = makeBookMetadata({
       book_id: pdfBook.id,
-      type: "PDF",
+      book_type: "PDF",
       size: 2_097_152,
       page_count: 320,
       created_at: pdfBook.created_at,

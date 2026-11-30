@@ -67,7 +67,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RemoteBookFileInformation {
     pub hash: blake3::Hash,
-    pub file_type: BookType,
+    pub book_type: BookType,
     pub size: u64,
 }
 
@@ -862,7 +862,7 @@ impl CloudClient {
             .and_then(|s| blake3::Hash::from_hex(s.trim()).ok())
             .ok_or(ErrorCode::CloudInvalidResponse)?;
 
-        let file_type = match resp
+        let book_type = match resp
             .headers()
             .get("x-book-type")
             .and_then(|v| v.to_str().ok())
@@ -875,7 +875,7 @@ impl CloudClient {
 
         Ok(RemoteBookFileInformation {
             hash,
-            file_type,
+            book_type,
             size,
         })
     }

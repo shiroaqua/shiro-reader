@@ -499,8 +499,8 @@ pub async fn download_book_file(
     )
 }
 
-fn content_type_for_book(file_type: BookType) -> &'static str {
-    match file_type {
+fn content_type_for_book(book_type: BookType) -> &'static str {
+    match book_type {
         BookType::EPUB => "application/epub+zip",
         BookType::PDF => "application/pdf",
     }
@@ -520,10 +520,10 @@ fn build_book_file_response(
         .header(ACCEPT_RANGES, "bytes")
         .header(ETAG, etag)
         .header(CACHE_CONTROL, "private, immutable")
-        .header(CONTENT_TYPE, content_type_for_book(descriptor.file_type))
+        .header(CONTENT_TYPE, content_type_for_book(descriptor.book_type))
         .header(CONTENT_LENGTH, content_length.to_string())
         .header("x-book-hash", hash_hex)
-        .header("x-book-type", descriptor.file_type.to_string());
+        .header("x-book-type", descriptor.book_type.to_string());
     if let Some(range) = content_range {
         builder = builder.header(CONTENT_RANGE, range);
     }

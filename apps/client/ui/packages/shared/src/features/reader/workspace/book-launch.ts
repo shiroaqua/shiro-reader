@@ -3,12 +3,12 @@ import type { Book } from "@shiro/ui-shared/lib/types"
 import { normalizeBookFormat } from "../contracts/engine"
 
 /** Return whether the given bookshelf item can currently be opened in the reader. */
-export function isBookSupportedInReader(book: Pick<Book, "type">): boolean {
-  return normalizeBookFormat(book.type) === "EPUB"
+export function isBookSupportedInReader(book: Pick<Book, "book_type">): boolean {
+  return normalizeBookFormat(book.book_type) === "EPUB"
 }
 
 /** Validate reader format support before opening a tab or window, notifying on unsupported formats. */
-export function assertBookSupportedInReader(book: Pick<Book, "type">): boolean {
+export function assertBookSupportedInReader(book: Pick<Book, "book_type">): boolean {
   if (isBookSupportedInReader(book)) {
     return true
   }

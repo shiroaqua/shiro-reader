@@ -746,7 +746,7 @@ describe("Bookmarks & Highlights UI", () => {
     }
 
     const { unmount } = renderWithProviders(<MobileReaderOverlay />)
-    const mobileBook = makeBook({ id: "mob-bm-1", title: "Mobile BM", type: "epub" })
+    const mobileBook = makeBook({ id: "mob-bm-1", title: "Mobile BM", book_type: "epub" })
     act(() => {
       mobileReaderStore.openBook(mobileBook)
     })

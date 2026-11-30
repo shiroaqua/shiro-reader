@@ -180,11 +180,11 @@ pub fn expand_upload_paths(paths: Vec<PathBuf>) -> ExpandedUploadPaths {
                 }
 
                 let entry_path = entry.path();
-                let Ok(file_type) = entry.file_type() else {
+                let Ok(entry_type) = entry.file_type() else {
                     continue;
                 };
 
-                if file_type.is_symlink() {
+                if entry_type.is_symlink() {
                     let Ok(target_meta) = fs::metadata(&entry_path) else {
                         continue;
                     };
@@ -202,11 +202,11 @@ pub fn expand_upload_paths(paths: Vec<PathBuf>) -> ExpandedUploadPaths {
                             Some(target_meta.len()),
                         ));
                     }
-                } else if file_type.is_dir() {
+                } else if entry_type.is_dir() {
                     if visited_dirs.insert(canonical_or_raw(&entry_path)) {
                         stack.push(entry_path);
                     }
-                } else if file_type.is_file()
+                } else if entry_type.is_file()
                     && is_supported_book_extension(&entry_path)
                     && seen_files.insert(canonical_or_raw(&entry_path))
                 {

@@ -1168,7 +1168,7 @@ impl ReaderWindowCoordinator {
                 book_id: found.id,
                 book_hash: found.hash,
                 title: found.title,
-                format: found.file_type,
+                format: found.book_type,
             }
         };
 

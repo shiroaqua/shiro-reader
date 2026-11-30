@@ -58,9 +58,9 @@ export class FakeLibrary implements LibraryBridge {
           language: null,
           description: null,
           identifier: null,
-          type: book.type.toUpperCase(),
+          book_type: book.book_type.toUpperCase(),
           size: 1_048_576,
-          page_count: book.type.toLowerCase() === "pdf" ? 10 : null,
+          page_count: book.book_type.toLowerCase() === "pdf" ? 10 : null,
           created_at: book.created_at,
           updated_at: book.updated_at,
         })
@@ -198,9 +198,9 @@ export class FakeLibrary implements LibraryBridge {
       language: null,
       description: null,
       identifier: null,
-      type: book.type.toUpperCase(),
+      book_type: book.book_type.toUpperCase(),
       size: 1_048_576,
-      page_count: book.type.toLowerCase() === "pdf" ? 10 : null,
+      page_count: book.book_type.toLowerCase() === "pdf" ? 10 : null,
       created_at: book.created_at,
       updated_at: book.updated_at,
     }

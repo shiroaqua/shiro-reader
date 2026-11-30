@@ -252,7 +252,7 @@ impl HttpResponse {
         assert_eq!(self.headers["etag"], format!("\"{hash}\""));
         assert_eq!(self.headers["cache-control"], "private, immutable");
         assert_eq!(self.headers["x-book-hash"], hash);
-        assert_eq!(self.headers["x-book-type"], file.file_type());
+        assert_eq!(self.headers["x-book-type"], file.book_type());
         assert_eq!(self.headers["content-length"], bytes.len().to_string());
         assert_eq!(self.bytes.as_ref(), bytes.as_slice());
     }

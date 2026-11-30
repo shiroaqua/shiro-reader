@@ -283,7 +283,7 @@ export class InWindowTabStore {
   }
 
   private createTabRecord(book: Book): ReaderTabSession | null {
-    const format = normalizeBookFormat(book.type)
+    const format = normalizeBookFormat(book.book_type)
     if (format === "UNKNOWN") return null
     return {
       tabId: createTabId(book.id),

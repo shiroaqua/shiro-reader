@@ -20,7 +20,7 @@ use shiro_domain::library::book::value_objects::{
 
 use super::{
     container::{BookFileContentReader, open_book_content_reader},
-    detection::detect_book_file_type,
+    detection::detect_book_type,
 };
 
 // -----------------------------------------------------------------------------
@@ -30,9 +30,9 @@ use super::{
 /// Attempts to extract an embedded document title from a staged book file (e.g. EPUB `<dc:title>`)
 /// when the source URI (such as an Android SAF `msf:<id>` pipe) does not carry a real file name.
 pub fn extract_book_file_metadata_title(file: &mut std::fs::File) -> Option<String> {
-    let file_type = detect_book_file_type(file).ok()?;
+    let book_type = detect_book_type(file).ok()?;
     file.seek(SeekFrom::Start(0)).ok()?;
-    match file_type {
+    match book_type {
         BookType::EPUB => {
             let epub = Epub::read(file.try_clone().ok()?).ok()?;
             epub.metadata()

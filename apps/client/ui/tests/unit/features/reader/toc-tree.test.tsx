@@ -86,7 +86,7 @@ describe("TocTree flat Arena navigation", () => {
       id: "book-1",
       title: "Book 1",
       hash: "hash-1",
-      type: "EPUB",
+      book_type: "EPUB",
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
     })

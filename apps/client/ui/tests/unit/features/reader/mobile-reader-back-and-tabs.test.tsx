@@ -142,7 +142,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
     )
 
     try {
-      const book = makeBook({ id: "m-1", title: "Mobile Book One", type: "epub" })
+      const book = makeBook({ id: "m-1", title: "Mobile Book One", book_type: "epub" })
       const { user } = renderWithProviders(<MobileReaderOverlay />)
 
       act(() => {
@@ -243,9 +243,9 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
       .spyOn(readerBridge, "epubClose")
       .mockResolvedValue(undefined)
 
-    const bookA = makeBook({ id: "book-a", title: "Book A", type: "epub" })
-    const bookB = makeBook({ id: "book-b", title: "Book B", type: "epub" })
-    const bookC = makeBook({ id: "book-c", title: "Book C", type: "epub" })
+    const bookA = makeBook({ id: "book-a", title: "Book A", book_type: "epub" })
+    const bookB = makeBook({ id: "book-b", title: "Book B", book_type: "epub" })
+    const bookC = makeBook({ id: "book-c", title: "Book C", book_type: "epub" })
 
     const locA: NavigationLocator = {
       kind: "epub",
@@ -398,7 +398,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
     // Open a book while ready as Alice
     act(() => {
       mobileReaderStore.openBook(
-        makeBook({ id: "cloud-1", title: "Cloud Book 1", type: "epub" })
+        makeBook({ id: "cloud-1", title: "Cloud Book 1", book_type: "epub" })
       )
     })
     await waitFor(() => {
@@ -417,7 +417,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
     // Re-open in cloud mode, then switch runtime phase away from ready -> clears tabs
     act(() => {
       mobileReaderStore.openBook(
-        makeBook({ id: "cloud-2", title: "Cloud Book 2", type: "epub" })
+        makeBook({ id: "cloud-2", title: "Cloud Book 2", book_type: "epub" })
       )
     })
     await waitFor(() => {
@@ -443,7 +443,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
 
   it("dismisses nested FontPickerModal on Android back before dismissing the parent Settings sheet", async () => {
     const { opened } = setupMockReaderEngine()
-    const book = makeBook({ id: "m-font-back", title: "Font Stack Book", type: "epub" })
+    const book = makeBook({ id: "m-font-back", title: "Font Stack Book", book_type: "epub" })
     const { user } = renderWithProviders(<MobileReaderOverlay />)
 
     act(() => {

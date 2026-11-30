@@ -2213,7 +2213,7 @@ impl ClientRuntime {
                         self.error_dispatcher
                             .dispatch_operation(ErrorCode::from(&err))
                     })?;
-                if descriptor.file_type != BookType::EPUB {
+                if descriptor.book_type != BookType::EPUB {
                     return Err(self
                         .error_dispatcher
                         .dispatch_operation(ErrorCode::ReaderUnsupportedFormat));
@@ -2230,7 +2230,7 @@ impl ClientRuntime {
                     .head_book_file(book_id)
                     .await
                     .map_err(|code| self.error_dispatcher.dispatch_operation(code))?;
-                if info.file_type != BookType::EPUB {
+                if info.book_type != BookType::EPUB {
                     return Err(self
                         .error_dispatcher
                         .dispatch_operation(ErrorCode::ReaderUnsupportedFormat));

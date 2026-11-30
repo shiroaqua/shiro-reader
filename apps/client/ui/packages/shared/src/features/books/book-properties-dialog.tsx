@@ -689,7 +689,7 @@ function BookPropertiesBody({
                 />
                 <MetadataReadOnlyRow
                   label={t("local.book.metadata.format")}
-                  value={metadata.type.toUpperCase()}
+                  value={metadata.book_type.toUpperCase()}
                   fallback={t("local.book.metadata.unknown")}
                 />
                 <MetadataReadOnlyRow

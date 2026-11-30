@@ -6,7 +6,7 @@ mod metadata;
 mod tests;
 
 pub(super) use container::BookFileContentReader;
-pub use detection::detect_book_file_type;
+pub use detection::detect_book_type;
 pub use metadata::extract_book_file_metadata_title;
 
 use std::{
@@ -36,7 +36,7 @@ use tokio_util::io::ReaderStream;
 use super::book_navigation;
 use container::{
     BOOK_FILE_HEADER_SIZE, BOOK_FILE_VERSION, encode_book_file_header, open_book_content_reader,
-    read_book_file_exact_at, read_book_file_hash, read_book_file_type,
+    read_book_file_exact_at, read_book_file_hash, read_book_type,
 };
 use cover::{blank_cover, extract_epub_cover, inspect_pdf_on_import};
 use metadata::extract_book_file_metadata_from_file;
@@ -137,7 +137,7 @@ impl LocalBookFileStorage {
             Ok(Err(err)) => {
                 tracing::warn!(
                     hash = %log_hash,
-                    file_type = %info.book_type,
+                    book_type = %info.book_type,
                     path = %log_path,
                     reason = %format!("{err:#}"),
                     "failed to extract book navigation, returning empty navigation"
@@ -147,7 +147,7 @@ impl LocalBookFileStorage {
             Err(err) => {
                 tracing::warn!(
                     hash = %log_hash,
-                    file_type = %info.book_type,
+                    book_type = %info.book_type,
                     path = %log_path,
                     reason = %err,
                     "book navigation extraction task failed, returning empty navigation"
@@ -184,7 +184,7 @@ impl LocalBookFileStorage {
             Ok(Err(err)) => {
                 tracing::warn!(
                     hash = %log_hash,
-                    file_type = %info.book_type,
+                    book_type = %info.book_type,
                     path = %log_path,
                     reason = %format!("{err:#}"),
                     "failed to extract book metadata, returning empty metadata"
@@ -194,7 +194,7 @@ impl LocalBookFileStorage {
             Err(err) => {
                 tracing::warn!(
                     hash = %log_hash,
-                    file_type = %info.book_type,
+                    book_type = %info.book_type,
                     path = %log_path,
                     reason = %err,
                     "book metadata extraction task failed, returning empty metadata"
@@ -264,15 +264,15 @@ impl BookFileStore for LocalBookFileStorage {
             let temp_dir = dir.join(TEMP_DIR_NAME);
 
             // 独立作用域确保克隆句柄在回填 Header 和 persist_noclobber 前关闭（兼容 Windows）。
-            let (file_type, extracted_cover) = {
+            let (book_type, extracted_cover) = {
                 let mut content = BookFileContentReader::new(
                     temp_file.as_file().try_clone()?,
                     BOOK_FILE_HEADER_SIZE,
                     file_size,
                 )?;
 
-                let file_type = match detect_book_file_type(&mut content) {
-                    Ok(file_type) => file_type,
+                let book_type = match detect_book_type(&mut content) {
+                    Ok(book_type) => book_type,
                     Err(err) if err.kind() == io::ErrorKind::Unsupported => {
                         return Err(BookFileStorageError::Unsupported);
                     }
@@ -280,7 +280,7 @@ impl BookFileStore for LocalBookFileStorage {
                 };
 
                 content.seek(SeekFrom::Start(0))?;
-                let cover = match file_type {
+                let cover = match book_type {
                     BookType::PDF => match pdfium.as_deref() {
                         Some(pdfium) => inspect_pdf_on_import(content, pdfium),
                         None => Err(anyhow::anyhow!("Pdfium library is not loaded")),
@@ -290,7 +290,7 @@ impl BookFileStore for LocalBookFileStorage {
                 let cover =
                     cover.and_then(|bytes| Ok((image::guess_format(&bytes)?, Bytes::from(bytes))));
 
-                (file_type, cover)
+                (book_type, cover)
             };
 
             let (cover_format, cover) = match extracted_cover {
@@ -298,7 +298,7 @@ impl BookFileStore for LocalBookFileStorage {
                 Err(err) => {
                     tracing::warn!(
                         hash = %file_hash.to_hex(),
-                        file_type = %file_type,
+                        book_type = %book_type,
                         error = %err,
                         "failed to extract cover image, falling back to blank PNG cover"
                     );
@@ -306,7 +306,7 @@ impl BookFileStore for LocalBookFileStorage {
                 }
             };
 
-            let header = encode_book_file_header(file_type, &file_hash, file_size);
+            let header = encode_book_file_header(book_type, &file_hash, file_size);
 
             temp_file.seek(SeekFrom::Start(0))?;
             temp_file.write_all(&header)?;
@@ -337,7 +337,7 @@ impl BookFileStore for LocalBookFileStorage {
                     files.insert(
                         file_hash,
                         BookFileInformation {
-                            book_type: file_type,
+                            book_type,
                             file_size,
                         },
                     );
@@ -548,10 +548,10 @@ fn scan_book_storage(dir: &Path, ext: &str) -> io::Result<ScannedBookStorage> {
                 tracing::warn!("Skipped: Unsupported book file version: {}", file_name);
                 return;
             }
-            let file_type = match read_book_file_type(&mut file) {
-                Ok(ft) => ft,
+            let book_type = match read_book_type(&mut file) {
+                Ok(book_type) => book_type,
                 Err(err) => {
-                    tracing::warn!("Skipped: Cannot read file type from {}: {}", file_name, err);
+                    tracing::warn!("Skipped: Cannot read book type from {}: {}", file_name, err);
                     return;
                 }
             };
@@ -601,7 +601,7 @@ fn scan_book_storage(dir: &Path, ext: &str) -> io::Result<ScannedBookStorage> {
                 files.insert(
                     calculated_hash,
                     BookFileInformation {
-                        book_type: file_type,
+                        book_type,
                         file_size,
                     },
                 );

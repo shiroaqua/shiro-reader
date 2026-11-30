@@ -98,7 +98,7 @@ pub enum BookApplicationError {
     #[error("href and page_index filters are mutually exclusive")]
     ConflictingSectionFilter,
 
-    #[error("locator format does not match book file type")]
+    #[error("locator format does not match book type")]
     LocatorFormatMismatch,
 
     #[error(transparent)]

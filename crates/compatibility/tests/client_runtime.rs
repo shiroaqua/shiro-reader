@@ -152,7 +152,7 @@ async fn first_launch_setup_mode_lock_settings_persistence_and_restart_isolation
         .await
         .expect("import epub");
     assert_eq!(imported.title, "My Local Book");
-    assert_eq!(imported.file_type, "EPUB");
+    assert_eq!(imported.book_type, "EPUB");
 
     // Switching to an unreachable cloud server must be rejected and must NOT overwrite settings
     // or mutate error_dispatcher locale.
@@ -1013,7 +1013,7 @@ async fn local_runtime_reads_updates_clears_and_reports_errors_for_book_metadata
         .await
         .expect("get initial metadata");
     assert_eq!(initial.book_id, book.id);
-    assert_eq!(initial.file_type, "EPUB");
+    assert_eq!(initial.book_type, "EPUB");
     assert_eq!(initial.size, epub_bytes.len() as u64);
     assert_eq!(initial.page_count, None);
 

@@ -5,7 +5,7 @@ export interface Book {
     id: UUID;
     title: string;
     hash: string;
-    type: string;
+    book_type: string;
     created_at: string;
     updated_at: string;
   }
@@ -19,7 +19,7 @@ export interface BookMetadata {
   language: string | null;
   description: string | null;
   identifier: string | null;
-  type: string;
+  book_type: string;
   size: number;
   page_count: number | null;
   created_at: string;

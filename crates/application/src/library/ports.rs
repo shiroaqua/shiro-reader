@@ -384,7 +384,7 @@ pub trait BookFileStore: Send + Sync + 'static {
 
     fn get_info(&self, hash: &Hash) -> Option<BookFileInformation>;
 
-    fn get_type(&self, hash: &Hash) -> Option<BookType> {
+    fn get_book_type(&self, hash: &Hash) -> Option<BookType> {
         self.get_info(hash).map(|info| info.book_type)
     }
 

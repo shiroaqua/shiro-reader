@@ -123,7 +123,7 @@ describe("tauri-bridge", () => {
         language: "zh-TW",
         description: "Summary",
         identifier: "9780306406157",
-        type: "EPUB",
+        book_type: "EPUB",
         size: 1024,
         page_count: null,
         created_at: "2026-01-15T10:00:00.000Z",

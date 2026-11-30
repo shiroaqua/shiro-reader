@@ -1089,7 +1089,7 @@ async fn cloud_client_head_and_range_verify_headers_refresh_redirects_and_tamper
     // 1. Real server HEAD returns exact non-zero Content-Length, hash, and EPUB type.
     let info = client.head_book_file(&book.id).await.expect("head book file");
     assert_eq!(info.hash, expected_hash);
-    assert_eq!(info.file_type, BookType::EPUB);
+    assert_eq!(info.book_type, BookType::EPUB);
     assert_eq!(info.size, epub_bytes.len() as u64);
 
     // HEAD missing book -> BookNotFound; trashed book -> BookAlreadyDeleted.
@@ -1288,7 +1288,7 @@ async fn cloud_client_roundtrips_book_metadata_update_and_clear_with_real_server
         .await
         .expect("get initial metadata");
     assert_eq!(initial.book_id, created.id);
-    assert_eq!(initial.file_type, "PDF");
+    assert_eq!(initial.book_type, "PDF");
     assert_eq!(initial.size, pdf_bytes.len() as u64);
     assert!(initial.page_count.is_some());
 

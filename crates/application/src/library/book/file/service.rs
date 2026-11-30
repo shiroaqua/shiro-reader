@@ -266,7 +266,7 @@ impl<S: BookFileStore> BookFileService<S> {
     }
 
     pub fn get_book_type(&self, hash: &Hash) -> Option<BookType> {
-        self.storage.get_type(hash)
+        self.storage.get_book_type(hash)
     }
 
     #[inline]

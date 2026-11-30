@@ -664,7 +664,7 @@ async fn book_metadata_get_update_clear_and_error_contracts() {
     epub_resp.assert_status(200);
     let epub_meta: BookMetadataOutput = epub_resp.json_as();
     assert_eq!(epub_meta.book_id, epub.data.id);
-    assert_eq!(epub_meta.file_type, "EPUB");
+    assert_eq!(epub_meta.book_type, "EPUB");
     assert_eq!(epub_meta.size, SampleFile::Epub.bytes().len() as u64);
     assert_eq!(epub_meta.page_count, None);
     assert_eq!(epub_meta.created_at, epub.data.created_at.to_string());
@@ -675,7 +675,7 @@ async fn book_metadata_get_update_clear_and_error_contracts() {
     pdf_resp.assert_status(200);
     let pdf_meta: BookMetadataOutput = pdf_resp.json_as();
     assert_eq!(pdf_meta.book_id, pdf.data.id);
-    assert_eq!(pdf_meta.file_type, "PDF");
+    assert_eq!(pdf_meta.book_type, "PDF");
     assert_eq!(pdf_meta.size, SampleFile::Pdf.bytes().len() as u64);
     assert_eq!(pdf_meta.page_count, Some(8));
 

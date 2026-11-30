@@ -16,31 +16,31 @@ use shiro_domain::library::book::value_objects::BookType;
 pub(super) const BOOK_FILE_VERSION: u8 = 1;
 pub(super) const BOOK_FILE_HEADER_SIZE: u64 = 1 + 1 + 32 + 8;
 
-const BOOK_FILE_TYPE_PDF: u8 = 0;
-const BOOK_FILE_TYPE_EPUB: u8 = 1;
+const BOOK_TYPE_PDF: u8 = 0;
+const BOOK_TYPE_EPUB: u8 = 1;
 
 pub(super) fn encode_book_file_header(
-    file_type: BookType,
+    book_type: BookType,
     file_hash: &Hash,
     file_size: u64,
 ) -> [u8; BOOK_FILE_HEADER_SIZE as usize] {
     let mut header = [0u8; BOOK_FILE_HEADER_SIZE as usize];
     header[0] = BOOK_FILE_VERSION;
-    header[1] = match file_type {
-        BookType::PDF => BOOK_FILE_TYPE_PDF,
-        BookType::EPUB => BOOK_FILE_TYPE_EPUB,
+    header[1] = match book_type {
+        BookType::PDF => BOOK_TYPE_PDF,
+        BookType::EPUB => BOOK_TYPE_EPUB,
     };
     header[2..34].copy_from_slice(file_hash.as_bytes());
     header[34..42].copy_from_slice(&file_size.to_be_bytes());
     header
 }
 
-pub(super) fn read_book_file_type(file: &mut std::fs::File) -> io::Result<BookType> {
+pub(super) fn read_book_type(file: &mut std::fs::File) -> io::Result<BookType> {
     let mut buf = [0u8; 1];
     file.read_exact(&mut buf)?;
     match buf[0] {
-        BOOK_FILE_TYPE_PDF => Ok(BookType::PDF),
-        BOOK_FILE_TYPE_EPUB => Ok(BookType::EPUB),
+        BOOK_TYPE_PDF => Ok(BookType::PDF),
+        BOOK_TYPE_EPUB => Ok(BookType::EPUB),
         _ => Err(io::Error::from(io::ErrorKind::Unsupported)),
     }
 }

@@ -32,10 +32,10 @@ const MAX_CD_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CD_ENTRIES: u64 = 50_000;
 
 // -----------------------------------------------------------------------------
-// Public File Type Detection
+// Public Book Type Detection
 // -----------------------------------------------------------------------------
 
-pub fn detect_book_file_type(file: &mut (impl Read + Seek)) -> io::Result<BookType> {
+pub fn detect_book_type(file: &mut (impl Read + Seek)) -> io::Result<BookType> {
     if compare_bytes_from_file(file, &ZIP_LFH_SIG, 0)? {
         // 1. 快速路径：偏移 0 为未压缩 `mimetype`（允许非零 extra_len 与 Data Descriptor）。
         let mut lfh = [0u8; ZIP_LFH_FIXED_LEN];

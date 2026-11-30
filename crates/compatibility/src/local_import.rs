@@ -21,7 +21,7 @@ use shiro_application::library::{
 use shiro_error_catalog::ErrorCode;
 use shiro_infrastructure::{
     library_runtime::LocalLibrary,
-    storage::book_file_storage::{detect_book_file_type, extract_book_file_metadata_title},
+    storage::book_file_storage::{detect_book_type, extract_book_file_metadata_title},
 };
 use tokio::{
     fs::File,
@@ -398,7 +398,7 @@ where
         .await;
     let detect_res = tokio::task::spawn_blocking(move || {
         let mut std_file = std_clone;
-        detect_book_file_type(&mut std_file)
+        detect_book_type(&mut std_file)
     })
     .await
     .map_err(|_| ErrorCode::CommonInternalServerError)?;
@@ -534,7 +534,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(created.title, "MultiChunkLocalBook");
-        assert_eq!(created.file_type, "PDF");
+        assert_eq!(created.book_type, "PDF");
     }
 
     #[tokio::test]

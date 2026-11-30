@@ -86,8 +86,8 @@ describe("BookCard reader launch entrypoints and eviction", () => {
   })
 
   it("opens EPUB on cover click, skips open in selection mode, and supports desktop Open in New Window", async () => {
-    const epub1 = makeBook({ id: "epub-1", title: "Tea Book", type: "epub" })
-    const epub2 = makeBook({ id: "epub-2", title: "Stone Story", type: "epub" })
+    const epub1 = makeBook({ id: "epub-1", title: "Tea Book", book_type: "epub" })
+    const epub2 = makeBook({ id: "epub-2", title: "Stone Story", book_type: "epub" })
     const library = new FakeLibrary().seedBooks([epub1, epub2])
     const openBookSpy = vi
       .spyOn(readerBridge, "readerOpenBook")
@@ -134,7 +134,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
   })
 
   it("blocks PDF launch with unsupported_format notification without opening a window or mobile tab", async () => {
-    const pdfBook = makeBook({ id: "pdf-1", title: "Reference PDF", type: "pdf" })
+    const pdfBook = makeBook({ id: "pdf-1", title: "Reference PDF", book_type: "pdf" })
     const library = new FakeLibrary().seedBooks([pdfBook])
     const openBookSpy = vi.spyOn(readerBridge, "readerOpenBook")
 
@@ -164,8 +164,8 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     tauriTestHost.setPlatform("android")
     tauriTestHost.onInvoke("trigger_long_press_haptic", () => undefined)
 
-    const b1 = makeBook({ id: "mob-1", title: "Moonlight", type: "epub" })
-    const b2 = makeBook({ id: "mob-2", title: "Starlight", type: "epub" })
+    const b1 = makeBook({ id: "mob-1", title: "Moonlight", book_type: "epub" })
+    const b2 = makeBook({ id: "mob-2", title: "Starlight", book_type: "epub" })
     const library = new FakeLibrary().seedBooks([b1, b2])
 
     const { user } = renderMobileApp({ library })
@@ -257,7 +257,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     const trashedBook = makeBook({
       id: "trash-evict-1",
       title: "Trashed Novel",
-      type: "epub",
+      book_type: "epub",
     })
     const library = new FakeLibrary().seedTrash([
       {
@@ -315,7 +315,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
       const desktopBook = makeBook({
         id: "tablet-1",
         title: "Tablet EPUB",
-        type: "epub",
+        book_type: "epub",
       })
       const desktopLib = new FakeLibrary().seedBooks([desktopBook])
       const openBookSpy = vi

@@ -24,7 +24,7 @@ pub enum BookFileApplicationError {
     #[error("bookfile byte range not satisfiable for file size {size}")]
     RangeNotSatisfiable { size: u64 },
 
-    #[error("bookfile type unsupported")]
+    #[error("book type unsupported")]
     Unsupported,
 
     #[error(transparent)]

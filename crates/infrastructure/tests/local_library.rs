@@ -108,7 +108,7 @@ async fn local_library_operates_without_identity_or_axum_and_persists_across_res
         })
         .await
         .expect("create pdf book");
-    assert_eq!(pdf_book.file_type, "PDF");
+    assert_eq!(pdf_book.book_type, "PDF");
 
     let epub_book = library
         .book_service()
@@ -118,7 +118,7 @@ async fn local_library_operates_without_identity_or_axum_and_persists_across_res
         })
         .await
         .expect("create epub book");
-    assert_eq!(epub_book.file_type, "EPUB");
+    assert_eq!(epub_book.book_type, "EPUB");
 
     // Verify EPUB cover is the real embedded 128x192 PNG cover.
     let (epub_cover, epub_mime) = read_cover_bytes(&library, &epub_book.id).await;
@@ -595,7 +595,7 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
         .await
         .expect("get initial metadata");
     assert_eq!(initial_meta.book_id, created.id);
-    assert_eq!(initial_meta.file_type, "EPUB");
+    assert_eq!(initial_meta.book_type, "EPUB");
     assert_eq!(initial_meta.size, epub_bytes.len() as u64);
     assert_eq!(initial_meta.page_count, None);
     assert_eq!(initial_meta.created_at, created.created_at);
@@ -1453,7 +1453,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).expect("create target dir");
     for entry in fs::read_dir(src).expect("read src dir") {
         let entry = entry.expect("dir entry");
-        let ty = entry.file_type().expect("file type");
+        let ty = entry.file_type().expect("entry type");
         let target = dst.join(entry.file_name());
         if ty.is_dir() {
             copy_dir_recursive(&entry.path(), &target);

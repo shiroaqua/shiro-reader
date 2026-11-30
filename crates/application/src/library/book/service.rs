@@ -125,7 +125,7 @@ where
     ) -> Result<CreateBookOutput, LibraryApplicationError> {
         let title = BookTitle::parse(command.title)?;
         let hash = self.bookfile.parse_existing_hash(&command.hash)?;
-        let file_type = self
+        let book_type = self
             .bookfile
             .get_book_type(&hash)
             .ok_or(BookFileApplicationError::Unsupported)?;
@@ -146,7 +146,7 @@ where
         let _ = tx.create_metadata(metadata).await?;
         tx.commit().await?;
 
-        Ok((book, file_type).into())
+        Ok((book, book_type).into())
     }
 
     pub async fn delete_book(
@@ -265,12 +265,12 @@ where
                 let BookStatus::Deleted { deleted_at } = book.status() else {
                     return Err(BookApplicationError::NotDeleted.into());
                 };
-                let file_type = self
+                let book_type = self
                     .bookfile
                     .get_book_type(book.hash())
                     .ok_or(BookFileApplicationError::Unsupported)?;
                 Ok(TrashedBookOutput {
-                    book: (book, file_type).into(),
+                    book: (book, book_type).into(),
                     deleted_at: deleted_at.to_string(),
                 })
             })
@@ -305,11 +305,11 @@ where
             .await?
             .into_iter()
             .map(|book| {
-                let file_type = self
+                let book_type = self
                     .bookfile
                     .get_book_type(book.hash())
                     .ok_or(BookFileApplicationError::Unsupported)?;
-                Ok((book, file_type).into())
+                Ok((book, book_type).into())
             })
             .collect()
     }
@@ -356,7 +356,7 @@ where
             .ok_or(BookFileApplicationError::NotFound)?;
         Ok(BookFileDescriptor {
             hash,
-            file_type: file_info.book_type,
+            book_type: file_info.book_type,
             size: file_info.file_size,
         })
     }
@@ -454,7 +454,7 @@ where
         Ok((
             BookFileDescriptor {
                 hash,
-                file_type: file_info.book_type,
+                book_type: file_info.book_type,
                 size: file_info.file_size,
             },
             opened,
@@ -478,7 +478,7 @@ where
             .bookfile
             .get_book_file_info(book.hash())
             .ok_or(BookFileApplicationError::Unsupported)?;
-        if locator.file_type() != file_info.book_type {
+        if locator.book_type() != file_info.book_type {
             return Err(BookApplicationError::LocatorFormatMismatch.into());
         }
         if let BookAnchor::Pdf(pdf) = &locator {
@@ -536,7 +536,7 @@ where
             .get_book_file_info(book.hash())
             .ok_or(BookFileApplicationError::Unsupported)?;
         if let Some(section_key) = &section {
-            ensure_section_matches_file_type(section_key, file_info.book_type)?;
+            ensure_section_matches_book_type(section_key, file_info.book_type)?;
         }
 
         let mut bookmarks = match section {
@@ -632,7 +632,7 @@ where
             .bookfile
             .get_book_file_info(book.hash())
             .ok_or(BookFileApplicationError::Unsupported)?;
-        if locator.file_type() != file_info.book_type {
+        if locator.book_type() != file_info.book_type {
             return Err(BookApplicationError::LocatorFormatMismatch.into());
         }
         if let BookAnchor::Pdf(pdf) = &locator {
@@ -701,7 +701,7 @@ where
             .get_book_file_info(book.hash())
             .ok_or(BookFileApplicationError::Unsupported)?;
         if let Some(section_key) = &section {
-            ensure_section_matches_file_type(section_key, file_info.book_type)?;
+            ensure_section_matches_book_type(section_key, file_info.book_type)?;
         }
 
         let mut spans = match section {
@@ -803,7 +803,7 @@ fn parse_section_filter(
     }
 }
 
-fn ensure_section_matches_file_type(
+fn ensure_section_matches_book_type(
     section: &SectionKey,
     expected_type: BookType,
 ) -> Result<(), LibraryApplicationError> {

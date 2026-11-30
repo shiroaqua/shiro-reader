@@ -17,10 +17,10 @@ const trash = new Map<string, TrashedBook>()
 const tags = new Map<string, Tag>()
 const bindings = new Map<string, Map<string, BookTag>>()
 
-function addBook(title: string, type: string): Book {
+function addBook(title: string, bookType: string): Book {
   const id = crypto.randomUUID()
   const now = new Date().toISOString()
-  const book = { id, title, hash: id, type, created_at: now, updated_at: now }
+  const book = { id, title, hash: id, book_type: bookType, created_at: now, updated_at: now }
   books.set(id, book)
   metadataMap.set(id, {
     book_id: id,
@@ -31,9 +31,9 @@ function addBook(title: string, type: string): Book {
     language: null,
     description: null,
     identifier: null,
-    type: type.toUpperCase(),
-    size: type.toLowerCase() === "pdf" ? 2_457_600 : 1_048_576,
-    page_count: type.toLowerCase() === "pdf" ? 112 : null,
+    book_type: bookType.toUpperCase(),
+    size: bookType.toLowerCase() === "pdf" ? 2_457_600 : 1_048_576,
+    page_count: bookType.toLowerCase() === "pdf" ? 112 : null,
     created_at: now,
     updated_at: now,
   })
@@ -274,7 +274,7 @@ const previewLibrary: LibraryBridge = {
         language: null,
         description: null,
         identifier: null,
-        type: book.type.toUpperCase(),
+        book_type: book.book_type.toUpperCase(),
         size: 0,
         page_count: null,
         created_at: book.created_at,

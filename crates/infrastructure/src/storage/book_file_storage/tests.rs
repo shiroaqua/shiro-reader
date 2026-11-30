@@ -20,7 +20,7 @@ use tracing::{
 };
 
 use super::{
-    BookFileContentReader, LocalBookFileStorage, container, cover, detect_book_file_type,
+    BookFileContentReader, LocalBookFileStorage, container, cover, detect_book_type,
     metadata, scan_book_storage,
 };
 
@@ -475,22 +475,22 @@ fn extract_epub_navigation_handles_colon_filenames_as_internal_and_uris_as_exter
 }
 
 // -----------------------------------------------------------------------------
-// File Type Detection Tests
+// Book Type Detection Tests
 // -----------------------------------------------------------------------------
 
 #[test]
-fn detect_book_file_type_accepts_reordered_extra_and_data_descriptor_epubs_and_rejects_plain_zip() {
+fn detect_book_type_accepts_reordered_extra_and_data_descriptor_epubs_and_rejects_plain_zip() {
     let dd_epub =
         build_custom_stored_zip(&[("mimetype", EPUB_MIMETYPE, 0x0008, &[], true)]);
     assert_eq!(
-        detect_book_file_type(&mut Cursor::new(&dd_epub)).unwrap(),
+        detect_book_type(&mut Cursor::new(&dd_epub)).unwrap(),
         BookType::EPUB
     );
 
     let extra_epub =
         build_custom_stored_zip(&[("mimetype", EPUB_MIMETYPE, 0, &[0x55; 36], false)]);
     assert_eq!(
-        detect_book_file_type(&mut Cursor::new(&extra_epub)).unwrap(),
+        detect_book_type(&mut Cursor::new(&extra_epub)).unwrap(),
         BookType::EPUB
     );
 
@@ -500,7 +500,7 @@ fn detect_book_file_type_accepts_reordered_extra_and_data_descriptor_epubs_and_r
         ("mimetype", EPUB_MIMETYPE, 0, &[0x11; 16], false),
     ]);
     assert_eq!(
-        detect_book_file_type(&mut Cursor::new(&reordered_epub)).unwrap(),
+        detect_book_type(&mut Cursor::new(&reordered_epub)).unwrap(),
         BookType::EPUB
     );
 
@@ -509,13 +509,13 @@ fn detect_book_file_type_accepts_reordered_extra_and_data_descriptor_epubs_and_r
         ("META-INF/container.xml", b"<container/>", 0, &[], false),
     ]);
     assert_eq!(
-        detect_book_file_type(&mut Cursor::new(&container_only_epub)).unwrap(),
+        detect_book_type(&mut Cursor::new(&container_only_epub)).unwrap(),
         BookType::EPUB
     );
 
     let plain_zip = build_stored_zip(&[("readme.txt", b"not an epub")]);
     assert_eq!(
-        detect_book_file_type(&mut Cursor::new(&plain_zip))
+        detect_book_type(&mut Cursor::new(&plain_zip))
             .unwrap_err()
             .kind(),
         io::ErrorKind::Unsupported

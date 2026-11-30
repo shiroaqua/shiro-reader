@@ -119,13 +119,13 @@ impl MockBookFileStore {
             .insert(hash, metadata);
     }
 
-    fn insert_existing(&self, hash: Hash, file_type: Option<BookType>) {
-        if let Some(ft) = file_type {
+    fn insert_existing(&self, hash: Hash, book_type: Option<BookType>) {
+        if let Some(book_type) = book_type {
             self.files.lock().unwrap().insert(
                 hash,
                 (
                     BookFileInformation {
-                        book_type: ft,
+                        book_type,
                         file_size: 0,
                     },
                     Bytes::new(),
@@ -134,19 +134,19 @@ impl MockBookFileStore {
         }
     }
 
-    fn insert_book_file(&self, hash: Hash, file_type: BookType, data: Bytes) {
-        self.insert_book_file_with_pages(hash, file_type, data, None);
+    fn insert_book_file(&self, hash: Hash, book_type: BookType, data: Bytes) {
+        self.insert_book_file_with_pages(hash, book_type, data, None);
     }
 
     fn insert_book_file_with_pages(
         &self,
         hash: Hash,
-        file_type: BookType,
+        book_type: BookType,
         data: Bytes,
         page_count: Option<u32>,
     ) {
         let info = BookFileInformation {
-            book_type: file_type,
+            book_type,
             file_size: data.len() as u64,
         };
         self.files.lock().unwrap().insert(hash, (info, data));
@@ -1126,7 +1126,7 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
         descriptor,
         BookFileDescriptor {
             hash,
-            file_type: BookType::EPUB,
+            book_type: BookType::EPUB,
             size: payload.len() as u64,
         }
     );
@@ -1197,7 +1197,7 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
 }
 
 #[tokio::test]
-async fn book_service_restore_exhausted_suffixes_and_missing_file_type_map_to_application_errors() {
+async fn book_service_restore_exhausted_suffixes_and_missing_book_type_map_to_application_errors() {
     let hash = blake3::hash(b"book-bytes");
     let mut trashed = Book::new(
         BookId::new(),
@@ -1215,7 +1215,7 @@ async fn book_service_restore_exhausted_suffixes_and_missing_file_type_map_to_ap
 
     let repo = MockBookRepository::with_books(vec![trashed.clone()], occupied);
     let store = MockBookFileStore::default();
-    // Intentionally leave file type missing for hash -> get_trash and get_books reflect Unsupported.
+    // Intentionally leave book type missing for hash -> get_trash and get_books reflect Unsupported.
     store.insert_existing(hash, None);
     let mut service = BookService::new(repo.clone(), Arc::new(BookFileService::new(store)));
 
@@ -2039,7 +2039,7 @@ async fn book_service_create_populates_file_metadata_and_converges_output() {
     assert_eq!(output.language.as_deref(), Some("en-US"));
     assert_eq!(output.description.as_deref(), Some("Mock PDF book"));
     assert_eq!(output.identifier.as_deref(), Some("9780306406157"));
-    assert_eq!(output.file_type, "PDF");
+    assert_eq!(output.book_type, "PDF");
     assert_eq!(output.size, payload.len() as u64);
     assert_eq!(output.page_count, Some(128));
     assert_eq!(output.created_at, created.created_at);

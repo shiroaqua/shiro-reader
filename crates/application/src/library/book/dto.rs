@@ -27,8 +27,7 @@ pub struct CreateBookOutput {
     pub id: String,
     pub title: String,
     pub hash: String,
-    #[serde(rename = "type")]
-    pub file_type: String,
+    pub book_type: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -39,8 +38,7 @@ pub struct GetBookOutput {
     pub id: String,
     pub title: String,
     pub hash: String,
-    #[serde(rename = "type")]
-    pub file_type: String,
+    pub book_type: String,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -51,7 +49,7 @@ impl From<CreateBookOutput> for GetBookOutput {
             id: value.id,
             title: value.title,
             hash: value.hash,
-            file_type: value.file_type,
+            book_type: value.book_type,
             created_at: value.created_at,
             updated_at: value.updated_at,
         }
@@ -66,13 +64,13 @@ pub struct TrashedBookOutput {
 }
 
 impl From<(Book, BookType)> for CreateBookOutput {
-    fn from((book, file_type): (Book, BookType)) -> Self {
+    fn from((book, book_type): (Book, BookType)) -> Self {
         let book = book.into_inner();
         Self {
             id: book.id.to_string(),
             title: book.title.into_inner(),
             hash: book.hash.as_hash().to_hex().to_string(),
-            file_type: file_type.to_string(),
+            book_type: book_type.to_string(),
             created_at: book.created_at.to_string(),
             updated_at: book.updated_at.to_string(),
         }
@@ -80,13 +78,13 @@ impl From<(Book, BookType)> for CreateBookOutput {
 }
 
 impl From<(Book, BookType)> for GetBookOutput {
-    fn from((book, file_type): (Book, BookType)) -> Self {
+    fn from((book, book_type): (Book, BookType)) -> Self {
         let book = book.into_inner();
         Self {
             id: book.id.to_string(),
             title: book.title.into_inner(),
             hash: book.hash.as_hash().to_hex().to_string(),
-            file_type: file_type.to_string(),
+            book_type: book_type.to_string(),
             created_at: book.created_at.to_string(),
             updated_at: book.updated_at.to_string(),
         }
@@ -97,7 +95,7 @@ impl From<(Book, BookType)> for GetBookOutput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BookFileDescriptor {
     pub hash: Hash,
-    pub file_type: BookType,
+    pub book_type: BookType,
     pub size: u64,
 }
 
@@ -112,8 +110,7 @@ pub struct BookMetadataOutput {
     pub language: Option<String>,
     pub description: Option<String>,
     pub identifier: Option<String>,
-    #[serde(rename = "type")]
-    pub file_type: String,
+    pub book_type: String,
     pub size: u64,
     pub page_count: Option<u32>,
     pub created_at: String,
@@ -145,7 +142,7 @@ impl From<(Book, BookMetadata, BookFileInformation, BookFileMetadata)> for BookM
             language: metadata.language.map(Into::into),
             description: metadata.description.map(Into::into),
             identifier: metadata.identifier.map(Into::into),
-            file_type: file_info.book_type.to_string(),
+            book_type: file_info.book_type.to_string(),
             size: file_info.file_size,
             page_count: file_metadata.page_count,
             created_at: created_at.to_string(),

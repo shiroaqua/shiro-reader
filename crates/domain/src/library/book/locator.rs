@@ -772,7 +772,7 @@ pub enum BookAnchor<EpubT, PdfT> {
 }
 
 impl<E, P> BookAnchor<E, P> {
-    pub const fn file_type(&self) -> BookType {
+    pub const fn book_type(&self) -> BookType {
         match self {
             Self::Epub(_) => BookType::EPUB,
             Self::Pdf(_) => BookType::PDF,

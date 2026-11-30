@@ -23,7 +23,7 @@ impl SampleFile {
     pub fn hash(&self) -> String {
         blake3::hash(&self.bytes()).to_hex().to_string()
     }
-    pub(super) fn file_type(&self) -> &str {
+    pub(super) fn book_type(&self) -> &str {
         match self {
             Self::Pdf => "PDF",
             Self::Epub => "EPUB",
@@ -59,8 +59,7 @@ pub struct BookData {
     pub id: String,
     pub title: String,
     pub hash: String,
-    #[serde(rename = "type")]
-    pub file_type: String,
+    pub book_type: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -171,7 +170,7 @@ impl TestApp {
         uuid::Uuid::parse_str(&data.id).expect("book ID");
         assert_eq!(data.title, title);
         assert_eq!(data.hash, file.hash());
-        assert_eq!(data.file_type, file.file_type());
+        assert_eq!(data.book_type, file.book_type());
         assert!((before..=Timestamp::now()).contains(&data.created_at));
         assert_eq!(data.created_at, data.updated_at);
         let books = self.books_by_ids(session, &[&data.id]).await;
@@ -561,7 +560,7 @@ impl Book<'_> {
         assert_eq!(current.title, title);
         assert_eq!(current.id, self.data.id);
         assert_eq!(current.hash, self.data.hash);
-        assert_eq!(current.file_type, self.data.file_type);
+        assert_eq!(current.book_type, self.data.book_type);
         assert_eq!(current.created_at, self.data.created_at);
         assert!(current.updated_at > self.data.updated_at);
     }

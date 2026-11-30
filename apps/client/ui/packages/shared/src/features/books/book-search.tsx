@@ -855,7 +855,7 @@ function SuggestionRow({
       />
     )
     title = <Highlight text={item.book.title} keyword={keyword} />
-    subtitle = <span className="uppercase">{item.book.type}</span>
+    subtitle = <span className="uppercase">{item.book.book_type}</span>
   } else {
     const accent = tagAccent(item.entry.tag.color)
     leading = (

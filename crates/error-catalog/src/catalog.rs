@@ -166,7 +166,7 @@ define_error_catalog! {
     BookInvalidNormalizedRect => (2307, "library.book.invalid_normalized_rect", "PDF 归一化矩形坐标无效。", "Invalid PDF normalized rectangle coordinates."),
     BookInvalidPdfSelection => (2308, "library.book.invalid_pdf_selection", "PDF 选区目标无效。", "Invalid PDF selection target."),
     BookConflictingSectionFilter => (2309, "library.book.conflicting_section_filter", "章节路径与 PDF 页码过滤参数不能同时传入。", "Cannot specify both href and page_index filters."),
-    BookLocatorFormatMismatch => (2310, "library.book.locator_format_mismatch", "定位器格式与书籍文件类型不匹配。", "Locator format does not match the book file type."),
+    BookLocatorFormatMismatch => (2310, "library.book.locator_format_mismatch", "定位器格式与书籍类型不匹配。", "Locator format does not match the book type."),
 
     // Library bookmark (2351..2355)
     BookmarkInvalidId => (2351, "library.bookmark.invalid_id", "书签 ID 无效。", "Invalid bookmark ID."),
