@@ -26,6 +26,16 @@ export interface BookMetadata {
   updated_at: string;
 }
 
+export interface EditableBookMetadata {
+  subtitle: string;
+  authors: string[];
+  publisher: string;
+  published_date: string;
+  language: string;
+  description: string;
+  identifier: string;
+}
+
 export interface TrashedBook extends Book {
   deleted_at: string;
 }

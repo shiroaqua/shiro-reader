@@ -261,6 +261,61 @@ impl BookMetadata {
         }
     }
 
+    pub fn edit(
+        &mut self,
+        subtitle: Option<BookSubtitle>,
+        authors: Vec<BookAuthor>,
+        publisher: Option<BookPublisher>,
+        published_date: Option<BookPublishedDate>,
+        language: Option<BookLanguage>,
+        description: Option<BookDescription>,
+        identifier: Option<BookIdentifier>,
+    ) -> Result<Option<BookMetadataChange<'_>>, BookMetadataDomainError> {
+        if self.status() != BookStatus::Active {
+            return Err(BookMetadataDomainError::AlreadyDeleted);
+        }
+        if !authors.is_empty() {
+            BookAuthor::validate_list(&authors)?;
+        }
+
+        let mut fields = BookMetadataFields::empty();
+        if self.subtitle != subtitle {
+            fields |= BookMetadataFields::SUBTITLE;
+        }
+        if self.authors != authors {
+            fields |= BookMetadataFields::AUTHORS;
+        }
+        if self.publisher != publisher {
+            fields |= BookMetadataFields::PUBLISHER;
+        }
+        if self.published_date != published_date {
+            fields |= BookMetadataFields::PUBLISHED_DATE;
+        }
+        if self.language != language {
+            fields |= BookMetadataFields::LANGUAGE;
+        }
+        if self.description != description {
+            fields |= BookMetadataFields::DESCRIPTION;
+        }
+        if self.identifier != identifier {
+            fields |= BookMetadataFields::IDENTIFIER;
+        }
+        if fields.is_empty() {
+            return Ok(None);
+        }
+
+        self.subtitle = subtitle;
+        self.authors = authors;
+        self.publisher = publisher;
+        self.published_date = published_date;
+        self.language = language;
+        self.description = description;
+        self.identifier = identifier;
+        self.updated_at = Timestamp::now();
+        fields |= BookMetadataFields::UPDATED_AT;
+        Ok(Some(BookMetadataChange::new(self, fields)))
+    }
+
     pub fn mark_deleted(&mut self) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
         if self.status() != BookStatus::Active {
             return Err(BookMetadataDomainError::AlreadyDeleted);

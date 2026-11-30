@@ -12,13 +12,9 @@ use bytes::Bytes;
 use shiro_application::library::{
     book::{
         commands::{
-            ChangeBookAuthorsCommand, ChangeBookDescriptionCommand, ChangeBookIdentifierCommand,
-            ChangeBookLanguageCommand, ChangeBookPublishedDateCommand, ChangeBookPublisherCommand,
-            ChangeBookSubtitleCommand, ChangeBookmarkLabelCommand,
-            ChangeHighlightAppearanceCommand, ClearBookAuthorsCommand, ClearBookDescriptionCommand,
-            ClearBookIdentifierCommand, ClearBookLanguageCommand, ClearBookPublishedDateCommand,
-            ClearBookPublisherCommand, ClearBookSubtitleCommand, ClearBookmarkLabelCommand,
-            CreateBookCommand, CreateBookmarkCommand, CreateHighlightCommand, DeleteBookCommand,
+            ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
+            ClearBookmarkLabelCommand, CreateBookCommand, CreateBookmarkCommand,
+            CreateHighlightCommand, DeleteBookCommand, EditBookMetadataCommand,
             DeleteBookmarkCommand, DeleteHighlightCommand, OpenBookFileRangeCommand,
             RestoreBookIdCommand,
         },
@@ -81,6 +77,19 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, ReadBuf},
     sync::oneshot,
 };
+
+fn empty_metadata_edit(id: impl Into<String>) -> EditBookMetadataCommand {
+    EditBookMetadataCommand {
+        id: id.into(),
+        subtitle: String::new(),
+        authors: Vec::new(),
+        publisher: String::new(),
+        published_date: String::new(),
+        language: String::new(),
+        description: String::new(),
+        identifier: String::new(),
+    }
+}
 
 struct SaveGate {
     entered: Mutex<Option<oneshot::Sender<()>>>,
@@ -2065,218 +2074,65 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
         .await
         .expect("create book");
 
-    // Initial empty fields reject clearing.
+    // An unchanged full edit is accepted, and empty strings represent cleared optional values.
+    service
+        .edit_book_metadata(empty_metadata_edit(created.id.clone()))
+        .await
+        .unwrap();
+
+    // Invalid fields reject the complete edit before persistence.
+    let mut invalid = empty_metadata_edit(created.id.clone());
+    invalid.subtitle = " Leading".into();
     assert!(matches!(
-        service
-            .clear_book_subtitle(ClearBookSubtitleCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::SubtitleUnchanged
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_authors(ClearBookAuthorsCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AuthorsUnchanged
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_publisher(ClearBookPublisherCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::PublisherUnchanged
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_published_date(ClearBookPublishedDateCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::PublishedDateUnchanged
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_language(ClearBookLanguageCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::LanguageUnchanged
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_description(ClearBookDescriptionCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::DescriptionUnchanged
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_identifier(ClearBookIdentifierCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::IdentifierUnchanged
-        ))
+        service.edit_book_metadata(invalid).await,
+        Err(LibraryApplicationError::Book(BookApplicationError::InvalidSubtitle))
     ));
 
-    // Invalid inputs are rejected before mutating state.
+    let mut invalid = empty_metadata_edit(created.id.clone());
+    invalid.authors = vec!["Alice".into(), "Alice".into()];
     assert!(matches!(
-        service
-            .change_book_subtitle(ChangeBookSubtitleCommand {
-                id: created.id.clone(),
-                subtitle: " Leading".into(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::InvalidSubtitle
-        ))
-    ));
-    assert!(matches!(
-        service
-            .change_book_authors(ChangeBookAuthorsCommand {
-                id: created.id.clone(),
-                authors: vec![],
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::InvalidAuthor
-        ))
-    ));
-    assert!(matches!(
-        service
-            .change_book_authors(ChangeBookAuthorsCommand {
-                id: created.id.clone(),
-                authors: vec!["Alice".into(), "Alice".into()],
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::InvalidAuthor
-        ))
-    ));
-    assert!(matches!(
-        service
-            .change_book_published_date(ChangeBookPublishedDateCommand {
-                id: created.id.clone(),
-                published_date: "2023-02-29".into(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::InvalidPublishedDate
-        ))
-    ));
-    assert!(matches!(
-        service
-            .change_book_language(ChangeBookLanguageCommand {
-                id: created.id.clone(),
-                language: "english".into(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::InvalidLanguage
-        ))
-    ));
-    assert!(matches!(
-        service
-            .change_book_description(ChangeBookDescriptionCommand {
-                id: created.id.clone(),
-                description: "   ".into(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::InvalidDescription
-        ))
-    ));
-    assert!(matches!(
-        service
-            .change_book_identifier(ChangeBookIdentifierCommand {
-                id: created.id.clone(),
-                identifier: "978-0-306-40615-8".into(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::InvalidIdentifier
-        ))
+        service.edit_book_metadata(invalid).await,
+        Err(LibraryApplicationError::Book(BookApplicationError::InvalidAuthor))
     ));
 
-    // All 7 mutations succeed and canonicalize cleanly.
-    service
-        .change_book_subtitle(ChangeBookSubtitleCommand {
-            id: created.id.clone(),
-            subtitle: "Vol. 1".into(),
-        })
-        .await
-        .unwrap();
-    service
-        .change_book_authors(ChangeBookAuthorsCommand {
-            id: created.id.clone(),
-            authors: vec!["Alice".into(), "Bob".into()],
-        })
-        .await
-        .unwrap();
+    let mut invalid = empty_metadata_edit(created.id.clone());
+    invalid.published_date = "2023-02-29".into();
     assert!(matches!(
-        service
-            .change_book_authors(ChangeBookAuthorsCommand {
-                id: created.id.clone(),
-                authors: vec!["Alice".into(), "Bob".into()],
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AuthorsUnchanged
-        ))
+        service.edit_book_metadata(invalid).await,
+        Err(LibraryApplicationError::Book(BookApplicationError::InvalidPublishedDate))
     ));
-    service
-        .change_book_publisher(ChangeBookPublisherCommand {
-            id: created.id.clone(),
-            publisher: "Shiro".into(),
-        })
-        .await
-        .unwrap();
-    service
-        .change_book_published_date(ChangeBookPublishedDateCommand {
-            id: created.id.clone(),
-            published_date: "2025".into(),
-        })
-        .await
-        .unwrap();
-    service
-        .change_book_language(ChangeBookLanguageCommand {
-            id: created.id.clone(),
-            language: "ja-jp".into(),
-        })
-        .await
-        .unwrap();
-    service
-        .change_book_description(ChangeBookDescriptionCommand {
-            id: created.id.clone(),
-            description: "Synopsis".into(),
-        })
-        .await
-        .unwrap();
-    service
-        .change_book_identifier(ChangeBookIdentifierCommand {
-            id: created.id.clone(),
-            identifier: "ISBN-10:0-8044-2957-x".into(),
-        })
-        .await
-        .unwrap();
+
+    let mut invalid = empty_metadata_edit(created.id.clone());
+    invalid.language = "english".into();
+    assert!(matches!(
+        service.edit_book_metadata(invalid).await,
+        Err(LibraryApplicationError::Book(BookApplicationError::InvalidLanguage))
+    ));
+
+    let mut invalid = empty_metadata_edit(created.id.clone());
+    invalid.description = "   ".into();
+    assert!(matches!(
+        service.edit_book_metadata(invalid).await,
+        Err(LibraryApplicationError::Book(BookApplicationError::InvalidDescription))
+    ));
+
+    let mut invalid = empty_metadata_edit(created.id.clone());
+    invalid.identifier = "978-0-306-40615-8".into();
+    assert!(matches!(
+        service.edit_book_metadata(invalid).await,
+        Err(LibraryApplicationError::Book(BookApplicationError::InvalidIdentifier))
+    ));
+
+    // A single command updates all editable fields and canonicalizes value objects.
+    let mut edit = empty_metadata_edit(created.id.clone());
+    edit.subtitle = "Vol. 1".into();
+    edit.authors = vec!["Alice".into(), "Bob".into()];
+    edit.publisher = "Shiro".into();
+    edit.published_date = "2025".into();
+    edit.language = "ja-jp".into();
+    edit.description = "Synopsis".into();
+    edit.identifier = "ISBN-10:0-8044-2957-x".into();
+    service.edit_book_metadata(edit).await.unwrap();
 
     let updated = service
         .get_book_metadata(GetBookMetadataQuery {
@@ -2311,50 +2167,8 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     assert_eq!(updated.created_at, created.created_at);
     assert_eq!(updated.updated_at, expected_updated_at);
 
-    // Clearing all 7 populated fields resets them to None/empty and rejects repeated clear.
-    service
-        .clear_book_subtitle(ClearBookSubtitleCommand {
-            id: created.id.clone(),
-        })
-        .await
-        .unwrap();
-    service
-        .clear_book_authors(ClearBookAuthorsCommand {
-            id: created.id.clone(),
-        })
-        .await
-        .unwrap();
-    service
-        .clear_book_publisher(ClearBookPublisherCommand {
-            id: created.id.clone(),
-        })
-        .await
-        .unwrap();
-    service
-        .clear_book_published_date(ClearBookPublishedDateCommand {
-            id: created.id.clone(),
-        })
-        .await
-        .unwrap();
-    service
-        .clear_book_language(ClearBookLanguageCommand {
-            id: created.id.clone(),
-        })
-        .await
-        .unwrap();
-    service
-        .clear_book_description(ClearBookDescriptionCommand {
-            id: created.id.clone(),
-        })
-        .await
-        .unwrap();
-    service
-        .clear_book_identifier(ClearBookIdentifierCommand {
-            id: created.id.clone(),
-        })
-        .await
-        .unwrap();
-
+    let edit = empty_metadata_edit(created.id.clone());
+    service.edit_book_metadata(edit).await.unwrap();
     let cleared = service
         .get_book_metadata(GetBookMetadataQuery {
             id: created.id.clone(),
@@ -2368,77 +2182,6 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     assert_eq!(cleared.language, None);
     assert_eq!(cleared.description, None);
     assert_eq!(cleared.identifier, None);
-
-    assert!(matches!(
-        service
-            .clear_book_subtitle(ClearBookSubtitleCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::SubtitleUnchanged
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_authors(ClearBookAuthorsCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AuthorsUnchanged
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_publisher(ClearBookPublisherCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::PublisherUnchanged
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_published_date(ClearBookPublishedDateCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::PublishedDateUnchanged
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_language(ClearBookLanguageCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::LanguageUnchanged
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_description(ClearBookDescriptionCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::DescriptionUnchanged
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_identifier(ClearBookIdentifierCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::IdentifierUnchanged
-        ))
-    ));
 
     // Distinct timestamps on Book vs BookMetadata verify get_book_metadata picks the newer updated_at
     // while keeping created_at from Book.
@@ -2514,7 +2257,7 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     assert_eq!(book_newer_output.created_at, "2025-01-01T00:00:00Z");
     assert_eq!(book_newer_output.updated_at, "2026-08-02T00:00:00Z");
 
-    // Trashed book and trashed metadata reject reads, changes, and clears with AlreadyDeleted.
+    // Trashed books reject metadata edits, and restore enables them again.
     let mut trashed = Book::new(
         BookId::new(),
         BookTitle::parse("Trashed").unwrap(),
@@ -2537,52 +2280,15 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
                 id: trashed_id.clone(),
             })
             .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
-        ))
+        Err(LibraryApplicationError::Book(BookApplicationError::AlreadyDeleted))
     ));
     assert!(matches!(
         service
-            .change_book_authors(ChangeBookAuthorsCommand {
-                id: trashed_id.clone(),
-                authors: vec!["X".into()],
-            })
+            .edit_book_metadata(empty_metadata_edit(trashed_id.clone()))
             .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_subtitle(ClearBookSubtitleCommand {
-                id: trashed_id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
-        ))
-    ));
-    assert!(matches!(
-        service
-            .change_book_publisher(ChangeBookPublisherCommand {
-                id: trashed_id.clone(),
-                publisher: "X".into(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_publisher(ClearBookPublisherCommand { id: trashed_id })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
-        ))
+        Err(LibraryApplicationError::Book(BookApplicationError::AlreadyDeleted))
     ));
 
-    // Soft-deleting and restoring a book cascades deleted_at to BookMetadata.
     service
         .delete_book(DeleteBookCommand {
             id: created.id.clone(),
@@ -2591,24 +2297,9 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
         .unwrap();
     assert!(matches!(
         service
-            .change_book_publisher(ChangeBookPublisherCommand {
-                id: created.id.clone(),
-                publisher: "Blocked".into(),
-            })
+            .edit_book_metadata(empty_metadata_edit(created.id.clone()))
             .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
-        ))
-    ));
-    assert!(matches!(
-        service
-            .clear_book_language(ClearBookLanguageCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
-        ))
+        Err(LibraryApplicationError::Book(BookApplicationError::AlreadyDeleted))
     ));
     service
         .restore_book(RestoreBookIdCommand {
@@ -2616,13 +2307,9 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
         })
         .await
         .unwrap();
-    service
-        .change_book_publisher(ChangeBookPublisherCommand {
-            id: created.id,
-            publisher: "Restored Press".into(),
-        })
-        .await
-        .unwrap();
+    let mut edit = empty_metadata_edit(created.id);
+    edit.publisher = "Restored Press".into();
+    service.edit_book_metadata(edit).await.unwrap();
 }
 
 #[tokio::test]

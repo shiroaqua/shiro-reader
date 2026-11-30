@@ -7,6 +7,7 @@ import {
 import type {
   Book,
   BookMetadata,
+  EditableBookMetadata,
   BookTag,
   Tag,
   TagDefinitionInput,
@@ -208,151 +209,23 @@ export class FakeLibrary implements LibraryBridge {
     return { ...fallback, authors: [] }
   }
 
-  private async updateMetadataField(
+  bookMetadataEdit = async (
     id: string,
-    field:
-      | "subtitle"
-      | "publisher"
-      | "published_date"
-      | "language"
-      | "description"
-      | "identifier",
-    unchangedKey: string,
-    nextValue: string | null
-  ): Promise<void> {
+    metadata: EditableBookMetadata
+  ): Promise<void> => {
     const current = await this.bookMetadataGet(id)
-    if (current[field] === nextValue) {
-      throw new CommandError(
-        makeCommandErrorPayload({ key: unchangedKey, itemId: id })
-      )
-    }
-    this.metadata.set(id, { ...current, [field]: nextValue })
+    this.metadata.set(id, {
+      ...current,
+      subtitle: metadata.subtitle || null,
+      authors: [...metadata.authors],
+      publisher: metadata.publisher || null,
+      published_date: metadata.published_date || null,
+      language: metadata.language || null,
+      description: metadata.description || null,
+      identifier: metadata.identifier || null,
+      updated_at: new Date().toISOString(),
+    })
   }
-
-  bookSubtitleChange = (id: string, subtitle: string) =>
-    this.updateMetadataField(
-      id,
-      "subtitle",
-      "library.book.subtitle_unchanged",
-      subtitle
-    )
-
-  bookSubtitleClear = (id: string) =>
-    this.updateMetadataField(
-      id,
-      "subtitle",
-      "library.book.subtitle_unchanged",
-      null
-    )
-
-  bookAuthorsChange = async (id: string, authors: string[]): Promise<void> => {
-    const current = await this.bookMetadataGet(id)
-    if (
-      current.authors.length === authors.length &&
-      current.authors.every((item, index) => item === authors[index])
-    ) {
-      throw new CommandError(
-        makeCommandErrorPayload({
-          key: "library.book.authors_unchanged",
-          itemId: id,
-        })
-      )
-    }
-    this.metadata.set(id, { ...current, authors: [...authors] })
-  }
-
-  bookAuthorsClear = async (id: string): Promise<void> => {
-    const current = await this.bookMetadataGet(id)
-    if (current.authors.length === 0) {
-      throw new CommandError(
-        makeCommandErrorPayload({
-          key: "library.book.authors_unchanged",
-          itemId: id,
-        })
-      )
-    }
-    this.metadata.set(id, { ...current, authors: [] })
-  }
-
-  bookPublisherChange = (id: string, publisher: string) =>
-    this.updateMetadataField(
-      id,
-      "publisher",
-      "library.book.publisher_unchanged",
-      publisher
-    )
-
-  bookPublisherClear = (id: string) =>
-    this.updateMetadataField(
-      id,
-      "publisher",
-      "library.book.publisher_unchanged",
-      null
-    )
-
-  bookPublishedDateChange = (id: string, publishedDate: string) =>
-    this.updateMetadataField(
-      id,
-      "published_date",
-      "library.book.published_date_unchanged",
-      publishedDate
-    )
-
-  bookPublishedDateClear = (id: string) =>
-    this.updateMetadataField(
-      id,
-      "published_date",
-      "library.book.published_date_unchanged",
-      null
-    )
-
-  bookLanguageChange = (id: string, language: string) =>
-    this.updateMetadataField(
-      id,
-      "language",
-      "library.book.language_unchanged",
-      language
-    )
-
-  bookLanguageClear = (id: string) =>
-    this.updateMetadataField(
-      id,
-      "language",
-      "library.book.language_unchanged",
-      null
-    )
-
-  bookDescriptionChange = (id: string, description: string) =>
-    this.updateMetadataField(
-      id,
-      "description",
-      "library.book.description_unchanged",
-      description
-    )
-
-  bookDescriptionClear = (id: string) =>
-    this.updateMetadataField(
-      id,
-      "description",
-      "library.book.description_unchanged",
-      null
-    )
-
-  bookIdentifierChange = (id: string, identifier: string) =>
-    this.updateMetadataField(
-      id,
-      "identifier",
-      "library.book.identifier_unchanged",
-      identifier
-    )
-
-  bookIdentifierClear = (id: string) =>
-    this.updateMetadataField(
-      id,
-      "identifier",
-      "library.book.identifier_unchanged",
-      null
-    )
 
   booksDelete = async (ids: string[]): Promise<void> => {
     const selected = ids.map((id) => this.requireBook(id))
@@ -618,36 +491,11 @@ export class FakeLibrary implements LibraryBridge {
       book_rename: (args) =>
         this.bookRename(String(args?.id), String(args?.title)),
       book_metadata_get: (args) => this.bookMetadataGet(String(args?.id)),
-      book_subtitle_change: (args) =>
-        this.bookSubtitleChange(String(args?.id), String(args?.subtitle)),
-      book_subtitle_clear: (args) => this.bookSubtitleClear(String(args?.id)),
-      book_authors_change: (args) =>
-        this.bookAuthorsChange(
+      book_metadata_edit: (args) =>
+        this.bookMetadataEdit(
           String(args?.id),
-          (args?.authors as string[] | undefined) ?? []
+          args?.metadata as EditableBookMetadata
         ),
-      book_authors_clear: (args) => this.bookAuthorsClear(String(args?.id)),
-      book_publisher_change: (args) =>
-        this.bookPublisherChange(String(args?.id), String(args?.publisher)),
-      book_publisher_clear: (args) => this.bookPublisherClear(String(args?.id)),
-      book_published_date_change: (args) =>
-        this.bookPublishedDateChange(
-          String(args?.id),
-          String(args?.publishedDate)
-        ),
-      book_published_date_clear: (args) =>
-        this.bookPublishedDateClear(String(args?.id)),
-      book_language_change: (args) =>
-        this.bookLanguageChange(String(args?.id), String(args?.language)),
-      book_language_clear: (args) => this.bookLanguageClear(String(args?.id)),
-      book_description_change: (args) =>
-        this.bookDescriptionChange(String(args?.id), String(args?.description)),
-      book_description_clear: (args) =>
-        this.bookDescriptionClear(String(args?.id)),
-      book_identifier_change: (args) =>
-        this.bookIdentifierChange(String(args?.id), String(args?.identifier)),
-      book_identifier_clear: (args) =>
-        this.bookIdentifierClear(String(args?.id)),
       books_delete: (args) =>
         this.booksDelete((args?.ids as string[] | undefined) ?? []),
       trash_list: () => this.trashList(),

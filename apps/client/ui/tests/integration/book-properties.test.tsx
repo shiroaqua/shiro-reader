@@ -276,30 +276,24 @@ describe("BookPropertiesDialog integration", () => {
       ).toBeInTheDocument()
     })
 
-    // Only changed fields are submitted: title renamed, publisher cleared, published_date & language & identifier changed;
-    // unchanged description was never sent.
+    // Title stays on its separate command; all editable metadata is sent together.
     expect(tauriTestHost.invokeCalls("book_rename").map((c) => c.args)).toEqual(
       [{ id: book.id, title: "Twelve Kingdoms Revised" }]
     )
-    expect(
-      tauriTestHost.invokeCalls("book_subtitle_change").map((c) => c.args)
-    ).toEqual([{ id: book.id, subtitle: "Sea of Wind" }])
-    expect(
-      tauriTestHost.invokeCalls("book_authors_change").map((c) => c.args)
-    ).toEqual([{ id: book.id, authors: ["Fuyumi Ono", "Natsumi"] }])
-    expect(
-      tauriTestHost.invokeCalls("book_publisher_clear").map((c) => c.args)
-    ).toEqual([{ id: book.id }])
-    expect(
-      tauriTestHost.invokeCalls("book_published_date_change").map((c) => c.args)
-    ).toEqual([{ id: book.id, publishedDate: "2025-12-01" }])
-    expect(
-      tauriTestHost.invokeCalls("book_language_change").map((c) => c.args)
-    ).toEqual([{ id: book.id, language: "ja" }])
-    expect(
-      tauriTestHost.invokeCalls("book_identifier_change").map((c) => c.args)
-    ).toEqual([{ id: book.id, identifier: "9780306406157" }])
-    expect(tauriTestHost.invokeCalls("book_description_change")).toHaveLength(0)
+    expect(tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)).toEqual([
+      {
+        id: book.id,
+        metadata: {
+          subtitle: "Sea of Wind",
+          authors: ["Fuyumi Ono", "Natsumi"],
+          publisher: "",
+          published_date: "2025-12-01",
+          language: "ja",
+          description: "Classic fantasy epic",
+          identifier: "9780306406157",
+        },
+      },
+    ])
 
     const updatedDl = dialog.querySelector("dl")!
     const updatedHero = updatedDl.previousElementSibling!
@@ -331,18 +325,20 @@ describe("BookPropertiesDialog integration", () => {
         screen.getByRole("dialog", { name: "Book Details" })
       ).toBeInTheDocument()
     })
-    expect(
-      tauriTestHost.invokeCalls("book_subtitle_clear").map((c) => c.args)
-    ).toEqual([{ id: book.id }])
-    expect(
-      tauriTestHost.invokeCalls("book_authors_clear").map((c) => c.args)
-    ).toEqual([{ id: book.id }])
-    expect(
-      tauriTestHost.invokeCalls("book_language_clear").map((c) => c.args)
-    ).toEqual([{ id: book.id }])
-    expect(
-      tauriTestHost.invokeCalls("book_published_date_clear").map((c) => c.args)
-    ).toEqual([{ id: book.id }])
+    expect(tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)).toEqual([
+      {
+        id: book.id,
+        metadata: {
+          subtitle: "",
+          authors: [],
+          publisher: "",
+          published_date: "",
+          language: "",
+          description: "Classic fantasy epic",
+          identifier: "9780306406157",
+        },
+      },
+    ])
 
     // Close and verify PDF hides unset Subtitle/Author in cover hero without duplicating them in <dl>, and shows Pages when non-null.
     await user.click(within(dialog).getByRole("button", { name: "Close" }))
@@ -435,8 +431,8 @@ describe("BookPropertiesDialog integration", () => {
     tauriTestHost.attachLibrary(library)
 
     let failIdentifier = true
-    const originalIdentifierChange = library.bookIdentifierChange
-    tauriTestHost.onInvoke("book_identifier_change", async (args) => {
+    const originalMetadataEdit = library.bookMetadataEdit
+    tauriTestHost.onInvoke("book_metadata_edit", async (args) => {
       if (failIdentifier) {
         throw new CommandError(
           makeCommandErrorPayload({
@@ -446,9 +442,9 @@ describe("BookPropertiesDialog integration", () => {
           })
         )
       }
-      return originalIdentifierChange(
+      return originalMetadataEdit(
         String(args?.id),
-        String(args?.identifier)
+        args?.metadata as Parameters<typeof originalMetadataEdit>[1]
       )
     })
 
@@ -474,7 +470,7 @@ describe("BookPropertiesDialog integration", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save" }))
 
     await waitFor(() => {
-      expect(tauriTestHost.invokeCalls("book_identifier_change")).toHaveLength(
+      expect(tauriTestHost.invokeCalls("book_metadata_edit")).toHaveLength(
         1
       )
     })
@@ -488,7 +484,7 @@ describe("BookPropertiesDialog integration", () => {
     )
     expect(within(dialog).getByLabelText("Identifier")).toHaveValue("bad-id")
 
-    // Fix identifier and retry: subtitle, authors, and publisher were already committed and must NOT be resent.
+    // Fix identifier and retry: the whole metadata edit is retried together.
     failIdentifier = false
     const idInput = within(dialog).getByLabelText("Identifier")
     await user.clear(idInput)
@@ -502,12 +498,20 @@ describe("BookPropertiesDialog integration", () => {
         screen.getByRole("dialog", { name: "Book Details" })
       ).toBeInTheDocument()
     })
-    expect(tauriTestHost.invokeCalls("book_subtitle_change")).toHaveLength(0)
-    expect(tauriTestHost.invokeCalls("book_authors_change")).toHaveLength(0)
-    expect(tauriTestHost.invokeCalls("book_publisher_change")).toHaveLength(0)
-    expect(
-      tauriTestHost.invokeCalls("book_identifier_change").map((c) => c.args)
-    ).toEqual([{ id: book.id, identifier: "9780306406157" }])
+    expect(tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)).toEqual([
+      {
+        id: book.id,
+        metadata: {
+          subtitle: "Part I",
+          authors: ["Alice"],
+          publisher: "Shiro Press",
+          published_date: "",
+          language: "",
+          description: "",
+          identifier: "9780306406157",
+        },
+      },
+    ])
   })
 
   it("renders fullscreen on mobile from long-press menu and navigates back through edit -> details -> closed", async () => {
@@ -621,7 +625,7 @@ describe("BookPropertiesDialog integration", () => {
     expect(within(dialog).getByLabelText("Language")).toHaveValue("tlh")
     expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled()
 
-    // Editing only publisher must NOT clear partial published_date or unmatched language.
+    // Editing publisher sends the full form and preserves partial dates and unmatched languages.
     await user.type(within(dialog).getByLabelText("Publisher"), "Press")
     tauriTestHost.clearInvokeCalls()
     await user.click(within(dialog).getByRole("button", { name: "Save" }))
@@ -630,10 +634,20 @@ describe("BookPropertiesDialog integration", () => {
         screen.getByRole("dialog", { name: "Book Details" })
       ).toBeInTheDocument()
     })
-    expect(tauriTestHost.invokeCalls("book_published_date_clear")).toHaveLength(
-      0
-    )
-    expect(tauriTestHost.invokeCalls("book_language_clear")).toHaveLength(0)
+    expect(tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)).toEqual([
+      {
+        id: book.id,
+        metadata: {
+          subtitle: "",
+          authors: [],
+          publisher: "Press",
+          published_date: "2024-05",
+          language: "tlh",
+          description: "",
+          identifier: "",
+        },
+      },
+    ])
     expect(
       within(dialog).getByText(formatBookPublishedDate("2024-05", "en")!)
     ).toBeInTheDocument()
@@ -651,9 +665,20 @@ describe("BookPropertiesDialog integration", () => {
         screen.getByRole("dialog", { name: "Book Details" })
       ).toBeInTheDocument()
     })
-    expect(
-      tauriTestHost.invokeCalls("book_published_date_change").map((c) => c.args)
-    ).toEqual([{ id: book.id, publishedDate: "2023" }])
+    expect(tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)).toEqual([
+      {
+        id: book.id,
+        metadata: {
+          subtitle: "",
+          authors: [],
+          publisher: "Press",
+          published_date: "2023",
+          language: "tlh",
+          description: "",
+          identifier: "",
+        },
+      },
+    ])
 
     await user.click(within(dialog).getByRole("button", { name: "Edit" }))
     await user.clear(within(dialog).getByLabelText("Published date"))
@@ -664,9 +689,20 @@ describe("BookPropertiesDialog integration", () => {
         screen.getByRole("dialog", { name: "Book Details" })
       ).toBeInTheDocument()
     })
-    expect(
-      tauriTestHost.invokeCalls("book_published_date_clear").map((c) => c.args)
-    ).toEqual([{ id: book.id }])
+    expect(tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)).toEqual([
+      {
+        id: book.id,
+        metadata: {
+          subtitle: "",
+          authors: [],
+          publisher: "Press",
+          published_date: "",
+          language: "tlh",
+          description: "",
+          identifier: "",
+        },
+      },
+    ])
   })
 
   it("displays bound tags at the bottom of Book Details and jumps to tag search on click across desktop and mobile", async () => {

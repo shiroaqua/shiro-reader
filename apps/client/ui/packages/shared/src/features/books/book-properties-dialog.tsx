@@ -80,55 +80,6 @@ type MetadataFormDraft = {
   description: string
 }
 
-type OptionalMetadataField =
-  | "subtitle"
-  | "publisher"
-  | "published_date"
-  | "language"
-  | "identifier"
-  | "description"
-
-const OPTIONAL_METADATA_HANDLERS: Record<
-  OptionalMetadataField,
-  {
-    change: (id: string, value: string) => Promise<void>
-    clear: (id: string) => Promise<void>
-  }
-> = {
-  subtitle: {
-    change: library.bookshelf.book.changeSubtitle,
-    clear: library.bookshelf.book.clearSubtitle,
-  },
-  publisher: {
-    change: library.bookshelf.book.changePublisher,
-    clear: library.bookshelf.book.clearPublisher,
-  },
-  published_date: {
-    change: library.bookshelf.book.changePublishedDate,
-    clear: library.bookshelf.book.clearPublishedDate,
-  },
-  language: {
-    change: library.bookshelf.book.changeLanguage,
-    clear: library.bookshelf.book.clearLanguage,
-  },
-  identifier: {
-    change: library.bookshelf.book.changeIdentifier,
-    clear: library.bookshelf.book.clearIdentifier,
-  },
-  description: {
-    change: library.bookshelf.book.changeDescription,
-    clear: library.bookshelf.book.clearDescription,
-  },
-}
-
-const REMAINING_OPTIONAL_METADATA_FIELDS: readonly OptionalMetadataField[] = [
-  "description",
-  "language",
-  "publisher",
-  "identifier",
-  "published_date",
-]
-
 function isBookUnavailableError(error: unknown): boolean {
   return (
     error instanceof CommandError &&
@@ -403,18 +354,6 @@ function BookPropertiesBody({
         setBaseline(snapshot)
       }
 
-      const syncOptionalField = async (field: OptionalMetadataField) => {
-        if (nextDraft[field] === currentBaseline[field]) return
-        const handler = OPTIONAL_METADATA_HANDLERS[field]
-        if (nextDraft[field] === "") {
-          await handler.clear(book.id)
-        } else {
-          await handler.change(book.id, nextDraft[field])
-        }
-        currentBaseline[field] = nextDraft[field]
-        commitBaseline()
-      }
-
       if (nextDraft.title !== currentBaseline.title) {
         await library.bookshelf.book.rename(book.id, nextDraft.title)
         currentBaseline.title = nextDraft.title
@@ -428,21 +367,17 @@ function BookPropertiesBody({
         )
       }
 
-      await syncOptionalField("subtitle")
-
-      if (!stringArraysEqual(nextDraft.authors, currentBaseline.authors)) {
-        if (nextDraft.authors.length === 0) {
-          await library.bookshelf.book.clearAuthors(book.id)
-        } else {
-          await library.bookshelf.book.changeAuthors(book.id, nextDraft.authors)
-        }
-        currentBaseline.authors = [...nextDraft.authors]
-        commitBaseline()
-      }
-
-      for (const field of REMAINING_OPTIONAL_METADATA_FIELDS) {
-        await syncOptionalField(field)
-      }
+      await library.bookshelf.book.editMetadata(book.id, {
+        subtitle: nextDraft.subtitle,
+        authors: nextDraft.authors,
+        publisher: nextDraft.publisher,
+        published_date: nextDraft.published_date,
+        language: nextDraft.language,
+        description: nextDraft.description,
+        identifier: nextDraft.identifier,
+      })
+      Object.assign(currentBaseline, nextDraft)
+      commitBaseline()
     },
     onMutate: () => {
       onSavingChange(true)

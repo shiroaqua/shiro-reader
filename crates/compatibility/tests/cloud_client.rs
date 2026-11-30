@@ -25,7 +25,7 @@ use shiro_compatibility::{
     normalize_cloud_origin,
 };
 use shiro_error_catalog::ErrorCode;
-use shiro_http_contract::{ServerMetaResponse, paths};
+use shiro_http_contract::{EditBookMetadataRequest, ServerMetaResponse, paths};
 use shiro_reader_server::{
     app::build_router,
     application::identity::user::commands::UserRegisterCommand,
@@ -1292,56 +1292,19 @@ async fn cloud_client_roundtrips_book_metadata_update_and_clear_with_real_server
     assert_eq!(initial.size, pdf_bytes.len() as u64);
     assert!(initial.page_count.is_some());
 
-    if initial.subtitle.is_some() {
-        client.clear_book_subtitle(&created.id).await.unwrap();
-    }
-    if !initial.authors.is_empty() {
-        client.clear_book_authors(&created.id).await.unwrap();
-    }
-    if initial.publisher.is_some() {
-        client.clear_book_publisher(&created.id).await.unwrap();
-    }
-    if initial.published_date.is_some() {
-        client.clear_book_published_date(&created.id).await.unwrap();
-    }
-    if initial.language.is_some() {
-        client.clear_book_language(&created.id).await.unwrap();
-    }
-    if initial.description.is_some() {
-        client.clear_book_description(&created.id).await.unwrap();
-    }
-    if initial.identifier.is_some() {
-        client.clear_book_identifier(&created.id).await.unwrap();
-    }
-
+    let edit = EditBookMetadataRequest {
+        subtitle: "Cloud Edition".into(),
+        authors: vec!["Alice".into(), "Bob".into()],
+        publisher: "Shiro Cloud Press".into(),
+        published_date: "2026-11".into(),
+        language: "zh-hans-cn".into(),
+        description: "Cloud summary.".into(),
+        identifier: "978-0-306-40615-7".into(),
+    };
     client
-        .change_book_subtitle(&created.id, "Cloud Edition".into())
+        .edit_book_metadata(&created.id, &edit)
         .await
-        .expect("change subtitle");
-    client
-        .change_book_authors(&created.id, vec!["Alice".into(), "Bob".into()])
-        .await
-        .expect("change authors");
-    client
-        .change_book_publisher(&created.id, "Shiro Cloud Press".into())
-        .await
-        .expect("change publisher");
-    client
-        .change_book_published_date(&created.id, "2026-11".into())
-        .await
-        .expect("change published date");
-    client
-        .change_book_language(&created.id, "zh-hans-cn".into())
-        .await
-        .expect("change language");
-    client
-        .change_book_description(&created.id, "Cloud summary.".into())
-        .await
-        .expect("change description");
-    client
-        .change_book_identifier(&created.id, "978-0-306-40615-7".into())
-        .await
-        .expect("change identifier");
+        .expect("edit all metadata together");
 
     let updated = client
         .get_book_metadata(&created.id)
@@ -1355,49 +1318,57 @@ async fn cloud_client_roundtrips_book_metadata_update_and_clear_with_real_server
     assert_eq!(updated.description.as_deref(), Some("Cloud summary."));
     assert_eq!(updated.identifier.as_deref(), Some("9780306406157"));
 
+    // A full metadata edit with the same values is idempotent.
+    client
+        .edit_book_metadata(
+            &created.id,
+            &EditBookMetadataRequest {
+                subtitle: "Cloud Edition".into(),
+                authors: vec!["Alice".into(), "Bob".into()],
+                publisher: "Shiro Cloud Press".into(),
+                published_date: "2026-11".into(),
+                language: "zh-Hans-CN".into(),
+                description: "Cloud summary.".into(),
+                identifier: "9780306406157".into(),
+            },
+        )
+        .await
+        .expect("repeat metadata edit");
+
+    let mut invalid = edit.clone();
+    invalid.authors = vec!["Alice".into(), "Alice".into()];
     assert_eq!(
-        client
-            .change_book_subtitle(&created.id, "Cloud Edition".into())
-            .await
-            .unwrap_err(),
-        ErrorCode::BookSubtitleUnchanged
-    );
-    assert_eq!(
-        client
-            .change_book_authors(&created.id, vec!["Alice".into(), "Bob".into()])
-            .await
-            .unwrap_err(),
-        ErrorCode::BookAuthorsUnchanged
-    );
-    assert_eq!(
-        client
-            .change_book_authors(&created.id, vec![])
-            .await
-            .unwrap_err(),
+        client.edit_book_metadata(&created.id, &invalid).await.unwrap_err(),
         ErrorCode::BookInvalidAuthor
     );
+    let mut invalid = edit.clone();
+    invalid.published_date = "2026-13-01".into();
     assert_eq!(
-        client
-            .change_book_language(&created.id, "zh-Hans-CN".into())
-            .await
-            .unwrap_err(),
-        ErrorCode::BookLanguageUnchanged
+        client.edit_book_metadata(&created.id, &invalid).await.unwrap_err(),
+        ErrorCode::BookInvalidPublishedDate
     );
+    let mut invalid = edit.clone();
+    invalid.identifier = "bad".into();
     assert_eq!(
-        client
-            .change_book_identifier(&created.id, "bad".into())
-            .await
-            .unwrap_err(),
+        client.edit_book_metadata(&created.id, &invalid).await.unwrap_err(),
         ErrorCode::BookInvalidIdentifier
     );
 
-    client.clear_book_subtitle(&created.id).await.unwrap();
-    client.clear_book_authors(&created.id).await.unwrap();
-    client.clear_book_publisher(&created.id).await.unwrap();
-    client.clear_book_published_date(&created.id).await.unwrap();
-    client.clear_book_language(&created.id).await.unwrap();
-    client.clear_book_description(&created.id).await.unwrap();
-    client.clear_book_identifier(&created.id).await.unwrap();
+    client
+        .edit_book_metadata(
+            &created.id,
+            &EditBookMetadataRequest {
+                subtitle: String::new(),
+                authors: Vec::new(),
+                publisher: String::new(),
+                published_date: String::new(),
+                language: String::new(),
+                description: String::new(),
+                identifier: String::new(),
+            },
+        )
+        .await
+        .expect("clear complete metadata");
 
     let cleared = client
         .get_book_metadata(&created.id)
@@ -1411,10 +1382,7 @@ async fn cloud_client_roundtrips_book_metadata_update_and_clear_with_real_server
     assert_eq!(cleared.description, None);
     assert_eq!(cleared.identifier, None);
 
-    assert_eq!(
-        client.clear_book_publisher(&created.id).await.unwrap_err(),
-        ErrorCode::BookPublisherUnchanged
-    );
+
 }
 
 #[tokio::test]

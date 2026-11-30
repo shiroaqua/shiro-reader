@@ -8,12 +8,9 @@ use futures_util::TryStreamExt;
 use shiro_application::library::{
     book::{
         commands::{
-            ChangeBookAuthorsCommand, ChangeBookDescriptionCommand, ChangeBookIdentifierCommand,
-            ChangeBookLanguageCommand, ChangeBookPublishedDateCommand, ChangeBookPublisherCommand,
-            ChangeBookSubtitleCommand, ChangeBookmarkLabelCommand,
-            ChangeHighlightAppearanceCommand, ClearBookAuthorsCommand, ClearBookLanguageCommand,
-            ClearBookPublisherCommand, ClearBookSubtitleCommand, ClearBookmarkLabelCommand,
-            CreateBookCommand, CreateBookmarkCommand, CreateHighlightCommand, DeleteBookCommand,
+            ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
+            ClearBookmarkLabelCommand, CreateBookCommand, CreateBookmarkCommand,
+            CreateHighlightCommand, DeleteBookCommand, EditBookMetadataCommand,
             DeleteBookmarkCommand, DeleteHighlightCommand, GetBookCoverCommand,
             PermanentlyDeleteBooksCommand, RestoreBookIdCommand,
         },
@@ -41,6 +38,19 @@ use shiro_domain::library::{
 };
 use shiro_infrastructure::library_runtime::LocalLibrary;
 use tokio::io::AsyncReadExt;
+
+fn empty_book_metadata_edit(id: impl Into<String>) -> EditBookMetadataCommand {
+    EditBookMetadataCommand {
+        id: id.into(),
+        subtitle: String::new(),
+        authors: Vec::new(),
+        publisher: String::new(),
+        published_date: String::new(),
+        language: String::new(),
+        description: String::new(),
+        identifier: String::new(),
+    }
+}
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -603,63 +613,20 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
     let created_updated_at: jiff::Timestamp = created.updated_at.parse().unwrap();
     assert!(initial_updated_at >= created_updated_at);
 
-    // Update all 7 metadata fields.
+    // One edit command persists all seven metadata fields.
+    let mut edit = empty_book_metadata_edit(created.id.clone());
+    edit.subtitle = "Second Edition".into();
+    edit.authors = vec!["Ada Lovelace".into(), "Grace Hopper".into()];
+    edit.publisher = "Shiro Press".into();
+    edit.published_date = "2025-08".into();
+    edit.language = "zh-hans-cn".into();
+    edit.description = "First paragraph.\nSecond paragraph.".into();
+    edit.identifier = "CN 11-0106".into();
     library
         .book_service()
-        .change_book_subtitle(ChangeBookSubtitleCommand {
-            id: created.id.clone(),
-            subtitle: "Second Edition".into(),
-        })
+        .edit_book_metadata(edit)
         .await
-        .expect("update subtitle");
-    library
-        .book_service()
-        .change_book_authors(ChangeBookAuthorsCommand {
-            id: created.id.clone(),
-            authors: vec!["Ada Lovelace".into(), "Grace Hopper".into()],
-        })
-        .await
-        .expect("update authors");
-    library
-        .book_service()
-        .change_book_publisher(ChangeBookPublisherCommand {
-            id: created.id.clone(),
-            publisher: "Shiro Press".into(),
-        })
-        .await
-        .expect("update publisher");
-    library
-        .book_service()
-        .change_book_published_date(ChangeBookPublishedDateCommand {
-            id: created.id.clone(),
-            published_date: "2025-08".into(),
-        })
-        .await
-        .expect("update published_date");
-    library
-        .book_service()
-        .change_book_language(ChangeBookLanguageCommand {
-            id: created.id.clone(),
-            language: "zh-hans-cn".into(),
-        })
-        .await
-        .expect("update language");
-    library
-        .book_service()
-        .change_book_description(ChangeBookDescriptionCommand {
-            id: created.id.clone(),
-            description: "First paragraph.\nSecond paragraph.".into(),
-        })
-        .await
-        .expect("update description");
-    library
-        .book_service()
-        .change_book_identifier(ChangeBookIdentifierCommand {
-            id: created.id.clone(),
-            identifier: "CN 11-0106".into(),
-        })
-        .await
-        .expect("update identifier");
+        .expect("update metadata");
 
     // Restart library and verify persisted values & canonicalization.
     drop(library);
@@ -691,28 +658,12 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
     assert!(persisted_updated_at >= initial_updated_at);
     assert!(persisted_updated_at > created_updated_at);
 
-    // Clearing fields to None/empty works and persists; clearing again is rejected.
+    // Empty strings and an empty authors list clear all editable metadata fields together.
     reopened
         .book_service()
-        .clear_book_subtitle(ClearBookSubtitleCommand {
-            id: created.id.clone(),
-        })
+        .edit_book_metadata(empty_book_metadata_edit(created.id.clone()))
         .await
-        .expect("clear subtitle");
-    reopened
-        .book_service()
-        .clear_book_authors(ClearBookAuthorsCommand {
-            id: created.id.clone(),
-        })
-        .await
-        .expect("clear authors");
-    reopened
-        .book_service()
-        .clear_book_publisher(ClearBookPublisherCommand {
-            id: created.id.clone(),
-        })
-        .await
-        .expect("clear publisher");
+        .expect("clear metadata");
     let after_clear = reopened
         .book_service()
         .get_book_metadata(GetBookMetadataQuery {
@@ -723,41 +674,17 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
     assert_eq!(after_clear.subtitle, None);
     assert!(after_clear.authors.is_empty());
     assert_eq!(after_clear.publisher, None);
-    assert!(matches!(
-        reopened
-            .book_service()
-            .clear_book_subtitle(ClearBookSubtitleCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::SubtitleUnchanged
-        ))
-    ));
-    assert!(matches!(
-        reopened
-            .book_service()
-            .clear_book_authors(ClearBookAuthorsCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AuthorsUnchanged
-        ))
-    ));
-    assert!(matches!(
-        reopened
-            .book_service()
-            .clear_book_publisher(ClearBookPublisherCommand {
-                id: created.id.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::PublisherUnchanged
-        ))
-    ));
+    assert_eq!(after_clear.published_date, None);
+    assert_eq!(after_clear.language, None);
+    assert_eq!(after_clear.description, None);
+    assert_eq!(after_clear.identifier, None);
+    reopened
+        .book_service()
+        .edit_book_metadata(empty_book_metadata_edit(created.id.clone()))
+        .await
+        .expect("unchanged full edit is accepted");
 
-    // Soft-deleting blocks metadata access; restoring brings it back intact.
+    // Soft-deleting blocks metadata access; restoring preserves the cleared metadata.
     reopened
         .book_service()
         .delete_book(DeleteBookCommand {
@@ -779,21 +706,7 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
     assert!(matches!(
         reopened
             .book_service()
-            .change_book_language(ChangeBookLanguageCommand {
-                id: created.id.clone(),
-                language: "en".into(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
-        ))
-    ));
-    assert!(matches!(
-        reopened
-            .book_service()
-            .clear_book_language(ClearBookLanguageCommand {
-                id: created.id.clone(),
-            })
+            .edit_book_metadata(empty_book_metadata_edit(created.id.clone()))
             .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::AlreadyDeleted
@@ -814,16 +727,21 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
         })
         .await
         .expect("metadata preserved after restore");
-    assert_eq!(after_restore.identifier.as_deref(), Some("CN:11-0106"));
+    assert_eq!(after_restore.identifier, None);
 
+    let mut edit = empty_book_metadata_edit(created.id.clone());
+    edit.subtitle = after_restore.subtitle.unwrap_or_default();
+    edit.authors = after_restore.authors;
+    edit.publisher = after_restore.publisher.unwrap_or_default();
+    edit.published_date = after_restore.published_date.unwrap_or_default();
+    edit.language = "en".into();
+    edit.description = after_restore.description.unwrap_or_default();
+    edit.identifier = after_restore.identifier.unwrap_or_default();
     reopened
         .book_service()
-        .change_book_language(ChangeBookLanguageCommand {
-            id: created.id.clone(),
-            language: "en".into(),
-        })
+        .edit_book_metadata(edit)
         .await
-        .expect("metadata change succeeds again after restore");
+        .expect("metadata edit succeeds again after restore");
 
     // Permanent delete cascades removal of book_metadata row.
     reopened

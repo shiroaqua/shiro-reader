@@ -7,8 +7,9 @@ use std::{
 
 use futures_util::TryStreamExt;
 use shiro_compatibility::{
-    AppTheme, ClientRuntime, DeleteTagStrategyDto, ErrorSink, InitialSetupRequest, LaunchMode,
-    PlatformCapabilities, StartupPhase, TagValueType, UpdateSettingsRequest,
+    AppTheme, ClientRuntime, DeleteTagStrategyDto, EditableBookMetadata, ErrorSink,
+    InitialSetupRequest, LaunchMode, PlatformCapabilities, StartupPhase, TagValueType,
+    UpdateSettingsRequest,
 };
 use shiro_error_catalog::{AppLocale, ErrorCode, ErrorEventPayload};
 use tokio_util::sync::CancellationToken;
@@ -1017,65 +1018,21 @@ async fn local_runtime_reads_updates_clears_and_reports_errors_for_book_metadata
     assert_eq!(initial.size, epub_bytes.len() as u64);
     assert_eq!(initial.page_count, None);
 
-    if initial.subtitle.is_some() {
-        runtime.clear_book_subtitle(book.id.clone()).await.unwrap();
-    }
-    if !initial.authors.is_empty() {
-        runtime.clear_book_authors(book.id.clone()).await.unwrap();
-    }
-    if initial.publisher.is_some() {
-        runtime.clear_book_publisher(book.id.clone()).await.unwrap();
-    }
-    if initial.published_date.is_some() {
-        runtime
-            .clear_book_published_date(book.id.clone())
-            .await
-            .unwrap();
-    }
-    if initial.language.is_some() {
-        runtime.clear_book_language(book.id.clone()).await.unwrap();
-    }
-    if initial.description.is_some() {
-        runtime
-            .clear_book_description(book.id.clone())
-            .await
-            .unwrap();
-    }
-    if initial.identifier.is_some() {
-        runtime
-            .clear_book_identifier(book.id.clone())
-            .await
-            .unwrap();
-    }
-
     runtime
-        .change_book_subtitle(book.id.clone(), "Local Edition".into())
+        .edit_book_metadata(
+            book.id.clone(),
+            EditableBookMetadata {
+                subtitle: "Local Edition".into(),
+                authors: vec!["Alice".into(), "Bob".into()],
+                publisher: "Local Press".into(),
+                published_date: "2025".into(),
+                language: "en-us".into(),
+                description: "Local summary.".into(),
+                identifier: "978-0-306-40615-7".into(),
+            },
+        )
         .await
-        .expect("change subtitle");
-    runtime
-        .change_book_authors(book.id.clone(), vec!["Alice".into(), "Bob".into()])
-        .await
-        .expect("change authors");
-    runtime
-        .change_book_publisher(book.id.clone(), "Local Press".into())
-        .await
-        .expect("change publisher");
-    runtime
-        .change_book_published_date(book.id.clone(), "2025".into())
-        .await
-        .expect("change published date");
-    runtime
-        .change_book_language(book.id.clone(), "en-us".into())
-        .await
-        .expect("change language");
-    runtime
-        .change_book_description(book.id.clone(), "Local summary.".into())
-        .await
-        .expect("change description");
-    runtime
-        .change_book_identifier(book.id.clone(), "978-0-306-40615-7".into())
-        .await
-        .expect("change identifier");
+        .expect("edit all metadata together");
 
     let updated = runtime
         .get_book_metadata(book.id.clone())
@@ -1091,7 +1048,18 @@ async fn local_runtime_reads_updates_clears_and_reports_errors_for_book_metadata
 
     sink.clear();
     let author_err = runtime
-        .change_book_authors(book.id.clone(), vec!["Alice".into(), "Alice".into()])
+        .edit_book_metadata(
+            book.id.clone(),
+            EditableBookMetadata {
+                subtitle: "Local Edition".into(),
+                authors: vec!["Alice".into(), "Alice".into()],
+                publisher: "Local Press".into(),
+                published_date: "2025".into(),
+                language: "en-US".into(),
+                description: "Local summary.".into(),
+                identifier: "9780306406157".into(),
+            },
+        )
         .await
         .unwrap_err();
     assert_eq!(author_err.code, ErrorCode::BookInvalidAuthor.code());
@@ -1100,29 +1068,39 @@ async fn local_runtime_reads_updates_clears_and_reports_errors_for_book_metadata
 
     sink.clear();
     let err = runtime
-        .change_book_published_date(book.id.clone(), "2025-13-01".into())
+        .edit_book_metadata(
+            book.id.clone(),
+            EditableBookMetadata {
+                subtitle: "Local Edition".into(),
+                authors: vec!["Alice".into(), "Bob".into()],
+                publisher: "Local Press".into(),
+                published_date: "2025-13-01".into(),
+                language: "en-US".into(),
+                description: "Local summary.".into(),
+                identifier: "9780306406157".into(),
+            },
+        )
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::BookInvalidPublishedDate.code());
     assert_eq!(sink.events().len(), 1);
     assert_eq!(sink.events()[0].code, ErrorCode::BookInvalidPublishedDate.code());
 
-    runtime.clear_book_subtitle(book.id.clone()).await.unwrap();
-    runtime.clear_book_authors(book.id.clone()).await.unwrap();
-    runtime.clear_book_publisher(book.id.clone()).await.unwrap();
     runtime
-        .clear_book_published_date(book.id.clone())
+        .edit_book_metadata(
+            book.id.clone(),
+            EditableBookMetadata {
+                subtitle: String::new(),
+                authors: Vec::new(),
+                publisher: String::new(),
+                published_date: String::new(),
+                language: String::new(),
+                description: String::new(),
+                identifier: String::new(),
+            },
+        )
         .await
-        .unwrap();
-    runtime.clear_book_language(book.id.clone()).await.unwrap();
-    runtime
-        .clear_book_description(book.id.clone())
-        .await
-        .unwrap();
-    runtime
-        .clear_book_identifier(book.id.clone())
-        .await
-        .unwrap();
+        .expect("clear full metadata");
 
     let cleared = runtime
         .get_book_metadata(book.id.clone())
@@ -1136,10 +1114,7 @@ async fn local_runtime_reads_updates_clears_and_reports_errors_for_book_metadata
     assert_eq!(cleared.description, None);
     assert_eq!(cleared.identifier, None);
 
-    sink.clear();
-    let unchanged_err = runtime.clear_book_publisher(book.id).await.unwrap_err();
-    assert_eq!(unchanged_err.code, ErrorCode::BookPublisherUnchanged.code());
-    assert_eq!(sink.events().len(), 1);
+
 }
 
 #[tokio::test]

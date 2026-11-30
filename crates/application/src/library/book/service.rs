@@ -5,7 +5,7 @@ use std::{
 
 use shiro_domain::library::{
     book::{
-        entity::{Book, BookMetadata, BookMetadataChange, Bookmark},
+        entity::{Book, BookMetadata, Bookmark},
         errors::{BookDomainError, BookMetadataDomainError},
         locator::{BookAnchor, BookProgression, EpubResourcePath, SectionKey},
         value_objects::{
@@ -25,15 +25,11 @@ use shiro_domain::library::{
 use crate::library::{
     book::{
         commands::{
-            ChangeBookAuthorsCommand, ChangeBookDescriptionCommand, ChangeBookIdentifierCommand,
-            ChangeBookLanguageCommand, ChangeBookPublishedDateCommand, ChangeBookPublisherCommand,
-            ChangeBookSubtitleCommand, ChangeBookmarkLabelCommand,
-            ChangeHighlightAppearanceCommand, ClearBookAuthorsCommand, ClearBookDescriptionCommand,
-            ClearBookIdentifierCommand, ClearBookLanguageCommand, ClearBookPublishedDateCommand,
-            ClearBookPublisherCommand, ClearBookSubtitleCommand, ClearBookmarkLabelCommand,
-            CreateBookCommand, CreateBookmarkCommand, CreateHighlightCommand, DeleteBookCommand,
+            ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
+            ClearBookmarkLabelCommand, CreateBookCommand, CreateBookmarkCommand,
+            CreateHighlightCommand, DeleteBookCommand,
             DeleteBookmarkCommand, DeleteBooksCommand, DeleteHighlightCommand, GetBookCoverCommand,
-            OpenBookFileRangeCommand, PermanentlyDeleteBooksCommand,
+            EditBookMetadataCommand, OpenBookFileRangeCommand, PermanentlyDeleteBooksCommand,
             RenameBookCommand, RestoreBookIdCommand,
         },
         dto::{
@@ -82,36 +78,15 @@ fn available_restore_title(
     Err(BookApplicationError::TitleConflict.into())
 }
 
-macro_rules! book_metadata_mutations {
-    (
-        $(
-            $field:ident : {
-                change: $change_fn:ident($change_cmd:ty) via $parse:path => $domain_change:ident,
-                clear: $clear_fn:ident($clear_cmd:ty) => $domain_clear:ident $(,)?
-            }
-        ),* $(,)?
-    ) => {
-        $(
-            pub async fn $change_fn(
-                &mut self,
-                command: $change_cmd,
-            ) -> Result<(), LibraryApplicationError> {
-                let id = BookId::parse(command.id)?;
-                let value = $parse(command.$field)?;
-                self.mutate_book_metadata(id, |metadata| metadata.$domain_change(value))
-                    .await
-            }
-
-            pub async fn $clear_fn(
-                &mut self,
-                command: $clear_cmd,
-            ) -> Result<(), LibraryApplicationError> {
-                let id = BookId::parse(command.id)?;
-                self.mutate_book_metadata(id, BookMetadata::$domain_clear)
-                    .await
-            }
-        )*
-    };
+fn parse_optional_metadata<T>(
+    value: String,
+    parse: impl FnOnce(String) -> Result<T, BookMetadataDomainError>,
+) -> Result<Option<T>, BookMetadataDomainError> {
+    if value.is_empty() {
+        Ok(None)
+    } else {
+        parse(value).map(Some)
+    }
 }
 
 impl<R, F> BookService<R, F>
@@ -379,58 +354,39 @@ where
         Ok((book, metadata, file_info, file_metadata).into())
     }
 
-    async fn mutate_book_metadata(
+    pub async fn edit_book_metadata(
         &mut self,
-        id: BookId,
-        mutate: impl for<'a> FnOnce(
-            &'a mut BookMetadata,
-        ) -> Result<BookMetadataChange<'a>, BookMetadataDomainError>,
+        command: EditBookMetadataCommand,
     ) -> Result<(), LibraryApplicationError> {
+        let id = BookId::parse(command.id)?;
+        let subtitle = parse_optional_metadata(command.subtitle, BookSubtitle::parse)?;
+        let authors = if command.authors.is_empty() {
+            Vec::new()
+        } else {
+            BookAuthor::parse_list(command.authors)?
+        };
+        let publisher = parse_optional_metadata(command.publisher, BookPublisher::parse)?;
+        let published_date =
+            parse_optional_metadata(command.published_date, BookPublishedDate::parse)?;
+        let language = parse_optional_metadata(command.language, BookLanguage::parse)?;
+        let description = parse_optional_metadata(command.description, BookDescription::parse)?;
+        let identifier = parse_optional_metadata(command.identifier, BookIdentifier::parse)?;
+
         let mut tx = self.repository.begin_transaction().await?;
         let mut metadata = tx.find_metadata_by_book_id(&id).await?;
-        let change = mutate(&mut metadata)?;
-        tx.apply_metadata_change(change).await?;
+        if let Some(change) = metadata.edit(
+            subtitle,
+            authors,
+            publisher,
+            published_date,
+            language,
+            description,
+            identifier,
+        )? {
+            tx.apply_metadata_change(change).await?;
+        }
         tx.commit().await?;
         Ok(())
-    }
-
-    book_metadata_mutations! {
-        subtitle: {
-            change: change_book_subtitle(ChangeBookSubtitleCommand)
-                via BookSubtitle::parse => change_subtitle,
-            clear: clear_book_subtitle(ClearBookSubtitleCommand) => clear_subtitle,
-        },
-        authors: {
-            change: change_book_authors(ChangeBookAuthorsCommand)
-                via BookAuthor::parse_list => change_authors,
-            clear: clear_book_authors(ClearBookAuthorsCommand) => clear_authors,
-        },
-        publisher: {
-            change: change_book_publisher(ChangeBookPublisherCommand)
-                via BookPublisher::parse => change_publisher,
-            clear: clear_book_publisher(ClearBookPublisherCommand) => clear_publisher,
-        },
-        published_date: {
-            change: change_book_published_date(ChangeBookPublishedDateCommand)
-                via BookPublishedDate::parse => change_published_date,
-            clear: clear_book_published_date(ClearBookPublishedDateCommand)
-                => clear_published_date,
-        },
-        language: {
-            change: change_book_language(ChangeBookLanguageCommand)
-                via BookLanguage::parse => change_language,
-            clear: clear_book_language(ClearBookLanguageCommand) => clear_language,
-        },
-        description: {
-            change: change_book_description(ChangeBookDescriptionCommand)
-                via BookDescription::parse => change_description,
-            clear: clear_book_description(ClearBookDescriptionCommand) => clear_description,
-        },
-        identifier: {
-            change: change_book_identifier(ChangeBookIdentifierCommand)
-                via BookIdentifier::parse => change_identifier,
-            clear: clear_book_identifier(ClearBookIdentifierCommand) => clear_identifier,
-        },
     }
 
     pub async fn open_book_file_range(

@@ -46,7 +46,7 @@ pub use reader_config::{
     normalize_book_hash,
 };
 pub use reader_fonts::{MAX_CUSTOM_FONT_BYTES, SystemFontFamilyDto};
-pub use runtime::ClientRuntime;
+pub use runtime::{ClientRuntime, EditableBookMetadata};
 pub use shiro_application::library::{
     book::dto::{
         BookAnchorDto, BookMetadataOutput, BookNavigationOutput, BookmarkLocatorDto,

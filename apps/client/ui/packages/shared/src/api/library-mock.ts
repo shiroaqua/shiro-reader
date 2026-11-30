@@ -4,6 +4,7 @@ import type { UploadPanelSnapshot, UploadTask } from "./tauri-bridge"
 import type {
   Book,
   BookMetadata,
+  EditableBookMetadata,
   BookTag,
   Tag,
   TagTreeNode,
@@ -282,61 +283,19 @@ const previewLibrary: LibraryBridge = {
       }
     )
   },
-  async bookSubtitleChange(id, subtitle) {
+  async bookMetadataEdit(id, metadata: EditableBookMetadata) {
     const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, subtitle })
-  },
-  async bookSubtitleClear(id) {
-    const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, subtitle: null })
-  },
-  async bookAuthorsChange(id, authors) {
-    const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, authors: [...authors] })
-  },
-  async bookAuthorsClear(id) {
-    const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, authors: [] })
-  },
-  async bookPublisherChange(id, publisher) {
-    const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, publisher })
-  },
-  async bookPublisherClear(id) {
-    const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, publisher: null })
-  },
-  async bookPublishedDateChange(id, published_date) {
-    const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, published_date })
-  },
-  async bookPublishedDateClear(id) {
-    const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, published_date: null })
-  },
-  async bookLanguageChange(id, language) {
-    const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, language })
-  },
-  async bookLanguageClear(id) {
-    const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, language: null })
-  },
-  async bookDescriptionChange(id, description) {
-    const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, description })
-  },
-  async bookDescriptionClear(id) {
-    const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, description: null })
-  },
-  async bookIdentifierChange(id, identifier) {
-    const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, identifier })
-  },
-  async bookIdentifierClear(id) {
-    const current = await previewLibrary.bookMetadataGet(id)
-    metadataMap.set(id, { ...current, identifier: null })
+    metadataMap.set(id, {
+      ...current,
+      subtitle: metadata.subtitle || null,
+      authors: [...metadata.authors],
+      publisher: metadata.publisher || null,
+      published_date: metadata.published_date || null,
+      language: metadata.language || null,
+      description: metadata.description || null,
+      identifier: metadata.identifier || null,
+      updated_at: new Date().toISOString(),
+    })
   },
   async booksDelete(ids) {
     const selected = ids.map((id) => requireItem(books, id))
