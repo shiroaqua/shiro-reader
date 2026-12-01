@@ -38,6 +38,7 @@ toasty-driver-sqlite.workspace = true
 tokio = { workspace = true, features = ["rt", "fs", "io-util", "sync"] }
 tokio-util.workspace = true
 tracing.workspace = true
+moka.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

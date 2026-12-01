@@ -27,6 +27,7 @@ use shiro_application::library::{
         },
     },
     errors::LibraryApplicationError,
+    ports::BookFileMetadata,
     tag::commands::{BindBookTagCommand, CreateTagDefinitionCommand, UndefineTagCommand},
 };
 use shiro_domain::library::{
@@ -422,19 +423,19 @@ async fn local_book_file_storage_supports_info_open_range_and_positional_read_wi
     let epub_size = epub_bytes.len() as u64;
     let pdf_size = pdf_bytes.len() as u64;
 
-    let epub_info = library
+    let epub_meta = library
         .book_file_service()
-        .get_book_file_info(&epub_hash)
-        .expect("epub file info");
-    assert_eq!(epub_info.book_type, BookType::EPUB);
-    assert_eq!(epub_info.file_size, epub_size);
+        .get_book_file_metadata(&epub_hash)
+        .expect("epub file metadata");
+    assert_eq!(epub_meta.book_type(), BookType::EPUB);
+    assert_eq!(epub_meta.file_size(), epub_size);
 
-    let pdf_info = library
+    let pdf_meta = library
         .book_file_service()
-        .get_book_file_info(&pdf_hash)
-        .expect("pdf file info");
-    assert_eq!(pdf_info.book_type, BookType::PDF);
-    assert_eq!(pdf_info.file_size, pdf_size);
+        .get_book_file_metadata(&pdf_hash)
+        .expect("pdf file metadata");
+    assert_eq!(pdf_meta.book_type(), BookType::PDF);
+    assert_eq!(pdf_meta.file_size(), pdf_size);
 
     // open_range across head, middle, clamped tail, and zero-length at EOF.
     for (offset, req_len, expected_slice) in [

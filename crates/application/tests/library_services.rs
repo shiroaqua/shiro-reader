@@ -38,7 +38,7 @@ use shiro_application::library::{
     context::LibraryContext,
     errors::LibraryApplicationError,
     ports::{
-        BookFileInformation, BookFileMetadata, BookFileStorageError, BookFileStore, BookRepository,
+        BookFileMetadata, BookFileStorageError, BookFileStore, BookRepository,
         BookRepositoryError, BookTransaction, CoverByteStream, OpenedBookFile, TagRepository,
         TagRepositoryError, TagTransaction,
     },
@@ -96,11 +96,83 @@ struct SaveGate {
     release: tokio::sync::Mutex<Option<oneshot::Receiver<()>>>,
 }
 
+#[derive(Clone)]
+struct MockBookFileMetadata {
+    book_type: BookType,
+    file_size: u64,
+    page_count: Option<u32>,
+    subtitle: Option<BookSubtitle>,
+    authors: Vec<BookAuthor>,
+    publisher: Option<BookPublisher>,
+    published_date: Option<BookPublishedDate>,
+    language: Option<BookLanguage>,
+    description: Option<BookDescription>,
+    identifier: Option<BookIdentifier>,
+}
+
+impl MockBookFileMetadata {
+    fn new(book_type: BookType, file_size: u64) -> Self {
+        Self {
+            book_type,
+            file_size,
+            page_count: None,
+            subtitle: None,
+            authors: Vec::new(),
+            publisher: None,
+            published_date: None,
+            language: None,
+            description: None,
+            identifier: None,
+        }
+    }
+}
+
+impl BookFileMetadata for MockBookFileMetadata {
+    fn book_type(&self) -> BookType {
+        self.book_type
+    }
+
+    fn file_size(&self) -> u64 {
+        self.file_size
+    }
+
+    async fn page_count(&self) -> Option<u32> {
+        self.page_count
+    }
+
+    async fn subtitle(&self) -> Option<BookSubtitle> {
+        self.subtitle.clone()
+    }
+
+    async fn authors(&self) -> Vec<BookAuthor> {
+        self.authors.clone()
+    }
+
+    async fn publisher(&self) -> Option<BookPublisher> {
+        self.publisher.clone()
+    }
+
+    async fn published_date(&self) -> Option<BookPublishedDate> {
+        self.published_date
+    }
+
+    async fn language(&self) -> Option<BookLanguage> {
+        self.language.clone()
+    }
+
+    async fn description(&self) -> Option<BookDescription> {
+        self.description.clone()
+    }
+
+    async fn identifier(&self) -> Option<BookIdentifier> {
+        self.identifier.clone()
+    }
+}
+
 #[derive(Default)]
 struct MockBookFileStore {
-    files: Mutex<HashMap<Hash, (BookFileInformation, Bytes)>>,
+    files: Mutex<HashMap<Hash, (MockBookFileMetadata, Bytes)>>,
     navigations: Mutex<HashMap<Hash, BookNavigation>>,
-    file_metadata: Mutex<HashMap<Hash, BookFileMetadata>>,
     save_error: Mutex<Option<BookFileStorageError>>,
     open_error: Mutex<Option<BookFileStorageError>>,
     gate: Mutex<Option<Arc<SaveGate>>>,
@@ -121,25 +193,18 @@ impl MockBookFileStore {
         self.navigations.lock().unwrap().insert(hash, navigation);
     }
 
-    fn set_file_metadata(&self, hash: Hash, metadata: BookFileMetadata) {
-        self.file_metadata
-            .lock()
-            .unwrap()
-            .insert(hash, metadata);
+    fn set_file_metadata(&self, hash: Hash, metadata: MockBookFileMetadata) {
+        if let Some((existing, _)) = self.files.lock().unwrap().get_mut(&hash) {
+            *existing = metadata;
+        }
     }
 
     fn insert_existing(&self, hash: Hash, book_type: Option<BookType>) {
         if let Some(book_type) = book_type {
-            self.files.lock().unwrap().insert(
-                hash,
-                (
-                    BookFileInformation {
-                        book_type,
-                        file_size: 0,
-                    },
-                    Bytes::new(),
-                ),
-            );
+            self.files
+                .lock()
+                .unwrap()
+                .insert(hash, (MockBookFileMetadata::new(book_type, 0), Bytes::new()));
         }
     }
 
@@ -154,18 +219,9 @@ impl MockBookFileStore {
         data: Bytes,
         page_count: Option<u32>,
     ) {
-        let info = BookFileInformation {
-            book_type,
-            file_size: data.len() as u64,
-        };
-        self.files.lock().unwrap().insert(hash, (info, data));
-        self.file_metadata.lock().unwrap().insert(
-            hash,
-            BookFileMetadata {
-                page_count,
-                ..BookFileMetadata::default()
-            },
-        );
+        let mut meta = MockBookFileMetadata::new(book_type, data.len() as u64);
+        meta.page_count = page_count;
+        self.files.lock().unwrap().insert(hash, (meta, data));
     }
 
     fn set_gate(&self, gate: Arc<SaveGate>) {
@@ -183,13 +239,26 @@ impl MockBookFileStore {
 
 impl BookFileStore for MockBookFileStore {
     type Reader = Cursor<Bytes>;
-    
+    type Metadata = MockBookFileMetadata;
+
     fn contains(&self, hash: &Hash) -> bool {
         self.files.lock().unwrap().contains_key(hash)
     }
 
-    fn get_info(&self, key: &Hash) -> Option<BookFileInformation> {
-        self.files.lock().unwrap().get(key).map(|(info, _)| *info)
+    fn get_metadata(&self, key: &Hash) -> Option<Self::Metadata> {
+        self.files
+            .lock()
+            .unwrap()
+            .get(key)
+            .map(|(meta, _)| meta.clone())
+    }
+
+    fn get_book_type(&self, key: &Hash) -> Option<BookType> {
+        self.files
+            .lock()
+            .unwrap()
+            .get(key)
+            .map(|(meta, _)| meta.book_type)
     }
 
     async fn import<R>(&self, hash: &Hash, mut reader: R) -> Result<(), BookFileStorageError>
@@ -243,10 +312,7 @@ impl BookFileStore for MockBookFileStore {
         self.files.lock().unwrap().insert(
             *hash,
             (
-                BookFileInformation {
-                    book_type: BookType::EPUB,
-                    file_size: data.len() as u64,
-                },
+                MockBookFileMetadata::new(BookType::EPUB, data.len() as u64),
                 data,
             ),
         );
@@ -262,30 +328,31 @@ impl BookFileStore for MockBookFileStore {
         if let Some(err) = self.open_error.lock().unwrap().take() {
             return Err(err);
         }
-        let Some((info, data)) = self.files.lock().unwrap().get(hash).cloned() else {
+        let Some((meta, data)) = self.files.lock().unwrap().get(hash).cloned() else {
             return Err(BookFileStorageError::NotFound);
         };
+        let file_size = meta.file_size;
         let is_empty_req =
-            length == Some(0) || (info.file_size == 0 && offset == 0 && length.is_none());
+            length == Some(0) || (file_size == 0 && offset == 0 && length.is_none());
         let in_bounds = if is_empty_req {
-            offset <= info.file_size
+            offset <= file_size
         } else {
-            offset < info.file_size
+            offset < file_size
         };
         if !in_bounds {
             return Err(BookFileStorageError::RangeOutOfBounds {
                 offset,
                 len: length,
-                size: info.file_size,
+                size: file_size,
             });
         }
-        let remaining = info.file_size - offset;
+        let remaining = file_size - offset;
         let actual_len = length.map_or(remaining, |n| n.min(remaining));
         let start = usize::try_from(offset).unwrap();
         let end = start + usize::try_from(actual_len).unwrap();
         Ok(OpenedBookFile {
             reader: Cursor::new(data.slice(start..end)),
-            total_size: info.file_size,
+            total_size: file_size,
             offset,
             length: actual_len,
         })
@@ -300,37 +367,38 @@ impl BookFileStore for MockBookFileStore {
         if let Some(err) = self.open_error.lock().unwrap().take() {
             return Err(err);
         }
-        let Some((info, data)) = self.files.lock().unwrap().get(hash).cloned() else {
+        let Some((meta, data)) = self.files.lock().unwrap().get(hash).cloned() else {
             return Err(BookFileStorageError::NotFound);
         };
+        let file_size = meta.file_size;
         if len == 0 {
-            return if offset <= info.file_size {
+            return if offset <= file_size {
                 Ok(Bytes::new())
             } else {
                 Err(BookFileStorageError::RangeOutOfBounds {
                     offset,
                     len: Some(0),
-                    size: info.file_size,
+                    size: file_size,
                 })
             };
         }
         let len_u64 = u64::try_from(len).map_err(|_| BookFileStorageError::RangeOutOfBounds {
             offset,
             len: Some(u64::MAX),
-            size: info.file_size,
+            size: file_size,
         })?;
         let Some(end) = offset.checked_add(len_u64) else {
             return Err(BookFileStorageError::RangeOutOfBounds {
                 offset,
                 len: Some(len_u64),
-                size: info.file_size,
+                size: file_size,
             });
         };
-        if end > info.file_size {
+        if end > file_size {
             return Err(BookFileStorageError::RangeOutOfBounds {
                 offset,
                 len: Some(len_u64),
-                size: info.file_size,
+                size: file_size,
             });
         }
         Ok(data.slice(offset as usize..end as usize))
@@ -350,15 +418,6 @@ impl BookFileStore for MockBookFileStore {
             .get(hash)
             .cloned()
             .unwrap_or_else(BookNavigation::empty)
-    }
-
-    async fn extract_metadata(&self, hash: &Hash) -> BookFileMetadata {
-        self.file_metadata
-            .lock()
-            .unwrap()
-            .get(hash)
-            .cloned()
-            .unwrap_or_default()
     }
 }
 
@@ -1990,7 +2049,9 @@ async fn book_service_create_populates_file_metadata_and_converges_output() {
     store.insert_book_file_with_pages(hash, BookType::PDF, payload.clone(), Some(128));
     store.set_file_metadata(
         hash,
-        BookFileMetadata {
+        MockBookFileMetadata {
+            book_type: BookType::PDF,
+            file_size: payload.len() as u64,
             page_count: Some(128),
             subtitle: Some(BookSubtitle::parse("Second Edition").unwrap()),
             authors: vec![

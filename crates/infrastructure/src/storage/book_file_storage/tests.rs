@@ -2,10 +2,11 @@ use std::{
     fmt,
     io::{self, Cursor, Write},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use image::{DynamicImage, ImageBuffer, ImageFormat, Rgba};
-use shiro_application::library::ports::BookFileStore;
+use shiro_application::library::ports::{BookFileMetadata, BookFileStore};
 use shiro_domain::library::book::{
     locator::{BookAnchor, EpubAnchor, EpubNavTarget, NavigationLocator},
     value_objects::{
@@ -20,8 +21,8 @@ use tracing::{
 };
 
 use super::{
-    BookFileContentReader, LocalBookFileStorage, container, cover, detect_book_type,
-    metadata, scan_book_storage,
+    BookFileContentReader, LocalBookFileStorage, container, cover, detect_book_type, metadata,
+    scan_book_storage,
 };
 
 // -----------------------------------------------------------------------------
@@ -235,7 +236,13 @@ fn build_valid_header_broken_epub() -> Vec<u8> {
 #[test]
 fn extract_navigation_logs_warning_reasons_on_failures_and_stays_silent_for_empty_toc() {
     let dir = tempfile::tempdir().unwrap();
-    let storage = LocalBookFileStorage::new(dir.path().join("books"), "book", None).unwrap();
+    let storage = LocalBookFileStorage::new(
+        dir.path().join("books"),
+        "book",
+        None,
+        moka::future::Cache::new(16),
+    )
+    .unwrap();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -250,7 +257,7 @@ fn extract_navigation_logs_warning_reasons_on_failures_and_stays_silent_for_empt
         let logs = capture.take_entries();
         assert!(
             logs.iter().any(|(level, msg)| {
-                *level == Level::WARN && msg.contains("book file information not found in storage")
+                *level == Level::WARN && msg.contains("book file metadata not found in storage")
             }),
             "expected WARN log for missing hash, got {logs:?}"
         );
@@ -598,7 +605,13 @@ fn extract_epub_cover_falls_back_to_cover_xhtml_and_manifest_cover_image() {
 fn scan_book_storage_reads_container_without_page_count() {
     let dir = tempfile::tempdir().unwrap();
     let books_dir = dir.path().join("books");
-    let storage = LocalBookFileStorage::new(books_dir.clone(), "book", None).unwrap();
+    let storage = LocalBookFileStorage::new(
+        books_dir.clone(),
+        "book",
+        None,
+        moka::future::Cache::new(16),
+    )
+    .unwrap();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -645,14 +658,15 @@ fn scan_book_storage_reads_container_without_page_count() {
     )
     .unwrap();
 
-    let (scanned, _) = scan_book_storage(&books_dir, "book").unwrap();
-    let epub_info = *scanned.get(&epub_hash).unwrap();
-    assert_eq!(epub_info.book_type, BookType::EPUB);
-    assert_eq!(epub_info.file_size, epub.len() as u64);
+    let (scanned, _) =
+        scan_book_storage(&books_dir, "book", Arc::clone(&storage.metadata_context)).unwrap();
+    let epub_meta = scanned.get(&epub_hash).unwrap();
+    assert_eq!(epub_meta.book_type(), BookType::EPUB);
+    assert_eq!(epub_meta.file_size(), epub.len() as u64);
 
-    let pdf_info = *scanned.get(&pdf_hash).unwrap();
-    assert_eq!(pdf_info.book_type, BookType::PDF);
-    assert_eq!(pdf_info.file_size, pdf_payload.len() as u64);
+    let pdf_meta = scanned.get(&pdf_hash).unwrap();
+    assert_eq!(pdf_meta.book_type(), BookType::PDF);
+    assert_eq!(pdf_meta.file_size(), pdf_payload.len() as u64);
 }
 
 // -----------------------------------------------------------------------------
@@ -809,4 +823,104 @@ fn parse_pdf_creation_date_handles_standard_and_partial_formats() {
     );
     assert_eq!(metadata::parse_pdf_creation_date("D:20230229"), None);
     assert_eq!(metadata::parse_pdf_creation_date("not-a-date"), None);
+}
+
+// -----------------------------------------------------------------------------
+// Lazy Metadata & Moka Cache Tests
+// -----------------------------------------------------------------------------
+
+fn build_test_epub_with_metadata(title: &str, subtitle: &str, author: &str) -> Vec<u8> {
+    let container_xml = epub_container_xml("EPUB/package.opf");
+    let opf = format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="id">urn:uuid:11111111-1111-1111-1111-111111111111</dc:identifier>
+    <dc:title id="t1">{title}</dc:title>
+    <meta refines="#t1" property="title-type">main</meta>
+    <dc:title id="t2">{subtitle}</dc:title>
+    <meta refines="#t2" property="title-type">subtitle</meta>
+    <dc:creator>{author}</dc:creator>
+  </metadata>
+  <manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="ch1" linear="yes"/></spine>
+</package>"##
+    );
+    build_stored_zip(&[
+        ("mimetype", EPUB_MIMETYPE),
+        ("META-INF/container.xml", &container_xml),
+        ("EPUB/package.opf", opf.as_bytes()),
+        ("EPUB/ch1.xhtml", b"<html><body><p>Hello</p></body></html>"),
+    ])
+}
+
+#[tokio::test]
+async fn book_file_metadata_keeps_resident_fields_and_lazily_caches_via_moka() {
+    let dir = tempfile::tempdir().unwrap();
+    let books_dir = dir.path().join("books");
+    let injected_cache = moka::future::Cache::builder()
+        .max_capacity(1)
+        .time_to_idle(Duration::from_millis(80))
+        .build();
+    let storage =
+        LocalBookFileStorage::new(books_dir.clone(), "book", None, injected_cache.clone())
+            .unwrap();
+
+    let epub_a = build_test_epub_with_metadata("Book A", "Subtitle A", "Author A");
+    let epub_b = build_test_epub_with_metadata("Book B", "Subtitle B", "Author B");
+    let hash_a = blake3::hash(&epub_a);
+    let hash_b = blake3::hash(&epub_b);
+
+    storage
+        .import(&hash_a, Cursor::new(epub_a.clone()))
+        .await
+        .unwrap();
+    storage
+        .import(&hash_b, Cursor::new(epub_b.clone()))
+        .await
+        .unwrap();
+
+    // Reading resident fields directly from `files` does not populate moka.
+    let meta_a = storage.get_metadata(&hash_a).unwrap();
+    let meta_b = storage.get_metadata(&hash_b).unwrap();
+    assert_eq!(meta_a.book_type(), BookType::EPUB);
+    assert_eq!(meta_a.file_size(), epub_a.len() as u64);
+    assert_eq!(meta_b.book_type(), BookType::EPUB);
+    assert_eq!(meta_b.file_size(), epub_b.len() as u64);
+    injected_cache.run_pending_tasks().await;
+    assert_eq!(injected_cache.entry_count(), 0);
+
+    // Accessing lazy metadata populates the injected moka cache.
+    assert_eq!(
+        meta_a.subtitle().await.as_ref().map(BookSubtitle::as_str),
+        Some("Subtitle A")
+    );
+    injected_cache.run_pending_tasks().await;
+    assert_eq!(injected_cache.entry_count(), 1);
+    assert!(injected_cache.contains_key(&hash_a));
+
+    // Delete file A from disk and verify subsequent lazy access hits moka cache.
+    std::fs::remove_file(books_dir.join(format!("{}.book", hash_a.to_hex()))).unwrap();
+    assert_eq!(
+        meta_a
+            .authors()
+            .await
+            .iter()
+            .map(BookAuthor::as_str)
+            .collect::<Vec<_>>(),
+        ["Author A"]
+    );
+
+    // Loading book B respects max_capacity(1).
+    assert_eq!(
+        meta_b.subtitle().await.as_ref().map(BookSubtitle::as_str),
+        Some("Subtitle B")
+    );
+    injected_cache.run_pending_tasks().await;
+    assert_eq!(injected_cache.entry_count(), 1);
+
+    // Sliding expiration clears cached entries after time_to_idle.
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    injected_cache.run_pending_tasks().await;
+    assert_eq!(injected_cache.entry_count(), 0);
 }

@@ -1,18 +1,20 @@
 use std::{
     collections::HashSet,
+    fmt,
     io::{Seek, SeekFrom},
-    path::Path,
-    sync::Mutex,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 use anyhow::Context;
+use blake3::Hash;
 use pdfium_render::prelude::{PdfDocumentMetadataTagType, Pdfium};
 use rbook::{
     Epub,
     ebook::metadata::TitleKind,
     epub::metadata::EpubMetadata,
 };
-use shiro_application::library::ports::{BookFileInformation, BookFileMetadata};
+use shiro_application::library::ports::BookFileMetadata;
 use shiro_domain::library::book::value_objects::{
     BookAuthor, BookDescription, BookType, BookIdentifier, BookLanguage, BookPublishedDate,
     BookPublisher, BookSubtitle, MAX_BOOK_AUTHORS,
@@ -45,20 +47,170 @@ pub fn extract_book_file_metadata_title(file: &mut std::fs::File) -> Option<Stri
 }
 
 // -----------------------------------------------------------------------------
+// Opaque Local Book File Metadata & Cache Entry
+// -----------------------------------------------------------------------------
+
+#[derive(Debug, Default)]
+pub struct BookFileMetadataCacheEntry {
+    pub(super) page_count: Option<u32>,
+    pub(super) subtitle: Option<BookSubtitle>,
+    pub(super) authors: Vec<BookAuthor>,
+    pub(super) publisher: Option<BookPublisher>,
+    pub(super) published_date: Option<BookPublishedDate>,
+    pub(super) language: Option<BookLanguage>,
+    pub(super) description: Option<BookDescription>,
+    pub(super) identifier: Option<BookIdentifier>,
+}
+
+pub(super) struct LocalBookFileMetadataContext {
+    pub(super) dir: PathBuf,
+    pub(super) ext: String,
+    pub(super) pdfium: Option<Arc<Mutex<Pdfium>>>,
+    pub(super) cache: moka::future::Cache<Hash, Arc<BookFileMetadataCacheEntry>>,
+}
+
+#[derive(Clone)]
+pub struct LocalBookFileMetadata {
+    hash: Hash,
+    pub(super) book_type: BookType,
+    pub(super) file_size: u64,
+    context: Arc<LocalBookFileMetadataContext>,
+}
+
+impl fmt::Debug for LocalBookFileMetadata {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocalBookFileMetadata")
+            .finish_non_exhaustive()
+    }
+}
+
+impl LocalBookFileMetadata {
+    pub(super) fn new(
+        hash: Hash,
+        book_type: BookType,
+        file_size: u64,
+        context: Arc<LocalBookFileMetadataContext>,
+    ) -> Self {
+        Self {
+            hash,
+            book_type,
+            file_size,
+            context,
+        }
+    }
+
+    async fn load_cached(&self) -> Arc<BookFileMetadataCacheEntry> {
+        let hash_key = self.hash;
+        let book_type = self.book_type;
+        let file_size = self.file_size;
+        self.context
+            .cache
+            .try_get_with(hash_key, async move {
+                let path = self
+                    .context
+                    .dir
+                    .join(hash_key.to_hex().as_str())
+                    .with_extension(&self.context.ext);
+                let pdfium = self.context.pdfium.clone();
+                let log_hash = hash_key.to_hex().to_string();
+                let log_path = path.display().to_string();
+
+                match tokio::task::spawn_blocking(move || {
+                    extract_book_file_metadata_from_file(
+                        &path,
+                        book_type,
+                        file_size,
+                        pdfium.as_deref(),
+                    )
+                })
+                .await
+                {
+                    Ok(Ok(extracted)) => Ok(Arc::new(extracted)),
+                    Ok(Err(err)) => {
+                        tracing::warn!(
+                            hash = %log_hash,
+                            book_type = %book_type,
+                            path = %log_path,
+                            reason = %format!("{err:#}"),
+                            "failed to extract book metadata, returning empty metadata"
+                        );
+                        Err(())
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            hash = %log_hash,
+                            book_type = %book_type,
+                            path = %log_path,
+                            reason = %err,
+                            "book metadata extraction task failed, returning empty metadata"
+                        );
+                        Err(())
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| Arc::new(BookFileMetadataCacheEntry::default()))
+    }
+}
+
+impl BookFileMetadata for LocalBookFileMetadata {
+    fn book_type(&self) -> BookType {
+        self.book_type
+    }
+
+    fn file_size(&self) -> u64 {
+        self.file_size
+    }
+
+    async fn page_count(&self) -> Option<u32> {
+        self.load_cached().await.page_count
+    }
+
+    async fn subtitle(&self) -> Option<BookSubtitle> {
+        self.load_cached().await.subtitle.clone()
+    }
+
+    async fn authors(&self) -> Vec<BookAuthor> {
+        self.load_cached().await.authors.clone()
+    }
+
+    async fn publisher(&self) -> Option<BookPublisher> {
+        self.load_cached().await.publisher.clone()
+    }
+
+    async fn published_date(&self) -> Option<BookPublishedDate> {
+        self.load_cached().await.published_date
+    }
+
+    async fn language(&self) -> Option<BookLanguage> {
+        self.load_cached().await.language.clone()
+    }
+
+    async fn description(&self) -> Option<BookDescription> {
+        self.load_cached().await.description.clone()
+    }
+
+    async fn identifier(&self) -> Option<BookIdentifier> {
+        self.load_cached().await.identifier.clone()
+    }
+}
+
+// -----------------------------------------------------------------------------
 // Stored Book Metadata Dispatch
 // -----------------------------------------------------------------------------
 
-pub(super) fn extract_book_file_metadata_from_file(
+pub(crate) fn extract_book_file_metadata_from_file(
     path: &Path,
-    info: BookFileInformation,
+    book_type: BookType,
+    file_size: u64,
     pdfium: Option<&Mutex<Pdfium>>,
-) -> anyhow::Result<BookFileMetadata> {
-    let content = open_book_content_reader(path, info.file_size)?;
-    match info.book_type {
+) -> anyhow::Result<BookFileMetadataCacheEntry> {
+    let content = open_book_content_reader(path, file_size)?;
+    match book_type {
         BookType::EPUB => extract_epub_metadata(content),
         BookType::PDF => match pdfium {
             Some(pdfium) => extract_pdf_metadata(content, pdfium),
-            None => Ok(BookFileMetadata::default()),
+            None => Ok(BookFileMetadataCacheEntry::default()),
         },
     }
 }
@@ -67,9 +219,9 @@ pub(super) fn extract_book_file_metadata_from_file(
 // EPUB Metadata Extraction
 // -----------------------------------------------------------------------------
 
-pub(super) fn extract_epub_metadata(
+pub(crate) fn extract_epub_metadata(
     content: BookFileContentReader,
-) -> anyhow::Result<BookFileMetadata> {
+) -> anyhow::Result<BookFileMetadataCacheEntry> {
     let epub = Epub::read(content).context("failed to parse EPUB archive")?;
     let meta = epub.metadata();
 
@@ -123,7 +275,7 @@ pub(super) fn extract_epub_metadata(
             None
         });
 
-    Ok(BookFileMetadata {
+    Ok(BookFileMetadataCacheEntry {
         page_count: None,
         subtitle,
         authors,
@@ -168,7 +320,7 @@ fn extract_epub_published_date(metadata: &EpubMetadata<'_>) -> Option<BookPublis
 fn extract_pdf_metadata(
     content: BookFileContentReader,
     pdfium: &Mutex<Pdfium>,
-) -> anyhow::Result<BookFileMetadata> {
+) -> anyhow::Result<BookFileMetadataCacheEntry> {
     let pdfium = pdfium
         .lock()
         .map_err(|_| anyhow::anyhow!("Pdfium lock poisoned"))?;
@@ -192,7 +344,7 @@ fn extract_pdf_metadata(
         .get(PdfDocumentMetadataTagType::CreationDate)
         .and_then(|tag| parse_pdf_creation_date(tag.value()));
 
-    Ok(BookFileMetadata {
+    Ok(BookFileMetadataCacheEntry {
         page_count,
         subtitle: None,
         authors,

@@ -7,7 +7,9 @@ mod tests;
 
 pub(super) use container::BookFileContentReader;
 pub use detection::detect_book_type;
-pub use metadata::extract_book_file_metadata_title;
+pub use metadata::{
+    BookFileMetadataCacheEntry, LocalBookFileMetadata, extract_book_file_metadata_title,
+};
 
 use std::{
     io::{self, Read, Seek, SeekFrom, Write},
@@ -23,8 +25,7 @@ use image::ImageFormat;
 use pdfium_render::prelude::Pdfium;
 use rayon::prelude::*;
 use shiro_application::library::ports::{
-    BookFileInformation, BookFileMetadata, BookFileStorageError, BookFileStore,
-    CoverByteStream, OpenedBookFile,
+    BookFileStorageError, BookFileStore, CoverByteStream, OpenedBookFile,
 };
 use shiro_domain::library::book::{navigation::BookNavigation, value_objects::BookType};
 use tokio::{
@@ -39,7 +40,7 @@ use container::{
     read_book_file_exact_at, read_book_file_hash, read_book_type,
 };
 use cover::{blank_cover, extract_epub_cover, inspect_pdf_on_import};
-use metadata::extract_book_file_metadata_from_file;
+use metadata::LocalBookFileMetadataContext;
 
 // -----------------------------------------------------------------------------
 // Storage Types & Lifecycle
@@ -54,9 +55,10 @@ pub type StorageResult<T> = Result<T, BookFileStorageError>;
 pub struct LocalBookFileStorage {
     dir: PathBuf,
     ext: String,
-    files: Arc<DashMap<Hash, BookFileInformation>>,
+    files: Arc<DashMap<Hash, LocalBookFileMetadata>>,
     covers: Arc<DashMap<Hash, (PathBuf, ImageFormat)>>,
     pdfium: Option<Arc<Mutex<Pdfium>>>,
+    metadata_context: Arc<LocalBookFileMetadataContext>,
 }
 
 impl LocalBookFileStorage {
@@ -64,6 +66,7 @@ impl LocalBookFileStorage {
         dir: PathBuf,
         ext: impl Into<String>,
         pdfium: Option<Arc<Mutex<Pdfium>>>,
+        metadata_cache: moka::future::Cache<Hash, Arc<BookFileMetadataCacheEntry>>,
     ) -> StorageResult<Self> {
         if dir.exists() && !dir.is_dir() {
             return Err(BookFileStorageError::Io(io::Error::new(
@@ -75,12 +78,21 @@ impl LocalBookFileStorage {
         // 必须保证临时目录和目标目录在同一文件系统中，否则无法保证原子替换。
         std::fs::create_dir_all(dir.join(TEMP_DIR_NAME))?;
 
+        let ext = ext.into();
+        let metadata_context = Arc::new(LocalBookFileMetadataContext {
+            dir: dir.clone(),
+            ext: ext.clone(),
+            pdfium: pdfium.clone(),
+            cache: metadata_cache,
+        });
+
         Ok(Self {
             dir,
-            ext: ext.into(),
+            ext,
             files: Arc::new(DashMap::new()),
             covers: Arc::new(DashMap::new()),
             pdfium,
+            metadata_context,
         })
     }
 
@@ -90,19 +102,28 @@ impl LocalBookFileStorage {
             .with_extension(&self.ext)
     }
 
+    pub fn get_metadata(&self, hash: &Hash) -> Option<LocalBookFileMetadata> {
+        self.files.get(hash).map(|entry| entry.value().clone())
+    }
+
     pub fn scan(&mut self) -> io::Result<()> {
-        let (files, covers) = scan_book_storage(&self.dir, &self.ext)?;
+        self.metadata_context.cache.invalidate_all();
+        let (files, covers) =
+            scan_book_storage(&self.dir, &self.ext, Arc::clone(&self.metadata_context))?;
         self.files = Arc::new(files);
         self.covers = Arc::new(covers);
         Ok(())
     }
 
     pub async fn scan_async(mut self) -> io::Result<Self> {
+        self.metadata_context.cache.invalidate_all();
         let dir = self.dir.clone();
         let ext = self.ext.clone();
-        let (files, covers) = tokio::task::spawn_blocking(move || scan_book_storage(&dir, &ext))
-            .await
-            .map_err(|err| io::Error::other(format!("book storage scan panicked: {err}")))??;
+        let metadata_context = Arc::clone(&self.metadata_context);
+        let (files, covers) =
+            tokio::task::spawn_blocking(move || scan_book_storage(&dir, &ext, metadata_context))
+                .await
+                .map_err(|err| io::Error::other(format!("book storage scan panicked: {err}")))??;
         self.files = Arc::new(files);
         self.covers = Arc::new(covers);
         Ok(self)
@@ -113,15 +134,17 @@ impl LocalBookFileStorage {
     /// Returns an empty [`BookNavigation`] if the file is missing or parsing fails,
     /// logging a warning with the failure reason.
     pub async fn extract_navigation(&self, hash: &Hash) -> BookNavigation {
-        let Some(info) = self.get_info(hash) else {
+        let Some(metadata) = self.get_metadata(hash) else {
             tracing::warn!(
                 hash = %hash.to_hex(),
-                reason = "book file information not found in storage",
+                reason = "book file metadata not found in storage",
                 "failed to extract book navigation, returning empty navigation"
             );
             return BookNavigation::empty();
         };
 
+        let book_type = metadata.book_type;
+        let file_size = metadata.file_size;
         let path = self.book_file_path(hash);
         let pdfium = self.pdfium.clone();
         let hash_hex = hash.to_hex().to_string();
@@ -129,7 +152,7 @@ impl LocalBookFileStorage {
         let log_path = path.display().to_string();
 
         match tokio::task::spawn_blocking(move || {
-            extract_book_navigation_from_file(&path, info, pdfium.as_deref(), &hash_hex)
+            extract_book_navigation_from_file(&path, book_type, file_size, pdfium.as_deref(), &hash_hex)
         })
         .await
         {
@@ -137,7 +160,7 @@ impl LocalBookFileStorage {
             Ok(Err(err)) => {
                 tracing::warn!(
                     hash = %log_hash,
-                    book_type = %info.book_type,
+                    book_type = %book_type,
                     path = %log_path,
                     reason = %format!("{err:#}"),
                     "failed to extract book navigation, returning empty navigation"
@@ -147,59 +170,12 @@ impl LocalBookFileStorage {
             Err(err) => {
                 tracing::warn!(
                     hash = %log_hash,
-                    book_type = %info.book_type,
+                    book_type = %book_type,
                     path = %log_path,
                     reason = %err,
                     "book navigation extraction task failed, returning empty navigation"
                 );
                 BookNavigation::empty()
-            }
-        }
-    }
-
-    /// Best-effort extracts embedded descriptive metadata from a stored book file.
-    ///
-    /// Returns an empty [`BookFileMetadata`] if the file is missing or parsing fails.
-    pub async fn extract_metadata(&self, hash: &Hash) -> BookFileMetadata {
-        let Some(info) = self.get_info(hash) else {
-            tracing::warn!(
-                hash = %hash.to_hex(),
-                reason = "book file information not found in storage",
-                "failed to extract book metadata, returning empty metadata"
-            );
-            return BookFileMetadata::default();
-        };
-
-        let path = self.book_file_path(hash);
-        let pdfium = self.pdfium.clone();
-        let log_hash = hash.to_hex().to_string();
-        let log_path = path.display().to_string();
-
-        match tokio::task::spawn_blocking(move || {
-            extract_book_file_metadata_from_file(&path, info, pdfium.as_deref())
-        })
-        .await
-        {
-            Ok(Ok(extracted)) => extracted,
-            Ok(Err(err)) => {
-                tracing::warn!(
-                    hash = %log_hash,
-                    book_type = %info.book_type,
-                    path = %log_path,
-                    reason = %format!("{err:#}"),
-                    "failed to extract book metadata, returning empty metadata"
-                );
-                BookFileMetadata::default()
-            }
-            Err(err) => {
-                tracing::warn!(
-                    hash = %log_hash,
-                    book_type = %info.book_type,
-                    path = %log_path,
-                    reason = %err,
-                    "book metadata extraction task failed, returning empty metadata"
-                );
-                BookFileMetadata::default()
             }
         }
     }
@@ -211,13 +187,18 @@ impl LocalBookFileStorage {
 
 impl BookFileStore for LocalBookFileStorage {
     type Reader = Take<File>;
+    type Metadata = LocalBookFileMetadata;
 
     fn contains(&self, hash: &Hash) -> bool {
         self.files.contains_key(hash)
     }
 
-    fn get_info(&self, hash: &Hash) -> Option<BookFileInformation> {
-        self.files.get(hash).map(|entry| *entry.value())
+    fn get_metadata(&self, hash: &Hash) -> Option<Self::Metadata> {
+        LocalBookFileStorage::get_metadata(self, hash)
+    }
+
+    fn get_book_type(&self, hash: &Hash) -> Option<BookType> {
+        self.files.get(hash).map(|entry| entry.book_type)
     }
 
     async fn import<R>(&self, hash: &Hash, mut reader: R) -> Result<(), BookFileStorageError>
@@ -260,6 +241,7 @@ impl BookFileStore for LocalBookFileStorage {
         let pdfium = self.pdfium.clone();
         let files = Arc::clone(&self.files);
         let covers = Arc::clone(&self.covers);
+        let metadata_context = Arc::clone(&self.metadata_context);
         tokio::task::spawn_blocking(move || {
             let temp_dir = dir.join(TEMP_DIR_NAME);
 
@@ -336,10 +318,12 @@ impl BookFileStore for LocalBookFileStorage {
                     covers.insert(file_hash, (cover_path, cover_format));
                     files.insert(
                         file_hash,
-                        BookFileInformation {
+                        LocalBookFileMetadata::new(
+                            file_hash,
                             book_type,
                             file_size,
-                        },
+                            metadata_context,
+                        ),
                     );
                     Ok(())
                 }
@@ -363,22 +347,23 @@ impl BookFileStore for LocalBookFileStorage {
         offset: u64,
         length: Option<u64>,
     ) -> Result<OpenedBookFile<Self::Reader>, BookFileStorageError> {
-        let info = self.get_info(hash).ok_or(BookFileStorageError::NotFound)?;
-        let is_empty_req = length == Some(0) || (info.file_size == 0 && offset == 0 && length.is_none());
+        let meta = self.get_metadata(hash).ok_or(BookFileStorageError::NotFound)?;
+        let file_size = meta.file_size;
+        let is_empty_req = length == Some(0) || (file_size == 0 && offset == 0 && length.is_none());
         let in_bounds = if is_empty_req {
-            offset <= info.file_size
+            offset <= file_size
         } else {
-            offset < info.file_size
+            offset < file_size
         };
         if !in_bounds {
             return Err(BookFileStorageError::RangeOutOfBounds {
                 offset,
                 len: length,
-                size: info.file_size,
+                size: file_size,
             });
         }
 
-        let remaining = info.file_size - offset;
+        let remaining = file_size - offset;
         let actual_len = length.map_or(remaining, |n| n.min(remaining));
         let physical_offset = BOOK_FILE_HEADER_SIZE.checked_add(offset).ok_or_else(|| {
             BookFileStorageError::Io(io::Error::from(io::ErrorKind::InvalidInput))
@@ -402,7 +387,7 @@ impl BookFileStore for LocalBookFileStorage {
         file.seek(SeekFrom::Start(physical_offset)).await?;
         Ok(OpenedBookFile {
             reader: file.take(actual_len),
-            total_size: info.file_size,
+            total_size: file_size,
             offset,
             length: actual_len,
         })
@@ -414,15 +399,16 @@ impl BookFileStore for LocalBookFileStorage {
         offset: u64,
         len: usize,
     ) -> Result<Bytes, BookFileStorageError> {
-        let info = self.get_info(hash).ok_or(BookFileStorageError::NotFound)?;
+        let meta = self.get_metadata(hash).ok_or(BookFileStorageError::NotFound)?;
+        let file_size = meta.file_size;
         if len == 0 {
-            return if offset <= info.file_size {
+            return if offset <= file_size {
                 Ok(Bytes::new())
             } else {
                 Err(BookFileStorageError::RangeOutOfBounds {
                     offset,
                     len: Some(0),
-                    size: info.file_size,
+                    size: file_size,
                 })
             };
         }
@@ -430,16 +416,16 @@ impl BookFileStore for LocalBookFileStorage {
         let len_u64 = u64::try_from(len).map_err(|_| BookFileStorageError::RangeOutOfBounds {
             offset,
             len: Some(u64::MAX),
-            size: info.file_size,
+            size: file_size,
         })?;
         if offset
             .checked_add(len_u64)
-            .is_none_or(|end| end > info.file_size)
+            .is_none_or(|end| end > file_size)
         {
             return Err(BookFileStorageError::RangeOutOfBounds {
                 offset,
                 len: Some(len_u64),
-                size: info.file_size,
+                size: file_size,
             });
         }
 
@@ -483,10 +469,6 @@ impl BookFileStore for LocalBookFileStorage {
     async fn extract_navigation(&self, hash: &Hash) -> BookNavigation {
         LocalBookFileStorage::extract_navigation(self, hash).await
     }
-
-    async fn extract_metadata(&self, hash: &Hash) -> BookFileMetadata {
-        LocalBookFileStorage::extract_metadata(self, hash).await
-    }
     
 }
 
@@ -496,12 +478,13 @@ impl BookFileStore for LocalBookFileStorage {
 
 fn extract_book_navigation_from_file(
     path: &Path,
-    info: BookFileInformation,
+    book_type: BookType,
+    file_size: u64,
     pdfium: Option<&Mutex<Pdfium>>,
     hash_hex: &str,
 ) -> anyhow::Result<BookNavigation> {
-    let content = open_book_content_reader(path, info.file_size)?;
-    match info.book_type {
+    let content = open_book_content_reader(path, file_size)?;
+    match book_type {
         BookType::EPUB => book_navigation::extract_epub_navigation(content, hash_hex),
         BookType::PDF => match pdfium {
             Some(pdfium) => book_navigation::extract_pdf_navigation(content, pdfium, hash_hex),
@@ -515,11 +498,15 @@ fn extract_book_navigation_from_file(
 // -----------------------------------------------------------------------------
 
 type ScannedBookStorage = (
-    DashMap<Hash, BookFileInformation>,
+    DashMap<Hash, LocalBookFileMetadata>,
     DashMap<Hash, (PathBuf, ImageFormat)>,
 );
 
-fn scan_book_storage(dir: &Path, ext: &str) -> io::Result<ScannedBookStorage> {
+fn scan_book_storage(
+    dir: &Path,
+    ext: &str,
+    metadata_context: Arc<LocalBookFileMetadataContext>,
+) -> io::Result<ScannedBookStorage> {
     let files = Arc::new(DashMap::new());
     std::fs::read_dir(dir)?
         .filter_map(|entry| {
@@ -600,10 +587,12 @@ fn scan_book_storage(dir: &Path, ext: &str) -> io::Result<ScannedBookStorage> {
             {
                 files.insert(
                     calculated_hash,
-                    BookFileInformation {
+                    LocalBookFileMetadata::new(
+                        calculated_hash,
                         book_type,
                         file_size,
-                    },
+                        Arc::clone(&metadata_context),
+                    ),
                 );
                 tracing::debug!("loaded: {}", file_name);
             } else {

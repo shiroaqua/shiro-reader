@@ -2,6 +2,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use anyhow::{Context, bail};
@@ -50,7 +51,24 @@ impl LocalLibrary {
         let db_path = root_dir.join("library.db");
         let db = connect_library(&db_path).await?;
 
-        let storage = LocalBookFileStorage::new(root_dir.join("books"), "book", pdfium)
+        let mem_gb = physical_memory_gb();
+        let (entries_per_gb, minutes_per_gb) = if cfg!(target_os = "android") {
+            (1, 1)
+        } else {
+            (2, 4)
+        };
+        let metadata_cache = moka::future::Cache::builder()
+            .max_capacity(mem_gb.saturating_mul(entries_per_gb))
+            .time_to_idle(Duration::from_secs(
+                mem_gb.saturating_mul(minutes_per_gb).saturating_mul(60),
+            ))
+            .build();
+        let storage = LocalBookFileStorage::new(
+            root_dir.join("books"),
+            "book",
+            pdfium,
+            metadata_cache,
+        )
             .with_context(|| {
                 format!(
                     "failed to initialize book file storage under {}",
@@ -130,4 +148,95 @@ fn validate_and_prepare_root(root_dir: &Path) -> anyhow::Result<()> {
     })?;
 
     Ok(())
+}
+
+fn physical_memory_gb() -> u64 {
+    const BYTES_PER_GIB: u64 = 1024 * 1024 * 1024;
+    (detect_total_physical_memory_bytes().unwrap_or(0) / BYTES_PER_GIB).max(1)
+}
+
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "android")),
+    allow(dead_code)
+)]
+fn parse_proc_meminfo_total_bytes(contents: &str) -> Option<u64> {
+    for line in contents.lines() {
+        let Some(rest) = line.strip_prefix("MemTotal:") else {
+            continue;
+        };
+        let mut parts = rest.split_whitespace();
+        let value: u64 = parts.next()?.parse().ok()?;
+        let multiplier = match parts.next() {
+            None | Some("kB") | Some("KB") => 1024,
+            Some("B") => 1,
+            Some("MB") | Some("mB") => 1024 * 1024,
+            Some("GB") | Some("gB") => 1024 * 1024 * 1024,
+            Some(_) => return None,
+        };
+        return value.checked_mul(multiplier);
+    }
+    None
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn detect_total_physical_memory_bytes() -> Option<u64> {
+    let contents = fs::read_to_string("/proc/meminfo").ok()?;
+    parse_proc_meminfo_total_bytes(&contents)
+}
+
+#[cfg(target_os = "windows")]
+fn detect_total_physical_memory_bytes() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+
+    let mut status = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    let ok = unsafe { GlobalMemoryStatusEx(&raw mut status) };
+    (ok != 0 && status.ull_total_phys > 0).then_some(status.ull_total_phys)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "windows")))]
+fn detect_total_physical_memory_bytes() -> Option<u64> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meminfo_parser_and_physical_memory_gb_minimum() {
+        let sample = "\
+MemTotal:       16311100 kB
+MemFree:         4347324 kB
+";
+        assert_eq!(parse_proc_meminfo_total_bytes(sample), Some(16_311_100 * 1024));
+        assert_eq!(parse_proc_meminfo_total_bytes("MemFree: 100 kB\n"), None);
+        assert_eq!(parse_proc_meminfo_total_bytes("MemTotal: invalid kB\n"), None);
+        assert_eq!(parse_proc_meminfo_total_bytes("MemTotal: 100 TiB\n"), None);
+        assert!(physical_memory_gb() >= 1);
+    }
 }

@@ -25,10 +25,7 @@ use tokio::{
 use crate::library::{
     book::file::errors::BookFileApplicationError,
     errors::LibraryApplicationError,
-    ports::{
-        BookFileInformation, BookFileMetadata, BookFileStorageError, BookFileStore,
-        CoverByteStream, OpenedBookFile,
-    },
+    ports::{BookFileStorageError, BookFileStore, CoverByteStream, OpenedBookFile},
 };
 
 const DEFAULT_BASE_TIMEOUT_SECS: u64 = 30;
@@ -193,8 +190,8 @@ impl<S: BookFileStore> BookFileService<S> {
         }
     }
 
-    pub fn get_book_file_info(&self, hash: &Hash) -> Option<BookFileInformation> {
-        self.storage.get_info(hash)
+    pub fn get_book_file_metadata(&self, hash: &Hash) -> Option<S::Metadata> {
+        self.storage.get_metadata(hash)
     }
 
     pub async fn open_book_file_range(
@@ -234,10 +231,6 @@ impl<S: BookFileStore> BookFileService<S> {
 
     pub async fn extract_book_navigation(&self, hash: &Hash) -> BookNavigation {
         self.storage.extract_navigation(hash).await
-    }
-
-    pub async fn extract_book_file_metadata(&self, hash: &Hash) -> BookFileMetadata {
-        self.storage.extract_metadata(hash).await
     }
 
     pub fn parse_existing_hash(&self, hash: &str) -> Result<Hash, LibraryApplicationError> {

@@ -68,6 +68,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 ttf-parser = "0.25.1"
 url = "2.5.9"
+moka = { version = "0.12", features = ["future"] }
 uuid = { version = "1.29.3", features = ["serde", "v4"] }
 zeroize = { version = "1.9.2", features = ["derive"] }
 

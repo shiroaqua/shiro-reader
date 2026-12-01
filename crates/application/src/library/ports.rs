@@ -321,24 +321,27 @@ pub trait TagTransaction: Send {
     fn commit(self) -> impl Future<Output = Result<(), TagRepositoryError>> + Send;
 }
 
-/// Basic storage information for a book file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BookFileInformation {
-    pub book_type: BookType,
-    pub file_size: u64,
-}
+/// Metadata for a stored book file.
+pub trait BookFileMetadata: Clone + Send + Sync + 'static {
+    fn book_type(&self) -> BookType;
 
-/// Descriptive metadata extracted from a book file's contents.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct BookFileMetadata {
-    pub page_count: Option<u32>,
-    pub subtitle: Option<BookSubtitle>,
-    pub authors: Vec<BookAuthor>,
-    pub publisher: Option<BookPublisher>,
-    pub published_date: Option<BookPublishedDate>,
-    pub language: Option<BookLanguage>,
-    pub description: Option<BookDescription>,
-    pub identifier: Option<BookIdentifier>,
+    fn file_size(&self) -> u64;
+
+    fn page_count(&self) -> impl Future<Output = Option<u32>> + Send;
+
+    fn subtitle(&self) -> impl Future<Output = Option<BookSubtitle>> + Send;
+
+    fn authors(&self) -> impl Future<Output = Vec<BookAuthor>> + Send;
+
+    fn publisher(&self) -> impl Future<Output = Option<BookPublisher>> + Send;
+
+    fn published_date(&self) -> impl Future<Output = Option<BookPublishedDate>> + Send;
+
+    fn language(&self) -> impl Future<Output = Option<BookLanguage>> + Send;
+
+    fn description(&self) -> impl Future<Output = Option<BookDescription>> + Send;
+
+    fn identifier(&self) -> impl Future<Output = Option<BookIdentifier>> + Send;
 }
 
 #[derive(Debug)]
@@ -379,14 +382,13 @@ pub enum BookFileStorageError {
 /// Validated and persisted book files are never deleted.
 pub trait BookFileStore: Send + Sync + 'static {
     type Reader: AsyncRead + Unpin + Send + 'static;
-    
+    type Metadata: BookFileMetadata;
+
     fn contains(&self, hash: &Hash) -> bool;
 
-    fn get_info(&self, hash: &Hash) -> Option<BookFileInformation>;
+    fn get_metadata(&self, hash: &Hash) -> Option<Self::Metadata>;
 
-    fn get_book_type(&self, hash: &Hash) -> Option<BookType> {
-        self.get_info(hash).map(|info| info.book_type)
-    }
+    fn get_book_type(&self, hash: &Hash) -> Option<BookType>;
 
     fn import<R>(
         &self,
@@ -431,12 +433,4 @@ pub trait BookFileStore: Send + Sync + 'static {
         &self,
         hash: &Hash,
     ) -> impl Future<Output = BookNavigation> + Send;
-
-    /// Best-effort extracts embedded descriptive metadata from a stored book file.
-    ///
-    /// Returns an empty [`BookFileMetadata`] if extraction fails or fields are invalid.
-    fn extract_metadata(
-        &self,
-        hash: &Hash,
-    ) -> impl Future<Output = BookFileMetadata> + Send;
 }
