@@ -3,36 +3,38 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use anyhow::Context;
 use argon2::Params;
 use dashmap::DashMap;
-use shiro_application::{
-    identity::{
-        authentication::{
-            errors::AuthenticationApplicationError,
-            service::{AuthenticationCommandService, AuthenticationQueryService},
+use shiro_core::{
+    application::{
+        identity::{
+            authentication::{
+                errors::AuthenticationApplicationError,
+                service::{AuthenticationCommandService, AuthenticationQueryService},
+            },
+            errors::IdentityApplicationError,
+            ports::UserLibraryProvisioner,
+            user::{
+                queries::GetUsersQuery,
+                service::{UserCommandService, UserQueryService},
+            },
         },
-        errors::IdentityApplicationError,
-        ports::UserLibraryProvisioner,
-        user::{
-            queries::GetUsersQuery,
-            service::{UserCommandService, UserQueryService},
+        library::{
+            book::file::service::{BookFileService, UploadTimeoutPolicy},
+            context::LibraryContext,
         },
     },
-    library::{
-        book::file::service::{BookFileService, UploadTimeoutPolicy},
-        context::LibraryContext,
+    infrastructure::{
+        crypto::CryptoService,
+        db::pool::{connect_identity, connect_library},
+        library_runtime::{SqliteBookFileService, SqliteLibraryContext},
+        pdfium::load_server_pdfium,
+        repositories::{
+            book_repository::SqliteBookRepository,
+            session_repository::SqliteSessionRepository,
+            tag_repository::SqliteTagRepository,
+            user_repository::SqliteUserRepository,
+        },
+        storage::book_file_storage::LocalBookFileStorage,
     },
-};
-use shiro_infrastructure::{
-    crypto::CryptoService,
-    db::pool::{connect_identity, connect_library},
-    library_runtime::{SqliteBookFileService, SqliteLibraryContext},
-    pdfium::load_server_pdfium,
-    repositories::{
-        book_repository::SqliteBookRepository,
-        session_repository::SqliteSessionRepository,
-        tag_repository::SqliteTagRepository,
-        user_repository::SqliteUserRepository,
-    },
-    storage::book_file_storage::LocalBookFileStorage,
 };
 use toasty::Db;
 

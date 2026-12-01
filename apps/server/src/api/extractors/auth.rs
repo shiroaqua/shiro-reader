@@ -1,13 +1,15 @@
 use std::sync::Arc;
 
 use axum::{extract::FromRequestParts, http::header::AUTHORIZATION};
-use shiro_application::identity::{
-    authentication::{errors::AuthenticationApplicationError, queries::VerifyAccessTokenQuery},
-    errors::IdentityApplicationError,
-};
-use shiro_infrastructure::library_runtime::{
-    SqliteBookCommandService, SqliteBookQueryService, SqliteLibraryContext,
-    SqliteTagCommandService, SqliteTagQueryService,
+use shiro_core::{
+    application::identity::{
+        authentication::{errors::AuthenticationApplicationError, queries::VerifyAccessTokenQuery},
+        errors::IdentityApplicationError,
+    },
+    infrastructure::library_runtime::{
+        SqliteBookCommandService, SqliteBookQueryService, SqliteLibraryContext,
+        SqliteTagCommandService, SqliteTagQueryService,
+    },
 };
 
 use crate::{error::AppError, state::AppState};

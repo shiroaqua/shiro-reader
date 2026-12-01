@@ -35,7 +35,7 @@ export interface EphemeralReaderViewState {
 }
 
 /**
- * 直接镜像后端 `shiro_application::library::book::dto::BookAnchorDto` 家族
+ * 直接镜像后端 `shiro_core::application::library::book::dto::BookAnchorDto` 家族
  * 严格保持 `snake_case` 字段名且不附带额外属性。
  */
 export type PdfDest =

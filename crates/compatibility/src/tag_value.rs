@@ -97,7 +97,7 @@ impl TagValueType {
 
 #[cfg(test)]
 mod tests {
-    use shiro_domain::library::tag::value_objects::TagValueRule;
+    use shiro_core::domain::library::tag::value_objects::TagValueRule;
 
     use super::*;
 

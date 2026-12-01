@@ -16,8 +16,8 @@ tauri-build.workspace = true
 futures-util.workspace = true
 serde.workspace = true
 shiro-compatibility = { path = "../../../crates/compatibility" }
+shiro-core = { path = "../../../crates/core" }
 shiro-error-catalog = { path = "../../../crates/error-catalog" }
-shiro-infrastructure = { path = "../../../crates/infrastructure" }
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
 tauri-plugin-fs.workspace = true

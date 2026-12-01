@@ -18,23 +18,25 @@ use reqwest::{
     redirect::Policy as RedirectPolicy,
 };
 use serde::{Serialize, de::DeserializeOwned};
-use shiro_application::{
-    identity::{
-        authentication::dto::{LoginOutput, RefreshAccessTokenOutput},
-        user::dto::GetUserOutput,
-    },
-    library::{
-        book::dto::{
-            BookMetadataOutput, BookNavigationOutput, BookmarkOutput,
-            ChangeHighlightAppearanceRequest, CreateBookOutput, CreateBookmarkRequest,
-            CreateHighlightRequest, GetBookOutput, HighlightAppearanceDto, HighlightOutput,
-            TrashedBookOutput,
+use shiro_core::{
+    application::{
+        identity::{
+            authentication::dto::{LoginOutput, RefreshAccessTokenOutput},
+            user::dto::GetUserOutput,
         },
-        ports::CoverByteStream,
-        tag::dto::{BookTagOutput, TagDefinitionOutput, TagTreeNodeOutput},
+        library::{
+            book::dto::{
+                BookMetadataOutput, BookNavigationOutput, BookmarkOutput,
+                ChangeHighlightAppearanceRequest, CreateBookOutput, CreateBookmarkRequest,
+                CreateHighlightRequest, GetBookOutput, HighlightAppearanceDto, HighlightOutput,
+                TrashedBookOutput,
+            },
+            ports::CoverByteStream,
+            tag::dto::{BookTagOutput, TagDefinitionOutput, TagTreeNodeOutput},
+        },
     },
+    domain::library::book::value_objects::BookType,
 };
-use shiro_domain::library::book::value_objects::BookType;
 use shiro_error_catalog::ErrorCode;
 use shiro_http_contract::{
     BindBookTagRequest, BookIdsRequest, ChangeBookmarkLabelRequest,

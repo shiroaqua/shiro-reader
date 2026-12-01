@@ -1,0 +1,9 @@
+#[cfg(feature = "identity")]
+pub mod commands;
+pub mod dto;
+#[cfg(feature = "identity")]
+pub mod errors;
+#[cfg(feature = "identity")]
+pub mod queries;
+#[cfg(feature = "identity")]
+pub mod service;

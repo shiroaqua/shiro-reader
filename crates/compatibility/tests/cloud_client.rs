@@ -1033,7 +1033,7 @@ async fn cloud_import_respects_server_max_upload_bytes_and_reports_upload_progre
 async fn cloud_client_head_and_range_verify_headers_refresh_redirects_and_tampering() {
     use axum::{http::header, response::IntoResponse};
     use shiro_compatibility::epub_reader::ByteRange;
-    use shiro_domain::library::book::value_objects::BookType;
+    use shiro_core::domain::library::book::value_objects::BookType;
 
     let server_root = tempfile::tempdir().unwrap();
     let state = build_real_v1_server_state(server_root.path()).await;

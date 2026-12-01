@@ -11,7 +11,7 @@ use axum::{
     http::StatusCode,
 };
 use futures_util::TryStreamExt;
-use shiro_application::library::{
+use shiro_core::application::library::{
     book::file::errors::BookFileApplicationError, errors::LibraryApplicationError,
 };
 use shiro_error_catalog::ErrorCode;

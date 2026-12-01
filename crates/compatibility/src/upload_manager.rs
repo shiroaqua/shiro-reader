@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use shiro_application::library::book::dto::GetBookOutput;
+use shiro_core::application::library::book::dto::GetBookOutput;
 use shiro_error_catalog::{
     AppLocale, CommandErrorPayload, ErrorCode, ErrorEventPayload, PairedClientError,
 };

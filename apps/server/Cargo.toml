@@ -19,11 +19,9 @@ reqwest.workspace = true
 securepass.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-shiro-application = { path = "../../crates/application", features = ["identity"] }
-shiro-domain = { path = "../../crates/domain", features = ["identity"] }
+shiro-core = { path = "../../crates/core", features = ["identity"] }
 shiro-error-catalog = { path = "../../crates/error-catalog" }
 shiro-http-contract = { path = "../../crates/http-contract" }
-shiro-infrastructure = { path = "../../crates/infrastructure", features = ["identity"] }
 tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

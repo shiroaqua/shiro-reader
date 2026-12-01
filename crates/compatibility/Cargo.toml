@@ -18,11 +18,9 @@ reqwest = { workspace = true, features = ["json", "multipart"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-shiro-application = { path = "../application", features = ["identity"] }
-shiro-domain = { path = "../domain" }
+shiro-core = { path = "../core", features = ["identity-dto"] }
 shiro-error-catalog = { path = "../error-catalog", features = ["application"] }
 shiro-http-contract = { path = "../http-contract" }
-shiro-infrastructure = { path = "../infrastructure" }
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync", "time"] }

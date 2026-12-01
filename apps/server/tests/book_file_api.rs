@@ -288,7 +288,7 @@ async fn concurrent_same_hash_probe_and_upload_return_409_until_completion() {
     };
     use futures_util::stream;
     use serde_json::{Value, json};
-    use shiro_application::identity::{
+    use shiro_core::application::identity::{
         authentication::commands::LoginCommand, user::commands::UserRegisterCommand,
     };
     use shiro_http_contract::paths;
@@ -490,7 +490,7 @@ async fn slow_stream_and_slow_header_return_408_and_unlock() {
     };
     use futures_util::stream;
     use serde_json::{Value, json};
-    use shiro_application::identity::{
+    use shiro_core::application::identity::{
         authentication::commands::LoginCommand, user::commands::UserRegisterCommand,
     };
     use shiro_http_contract::paths;

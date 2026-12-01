@@ -6,40 +6,42 @@ use std::{
 use bytes::Bytes;
 use pdfium_render::prelude::Pdfium;
 use serde::{Deserialize, Serialize};
-use shiro_application::library::{
-    book::{
-        commands::{
-            ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
-            ClearBookmarkLabelCommand, CreateBookmarkCommand, CreateHighlightCommand,
-            DeleteBookmarkCommand, DeleteBooksCommand, DeleteHighlightCommand,
-            EditBookMetadataCommand, PermanentlyDeleteBooksCommand, RenameBookCommand,
-            RestoreBookIdCommand,
+use shiro_core::{
+    application::library::{
+        book::{
+            commands::{
+                ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
+                ClearBookmarkLabelCommand, CreateBookmarkCommand, CreateHighlightCommand,
+                DeleteBookmarkCommand, DeleteBooksCommand, DeleteHighlightCommand,
+                EditBookMetadataCommand, PermanentlyDeleteBooksCommand, RenameBookCommand,
+                RestoreBookIdCommand,
+            },
+            dto::{
+                BookMetadataOutput, BookmarkLocatorDto, BookmarkOutput, CreateBookmarkRequest,
+                CreateHighlightRequest, GetBookOutput, HighlightAppearanceDto, HighlightLocatorDto,
+                HighlightOutput, TrashedBookOutput,
+            },
+            queries::{
+                GetBookCoverQuery, GetBookFileInfoQuery, GetBookMetadataQuery, GetBookNavigationQuery,
+                GetBookmarkQuery, GetBooksQuery, GetHighlightQuery, ListBookmarksQuery,
+                ListHighlightsQuery,
+            },
         },
-        dto::{
-            BookMetadataOutput, BookmarkLocatorDto, BookmarkOutput, CreateBookmarkRequest,
-            CreateHighlightRequest, GetBookOutput, HighlightAppearanceDto, HighlightLocatorDto,
-            HighlightOutput, TrashedBookOutput,
-        },
-        queries::{
-            GetBookCoverQuery, GetBookFileInfoQuery, GetBookMetadataQuery, GetBookNavigationQuery,
-            GetBookmarkQuery, GetBooksQuery, GetHighlightQuery, ListBookmarksQuery,
-            ListHighlightsQuery,
+        ports::CoverByteStream,
+        tag::{
+            commands::{
+                BindBookTagCommand, ChangeTagColorCommand, CreateTagDefinitionCommand, MoveTagCommand,
+                RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
+            },
+            dto::BookTagOutput,
+            queries::GetBookTagsQuery,
         },
     },
-    ports::CoverByteStream,
-    tag::{
-        commands::{
-            BindBookTagCommand, ChangeTagColorCommand, CreateTagDefinitionCommand, MoveTagCommand,
-            RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
-        },
-        dto::BookTagOutput,
-        queries::GetBookTagsQuery,
-    },
+    domain::library::book::value_objects::{BookId, BookType},
+    infrastructure::{db::pool::checkpoint_library_wal, library_runtime::LocalLibrary},
 };
-use shiro_domain::library::book::value_objects::{BookType, BookId};
 use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorCode, PairedClientError};
 use shiro_http_contract::{EditBookMetadataRequest, ServerMetaResponse};
-use shiro_infrastructure::{db::pool::checkpoint_library_wal, library_runtime::LocalLibrary};
 use tokio::{io::AsyncRead, sync::Mutex as AsyncMutex};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
@@ -1453,7 +1455,7 @@ impl ClientRuntime {
     pub async fn get_book_navigation(
         &self,
         id: String,
-    ) -> Result<shiro_application::library::book::dto::BookNavigationOutput, CommandErrorPayload>
+    ) -> Result<shiro_core::application::library::book::dto::BookNavigationOutput, CommandErrorPayload>
     {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib

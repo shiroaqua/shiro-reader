@@ -11,7 +11,7 @@ use axum::{
     },
 };
 use axum_extra::extract::Query;
-use shiro_domain::library::book::value_objects::BookType;
+use shiro_core::domain::library::book::value_objects::BookType;
 use shiro_error_catalog::ErrorCode;
 use shiro_http_contract::{
     BookIdsRequest, BooksQuery, CreateBookRequest, EditBookMetadataRequest, RenameBookRequest,

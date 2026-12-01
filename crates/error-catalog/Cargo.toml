@@ -7,10 +7,9 @@ description = "Single source of truth for ShiroReader error codes and zh/en loca
 
 [features]
 default = []
-application = ["dep:shiro-application", "dep:shiro-domain"]
+application = ["dep:shiro-core"]
 
 [dependencies]
 serde.workspace = true
-shiro-application = { path = "../application", optional = true }
-shiro-domain = { path = "../domain", optional = true }
+shiro-core = { path = "../core", optional = true }
 uuid.workspace = true

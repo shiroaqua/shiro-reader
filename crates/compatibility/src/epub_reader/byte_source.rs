@@ -3,7 +3,7 @@ use std::sync::Arc;
 use blake3::Hash;
 use bytes::Bytes;
 use shiro_error_catalog::ErrorCode;
-use shiro_infrastructure::library_runtime::SqliteBookFileService;
+use shiro_core::infrastructure::library_runtime::SqliteBookFileService;
 
 use crate::cloud_client::CloudClient;
 

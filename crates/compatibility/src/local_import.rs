@@ -10,19 +10,21 @@ use std::{
     task::{Context, Poll},
 };
 
-use shiro_application::library::{
-    book::{
-        commands::CreateBookCommand,
-        dto::GetBookOutput,
-        file::errors::BookFileApplicationError,
+use shiro_core::{
+    application::library::{
+        book::{
+            commands::CreateBookCommand,
+            dto::GetBookOutput,
+            file::errors::BookFileApplicationError,
+        },
+        errors::LibraryApplicationError,
     },
-    errors::LibraryApplicationError,
+    infrastructure::{
+        library_runtime::LocalLibrary,
+        storage::book_file_storage::{detect_book_type, extract_book_file_metadata_title},
+    },
 };
 use shiro_error_catalog::ErrorCode;
-use shiro_infrastructure::{
-    library_runtime::LocalLibrary,
-    storage::book_file_storage::{detect_book_type, extract_book_file_metadata_title},
-};
 use tokio::{
     fs::File,
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf},
@@ -286,7 +288,7 @@ pub(crate) fn sanitize_embedded_book_title(raw: &str) -> Option<String> {
     if normalized.ends_with(' ') {
         normalized.pop();
     }
-    use shiro_domain::library::book::value_objects::BookTitle;
+    use shiro_core::domain::library::book::value_objects::BookTitle;
     BookTitle::parse(normalized).ok().map(BookTitle::into_inner)
 }
 
@@ -421,7 +423,7 @@ pub async fn import_reader_into_local<R>(
     reader: R,
     cancel: Option<&CancellationToken>,
     on_progress: Option<ImportProgressCallback<'_>>,
-) -> Result<shiro_application::library::book::dto::GetBookOutput, ErrorCode>
+) -> Result<shiro_core::application::library::book::dto::GetBookOutput, ErrorCode>
 where
     R: AsyncRead + Unpin + Send,
 {

@@ -1,5 +1,4 @@
-pub use shiro_application as application;
-pub use shiro_domain as domain;
+pub use shiro_core::{application, domain};
 
 pub mod api;
 pub mod app;

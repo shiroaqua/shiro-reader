@@ -2,9 +2,7 @@
 resolver = "2"
 members = [
     "crates/entity-derive",
-    "crates/domain",
-    "crates/application",
-    "crates/infrastructure",
+    "crates/core",
     "crates/error-catalog",
     "crates/http-contract",
     "crates/compatibility",

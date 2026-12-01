@@ -5248,28 +5248,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shiro-application"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "blake3",
- "bytes",
- "dashmap",
- "futures-util",
- "jiff 1.0.2",
- "serde",
- "serde_json",
- "shiro-domain",
- "tempfile",
- "thiserror 2.0.21",
- "toasty",
- "toasty-core",
- "toasty-driver-sqlite",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "shiro-compatibility"
 version = "0.0.1"
 dependencies = [
@@ -5287,11 +5265,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "shiro-application",
- "shiro-domain",
+ "shiro-core",
  "shiro-error-catalog",
  "shiro-http-contract",
- "shiro-infrastructure",
  "shiro-reader-server",
  "tempfile",
  "thiserror 2.0.21",
@@ -5305,18 +5281,37 @@ dependencies = [
 ]
 
 [[package]]
-name = "shiro-domain"
+name = "shiro-core"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "argon2",
  "bitflags 2.13.2",
  "blake3",
+ "bytes",
+ "dashmap",
  "derive_more",
  "entity-derive",
+ "futures-util",
+ "image",
  "jiff 1.0.2",
+ "jsonwebtoken",
+ "moka",
+ "pdfium-render",
+ "rayon",
+ "rbook",
  "regex",
+ "rusqlite",
  "serde",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
+ "toasty",
+ "toasty-core",
+ "toasty-driver-sqlite",
+ "tokio",
+ "tokio-util",
+ "tracing",
  "uuid",
 ]
 
@@ -5325,8 +5320,7 @@ name = "shiro-error-catalog"
 version = "0.0.1"
 dependencies = [
  "serde",
- "shiro-application",
- "shiro-domain",
+ "shiro-core",
  "uuid",
 ]
 
@@ -5339,38 +5333,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shiro-infrastructure"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "argon2",
- "blake3",
- "bytes",
- "dashmap",
- "futures-util",
- "image",
- "jiff 1.0.2",
- "jsonwebtoken",
- "moka",
- "pdfium-render",
- "rayon",
- "rbook",
- "rusqlite",
- "serde",
- "serde_json",
- "shiro-application",
- "shiro-domain",
- "tempfile",
- "toasty",
- "toasty-core",
- "toasty-driver-sqlite",
- "tokio",
- "tokio-util",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "shiro-reader-client"
 version = "0.0.1"
 dependencies = [
@@ -5379,8 +5341,8 @@ dependencies = [
  "serde",
  "serde_json",
  "shiro-compatibility",
+ "shiro-core",
  "shiro-error-catalog",
- "shiro-infrastructure",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -5417,11 +5379,9 @@ dependencies = [
  "securepass",
  "serde",
  "serde_json",
- "shiro-application",
- "shiro-domain",
+ "shiro-core",
  "shiro-error-catalog",
  "shiro-http-contract",
- "shiro-infrastructure",
  "tar",
  "tempfile",
  "thiserror 2.0.21",

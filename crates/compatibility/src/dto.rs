@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
-use shiro_application::library::tag::dto::{TagDefinitionOutput, TagTreeNodeOutput};
-use shiro_domain::library::tag::value_objects::TagDeleteStrategy;
+use shiro_core::{
+    application::library::tag::dto::{TagDefinitionOutput, TagTreeNodeOutput},
+    domain::library::tag::value_objects::TagDeleteStrategy,
+};
 use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorEventPayload};
 
 use crate::{

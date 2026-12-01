@@ -845,14 +845,14 @@ async fn custom_regex_tags_resolve_to_text_while_preserving_regex_validation() {
     let lib_root = tmp.path().join("library");
 
     let (custom_tag_id, date_tag_id, plain_text_tag_id, none_tag_id) = {
-        let local = shiro_infrastructure::library_runtime::LocalLibrary::open(&lib_root, None)
+        let local = shiro_core::infrastructure::library_runtime::LocalLibrary::open(&lib_root, None)
             .await
             .expect("open local library");
 
         let custom_tag = local
             .tag_command_service()
             .define_tag(
-                shiro_application::library::tag::commands::CreateTagDefinitionCommand {
+                shiro_core::application::library::tag::commands::CreateTagDefinitionCommand {
                     name: "Code".into(),
                     parent_id: None,
                     color: "#336699".into(),
@@ -866,7 +866,7 @@ async fn custom_regex_tags_resolve_to_text_while_preserving_regex_validation() {
         let date_tag = local
             .tag_command_service()
             .define_tag(
-                shiro_application::library::tag::commands::CreateTagDefinitionCommand {
+                shiro_core::application::library::tag::commands::CreateTagDefinitionCommand {
                     name: "Published".into(),
                     parent_id: None,
                     color: "#336699".into(),
@@ -880,7 +880,7 @@ async fn custom_regex_tags_resolve_to_text_while_preserving_regex_validation() {
         let plain_text_tag = local
             .tag_command_service()
             .define_tag(
-                shiro_application::library::tag::commands::CreateTagDefinitionCommand {
+                shiro_core::application::library::tag::commands::CreateTagDefinitionCommand {
                     name: "Note".into(),
                     parent_id: None,
                     color: "#336699".into(),
@@ -894,7 +894,7 @@ async fn custom_regex_tags_resolve_to_text_while_preserving_regex_validation() {
         let none_tag = local
             .tag_command_service()
             .define_tag(
-                shiro_application::library::tag::commands::CreateTagDefinitionCommand {
+                shiro_core::application::library::tag::commands::CreateTagDefinitionCommand {
                     name: "Favorite".into(),
                     parent_id: None,
                     color: "#336699".into(),

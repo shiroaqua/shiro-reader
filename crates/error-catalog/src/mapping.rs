@@ -1,15 +1,17 @@
-use shiro_application::library::{
-    book::{
-        errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
-        file::errors::BookFileApplicationError,
+use shiro_core::{
+    application::library::{
+        book::{
+            errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
+            file::errors::BookFileApplicationError,
+        },
+        errors::LibraryApplicationError,
+        tag::errors::TagApplicationError,
     },
-    errors::LibraryApplicationError,
-    tag::errors::TagApplicationError,
-};
-use shiro_domain::library::{
-    book::errors::BookmarkDomainError,
-    span::errors::BookSpanDomainError,
-    tag::errors::TagDomainError,
+    domain::library::{
+        book::errors::BookmarkDomainError,
+        span::errors::BookSpanDomainError,
+        tag::errors::TagDomainError,
+    },
 };
 
 use crate::ErrorCode;
@@ -147,18 +149,20 @@ impl From<&HighlightApplicationError> for ErrorCode {
 
 #[cfg(test)]
 mod tests {
-    use shiro_application::library::{
-        book::{
-            errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
-            file::errors::BookFileApplicationError,
+    use shiro_core::{
+        application::library::{
+            book::{
+                errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
+                file::errors::BookFileApplicationError,
+            },
+            errors::LibraryApplicationError,
+            tag::errors::TagApplicationError,
         },
-        errors::LibraryApplicationError,
-        tag::errors::TagApplicationError,
-    };
-    use shiro_domain::library::{
-        book::errors::BookmarkDomainError,
-        span::errors::BookSpanDomainError,
-        tag::errors::TagDomainError,
+        domain::library::{
+            book::errors::BookmarkDomainError,
+            span::errors::BookSpanDomainError,
+            tag::errors::TagDomainError,
+        },
     };
 
     use crate::ErrorCode;

@@ -16,7 +16,7 @@ use shiro_compatibility::{
     UploadSourceOpener,
 };
 use shiro_error_catalog::{AppLocale, ErrorCode, ErrorEventPayload};
-use shiro_infrastructure::pdfium::load_bundled_pdfium;
+use shiro_core::infrastructure::pdfium::load_bundled_pdfium;
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use tauri_plugin_dialog::FilePath;
 
