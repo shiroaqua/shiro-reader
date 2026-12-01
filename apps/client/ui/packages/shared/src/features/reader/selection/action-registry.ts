@@ -5,7 +5,7 @@ import type {
   SelectionContext,
 } from "../contracts/selection"
 import { copyActionPlugin } from "./plugins/copy-action"
-import { highlightStylePlugins } from "./plugins/highlight-actions"
+import { highlightActionPlugin } from "./plugins/highlight-actions"
 
 const GROUP_PRIORITY: Readonly<Record<SelectionActionGroup, number>> = {
   clipboard: 0,
@@ -57,5 +57,5 @@ export class SelectionActionRegistry {
 
 export const selectionActionRegistry = new SelectionActionRegistry([
   copyActionPlugin,
-  ...highlightStylePlugins,
+  highlightActionPlugin,
 ])

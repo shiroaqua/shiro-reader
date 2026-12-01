@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -15,11 +16,9 @@ import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
 import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { cn } from "cn"
-import {
-  bookAnnotationStore,
-  useBookAnnotations,
-} from "../annotations/book-annotation-store"
+import { useBookAnnotations } from "../annotations/book-annotation-store"
 import { isSameRelocationPosition } from "../annotations/locators"
+import type { HighlightItem } from "../contracts/annotations"
 import type {
   ActiveHighlightTapPayload,
   BookFormat,
@@ -40,7 +39,6 @@ import {
   selectionActionRegistry,
 } from "../selection/action-registry"
 import type { SafeViewportInsets } from "../selection/geometry"
-import { writeTextToClipboard } from "../selection/plugins/copy-action"
 import {
   resolveReaderKeyCommand,
   resolveViewportTapCommand,
@@ -53,11 +51,16 @@ import {
 } from "./external-link-confirm-dialog"
 import { FixedZoomControls } from "./fixed-zoom-controls"
 import { FootnotePopover } from "./footnote-popover"
-import { HighlightEditPopover } from "./highlight-edit-popover"
 import {
   SelectionToolbar,
   type SelectionToolbarViewportBounds,
 } from "./selection-toolbar"
+
+interface TappedHighlightSession {
+  readonly tap: ActiveHighlightTapPayload
+  readonly selection: SelectionContext
+  readonly initialHighlight: HighlightItem
+}
 
 const DEFAULT_FALLBACK_CAPS: EngineCapabilities = {
   supportsReflowTypography: true,
@@ -146,13 +149,21 @@ export function ReaderViewport({
   )
   const [activeHighlightTap, setActiveHighlightTap] =
     useState<ActiveHighlightTapPayload | null>(null)
+  const [tappedHighlightSession, setTappedHighlightSession] =
+    useState<TappedHighlightSession | null>(null)
   const [fixedZoom, setFixedZoom] = useState<FixedZoomMode>("fit-page")
   const [viewportBounds, setViewportBounds] =
     useState<SelectionToolbarViewportBounds | null>(null)
   const [openAttempt, setOpenAttempt] = useState(0)
+  const highlightTapRelocationRef = useRef<RelocationSnapshot | null>(null)
+
+  const clearActiveHighlightTap = useCallback(() => {
+    setActiveHighlightTap(null)
+    highlightTapRelocationRef.current = null
+  }, [])
 
   const annotations = useBookAnnotations(bookId)
-  const activeHighlight = useMemo(
+  const matchedTappedHighlight = useMemo(
     () =>
       activeHighlightTap
         ? annotations.highlights.find(
@@ -162,11 +173,41 @@ export function ReaderViewport({
     [annotations.highlights, activeHighlightTap]
   )
 
+  if (activeHighlightTap === null && tappedHighlightSession !== null) {
+    setTappedHighlightSession(null)
+  } else if (
+    activeHighlightTap !== null &&
+    tappedHighlightSession?.tap !== activeHighlightTap
+  ) {
+    if (matchedTappedHighlight) {
+      setTappedHighlightSession({
+        tap: activeHighlightTap,
+        initialHighlight: matchedTappedHighlight,
+        selection: {
+          tabId,
+          bookId,
+          bookHash,
+          format,
+          sectionIndex: activeHighlightTap.sectionIndex,
+          locator: matchedTappedHighlight.locator,
+          progression: matchedTappedHighlight.progression,
+          textOrigin: "original",
+          text: matchedTappedHighlight.quote,
+          anchorBlockOriginalText: null,
+          anchor: activeHighlightTap.anchor,
+          clearSelection: clearActiveHighlightTap,
+        },
+      })
+    } else if (tappedHighlightSession !== null) {
+      setTappedHighlightSession(null)
+    }
+  }
+
   useBackHandler(
-    activeHighlight !== null && activeHighlightTap !== null,
+    tappedHighlightSession !== null,
     BACK_PRIORITY.readerSelection,
     () => {
-      setActiveHighlightTap(null)
+      clearActiveHighlightTap()
       return true
     }
   )
@@ -181,7 +222,6 @@ export function ReaderViewport({
   const selectionRef = useRef(selection)
   const activeHighlightTapRef = useRef(activeHighlightTap)
   const latestRelocationRef = useRef<RelocationSnapshot | null>(null)
-  const highlightTapRelocationRef = useRef<RelocationSnapshot | null>(null)
   const suppressNextTapRef = useRef(false)
   const selectionRegistryRef = useRef(selectionRegistry)
   const tRef = useRef(t)
@@ -698,42 +738,16 @@ export function ReaderViewport({
       />
 
       <SelectionToolbar
-        selection={selection}
+        selection={selection ?? tappedHighlightSession?.selection ?? null}
+        initialHighlight={
+          selection ? null : (tappedHighlightSession?.initialHighlight ?? null)
+        }
         capabilities={instance?.capabilities ?? DEFAULT_FALLBACK_CAPS}
         registry={selectionRegistry}
         safeInsets={safeInsets}
         viewportBounds={viewportBounds}
         viewportCssVars={compiledStyle.viewportCssVars}
         isDarkSurface={compiledStyle.isDarkSurface}
-      />
-
-      <HighlightEditPopover
-        highlight={activeHighlight}
-        anchor={activeHighlightTap?.anchor ?? null}
-        viewportBounds={viewportBounds}
-        safeInsets={safeInsets}
-        viewportCssVars={compiledStyle.viewportCssVars}
-        isDarkSurface={compiledStyle.isDarkSurface}
-        onChangeAppearance={async (item, appearance) => {
-          const updated = await bookAnnotationStore.changeHighlightAppearance(
-            bookId,
-            item.id,
-            appearance
-          )
-          if (updated && updated.id !== item.id) {
-            setActiveHighlightTap((prev) =>
-              prev ? { ...prev, highlightId: updated.id } : null
-            )
-          }
-        }}
-        onCopy={async (quote) => {
-          await writeTextToClipboard(quote)
-        }}
-        onDelete={async (item) => {
-          await bookAnnotationStore.deleteHighlight(bookId, item.id)
-          setActiveHighlightTap(null)
-        }}
-        onClose={() => setActiveHighlightTap(null)}
       />
     </div>
   )

@@ -564,6 +564,7 @@ export interface SectionLifecycleBridgeOptions {
   readonly onSectionPointerDown?:
     | ((sectionIndex: number, event: PointerEvent) => void)
     | undefined
+  readonly hasActiveSelection?: (() => boolean) | undefined
   readonly onKeyCommand: (event: KeyboardEvent) => void
   readonly isBoundaryScrollEnabled?: (() => boolean) | undefined
   readonly getScrollBoundaryState?: (() => ScrollBoundaryState | null) | undefined
@@ -596,6 +597,7 @@ export class SectionLifecycleBridge {
   private readonly onSectionPointerDown:
     | ((sectionIndex: number, event: PointerEvent) => void)
     | undefined
+  private readonly hasActiveSelection: () => boolean
   private readonly onKeyCommand: (event: KeyboardEvent) => void
   private readonly isBoundaryScrollEnabled: () => boolean
   private readonly getScrollBoundaryState: () => ScrollBoundaryState | null
@@ -623,6 +625,7 @@ export class SectionLifecycleBridge {
     this.onViewportTap = options.onViewportTap
     this.onTapHitTest = options.onTapHitTest
     this.onSectionPointerDown = options.onSectionPointerDown
+    this.hasActiveSelection = options.hasActiveSelection ?? (() => false)
     this.onKeyCommand = options.onKeyCommand
     this.isBoundaryScrollEnabled = options.isBoundaryScrollEnabled ?? (() => false)
     this.getScrollBoundaryState = options.getScrollBoundaryState ?? (() => null)
@@ -732,7 +735,8 @@ export class SectionLifecycleBridge {
           startX: event.clientX,
           startY: event.clientY,
           downAt: this.now(),
-          hadSelection: hasNonCollapsedSelection(doc),
+          hadSelection:
+            hasNonCollapsedSelection(doc) || this.hasActiveSelection(),
         }
       },
       { signal }
@@ -755,7 +759,11 @@ export class SectionLifecycleBridge {
         ) {
           return
         }
-        if (current.hadSelection || hasNonCollapsedSelection(doc)) {
+        if (
+          current.hadSelection ||
+          hasNonCollapsedSelection(doc) ||
+          this.hasActiveSelection()
+        ) {
           return
         }
         if (isInsideInteractiveSelector(event.target, INTERACTIVE_TAP_SELECTOR)) {
@@ -815,6 +823,9 @@ export class SectionLifecycleBridge {
   }
 
   private hasActiveSectionSelection(): boolean {
+    if (this.hasActiveSelection()) {
+      return true
+    }
     for (const entry of this.sectionControllers.values()) {
       if (hasNonCollapsedSelection(entry.doc)) {
         return true

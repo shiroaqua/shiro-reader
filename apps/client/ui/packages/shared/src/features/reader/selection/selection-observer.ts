@@ -110,6 +110,7 @@ export class SelectionObserver {
   private readonly hostController = new AbortController()
   private debounceTimer: ReturnType<typeof setTimeout> | null = null
   private pointerActive = false
+  private nativeSelectionDetached = false
   private currentSelection: SelectionContext | null = null
   private disposed = false
 
@@ -203,6 +204,7 @@ export class SelectionObserver {
 
     const handleDragStart = () => {
       this.pointerActive = true
+      this.nativeSelectionDetached = false
       this.cancelDebounce()
       if (this.currentSelection !== null) {
         this.emitSelection(null)
@@ -250,10 +252,14 @@ export class SelectionObserver {
           sel.rangeCount === 0 ||
           sel.toString().trim().length === 0
         ) {
+          if (this.nativeSelectionDetached) {
+            return
+          }
           this.cancelDebounce()
           this.emitSelection(null)
           return
         }
+        this.nativeSelectionDetached = false
         this.scheduleDebounce(() => {
           this.settleSelection(sectionIndex, doc, sectionBaseCfi)
         })
@@ -306,8 +312,18 @@ export class SelectionObserver {
     this.emitSelection(null)
   }
 
+  clearNativeSelection(): void {
+    if (this.disposed || this.currentSelection === null) return
+    this.nativeSelectionDetached = true
+    this.cancelDebounce()
+    for (const entry of this.sections.values()) {
+      entry.doc.defaultView?.getSelection()?.removeAllRanges()
+    }
+  }
+
   clearSelection(): void {
     this.pointerActive = false
+    this.nativeSelectionDetached = false
     this.cancelDebounce()
     for (const entry of this.sections.values()) {
       entry.doc.defaultView?.getSelection()?.removeAllRanges()
@@ -520,10 +536,12 @@ export class SelectionObserver {
       anchorBlockOriginalText: inspection.anchorBlockOriginalText,
       anchor,
       clearSelection: () => this.clearSelection(),
+      clearNativeSelection: () => this.clearNativeSelection(),
     })
   }
 
   private emitSelection(next: SelectionContext | null): void {
+    this.nativeSelectionDetached = false
     if (next === null && this.currentSelection === null) return
     this.currentSelection = next
     this.onSelectionChange(next)

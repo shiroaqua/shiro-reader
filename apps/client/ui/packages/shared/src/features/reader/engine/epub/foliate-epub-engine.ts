@@ -1286,6 +1286,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         onSectionPointerDown: () => {
           params.events.onSectionPointerDown?.()
         },
+        hasActiveSelection: () => observer.getCurrentSelection() !== null,
         onTapHitTest: (sectionIndex, point, doc) => {
           if (!params.events.onHighlightTap) return false
           const hit = overlayRegistry.hitTest(sectionIndex, point)

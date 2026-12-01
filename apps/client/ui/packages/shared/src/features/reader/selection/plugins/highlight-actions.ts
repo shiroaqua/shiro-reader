@@ -1,19 +1,21 @@
 import { createElement } from "react"
 import { bookAnnotationStore } from "../../annotations/book-annotation-store"
-import {
-  HIGHLIGHT_STYLES,
-  getActiveHighlightColor,
-  getHighlightStyleLabelKey,
-  useActiveHighlightColor,
-} from "../../annotations/palette"
+import { DEFAULT_HIGHLIGHT_COLOR } from "../../annotations/palette"
 import { HighlightStyleIcon } from "../../components/highlight-style-icons"
-import type { HighlightStyle } from "../../contracts/annotations"
+import type { HighlightAppearance } from "../../contracts/annotations"
 import type {
   SelectionActionPlugin,
   SelectionContext,
 } from "../../contracts/selection"
 
-function isAnnotationEligible(ctx: SelectionContext): boolean {
+export const BUILTIN_HIGHLIGHT_ACTION_ID = "builtin.highlight"
+
+export const DEFAULT_HIGHLIGHT_APPEARANCE: HighlightAppearance = {
+  style: "highlight",
+  color: DEFAULT_HIGHLIGHT_COLOR,
+}
+
+export function isAnnotationEligible(ctx: SelectionContext): boolean {
   return (
     ctx.locator !== null &&
     ctx.text.trim().length > 0 &&
@@ -21,42 +23,27 @@ function isAnnotationEligible(ctx: SelectionContext): boolean {
   )
 }
 
-function ActiveStyleIcon({ style }: { readonly style: HighlightStyle }) {
-  const color = useActiveHighlightColor()
-  return createElement(HighlightStyleIcon, { style, color })
+export const highlightActionPlugin: SelectionActionPlugin = {
+  id: BUILTIN_HIGHLIGHT_ACTION_ID,
+  group: "annotation",
+  order: 10,
+  labelKey: "local.reader.highlight.style.highlight",
+  iconOnly: true,
+  renderIcon: () =>
+    createElement(HighlightStyleIcon, {
+      style: DEFAULT_HIGHLIGHT_APPEARANCE.style,
+      color: DEFAULT_HIGHLIGHT_APPEARANCE.color,
+    }),
+  isAvailable: isAnnotationEligible,
+  execute: async (ctx) => {
+    if (!ctx.locator) return { outcome: "keep_open" }
+    await bookAnnotationStore.createHighlight({
+      bookId: ctx.bookId,
+      locator: ctx.locator,
+      progression: ctx.progression ?? null,
+      quote: ctx.text,
+      appearance: DEFAULT_HIGHLIGHT_APPEARANCE,
+    })
+    return { outcome: "open_subpanel" }
+  },
 }
-
-function createStyleActionPlugin(
-  style: HighlightStyle,
-  order: number
-): SelectionActionPlugin {
-  return {
-    id: `builtin.${style}`,
-    group: "annotation",
-    order,
-    labelKey: getHighlightStyleLabelKey(style),
-    iconOnly: true,
-    renderIcon: () => createElement(ActiveStyleIcon, { style }),
-    isAvailable: (ctx) => isAnnotationEligible(ctx),
-    execute: async (ctx) => {
-      if (!ctx.locator) return { outcome: "keep_open" }
-      const color = getActiveHighlightColor()
-      await bookAnnotationStore.createHighlight({
-        bookId: ctx.bookId,
-        locator: ctx.locator,
-        progression: ctx.progression ?? null,
-        quote: ctx.text,
-        appearance: {
-          style,
-          color,
-        },
-      })
-      return { outcome: "dismiss" }
-    },
-  }
-}
-
-export const highlightStylePlugins: readonly SelectionActionPlugin[] =
-  HIGHLIGHT_STYLES.map((style, idx) =>
-    createStyleActionPlugin(style, (idx + 1) * 10)
-  )

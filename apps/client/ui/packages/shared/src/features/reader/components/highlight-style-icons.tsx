@@ -1,13 +1,5 @@
-import { Check } from "lucide-react"
-import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { cn } from "cn"
-import {
-  HIGHLIGHT_PALETTE,
-  colorsMatchHex,
-  setActiveHighlightColor,
-  toOpaqueHexColor,
-  useActiveHighlightColor,
-} from "../annotations/palette"
+import { toOpaqueHexColor } from "../annotations/palette"
 import type { HighlightStyle } from "../contracts/annotations"
 
 export interface HighlightStyleIconProps {
@@ -134,56 +126,5 @@ export function HighlightColorSwatchDot({
         className
       )}
     />
-  )
-}
-
-export function HighlightColorPickerSubpanel({
-  onSelectColor,
-}: {
-  readonly onSelectColor?: (() => void) | undefined
-}) {
-  const { t } = useTranslation()
-  const activeColor = useActiveHighlightColor()
-
-  return (
-    <div
-      role="group"
-      aria-label={t("local.reader.highlight.color.picker")}
-      className="flex items-center justify-center gap-2"
-    >
-      {HIGHLIGHT_PALETTE.map((preset) => {
-        const selected = colorsMatchHex(activeColor, preset.hex)
-        return (
-          <button
-            key={preset.id}
-            type="button"
-            aria-label={t(preset.labelKey)}
-            aria-pressed={selected}
-            title={t(preset.labelKey)}
-            style={{ backgroundColor: preset.hex }}
-            onMouseDown={(event) => {
-              // Keep the active selection alive inside the chapter iframe.
-              event.preventDefault()
-            }}
-            onClick={() => {
-              setActiveHighlightColor(preset.hex)
-              onSelectColor?.()
-            }}
-            className={cn(
-              "flex size-5 items-center justify-center rounded-full ring-1 ring-black/15 transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              selected &&
-                "ring-2 ring-foreground ring-offset-2 ring-offset-background"
-            )}
-          >
-            {selected && (
-              <Check
-                className="size-3 text-white drop-shadow-xs"
-                aria-hidden="true"
-              />
-            )}
-          </button>
-        )
-      })}
-    </div>
   )
 }

@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from "react"
 import type { LocalTranslationKey } from "@shiro/ui-shared/lib/i18n"
 import type { HighlightStyle } from "../contracts/annotations"
 
@@ -83,40 +82,4 @@ export function getHighlightStyleLabelKey(
     case "strikethrough":
       return "local.reader.highlight.style.strikethrough"
   }
-}
-
-let activeHighlightColor = DEFAULT_HIGHLIGHT_COLOR
-const colorListeners = new Set<() => void>()
-
-export function getActiveHighlightColor(): string {
-  return activeHighlightColor
-}
-
-export function setActiveHighlightColor(hex: string): void {
-  const normalized = toOpaqueHexColor(hex)
-  if (normalized === activeHighlightColor) return
-  activeHighlightColor = normalized
-  for (const listener of colorListeners) {
-    listener()
-  }
-}
-
-export function subscribeActiveHighlightColor(listener: () => void): () => void {
-  colorListeners.add(listener)
-  return () => {
-    colorListeners.delete(listener)
-  }
-}
-
-export function useActiveHighlightColor(): string {
-  return useSyncExternalStore(
-    subscribeActiveHighlightColor,
-    getActiveHighlightColor,
-    getActiveHighlightColor
-  )
-}
-
-export function resetHighlightPreferencesForTest(): void {
-  activeHighlightColor = DEFAULT_HIGHLIGHT_COLOR
-  colorListeners.clear()
 }

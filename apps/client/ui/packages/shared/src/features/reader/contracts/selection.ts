@@ -28,6 +28,7 @@ export interface SelectionContext {
   readonly anchorBlockOriginalText: string | null
   readonly anchor: SelectionAnchorGeometry
   clearSelection(): void
+  readonly clearNativeSelection?: (() => void) | undefined
 }
 
 export type SelectionActionGroup =

@@ -8,6 +8,7 @@ import type {
   SelectionContext,
 } from "@shiro/ui-shared/features/reader/contracts/selection"
 import { SelectionActionRegistry } from "@shiro/ui-shared/features/reader/selection/action-registry"
+import { SectionLifecycleBridge } from "@shiro/ui-shared/features/reader/engine/epub/section-bridge"
 import {
   copyActionPlugin,
   writeTextToClipboard,
@@ -463,5 +464,117 @@ describe("SelectionObserver, SelectionToolbar, and copyActionPlugin", () => {
     } finally {
       document.execCommand = prevExecCommand
     }
+  })
+
+  it("clearNativeSelection removes DOM ranges without dismissing the active selection and suppresses tap hit-testing/page-turn on dismissal", () => {
+    const container = document.createElement("div")
+    container.getBoundingClientRect = () => makeRect(0, 0, 1000, 800)
+    const { doc, setSelectionState, removeAllRangesSpy } = createSelectionTestDoc(
+      "Detachable native selection excerpt"
+    )
+
+    let currentSelection: SelectionContext | null = null
+    const observer = new SelectionObserver({
+      tabId: "tab-detach",
+      bookId: "b1",
+      bookHash: "h1",
+      format: "EPUB",
+      getContainer: () => container,
+      getSectionHref: () => "ch1.xhtml",
+      onSelectionChange: (sel) => {
+        currentSelection = sel
+      },
+    })
+    const onViewportTap = vi.fn()
+    const onTapHitTest = vi.fn(() => false)
+    const bridge = new SectionLifecycleBridge({
+      container,
+      onViewportTap,
+      onTapHitTest,
+      hasActiveSelection: () => observer.getCurrentSelection() !== null,
+      onKeyCommand: vi.fn(),
+    })
+
+    // Match FoliateEpubEngine mount order: bridge registers before observer
+    bridge.mountSection(0, doc)
+    observer.attachSection(0, doc, "epubcfi(/6/2!)")
+
+    doc.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        button: 0,
+        isPrimary: true,
+        pointerId: 1,
+        clientX: 200,
+        clientY: 180,
+      })
+    )
+    setSelectionState(false, "Detachable")
+    doc.dispatchEvent(
+      new PointerEvent("pointerup", {
+        button: 0,
+        isPrimary: true,
+        pointerId: 1,
+        clientX: 300,
+        clientY: 180,
+      })
+    )
+
+    expect(currentSelection).not.toBeNull()
+
+    // Detaching native selection clears DOM ranges, keeps active selection alive across collapsed selectionchange
+    currentSelection!.clearNativeSelection?.()
+    expect(removeAllRangesSpy).toHaveBeenCalledTimes(1)
+    doc.dispatchEvent(new Event("selectionchange"))
+    expect(currentSelection).not.toBeNull()
+    expect(observer.getCurrentSelection()).not.toBeNull()
+
+    // Tapping inside section doc dismisses the active selection without firing tap hit-test or viewport tap
+    doc.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        button: 0,
+        isPrimary: true,
+        pointerId: 2,
+        clientX: 400,
+        clientY: 300,
+      })
+    )
+    expect(currentSelection).toBeNull()
+    expect(observer.getCurrentSelection()).toBeNull()
+    doc.dispatchEvent(
+      new PointerEvent("pointerup", {
+        button: 0,
+        isPrimary: true,
+        pointerId: 2,
+        clientX: 400,
+        clientY: 300,
+      })
+    )
+    expect(onTapHitTest).not.toHaveBeenCalled()
+    expect(onViewportTap).not.toHaveBeenCalled()
+
+    // Next tap after selection dismissal triggers tap hit-test and viewport tap normally
+    doc.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        button: 0,
+        isPrimary: true,
+        pointerId: 3,
+        clientX: 400,
+        clientY: 300,
+      })
+    )
+    doc.dispatchEvent(
+      new PointerEvent("pointerup", {
+        button: 0,
+        isPrimary: true,
+        pointerId: 3,
+        clientX: 400,
+        clientY: 300,
+      })
+    )
+    expect(onTapHitTest).toHaveBeenCalledTimes(1)
+    expect(onViewportTap).toHaveBeenCalledTimes(1)
+
+    bridge.dispose()
+    observer.dispose()
   })
 })
