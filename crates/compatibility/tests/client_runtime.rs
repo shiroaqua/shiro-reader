@@ -437,7 +437,7 @@ async fn bookshelf_trash_tags_streaming_import_cancellation_and_error_id_pairing
         )
         .await
         .expect("import pdf 2 dedup");
-    assert_eq!(book2.hash, book1.hash);
+    assert_eq!(book2.file_hash, book1.file_hash);
     assert!(sink.events().is_empty(), "dedup must not emit error events");
 
     // 2. Fake extension (.pdf with plain text bytes) -> BookFileUnsupported + temp cleanup.
@@ -1015,7 +1015,7 @@ async fn local_runtime_reads_updates_clears_and_reports_errors_for_book_metadata
         .expect("get initial metadata");
     assert_eq!(initial.book_id, book.id);
     assert_eq!(initial.book_type, "EPUB");
-    assert_eq!(initial.size, epub_bytes.len() as u64);
+    assert_eq!(initial.file_size, epub_bytes.len() as u64);
     assert_eq!(initial.page_count, None);
 
     runtime

@@ -187,7 +187,7 @@ impl TestApp {
             (
                 Method::POST,
                 BOOKS.into(),
-                Some(json!({"title": "Book", "hash": UNKNOWN_HASH})),
+                Some(json!({"title": "Book", "file_hash": UNKNOWN_HASH})),
             ),
             (
                 Method::DELETE,
@@ -246,7 +246,7 @@ impl TestApp {
                 format!("{TAGS}/{UNKNOWN_ID}?strategy=CASCADE"),
                 None,
             ),
-            (Method::GET, format!("{FILES}?hash={UNKNOWN_HASH}"), None),
+            (Method::GET, format!("{FILES}?file_hash={UNKNOWN_HASH}"), None),
             (Method::GET, format!("{BOOKS}/{UNKNOWN_ID}/file"), None),
         ] {
             responses.push(self.send(method, &uri, body, None).await);

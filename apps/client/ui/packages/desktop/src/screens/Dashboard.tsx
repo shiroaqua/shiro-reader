@@ -71,7 +71,7 @@ export function DesktopDashboardScreen() {
       try {
         const snapshot = await readerBridge.readerOpenBook({
           bookId: book.id,
-          bookHash: book.hash,
+          bookHash: book.file_hash,
           title: book.title,
           format: "EPUB",
           newWindow,

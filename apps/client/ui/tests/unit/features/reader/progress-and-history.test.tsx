@@ -34,7 +34,7 @@ describe("ProgressScrubber and NavigationHistoryStack", () => {
     const { tab } = store.openOrActivate({
       id: "book-1",
       title: "Book 1",
-      hash: "hash-1",
+      file_hash: "hash-1",
       book_type: "EPUB",
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",

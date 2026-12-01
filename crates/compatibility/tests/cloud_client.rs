@@ -607,7 +607,7 @@ async fn cloud_end_to_end_library_crud_streaming_upload_cover_and_user_isolation
     );
 
     // Bob imports the same EPUB -> file deduplicates cleanly on server and Bob gets an independent book
-    assert!(bob.file_exists(&book.hash).await.unwrap());
+    assert!(bob.file_exists(&book.file_hash).await.unwrap());
     let bob_book = bob
         .import_reader_into_cloud("Bob Copy.epub", Cursor::new(epub_bytes), None, None)
         .await
@@ -1087,10 +1087,10 @@ async fn cloud_client_head_and_range_verify_headers_refresh_redirects_and_tamper
         .unwrap();
 
     // 1. Real server HEAD returns exact non-zero Content-Length, hash, and EPUB type.
-    let info = client.head_book_file(&book.id).await.expect("head book file");
-    assert_eq!(info.hash, expected_hash);
-    assert_eq!(info.book_type, BookType::EPUB);
-    assert_eq!(info.size, epub_bytes.len() as u64);
+    let descriptor = client.head_book_file(&book.id).await.expect("head book file");
+    assert_eq!(descriptor.file_hash, expected_hash);
+    assert_eq!(descriptor.book_type, BookType::EPUB);
+    assert_eq!(descriptor.file_size, epub_bytes.len() as u64);
 
     // HEAD missing book -> BookNotFound.
     assert_eq!(
@@ -1102,17 +1102,22 @@ async fn cloud_client_head_and_range_verify_headers_refresh_redirects_and_tamper
     );
 
     // 2. Real server Range 206 + automatic 401 single-flight refresh.
-    let slice_range = ByteRange::try_within(10, 137, info.size).unwrap();
+    let slice_range = ByteRange::try_within(10, 137, descriptor.file_size).unwrap();
     let slice = client
-        .get_book_file_range(&book.id, &info.hash, slice_range)
+        .get_book_file_range(&book.id, &descriptor.file_hash, slice_range)
         .await
         .expect("get range 206");
     assert_eq!(slice.as_ref(), &epub_bytes[10..=137]);
 
     client.replace_access_token_for_test("expired-token".into());
-    let tail_range = ByteRange::try_within(info.size - 64, info.size - 1, info.size).unwrap();
+    let tail_range = ByteRange::try_within(
+        descriptor.file_size - 64,
+        descriptor.file_size - 1,
+        descriptor.file_size,
+    )
+    .unwrap();
     let tail = client
-        .get_book_file_range(&book.id, &info.hash, tail_range)
+        .get_book_file_range(&book.id, &descriptor.file_hash, tail_range)
         .await
         .expect("get range after 401 refresh");
     assert_eq!(tail.as_ref(), &epub_bytes[epub_bytes.len() - 64..]);
@@ -1120,13 +1125,13 @@ async fn cloud_client_head_and_range_verify_headers_refresh_redirects_and_tamper
 
     // Trashed book still serves HEAD and GET Range until permanent deletion.
     client.delete_books(vec![book.id.clone()]).await.unwrap();
-    let trashed_info = client
+    let trashed_descriptor = client
         .head_book_file(&book.id)
         .await
         .expect("head book file while trashed");
-    assert_eq!(trashed_info.hash, expected_hash);
+    assert_eq!(trashed_descriptor.file_hash, expected_hash);
     let trashed_slice = client
-        .get_book_file_range(&book.id, &info.hash, slice_range)
+        .get_book_file_range(&book.id, &descriptor.file_hash, slice_range)
         .await
         .expect("get range while trashed");
     assert_eq!(trashed_slice.as_ref(), &epub_bytes[10..=137]);
@@ -1141,7 +1146,7 @@ async fn cloud_client_head_and_range_verify_headers_refresh_redirects_and_tamper
     );
     assert_eq!(
         client
-            .get_book_file_range(&book.id, &info.hash, slice_range)
+            .get_book_file_range(&book.id, &descriptor.file_hash, slice_range)
             .await
             .unwrap_err(),
         ErrorCode::BookNotFound
@@ -1304,7 +1309,7 @@ async fn cloud_client_roundtrips_book_metadata_update_and_clear_with_real_server
         .expect("get initial metadata");
     assert_eq!(initial.book_id, created.id);
     assert_eq!(initial.book_type, "PDF");
-    assert_eq!(initial.size, pdf_bytes.len() as u64);
+    assert_eq!(initial.file_size, pdf_bytes.len() as u64);
     assert!(initial.page_count.is_some());
 
     let edit = EditBookMetadataRequest {

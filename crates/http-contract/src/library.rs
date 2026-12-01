@@ -4,14 +4,14 @@ use serde::{Deserialize, Serialize};
 // Book Files
 // -----------------------------------------------------------------------------
 
-pub const BOOK_FILE_FIELD_HASH: &str = "hash";
-pub const BOOK_FILE_FIELD_SIZE: &str = "size";
+pub const BOOK_FILE_FIELD_HASH: &str = "file_hash";
+pub const BOOK_FILE_FIELD_SIZE: &str = "file_size";
 pub const BOOK_FILE_FIELD_FILE: &str = "file";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BookFileQuery {
-    pub hash: String,
+    pub file_hash: String,
 }
 
 // -----------------------------------------------------------------------------
@@ -22,7 +22,7 @@ pub struct BookFileQuery {
 #[serde(deny_unknown_fields)]
 pub struct CreateBookRequest {
     pub title: String,
-    pub hash: String,
+    pub file_hash: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

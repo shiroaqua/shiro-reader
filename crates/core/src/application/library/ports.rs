@@ -49,7 +49,7 @@ pub enum BookRepositoryError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BookWriteGuard {
-    pub hash: Hash,
+    pub file_hash: Hash,
     pub is_deleted: bool,
 }
 
@@ -306,11 +306,11 @@ pub enum BookFileStorageError {
     #[error("book file already exists")]
     AlreadyExists,
 
-    #[error("byte range (offset={offset}, len={len:?}) out of bounds for file size {size}")]
+    #[error("byte range (offset={offset}, len={len:?}) out of bounds for file size {file_size}")]
     RangeOutOfBounds {
         offset: u64,
         len: Option<u64>,
-        size: u64,
+        file_size: u64,
     },
 
     #[error("book file hash mismatch")]

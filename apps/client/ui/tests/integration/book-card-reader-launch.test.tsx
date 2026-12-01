@@ -103,7 +103,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     expect(openBookSpy).toHaveBeenCalledTimes(1)
     expect(openBookSpy).toHaveBeenLastCalledWith({
       bookId: "epub-1",
-      bookHash: epub1.hash,
+      bookHash: epub1.file_hash,
       title: "Tea Book",
       format: "EPUB",
       newWindow: false,
@@ -126,7 +126,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     expect(openBookSpy).toHaveBeenCalledTimes(2)
     expect(openBookSpy).toHaveBeenLastCalledWith({
       bookId: "epub-1",
-      bookHash: epub1.hash,
+      bookHash: epub1.file_hash,
       title: "Tea Book",
       format: "EPUB",
       newWindow: true,
@@ -355,7 +355,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
       await desktopUser.click(openNewWinBtn)
       expect(openBookSpy).toHaveBeenCalledWith({
         bookId: "tablet-1",
-        bookHash: desktopBook.hash,
+        bookHash: desktopBook.file_hash,
         title: "Tablet EPUB",
         format: "EPUB",
         newWindow: true,

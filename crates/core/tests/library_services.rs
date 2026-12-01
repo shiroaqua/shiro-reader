@@ -32,7 +32,7 @@ use shiro_core::{
                 service::{BookFileService, UploadTimeoutPolicy},
             },
             queries::{
-                GetBookCoverQuery, GetBookFileInfoQuery, GetBookMetadataQuery,
+                GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookMetadataQuery,
                 GetBookNavigationQuery, GetBookmarkQuery, GetBooksQuery, GetHighlightQuery,
                 ListBookmarksQuery, ListHighlightsQuery, OpenBookFileRangeQuery,
             },
@@ -87,7 +87,7 @@ use shiro_core::{
             BookSpanSectionRecord, BookTagRecord, TagDefinitionRecord,
         },
         scalars::{
-            DbBookAuthors, DbBookHash, DbBookmarkLocator, DbHighlightLocator, DbTagValueRule,
+            DbBookAuthors, DbBookmarkLocator, DbHighlightLocator, DbTagValueRule,
             DbTimestamp,
         },
     },
@@ -367,7 +367,7 @@ impl BookFileStore for MockBookFileStore {
             return Err(BookFileStorageError::RangeOutOfBounds {
                 offset,
                 len: length,
-                size: file_size,
+                file_size,
             });
         }
         let remaining = file_size - offset;
@@ -402,27 +402,27 @@ impl BookFileStore for MockBookFileStore {
                 Err(BookFileStorageError::RangeOutOfBounds {
                     offset,
                     len: Some(0),
-                    size: file_size,
+                    file_size,
                 })
             };
         }
         let len_u64 = u64::try_from(len).map_err(|_| BookFileStorageError::RangeOutOfBounds {
             offset,
             len: Some(u64::MAX),
-            size: file_size,
+            file_size,
         })?;
         let Some(end) = offset.checked_add(len_u64) else {
             return Err(BookFileStorageError::RangeOutOfBounds {
                 offset,
                 len: Some(len_u64),
-                size: file_size,
+                file_size,
             });
         };
         if end > file_size {
             return Err(BookFileStorageError::RangeOutOfBounds {
                 offset,
                 len: Some(len_u64),
-                size: file_size,
+                file_size,
             });
         }
         Ok(data.slice(offset as usize..end as usize))
@@ -473,7 +473,7 @@ fn to_book_record(book: &Book) -> BookRecord {
     BookRecord {
         id: inner.id.as_uuid(),
         title: inner.title.into_inner(),
-        hash: DbBookHash(*inner.hash.as_hash()),
+        file_hash: inner.hash.as_hash().to_hex().to_string(),
         created_at: DbTimestamp(inner.created_at),
         updated_at: DbTimestamp(inner.updated_at),
         deleted_at: inner.deleted_at.map(DbTimestamp),
@@ -799,7 +799,7 @@ impl BookTransaction for MockBookTransaction {
             .cloned()
             .ok_or(BookRepositoryError::NotFound)?;
         Ok(BookWriteGuard {
-            hash: *book.hash(),
+            file_hash: *book.hash(),
             is_deleted: book.status() != BookStatus::Active,
         })
     }
@@ -1442,7 +1442,7 @@ async fn book_file_service_maps_storage_errors_to_application_errors() {
             .open_book_file_range(&hash_obj, 1, Some(1))
             .await,
         Err(LibraryApplicationError::BookFile(
-            BookFileApplicationError::RangeNotSatisfiable { size: 1 }
+            BookFileApplicationError::RangeNotSatisfiable { file_size: 1 }
         ))
     ));
 
@@ -1512,15 +1512,15 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
         assert_eq!(collected_cover.as_slice(), cover_bytes.as_ref());
 
         let descriptor = query_service
-            .get_book_file_info(GetBookFileInfoQuery { id: id.clone() })
+            .get_book_file_descriptor(GetBookFileDescriptorQuery { id: id.clone() })
             .await
-            .expect("book file info succeeds for active and trashed books");
+            .expect("book file descriptor succeeds for active and trashed books");
         assert_eq!(
             descriptor,
             BookFileDescriptor {
-                hash,
+                file_hash: hash,
                 book_type: BookType::EPUB,
-                size: payload.len() as u64,
+                file_size: payload.len() as u64,
             }
         );
 
@@ -1556,7 +1556,7 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
             .await
             .map(|_| ()),
         query_service
-            .get_book_file_info(GetBookFileInfoQuery {
+            .get_book_file_descriptor(GetBookFileDescriptorQuery {
                 id: trashed_id.clone(),
             })
             .await
@@ -1577,7 +1577,7 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
     }
 
     let missing_book_err = query_service
-        .get_book_file_info(GetBookFileInfoQuery {
+        .get_book_file_descriptor(GetBookFileDescriptorQuery {
             id: BookId::new().to_string(),
         })
         .await
@@ -2470,7 +2470,7 @@ async fn book_service_create_populates_file_metadata_and_converges_output() {
     let created = cmd_service
         .create_book(CreateBookCommand {
             title: "PDF With Metadata".into(),
-            hash: hash_hex,
+            file_hash: hash_hex,
         })
         .await
         .expect("create book");
@@ -2508,7 +2508,7 @@ async fn book_service_create_populates_file_metadata_and_converges_output() {
     assert_eq!(output.description.as_deref(), Some("Mock PDF book"));
     assert_eq!(output.identifier.as_deref(), Some("9780306406157"));
     assert_eq!(output.book_type, "PDF");
-    assert_eq!(output.size, payload.len() as u64);
+    assert_eq!(output.file_size, payload.len() as u64);
     assert_eq!(output.page_count, Some(128));
     assert_eq!(output.created_at, created.created_at);
     assert_eq!(output.updated_at, expected_updated_at);
@@ -2530,7 +2530,7 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     let created = cmd_service
         .create_book(CreateBookCommand {
             title: "Editable Metadata Book".into(),
-            hash: hash_hex,
+            file_hash: hash_hex,
         })
         .await
         .expect("create book");
@@ -2816,7 +2816,7 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
     let created = book_cmd
         .create_book(CreateBookCommand {
             title: "Lifecycle Book".into(),
-            hash: hash_hex,
+            file_hash: hash_hex,
         })
         .await
         .unwrap();
@@ -2929,7 +2929,7 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
     assert_eq!(trashed_meta.description.as_deref(), Some("Preserved in trash"));
     assert_eq!(trashed_meta.identifier.as_deref(), Some("9780306406157"));
     assert_eq!(trashed_meta.book_type, "PDF");
-    assert_eq!(trashed_meta.size, payload.len() as u64);
+    assert_eq!(trashed_meta.file_size, payload.len() as u64);
     assert_eq!(trashed_meta.page_count, Some(42));
 
     assert!(matches!(

@@ -1270,8 +1270,8 @@ async fn run_upload_worker(
     let title = resolve_staged_book_title(&item.file_name, &mut staged).await?;
     let StagedBook {
         mut file,
-        hash,
-        size,
+        file_hash,
+        file_size,
     } = staged;
 
     let store_stage = if is_cloud {
@@ -1288,12 +1288,12 @@ async fn run_upload_worker(
             return Err(ErrorCode::ImportCancelled);
         }
 
-        match flight_map.acquire_or_join(&hash, size) {
+        match flight_map.acquire_or_join(&file_hash, file_size) {
             FlightRole::Leader(leader_guard) => {
                 let probe_res = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => Err(ErrorCode::ImportCancelled),
-                    res = target.probe_file(&hash) => res,
+                    res = target.probe_file(&file_hash) => res,
                 };
                 match probe_res {
                     Ok(FileProbeStatus::Exists) => {
@@ -1311,7 +1311,7 @@ async fn run_upload_worker(
                     task_id,
                     is_cloud,
                     stage: store_stage,
-                    total_bytes: Some(size),
+                    total_bytes: Some(file_size),
                 });
 
                 if file.seek(SeekFrom::Start(0)).await.is_err() {
@@ -1330,18 +1330,18 @@ async fn run_upload_worker(
                     let worker_tx_ref = &worker_tx;
                     let leader_ref = &leader_guard;
                     let mut store_cb = |bytes: u64| {
-                        leader_ref.update_progress(bytes, size);
+                        leader_ref.update_progress(bytes, file_size);
                         let _ = worker_tx_ref.send(WorkerUpdate::Progress {
                             task_id,
                             stage: store_stage,
                             bytes_processed: bytes,
-                            total_bytes: Some(size),
+                            total_bytes: Some(file_size),
                         });
                     };
                     target
                         .store_staged_file(
-                            &hash,
-                            size,
+                            &file_hash,
+                            file_size,
                             &item.file_name,
                             attempt_file,
                             &cancel,
@@ -1358,7 +1358,7 @@ async fn run_upload_worker(
                     task_id,
                     is_cloud,
                     stage: store_stage,
-                    total_bytes: Some(size),
+                    total_bytes: Some(file_size),
                 });
                 let outcome = loop {
                     let state = rx.borrow_and_update().clone();
@@ -1407,11 +1407,11 @@ async fn run_upload_worker(
             task_id,
             is_cloud,
             stage: UploadActiveStage::Finalizing,
-            total_bytes: Some(size),
+            total_bytes: Some(file_size),
         });
     }
 
-    target.create_book(title, hash).await
+    target.create_book(title, file_hash).await
 }
 
 pub struct UploadManager {

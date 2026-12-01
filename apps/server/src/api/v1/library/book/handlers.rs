@@ -30,8 +30,8 @@ use crate::{
             GetBookOutput, TrashedBookOutput,
         },
         queries::{
-            GetBookCoverQuery, GetBookFileInfoQuery, GetBookMetadataQuery, GetBookNavigationQuery,
-            GetBooksQuery, OpenBookFileRangeQuery,
+            GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookMetadataQuery,
+            GetBookNavigationQuery, GetBooksQuery, OpenBookFileRangeQuery,
         },
     },
     error::AppError,
@@ -47,7 +47,7 @@ pub async fn create_book(
         .book_command_service()
         .create_book(CreateBookCommand {
             title: request.title,
-            hash: request.hash,
+            file_hash: request.file_hash,
         })
         .await?;
 
@@ -208,12 +208,12 @@ pub async fn head_book_file(
 ) -> Result<Response<Body>, AppError> {
     let descriptor = state
         .book_query_service()
-        .get_book_file_info(GetBookFileInfoQuery { id: book_id })
+        .get_book_file_descriptor(GetBookFileDescriptorQuery { id: book_id })
         .await?;
     build_book_file_response(
         StatusCode::OK,
         &descriptor,
-        descriptor.size,
+        descriptor.file_size,
         None,
         Body::empty(),
     )
@@ -246,7 +246,7 @@ pub async fn download_book_file(
 
     let book_query = state.book_query_service();
     let descriptor = book_query
-        .get_book_file_info(GetBookFileInfoQuery {
+        .get_book_file_descriptor(GetBookFileDescriptorQuery {
             id: book_id.clone(),
         })
         .await?;
@@ -261,7 +261,7 @@ pub async fn download_book_file(
                 } else {
                     match first_if_range.to_str() {
                         Ok(raw) => {
-                            let strong_etag = format!("\"{}\"", descriptor.hash.to_hex());
+                            let strong_etag = format!("\"{}\"", descriptor.file_hash.to_hex());
                             !if_range_matches_strong_etag(raw, &strong_etag)
                         }
                         Err(_) => true,
@@ -298,7 +298,7 @@ pub async fn download_book_file(
         message: ErrorCode::BookFileInvalidRange.key(),
     })?;
 
-    let resolved = match parse_single_byte_range(raw_range, descriptor.size) {
+    let resolved = match parse_single_byte_range(raw_range, descriptor.file_size) {
         Ok(range) => range,
         Err(RangeParseError::InvalidSyntax) => {
             return Err(AppError::BadRequest {
@@ -321,7 +321,7 @@ pub async fn download_book_file(
         "bytes {}-{}/{}",
         resolved.start(),
         resolved.end_inclusive(),
-        descriptor.size
+        descriptor.file_size
     );
     let body = Body::from_stream(ReaderStream::new(opened.reader));
     build_book_file_response(
@@ -347,7 +347,7 @@ fn build_book_file_response(
     content_range: Option<String>,
     body: Body,
 ) -> Result<Response<Body>, AppError> {
-    let hash_hex = descriptor.hash.to_hex().to_string();
+    let hash_hex = descriptor.file_hash.to_hex().to_string();
     let etag = format!("\"{hash_hex}\"");
     let mut builder = Response::builder()
         .status(status)

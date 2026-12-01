@@ -33,7 +33,7 @@ export function makeBook(overrides: Partial<Book> = {}): Book {
   return {
     id,
     title: `Book ${id}`,
-    hash: `hash-${id}`,
+    file_hash: `hash-${id}`,
     book_type: "epub",
     created_at: overrides.created_at ?? timestamp,
     updated_at: timestamp,
@@ -56,7 +56,7 @@ export function makeBookMetadata(
     description: null,
     identifier: null,
     book_type: "EPUB",
-    size: 1_048_576,
+    file_size: 1_048_576,
     page_count: null,
     created_at: overrides.created_at ?? timestamp,
     updated_at: timestamp,

@@ -324,7 +324,7 @@ mod tests {
                 ErrorCode::BookFileSizeMismatch,
             ),
             (
-                BookFileApplicationError::RangeNotSatisfiable { size: 1024 },
+                BookFileApplicationError::RangeNotSatisfiable { file_size: 1024 },
                 ErrorCode::BookFileRangeNotSatisfiable,
             ),
             (

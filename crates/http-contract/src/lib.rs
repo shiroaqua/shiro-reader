@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn deny_unknown_fields_rejects_unexpected_keys() {
         let parsed = serde_json::from_str::<CreateBookRequest>(
-            r#"{"title":"Book","hash":"abc","extra":true}"#,
+            r#"{"title":"Book","file_hash":"abc","extra":true}"#,
         );
         assert!(parsed.is_err());
         assert!(serde_json::from_str::<EditBookMetadataRequest>(

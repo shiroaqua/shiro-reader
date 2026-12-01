@@ -136,7 +136,7 @@ async fn upload_rejects_misordered_or_missing_filename_and_probe_requires_hash_q
         Some(&reader),
         &[
             ("file", Some("book.book"), &epub_bytes),
-            ("hash", None, epub_hash.as_bytes()),
+            ("file_hash", None, epub_hash.as_bytes()),
         ],
     )
     .await
@@ -145,7 +145,7 @@ async fn upload_rejects_misordered_or_missing_filename_and_probe_requires_hash_q
     app.upload_raw_multipart(
         Some(&reader),
         &[
-            ("hash", None, epub_hash.as_bytes()),
+            ("file_hash", None, epub_hash.as_bytes()),
             ("file", None, &epub_bytes),
         ],
     )
@@ -168,7 +168,7 @@ async fn upload_rejects_missing_duplicate_invalid_mismatched_and_oversized_size(
     app.upload_raw_multipart(
         Some(&reader),
         &[
-            ("hash", None, epub_hash.as_bytes()),
+            ("file_hash", None, epub_hash.as_bytes()),
             ("file", Some("book.epub"), &epub_bytes),
         ],
     )
@@ -179,9 +179,9 @@ async fn upload_rejects_missing_duplicate_invalid_mismatched_and_oversized_size(
     app.upload_raw_multipart(
         Some(&reader),
         &[
-            ("hash", None, epub_hash.as_bytes()),
+            ("file_hash", None, epub_hash.as_bytes()),
             ("file", Some("book.epub"), &epub_bytes),
-            ("size", None, size_str.as_bytes()),
+            ("file_size", None, size_str.as_bytes()),
         ],
     )
     .await
@@ -191,9 +191,9 @@ async fn upload_rejects_missing_duplicate_invalid_mismatched_and_oversized_size(
     app.upload_raw_multipart(
         Some(&reader),
         &[
-            ("hash", None, epub_hash.as_bytes()),
-            ("size", None, size_str.as_bytes()),
-            ("size", None, size_str.as_bytes()),
+            ("file_hash", None, epub_hash.as_bytes()),
+            ("file_size", None, size_str.as_bytes()),
+            ("file_size", None, size_str.as_bytes()),
             ("file", Some("book.epub"), &epub_bytes),
         ],
     )
@@ -205,8 +205,8 @@ async fn upload_rejects_missing_duplicate_invalid_mismatched_and_oversized_size(
         app.upload_raw_multipart(
             Some(&reader),
             &[
-                ("hash", None, epub_hash.as_bytes()),
-                ("size", None, bad.as_bytes()),
+                ("file_hash", None, epub_hash.as_bytes()),
+                ("file_size", None, bad.as_bytes()),
                 ("file", Some("book.epub"), &epub_bytes),
             ],
         )
@@ -219,8 +219,8 @@ async fn upload_rejects_missing_duplicate_invalid_mismatched_and_oversized_size(
     app.upload_raw_multipart(
         Some(&reader),
         &[
-            ("hash", None, epub_hash.as_bytes()),
-            ("size", None, too_large_declared.as_bytes()),
+            ("file_hash", None, epub_hash.as_bytes()),
+            ("file_size", None, too_large_declared.as_bytes()),
             ("file", Some("book.epub"), &epub_bytes),
         ],
     )
@@ -232,8 +232,8 @@ async fn upload_rejects_missing_duplicate_invalid_mismatched_and_oversized_size(
     app.upload_raw_multipart(
         Some(&reader),
         &[
-            ("hash", None, epub_hash.as_bytes()),
-            ("size", None, too_small_declared.as_bytes()),
+            ("file_hash", None, epub_hash.as_bytes()),
+            ("file_size", None, too_small_declared.as_bytes()),
             ("file", Some("book.epub"), &epub_bytes),
         ],
     )
@@ -245,8 +245,8 @@ async fn upload_rejects_missing_duplicate_invalid_mismatched_and_oversized_size(
     app.upload_raw_multipart(
         Some(&reader),
         &[
-            ("hash", None, &oversized_hash),
-            ("size", None, size_str.as_bytes()),
+            ("file_hash", None, &oversized_hash),
+            ("file_size", None, size_str.as_bytes()),
             ("file", Some("book.epub"), &epub_bytes),
         ],
     )
@@ -257,8 +257,8 @@ async fn upload_rejects_missing_duplicate_invalid_mismatched_and_oversized_size(
     app.upload_raw_multipart(
         Some(&reader),
         &[
-            ("hash", None, epub_hash.as_bytes()),
-            ("size", None, &oversized_size),
+            ("file_hash", None, epub_hash.as_bytes()),
+            ("file_size", None, &oversized_size),
             ("file", Some("book.epub"), &epub_bytes),
         ],
     )
@@ -270,8 +270,8 @@ async fn upload_rejects_missing_duplicate_invalid_mismatched_and_oversized_size(
     app.upload_raw_multipart(
         Some(&reader),
         &[
-            ("hash", None, epub_hash.as_bytes()),
-            ("size", None, huge_declared.as_bytes()),
+            ("file_hash", None, epub_hash.as_bytes()),
+            ("file_size", None, huge_declared.as_bytes()),
             ("file", Some("book.epub"), b"tiny"),
         ],
     )
@@ -337,13 +337,13 @@ async fn concurrent_same_hash_probe_and_upload_return_409_until_completion() {
     let mut head = Vec::new();
     head.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"hash\"\r\n\r\n{sample_hash}\r\n"
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file_hash\"\r\n\r\n{sample_hash}\r\n"
         )
         .as_bytes(),
     );
     head.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"size\"\r\n\r\n{}\r\n",
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file_size\"\r\n\r\n{}\r\n",
             sample_bytes.len()
         )
         .as_bytes(),
@@ -398,7 +398,7 @@ async fn concurrent_same_hash_probe_and_upload_return_409_until_completion() {
     });
 
     // Wait until Alice holds the in-flight upload lease (Bob's GET probe flips from 404 to 409).
-    let probe_uri = format!("{}?hash={sample_hash}", paths::BOOK_FILES);
+    let probe_uri = format!("{}?file_hash={sample_hash}", paths::BOOK_FILES);
     let mut saw_conflict = false;
     for _ in 0..50 {
         let resp = router
@@ -431,7 +431,7 @@ async fn concurrent_same_hash_probe_and_upload_return_409_until_completion() {
     let mut bob_body = Vec::new();
     bob_body.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"hash\"\r\n\r\n{sample_hash}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"size\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"book.epub\"\r\nContent-Type: application/epub+zip\r\n\r\n",
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file_hash\"\r\n\r\n{sample_hash}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file_size\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"book.epub\"\r\nContent-Type: application/epub+zip\r\n\r\n",
             sample_bytes.len()
         )
         .as_bytes(),
@@ -532,7 +532,7 @@ async fn slow_stream_and_slow_header_return_408_and_unlock() {
         if first {
             Some((
                 Ok::<Bytes, std::io::Error>(Bytes::from(format!(
-                    "--{boundary}\r\nContent-Disposition: form-data; name=\"hash\"\r\n\r\n"
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"file_hash\"\r\n\r\n"
                 ))),
                 false,
             ))
@@ -573,7 +573,7 @@ async fn slow_stream_and_slow_header_return_408_and_unlock() {
     let mut head = Vec::new();
     head.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"hash\"\r\n\r\n{sample_hash}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"size\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"book.epub\"\r\nContent-Type: application/epub+zip\r\n\r\n",
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file_hash\"\r\n\r\n{sample_hash}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file_size\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"book.epub\"\r\nContent-Type: application/epub+zip\r\n\r\n",
             sample_bytes.len()
         )
         .as_bytes(),
@@ -620,7 +620,7 @@ async fn slow_stream_and_slow_header_return_408_and_unlock() {
     let mut retry_body = Vec::new();
     retry_body.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"hash\"\r\n\r\n{sample_hash}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"size\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"book.epub\"\r\nContent-Type: application/epub+zip\r\n\r\n",
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file_hash\"\r\n\r\n{sample_hash}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file_size\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"book.epub\"\r\nContent-Type: application/epub+zip\r\n\r\n",
             sample_bytes.len()
         )
         .as_bytes(),
@@ -668,7 +668,7 @@ async fn book_file_supports_head_range_if_range_errors_trash_guard_and_drops_leg
     let legacy_probe = app
         .raw_get(
             &reader,
-            &format!("{}?hash={hash}", shiro_http_contract::paths::BOOK_FILES),
+            &format!("{}?file_hash={hash}", shiro_http_contract::paths::BOOK_FILES),
         )
         .await;
     legacy_probe.assert_empty(204);

@@ -87,8 +87,8 @@ impl From<BookFileStorageError> for LibraryApplicationError {
         match value {
             BookFileStorageError::NotFound => BookFileApplicationError::NotFound,
             BookFileStorageError::AlreadyExists => BookFileApplicationError::AlreadyExists,
-            BookFileStorageError::RangeOutOfBounds { size, .. } => {
-                BookFileApplicationError::RangeNotSatisfiable { size }
+            BookFileStorageError::RangeOutOfBounds { file_size, .. } => {
+                BookFileApplicationError::RangeNotSatisfiable { file_size }
             }
             BookFileStorageError::HashMismatch => BookFileApplicationError::HashMismatch,
             BookFileStorageError::Unsupported => BookFileApplicationError::Unsupported,

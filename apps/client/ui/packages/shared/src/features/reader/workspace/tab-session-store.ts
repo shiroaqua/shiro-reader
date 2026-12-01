@@ -288,7 +288,7 @@ export class InWindowTabStore {
     return {
       tabId: createTabId(book.id),
       bookId: book.id,
-      bookHash: book.hash,
+      bookHash: book.file_hash,
       title: book.title,
       format,
       sessionId: null,

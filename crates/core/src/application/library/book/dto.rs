@@ -24,7 +24,7 @@ use crate::domain::library::{
 pub struct CreateBookOutput {
     pub id: String,
     pub title: String,
-    pub hash: String,
+    pub file_hash: String,
     pub book_type: String,
     pub created_at: String,
     pub updated_at: String,
@@ -35,7 +35,7 @@ pub struct CreateBookOutput {
 pub struct GetBookOutput {
     pub id: String,
     pub title: String,
-    pub hash: String,
+    pub file_hash: String,
     pub book_type: String,
     pub created_at: String,
     pub updated_at: String,
@@ -46,7 +46,7 @@ impl From<CreateBookOutput> for GetBookOutput {
         Self {
             id: value.id,
             title: value.title,
-            hash: value.hash,
+            file_hash: value.file_hash,
             book_type: value.book_type,
             created_at: value.created_at,
             updated_at: value.updated_at,
@@ -67,7 +67,7 @@ impl From<(Book, BookType)> for CreateBookOutput {
         Self {
             id: book.id.to_string(),
             title: book.title.into_inner(),
-            hash: book.hash.as_hash().to_hex().to_string(),
+            file_hash: book.hash.as_hash().to_hex().to_string(),
             book_type: book_type.to_string(),
             created_at: book.created_at.to_string(),
             updated_at: book.updated_at.to_string(),
@@ -77,9 +77,9 @@ impl From<(Book, BookType)> for CreateBookOutput {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BookFileDescriptor {
-    pub hash: Hash,
+    pub file_hash: Hash,
     pub book_type: BookType,
-    pub size: u64,
+    pub file_size: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,7 +94,7 @@ pub struct BookMetadataOutput {
     pub description: Option<String>,
     pub identifier: Option<String>,
     pub book_type: String,
-    pub size: u64,
+    pub file_size: u64,
     pub page_count: Option<u32>,
     pub created_at: String,
     pub updated_at: String,

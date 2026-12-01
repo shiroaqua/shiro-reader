@@ -58,7 +58,7 @@ pub fn epub_with_cover(cover: Option<&[u8]>) -> Vec<u8> {
 pub struct BookData {
     pub id: String,
     pub title: String,
-    pub hash: String,
+    pub file_hash: String,
     pub book_type: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -153,7 +153,7 @@ impl TestApp {
         self.send(
             Method::POST,
             BOOKS,
-            Some(json!({"title": title, "hash": hash})),
+            Some(json!({"title": title, "file_hash": hash})),
             Some(session),
         )
         .await
@@ -169,7 +169,7 @@ impl TestApp {
         let data: BookData = serde_json::from_value(created).expect("created book fields");
         uuid::Uuid::parse_str(&data.id).expect("book ID");
         assert_eq!(data.title, title);
-        assert_eq!(data.hash, file.hash());
+        assert_eq!(data.file_hash, file.hash());
         assert_eq!(data.book_type, file.book_type());
         assert!((before..=Timestamp::now()).contains(&data.created_at));
         assert_eq!(data.created_at, data.updated_at);
@@ -269,7 +269,7 @@ impl TestApp {
     pub async fn find_file(&self, session: &Session, hash: &str) -> HttpResponse {
         self.send(
             Method::GET,
-            &format!("{FILES}?hash={hash}"),
+            &format!("{FILES}?file_hash={hash}"),
             None,
             Some(session),
         )
@@ -370,11 +370,11 @@ impl TestApp {
     ) -> HttpResponse {
         let mut parts: Vec<(&str, Option<&str>, &[u8])> = hashes
             .iter()
-            .map(|hash| ("hash", None, hash.as_bytes()))
+            .map(|hash| ("file_hash", None, hash.as_bytes()))
             .collect();
         let size_str = file.map(|bytes| bytes.len().to_string());
         if let Some(ref size) = size_str {
-            parts.push(("size", None, size.as_bytes()));
+            parts.push(("file_size", None, size.as_bytes()));
         }
         if let Some(file) = file {
             parts.push(("file", Some("book.book"), file));
@@ -404,7 +404,7 @@ impl Book<'_> {
         let current = self.reload().await;
         assert_eq!(current.title, title);
         assert_eq!(current.id, self.data.id);
-        assert_eq!(current.hash, self.data.hash);
+        assert_eq!(current.file_hash, self.data.file_hash);
         assert_eq!(current.book_type, self.data.book_type);
         assert_eq!(current.created_at, self.data.created_at);
         assert!(current.updated_at > self.data.updated_at);

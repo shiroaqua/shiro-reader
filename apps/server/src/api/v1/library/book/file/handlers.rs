@@ -181,6 +181,6 @@ pub async fn get_book(
     Query(query): Query<BookFileQuery>,
     _: RoutedState,
 ) -> Result<StatusCode, AppError> {
-    let _ = state.bookfile_service.probe_book_file(&query.hash)?;
+    let _ = state.bookfile_service.probe_book_file(&query.file_hash)?;
     Ok(StatusCode::NO_CONTENT)
 }

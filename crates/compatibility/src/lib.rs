@@ -12,7 +12,7 @@ pub mod tag_value;
 pub mod upload_manager;
 
 pub use cloud_client::{
-    CloudClient, CloudProbeOutcome, DEFAULT_CLOUD_MAX_UPLOAD_BYTES, RemoteBookFileInformation,
+    CloudClient, CloudProbeOutcome, DEFAULT_CLOUD_MAX_UPLOAD_BYTES, RemoteBookFileDescriptor,
     SessionVerifyOutcome, is_session_invalid_code,
 };
 pub use config::{

@@ -629,7 +629,7 @@ function BookPropertiesBody({
                 />
                 <MetadataReadOnlyRow
                   label={t("local.book.metadata.file_size")}
-                  value={formatByteSize(metadata.size)}
+                  value={formatByteSize(metadata.file_size)}
                   fallback={t("local.book.metadata.unknown")}
                 />
                 {metadata.page_count !== null && (

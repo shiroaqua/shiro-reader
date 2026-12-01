@@ -65,7 +65,7 @@ describe("BookPropertiesDialog integration", () => {
       description: "Classic fantasy epic",
       identifier: null,
       book_type: "EPUB",
-      size: 10_905_190,
+      file_size: 10_905_190,
       page_count: null,
       created_at: book.created_at,
       updated_at: book.updated_at,
@@ -73,7 +73,7 @@ describe("BookPropertiesDialog integration", () => {
     const pdfMeta = makeBookMetadata({
       book_id: pdfBook.id,
       book_type: "PDF",
-      size: 2_097_152,
+      file_size: 2_097_152,
       page_count: 320,
       created_at: pdfBook.created_at,
       updated_at: pdfBook.updated_at,

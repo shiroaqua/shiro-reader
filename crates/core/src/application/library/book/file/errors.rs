@@ -21,8 +21,8 @@ pub enum BookFileApplicationError {
     #[error("bookfile size mismatch")]
     SizeMismatch,
 
-    #[error("bookfile byte range not satisfiable for file size {size}")]
-    RangeNotSatisfiable { size: u64 },
+    #[error("bookfile byte range not satisfiable for file size {file_size}")]
+    RangeNotSatisfiable { file_size: u64 },
 
     #[error("book type unsupported")]
     Unsupported,

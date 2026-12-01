@@ -24,7 +24,7 @@ use crate::{
             errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
             file::{errors::BookFileApplicationError, service::BookFileService},
             queries::{
-                GetBookCoverQuery, GetBookFileInfoQuery, GetBookMetadataQuery,
+                GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookMetadataQuery,
                 GetBookNavigationQuery, GetBookmarkQuery, GetBooksQuery, GetHighlightQuery,
                 ListBookmarksQuery, ListHighlightsQuery, OpenBookFileRangeQuery,
             },
@@ -59,7 +59,7 @@ use crate::{
             BookSpanSectionRecord,
         },
         scalars::{
-            DbBookAuthors, DbBookHash, DbBookmarkLocator, DbHighlightLocator, DbTimestamp,
+            DbBookAuthors, DbBookmarkLocator, DbHighlightLocator, DbTimestamp,
         },
     },
 };
@@ -125,7 +125,7 @@ where
         command: CreateBookCommand,
     ) -> Result<CreateBookOutput, LibraryApplicationError> {
         let title = BookTitle::parse(command.title)?;
-        let hash = self.bookfile.parse_existing_hash(&command.hash)?;
+        let hash = self.bookfile.parse_existing_hash(&command.file_hash)?;
         let file_metadata = self
             .bookfile
             .get_book_file_metadata(&hash)
@@ -323,7 +323,7 @@ where
 
         let file_meta = self
             .bookfile
-            .get_book_file_metadata(&guard.hash)
+            .get_book_file_metadata(&guard.file_hash)
             .ok_or(BookFileApplicationError::Unsupported)?;
         if locator.book_type() != file_meta.book_type() {
             return Err(BookApplicationError::LocatorFormatMismatch.into());
@@ -434,7 +434,7 @@ where
 
         let file_meta = self
             .bookfile
-            .get_book_file_metadata(&guard.hash)
+            .get_book_file_metadata(&guard.file_hash)
             .ok_or(BookFileApplicationError::Unsupported)?;
         if locator.book_type() != file_meta.book_type() {
             return Err(BookApplicationError::LocatorFormatMismatch.into());
@@ -582,7 +582,7 @@ where
             .select((
                 bf.id(),
                 bf.title(),
-                bf.hash(),
+                bf.file_hash(),
                 bf.created_at(),
                 bf.updated_at(),
             ))
@@ -592,7 +592,8 @@ where
 
         rows.into_iter()
             .map(
-                |(id, title, DbBookHash(hash), DbTimestamp(created_at), DbTimestamp(updated_at))| {
+                |(id, title, file_hash, DbTimestamp(created_at), DbTimestamp(updated_at))| {
+                    let hash = decode_stored_file_hash(&file_hash)?;
                     let book_type = self
                         .bookfile
                         .get_book_type(&hash)
@@ -600,7 +601,7 @@ where
                     Ok(GetBookOutput {
                         id: id.to_string(),
                         title,
-                        hash: hash.to_hex().to_string(),
+                        file_hash,
                         book_type: book_type.to_string(),
                         created_at: created_at.to_string(),
                         updated_at: updated_at.to_string(),
@@ -618,17 +619,23 @@ where
         let mut db = self.db.clone();
         let bf = BookRecord::fields();
         let book_row = BookRecord::filter(bf.id().eq(book_uuid))
-            .select((bf.hash(), bf.created_at(), bf.updated_at(), bf.deleted_at()))
+            .select((
+                bf.file_hash(),
+                bf.created_at(),
+                bf.updated_at(),
+                bf.deleted_at(),
+            ))
             .first()
             .exec(&mut db)
             .await
             .map_err(map_query_db_err)?;
-        let (DbBookHash(hash), DbTimestamp(book_created_at), DbTimestamp(book_updated_at)) =
-            match book_row {
-                None => return Err(BookApplicationError::NotFound.into()),
-                Some((_, _, _, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
-                Some((hash, created_at, updated_at, None)) => (hash, created_at, updated_at),
-            };
+        let (raw_hash, DbTimestamp(book_created_at), DbTimestamp(book_updated_at)) = match book_row
+        {
+            None => return Err(BookApplicationError::NotFound.into()),
+            Some((_, _, _, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
+            Some((file_hash, created_at, updated_at, None)) => (file_hash, created_at, updated_at),
+        };
+        let hash = decode_stored_file_hash(&raw_hash)?;
 
         let file_meta = self
             .bookfile
@@ -677,7 +684,7 @@ where
             description,
             identifier,
             book_type: book_type.to_string(),
-            size: file_size,
+            file_size,
             page_count,
             created_at: book_created_at.to_string(),
             updated_at: book_updated_at.max(meta_updated_at).to_string(),
@@ -742,8 +749,8 @@ where
         let section = parse_section_filter(query.href, query.page_index)?;
         let mut db = self.db.clone();
         let bf = BookRecord::fields();
-        let DbBookHash(hash) = match BookRecord::filter(bf.id().eq(book_uuid))
-            .select((bf.hash(), bf.deleted_at()))
+        let raw_hash = match BookRecord::filter(bf.id().eq(book_uuid))
+            .select((bf.file_hash(), bf.deleted_at()))
             .first()
             .exec(&mut db)
             .await
@@ -751,8 +758,9 @@ where
         {
             None => return Err(BookApplicationError::NotFound.into()),
             Some((_, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
-            Some((hash, None)) => hash,
+            Some((file_hash, None)) => file_hash,
         };
+        let hash = decode_stored_file_hash(&raw_hash)?;
 
         let file_meta = self
             .bookfile
@@ -870,8 +878,8 @@ where
         let section = parse_section_filter(query.href, query.page_index)?;
         let mut db = self.db.clone();
         let bf = BookRecord::fields();
-        let DbBookHash(hash) = match BookRecord::filter(bf.id().eq(book_uuid))
-            .select((bf.hash(), bf.deleted_at()))
+        let raw_hash = match BookRecord::filter(bf.id().eq(book_uuid))
+            .select((bf.file_hash(), bf.deleted_at()))
             .first()
             .exec(&mut db)
             .await
@@ -879,8 +887,9 @@ where
         {
             None => return Err(BookApplicationError::NotFound.into()),
             Some((_, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
-            Some((hash, None)) => hash,
+            Some((file_hash, None)) => file_hash,
         };
+        let hash = decode_stored_file_hash(&raw_hash)?;
 
         let file_meta = self
             .bookfile
@@ -959,7 +968,7 @@ where
             .select((
                 bf.id(),
                 bf.title(),
-                bf.hash(),
+                bf.file_hash(),
                 bf.created_at(),
                 bf.updated_at(),
                 bf.deleted_at(),
@@ -973,7 +982,7 @@ where
                 |(
                     id,
                     title,
-                    DbBookHash(hash),
+                    file_hash,
                     DbTimestamp(created_at),
                     DbTimestamp(updated_at),
                     deleted_at,
@@ -981,6 +990,7 @@ where
                     let Some(DbTimestamp(deleted_at)) = deleted_at else {
                         return Err(BookApplicationError::NotDeleted.into());
                     };
+                    let hash = decode_stored_file_hash(&file_hash)?;
                     let book_type = self
                         .bookfile
                         .get_book_type(&hash)
@@ -989,7 +999,7 @@ where
                         book: GetBookOutput {
                             id: id.to_string(),
                             title,
-                            hash: hash.to_hex().to_string(),
+                            file_hash,
                             book_type: book_type.to_string(),
                             created_at: created_at.to_string(),
                             updated_at: updated_at.to_string(),
@@ -1009,17 +1019,25 @@ where
         let mut db = self.db.clone();
         let bf = BookRecord::fields();
         let book_row = BookRecord::filter(bf.id().eq(book_uuid))
-            .select((bf.hash(), bf.created_at(), bf.updated_at(), bf.deleted_at()))
+            .select((
+                bf.file_hash(),
+                bf.created_at(),
+                bf.updated_at(),
+                bf.deleted_at(),
+            ))
             .first()
             .exec(&mut db)
             .await
             .map_err(map_query_db_err)?;
-        let (DbBookHash(hash), DbTimestamp(book_created_at), DbTimestamp(book_updated_at)) =
-            match book_row {
-                None => return Err(BookApplicationError::NotFound.into()),
-                Some((_, _, _, None)) => return Err(BookApplicationError::NotDeleted.into()),
-                Some((hash, created_at, updated_at, Some(_))) => (hash, created_at, updated_at),
-            };
+        let (raw_hash, DbTimestamp(book_created_at), DbTimestamp(book_updated_at)) = match book_row
+        {
+            None => return Err(BookApplicationError::NotFound.into()),
+            Some((_, _, _, None)) => return Err(BookApplicationError::NotDeleted.into()),
+            Some((file_hash, created_at, updated_at, Some(_))) => {
+                (file_hash, created_at, updated_at)
+            }
+        };
+        let hash = decode_stored_file_hash(&raw_hash)?;
 
         let file_meta = self
             .bookfile
@@ -1068,7 +1086,7 @@ where
             description,
             identifier,
             book_type: book_type.to_string(),
-            size: file_size,
+            file_size,
             page_count,
             created_at: book_created_at.to_string(),
             updated_at: book_updated_at.max(meta_updated_at).to_string(),
@@ -1079,35 +1097,35 @@ where
         &self,
         query: GetBookCoverQuery,
     ) -> Result<(CoverByteStream, String), LibraryApplicationError> {
-        let hash = self.find_book_hash_any(&query.id).await?;
-        self.bookfile.download_book_cover_file(hash).await
+        let file_hash = self.find_book_file_hash_any(&query.id).await?;
+        self.bookfile.download_book_cover_file(file_hash).await
     }
 
     pub async fn get_book_navigation(
         &self,
         query: GetBookNavigationQuery,
     ) -> Result<BookNavigationOutput, LibraryApplicationError> {
-        let hash = self.find_book_hash_any(&query.id).await?;
-        if self.bookfile.get_book_file_metadata(&hash).is_none() {
+        let file_hash = self.find_book_file_hash_any(&query.id).await?;
+        if self.bookfile.get_book_file_metadata(&file_hash).is_none() {
             return Err(BookFileApplicationError::NotFound.into());
         }
-        let navigation = self.bookfile.extract_book_navigation(&hash).await;
+        let navigation = self.bookfile.extract_book_navigation(&file_hash).await;
         Ok(navigation.into())
     }
 
-    pub async fn get_book_file_info(
+    pub async fn get_book_file_descriptor(
         &self,
-        query: GetBookFileInfoQuery,
+        query: GetBookFileDescriptorQuery,
     ) -> Result<BookFileDescriptor, LibraryApplicationError> {
-        let hash = self.find_book_hash_any(&query.id).await?;
+        let file_hash = self.find_book_file_hash_any(&query.id).await?;
         let file_meta = self
             .bookfile
-            .get_book_file_metadata(&hash)
+            .get_book_file_metadata(&file_hash)
             .ok_or(BookFileApplicationError::NotFound)?;
         Ok(BookFileDescriptor {
-            hash,
+            file_hash,
             book_type: file_meta.book_type(),
-            size: file_meta.file_size(),
+            file_size: file_meta.file_size(),
         })
     }
 
@@ -1115,38 +1133,44 @@ where
         &self,
         query: OpenBookFileRangeQuery,
     ) -> Result<(BookFileDescriptor, OpenedBookFile<F::Reader>), LibraryApplicationError> {
-        let hash = self.find_book_hash_any(&query.id).await?;
+        let file_hash = self.find_book_file_hash_any(&query.id).await?;
         let file_meta = self
             .bookfile
-            .get_book_file_metadata(&hash)
+            .get_book_file_metadata(&file_hash)
             .ok_or(BookFileApplicationError::NotFound)?;
         let opened = self
             .bookfile
-            .open_book_file_range(&hash, query.offset, query.length)
+            .open_book_file_range(&file_hash, query.offset, query.length)
             .await?;
         Ok((
             BookFileDescriptor {
-                hash,
+                file_hash,
                 book_type: file_meta.book_type(),
-                size: file_meta.file_size(),
+                file_size: file_meta.file_size(),
             },
             opened,
         ))
     }
 
-    async fn find_book_hash_any(&self, raw_id: &str) -> Result<Hash, LibraryApplicationError> {
+    async fn find_book_file_hash_any(&self, raw_id: &str) -> Result<Hash, LibraryApplicationError> {
         let book_uuid = parse_book_uuid(raw_id)?;
         let mut db = self.db.clone();
         let bf = BookRecord::fields();
-        let DbBookHash(hash) = BookRecord::filter(bf.id().eq(book_uuid))
-            .select(bf.hash())
+        let raw_hash = BookRecord::filter(bf.id().eq(book_uuid))
+            .select(bf.file_hash())
             .first()
             .exec(&mut db)
             .await
             .map_err(map_query_db_err)?
             .ok_or(BookApplicationError::NotFound)?;
-        Ok(hash)
+        decode_stored_file_hash(&raw_hash)
     }
+}
+
+fn decode_stored_file_hash(raw: &str) -> Result<Hash, LibraryApplicationError> {
+    Hash::from_hex(raw).map_err(|_| {
+        BookApplicationError::Storage(anyhow::anyhow!("invalid persisted book file_hash")).into()
+    })
 }
 
 fn map_query_db_err(error: toasty::Error) -> LibraryApplicationError {

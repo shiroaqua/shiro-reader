@@ -137,16 +137,18 @@ impl ImportTarget {
     pub(crate) async fn create_book(
         &self,
         title: String,
-        hash: String,
+        file_hash: String,
     ) -> Result<GetBookOutput, ErrorCode> {
         match self {
             Self::Local(library) => library
                 .book_command_service()
-                .create_book(CreateBookCommand { title, hash })
+                .create_book(CreateBookCommand { title, file_hash })
                 .await
                 .map(Into::into)
                 .map_err(|err| ErrorCode::from(&err)),
-            Self::Cloud { client, .. } => client.create_book(title, hash).await.map(Into::into),
+            Self::Cloud { client, .. } => {
+                client.create_book(title, file_hash).await.map(Into::into)
+            }
         }
     }
 }
@@ -332,14 +334,14 @@ pub(crate) async fn resolve_staged_book_title(
         return Ok(valid);
     }
 
-    let short_hash = &staged.hash[..staged.hash.len().min(8)];
+    let short_hash = &staged.file_hash[..staged.file_hash.len().min(8)];
     Ok(format!("book-{short_hash}"))
 }
 
 pub(crate) struct StagedBook {
     pub file: File,
-    pub hash: String,
-    pub size: u64,
+    pub file_hash: String,
+    pub file_size: u64,
 }
 
 pub(crate) async fn stage_book<R>(
@@ -412,8 +414,8 @@ where
 
     Ok(StagedBook {
         file,
-        hash: hasher.finalize().to_hex().to_string(),
-        size,
+        file_hash: hasher.finalize().to_hex().to_string(),
+        file_size: size,
     })
 }
 
@@ -433,18 +435,22 @@ where
     let temp_dir = library.root_dir().join("books").join(".temp");
     let mut staged = stage_book(&temp_dir, reader, None, cancel, on_progress).await?;
     let title = resolve_staged_book_title(file_name, &mut staged).await?;
-    let StagedBook { file, hash, size } = staged;
+    let StagedBook {
+        file,
+        file_hash,
+        file_size,
+    } = staged;
     if cancel.is_cancelled() {
         return Err(ErrorCode::ImportCancelled);
     }
     if library
         .book_file_service()
-        .parse_existing_hash(&hash)
+        .parse_existing_hash(&file_hash)
         .is_err()
     {
         match library
             .book_file_service()
-            .upload_book_file(hash.clone(), size, file)
+            .upload_book_file(file_hash.clone(), file_size, file)
             .await
         {
             Ok(())
@@ -460,7 +466,7 @@ where
 
     let created = library
         .book_command_service()
-        .create_book(CreateBookCommand { title, hash })
+        .create_book(CreateBookCommand { title, file_hash })
         .await
         .map_err(|err| ErrorCode::from(&err))?;
 
@@ -496,7 +502,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(at_limit.size, TEST_LIMIT);
+        assert_eq!(at_limit.file_size, TEST_LIMIT);
         drop(at_limit);
 
         let over_limit = stage_book(
@@ -520,7 +526,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(unbounded.size, TEST_LIMIT + 1);
+        assert_eq!(unbounded.file_size, TEST_LIMIT + 1);
         drop(unbounded);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 
@@ -573,7 +579,7 @@ mod tests {
         let pdf_title = resolve_staged_book_title("100001", &mut staged_pdf)
             .await
             .unwrap();
-        assert_eq!(pdf_title, format!("book-{}", &staged_pdf.hash[..8]));
+        assert_eq!(pdf_title, format!("book-{}", &staged_pdf.file_hash[..8]));
 
         // Explicit real file names keep their filename-derived title unchanged.
         let named_title = resolve_staged_book_title("100001.pdf", &mut staged_pdf)

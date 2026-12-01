@@ -65,10 +65,10 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RemoteBookFileInformation {
-    pub hash: blake3::Hash,
+pub struct RemoteBookFileDescriptor {
+    pub file_hash: blake3::Hash,
     pub book_type: BookType,
-    pub size: u64,
+    pub file_size: u64,
 }
 
 /// Default maximum net book file upload size in Cloud Mode before server probe (512 MiB).
@@ -626,12 +626,12 @@ impl CloudClient {
     pub async fn create_book(
         &self,
         title: String,
-        hash: String,
+        file_hash: String,
     ) -> Result<CreateBookOutput, ErrorCode> {
         self.send_authorized_json(
             Method::POST,
             paths::BOOKS,
-            Some(&CreateBookRequest { title, hash }),
+            Some(&CreateBookRequest { title, file_hash }),
         )
         .await
     }
@@ -690,7 +690,7 @@ impl CloudClient {
         Ok((stream, mime))
     }
 
-    pub async fn head_book_file(&self, book_id: &str) -> Result<RemoteBookFileInformation, ErrorCode> {
+    pub async fn head_book_file(&self, book_id: &str) -> Result<RemoteBookFileDescriptor, ErrorCode> {
         let resp = self
             .send_authorized_replayable_with_headers(
                 Method::HEAD,
@@ -707,14 +707,14 @@ impl CloudClient {
 
         // reqwest 0.13 `Response::content_length()` returns `Some(0)` for bodyless HEAD responses,
         // so parse the raw Content-Length header directly.
-        let size = resp
+        let file_size = resp
             .headers()
             .get(reqwest::header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<u64>().ok())
             .ok_or(ErrorCode::CloudInvalidResponse)?;
 
-        let hash = resp
+        let file_hash = resp
             .headers()
             .get("x-book-hash")
             .and_then(|v| v.to_str().ok())
@@ -732,10 +732,10 @@ impl CloudClient {
             _ => return Err(ErrorCode::CloudInvalidResponse),
         };
 
-        Ok(RemoteBookFileInformation {
-            hash,
+        Ok(RemoteBookFileDescriptor {
+            file_hash,
             book_type,
-            size,
+            file_size,
         })
     }
 
@@ -929,8 +929,8 @@ impl CloudClient {
 
     /// Probes whether a file hash already exists on the server.
     /// Returns `Ok(false)` on 404 (expected dedup miss, NOT an error).
-    pub async fn file_exists(&self, hash: &str) -> Result<bool, ErrorCode> {
-        let path = format!("{}?hash={hash}", paths::BOOK_FILES);
+    pub async fn file_exists(&self, file_hash: &str) -> Result<bool, ErrorCode> {
+        let path = format!("{}?file_hash={file_hash}", paths::BOOK_FILES);
         match self
             .send_authorized_replayable(Method::GET, &path, None::<&()>, true)
             .await
@@ -944,7 +944,7 @@ impl CloudClient {
     /// Streams an arbitrary async reader (desktop file or Android SAF URI) into the cloud library:
     /// 1. Single-pass read into bounded temp file while computing BLAKE3 and enforcing the server's
     ///    advertised `max_upload_bytes` (defaulting to 512 MiB before probe).
-    /// 2. Dedup hash probe (`GET /api/v1/library/files/book?hash=...`), which also refreshes token if needed.
+    /// 2. Dedup hash probe (`GET /api/v1/library/files/book?file_hash=...`), which also refreshes token if needed.
     /// 3. Streaming multipart upload (`POST /api/v1/library/files/book`) if missing — NEVER blindly replayed.
     /// 4. Creates bookshelf record (`POST /api/v1/library/bookshelf/books`).
     pub async fn import_reader_into_cloud<R>(
@@ -985,20 +985,24 @@ impl CloudClient {
             .await?
         };
         let title = resolve_staged_book_title(file_name, &mut staged).await?;
-        let StagedBook { file, hash, size } = staged;
-        let staged_base = size / 2;
-        let upload_budget = size.saturating_sub(staged_base);
+        let StagedBook {
+            file,
+            file_hash,
+            file_size,
+        } = staged;
+        let staged_base = file_size / 2;
+        let upload_budget = file_size.saturating_sub(staged_base);
 
         let transfer = async {
-            if !self.file_exists(&hash).await? {
+            if !self.file_exists(&file_hash).await? {
                 let mut upload_cb = |uploaded_bytes: u64| {
-                    let portion = if size == 0 {
+                    let portion = if file_size == 0 {
                         0
                     } else {
-                        ((uploaded_bytes.min(size) as u128 * upload_budget as u128) / size as u128)
-                            as u64
+                        ((uploaded_bytes.min(file_size) as u128 * upload_budget as u128)
+                            / file_size as u128) as u64
                     };
-                    let total_reported = (staged_base + portion).min(size);
+                    let total_reported = (staged_base + portion).min(file_size);
                     if total_reported >= last_reported {
                         last_reported = total_reported;
                         if let Some(cb) = on_progress.as_deref_mut() {
@@ -1007,19 +1011,19 @@ impl CloudClient {
                     }
                 };
                 self.upload_staged_book_file(
-                    &hash,
+                    &file_hash,
                     file_name,
                     file,
-                    size,
+                    file_size,
                     cancel,
                     track_progress.then_some(&mut upload_cb as ImportProgressCallback<'_>),
                 )
                 .await?;
             }
-            if last_reported < size {
-                last_reported = size;
+            if last_reported < file_size {
+                last_reported = file_size;
                 if let Some(cb) = on_progress.as_deref_mut() {
-                    cb(size);
+                    cb(file_size);
                 }
             }
             Ok::<(), ErrorCode>(())
@@ -1031,7 +1035,7 @@ impl CloudClient {
         }
 
         // Once record creation starts, wait for its outcome so a committed book is reported.
-        Ok(self.create_book(title, hash).await?.into())
+        Ok(self.create_book(title, file_hash).await?.into())
     }
 
     /// Streams a locally staged book file to the server. If the access token expired before or

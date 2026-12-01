@@ -133,7 +133,7 @@ async fn trash_restore_preserves_existing_tag_bindings() {
     let restored = app.books_by_ids(&reader, &[&book.data.id]).await;
     assert_eq!(restored.len(), 1);
     assert_eq!(restored[0].title, book.data.title);
-    assert_eq!(restored[0].hash, book.data.hash);
+    assert_eq!(restored[0].file_hash, book.data.file_hash);
     app.assert_book_tags(&reader, &book.data.id, &[tag.binding(None)])
         .await;
     assert!(app.trash(&reader).await.is_empty());
@@ -321,7 +321,7 @@ async fn epub_cover_preserves_actual_format_and_bytes_after_restart() {
         let path = directory
             .path()
             .join("books/covers")
-            .join(&book.hash)
+            .join(&book.file_hash)
             .with_extension(format.extensions_str()[0]);
         assert_eq!(std::fs::read(&path).unwrap(), cover);
         books.push((book.id, format, cover));
@@ -675,7 +675,7 @@ async fn book_metadata_get_edit_and_error_contracts() {
     let epub_meta: BookMetadataOutput = epub_resp.json_as();
     assert_eq!(epub_meta.book_id, epub.data.id);
     assert_eq!(epub_meta.book_type, "EPUB");
-    assert_eq!(epub_meta.size, SampleFile::Epub.bytes().len() as u64);
+    assert_eq!(epub_meta.file_size, SampleFile::Epub.bytes().len() as u64);
     assert_eq!(epub_meta.page_count, None);
     let initial_updated_at: jiff::Timestamp = epub_meta.updated_at.parse().unwrap();
 
@@ -684,7 +684,7 @@ async fn book_metadata_get_edit_and_error_contracts() {
     let pdf_meta: BookMetadataOutput = pdf_resp.json_as();
     assert_eq!(pdf_meta.book_id, pdf.data.id);
     assert_eq!(pdf_meta.book_type, "PDF");
-    assert_eq!(pdf_meta.size, SampleFile::Pdf.bytes().len() as u64);
+    assert_eq!(pdf_meta.file_size, SampleFile::Pdf.bytes().len() as u64);
     assert_eq!(pdf_meta.page_count, Some(8));
 
     let metadata = json!({

@@ -14,7 +14,7 @@ pub struct GetBookNavigationQuery {
 }
 
 #[derive(Debug, Clone)]
-pub struct GetBookFileInfoQuery {
+pub struct GetBookFileDescriptorQuery {
     pub id: String,
 }
 

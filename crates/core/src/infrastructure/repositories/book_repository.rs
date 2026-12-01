@@ -131,15 +131,22 @@ impl BookTransaction for SqliteBookTransaction<'_> {
         &mut self,
         id: &BookId,
     ) -> Result<BookWriteGuard, BookRepositoryError> {
-        let (hash, deleted_at) = BookRecord::filter(BookRecord::fields().id().eq(id.as_uuid()))
-            .select((BookRecord::fields().hash(), BookRecord::fields().deleted_at()))
-            .first()
-            .exec(&mut self.tx)
-            .await
-            .map_err(map_book_db_error)?
-            .ok_or(BookRepositoryError::NotFound)?;
+        let (raw_hash, deleted_at) =
+            BookRecord::filter(BookRecord::fields().id().eq(id.as_uuid()))
+                .select((
+                    BookRecord::fields().file_hash(),
+                    BookRecord::fields().deleted_at(),
+                ))
+                .first()
+                .exec(&mut self.tx)
+                .await
+                .map_err(map_book_db_error)?
+                .ok_or(BookRepositoryError::NotFound)?;
+        let file_hash = blake3::Hash::from_hex(&raw_hash).map_err(|_| {
+            BookRepositoryError::Storage(anyhow::anyhow!("invalid persisted book file_hash"))
+        })?;
         Ok(BookWriteGuard {
-            hash: hash.0,
+            file_hash,
             is_deleted: deleted_at.is_some(),
         })
     }

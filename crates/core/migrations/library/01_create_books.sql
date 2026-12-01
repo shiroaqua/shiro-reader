@@ -7,7 +7,7 @@ PRAGMA synchronous = NORMAL;
 CREATE TABLE IF NOT EXISTS books (
     id BLOB NOT NULL PRIMARY KEY,
     title TEXT NOT NULL,
-    hash BLOB NOT NULL,
+    file_hash TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     deleted_at TEXT

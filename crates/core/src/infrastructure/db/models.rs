@@ -31,7 +31,7 @@ use crate::domain::identity::{
 };
 
 use super::scalars::{
-    DbBookAuthors, DbBookHash, DbBookmarkLocator, DbHighlightLocator, DbTagValueRule, DbTimestamp,
+    DbBookAuthors, DbBookmarkLocator, DbHighlightLocator, DbTagValueRule, DbTimestamp,
 };
 
 #[derive(Debug, Clone, toasty::Model)]
@@ -41,7 +41,7 @@ pub struct BookRecord {
     pub id: Uuid,
     #[unique]
     pub title: String,
-    pub hash: DbBookHash,
+    pub file_hash: String,
     pub created_at: DbTimestamp,
     pub updated_at: DbTimestamp,
     pub deleted_at: Option<DbTimestamp>,
@@ -52,7 +52,7 @@ impl BookRecord {
         Self::create()
             .id(self.id)
             .title(self.title)
-            .hash(self.hash)
+            .file_hash(self.file_hash)
             .created_at(self.created_at)
             .updated_at(self.updated_at)
             .deleted_at(self.deleted_at)
@@ -307,7 +307,7 @@ pub(in crate::infrastructure) fn book_to_record(book: Book) -> BookRecord {
     BookRecord {
         id: inner.id.as_uuid(),
         title: inner.title.into_inner(),
-        hash: DbBookHash(*inner.hash.as_hash()),
+        file_hash: inner.hash.as_hash().to_hex().to_string(),
         created_at: DbTimestamp(inner.created_at),
         updated_at: DbTimestamp(inner.updated_at),
         deleted_at: inner.deleted_at.map(DbTimestamp),
@@ -316,10 +316,12 @@ pub(in crate::infrastructure) fn book_to_record(book: Book) -> BookRecord {
 
 pub(in crate::infrastructure) fn record_to_book(record: BookRecord) -> anyhow::Result<Book> {
     let title = BookTitle::parse(record.title)?;
+    let file_hash = blake3::Hash::from_hex(&record.file_hash)
+        .map_err(|_| anyhow::anyhow!("invalid persisted book file_hash"))?;
     Ok(Book::reconstruct(
         BookId::from_uuid(record.id),
         title,
-        BookHash::new(record.hash.0),
+        BookHash::new(file_hash),
         record.created_at.0,
         record.updated_at.0,
         record.deleted_at.map(|ts| ts.0),

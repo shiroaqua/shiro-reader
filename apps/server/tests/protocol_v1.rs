@@ -106,13 +106,13 @@ async fn streaming_upload_is_exempt_from_standard_request_timeout_and_allows_mul
     let mut full_body = Vec::new();
     full_body.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"hash\"\r\n\r\n{sample_hash}\r\n"
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file_hash\"\r\n\r\n{sample_hash}\r\n"
         )
         .as_bytes(),
     );
     full_body.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"size\"\r\n\r\n{}\r\n",
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file_size\"\r\n\r\n{}\r\n",
             sample_bytes.len()
         )
         .as_bytes(),
@@ -166,13 +166,13 @@ async fn streaming_upload_is_exempt_from_standard_request_timeout_and_allows_mul
     let mut oversized_body = Vec::new();
     oversized_body.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"hash\"\r\n\r\n{oversized_hash}\r\n"
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file_hash\"\r\n\r\n{oversized_hash}\r\n"
         )
         .as_bytes(),
     );
     oversized_body.extend_from_slice(
         format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"size\"\r\n\r\n{}\r\n",
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file_size\"\r\n\r\n{}\r\n",
             oversized.len()
         )
         .as_bytes(),

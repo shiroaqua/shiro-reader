@@ -5,7 +5,7 @@ use crate::application::library::book::dto::{
 #[derive(Debug)]
 pub struct CreateBookCommand {
     pub title: String,
-    pub hash: String,
+    pub file_hash: String,
 }
 
 #[derive(Debug)]

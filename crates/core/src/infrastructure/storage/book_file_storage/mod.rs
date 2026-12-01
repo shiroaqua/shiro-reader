@@ -361,7 +361,7 @@ impl BookFileStore for LocalBookFileStorage {
             return Err(BookFileStorageError::RangeOutOfBounds {
                 offset,
                 len: length,
-                size: file_size,
+                file_size,
             });
         }
 
@@ -410,7 +410,7 @@ impl BookFileStore for LocalBookFileStorage {
                 Err(BookFileStorageError::RangeOutOfBounds {
                     offset,
                     len: Some(0),
-                    size: file_size,
+                    file_size,
                 })
             };
         }
@@ -418,7 +418,7 @@ impl BookFileStore for LocalBookFileStorage {
         let len_u64 = u64::try_from(len).map_err(|_| BookFileStorageError::RangeOutOfBounds {
             offset,
             len: Some(u64::MAX),
-            size: file_size,
+            file_size,
         })?;
         if offset
             .checked_add(len_u64)
@@ -427,7 +427,7 @@ impl BookFileStore for LocalBookFileStorage {
             return Err(BookFileStorageError::RangeOutOfBounds {
                 offset,
                 len: Some(len_u64),
-                size: file_size,
+                file_size,
             });
         }
 

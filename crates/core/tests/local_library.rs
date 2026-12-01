@@ -124,7 +124,7 @@ async fn local_library_operates_without_identity_or_axum_and_persists_across_res
         .book_command_service()
         .create_book(CreateBookCommand {
             title: "Smoke Pattern PDF".into(),
-            hash: pdf_hash.clone(),
+            file_hash: pdf_hash.clone(),
         })
         .await
         .expect("create pdf book");
@@ -134,7 +134,7 @@ async fn local_library_operates_without_identity_or_axum_and_persists_across_res
         .book_command_service()
         .create_book(CreateBookCommand {
             title: "Smoke Cover EPUB".into(),
-            hash: epub_hash.clone(),
+            file_hash: epub_hash.clone(),
         })
         .await
         .expect("create epub book");
@@ -275,7 +275,7 @@ async fn local_library_wal_checkpoint_keeps_database_self_contained_for_offline_
         .book_command_service()
         .create_book(CreateBookCommand {
             title: "WAL Checkpoint Book".into(),
-            hash,
+            file_hash: hash,
         })
         .await
         .expect("create book");
@@ -483,8 +483,8 @@ async fn local_book_file_storage_supports_info_open_range_and_positional_read_wi
         assert!(matches!(
             err,
             LibraryApplicationError::BookFile(BookFileApplicationError::RangeNotSatisfiable {
-                size
-            }) if size == epub_size
+                file_size
+            }) if file_size == epub_size
         ));
     }
 
@@ -538,8 +538,8 @@ async fn local_book_file_storage_supports_info_open_range_and_positional_read_wi
         assert!(matches!(
             err,
             LibraryApplicationError::BookFile(BookFileApplicationError::RangeNotSatisfiable {
-                size
-            }) if size == epub_size
+                file_size
+            }) if file_size == epub_size
         ));
     }
 }
@@ -604,7 +604,7 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
         .book_command_service()
         .create_book(CreateBookCommand {
             title: "Sample Metadata Book".into(),
-            hash,
+            file_hash: hash,
         })
         .await
         .expect("create book");
@@ -618,7 +618,7 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
         .expect("get initial metadata");
     assert_eq!(initial_meta.book_id, created.id);
     assert_eq!(initial_meta.book_type, "EPUB");
-    assert_eq!(initial_meta.size, epub_bytes.len() as u64);
+    assert_eq!(initial_meta.file_size, epub_bytes.len() as u64);
     assert_eq!(initial_meta.page_count, None);
     assert_eq!(initial_meta.created_at, created.created_at);
     let initial_updated_at: jiff::Timestamp = initial_meta.updated_at.parse().unwrap();
@@ -664,7 +664,7 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
     );
     assert_eq!(persisted.identifier.as_deref(), Some("CN:11-0106"));
     assert_eq!(persisted.page_count, None);
-    assert_eq!(persisted.size, epub_bytes.len() as u64);
+    assert_eq!(persisted.file_size, epub_bytes.len() as u64);
     assert_eq!(persisted.created_at, created.created_at);
     let persisted_updated_at: jiff::Timestamp = persisted.updated_at.parse().unwrap();
     assert!(persisted_updated_at >= initial_updated_at);
@@ -799,7 +799,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
         .book_command_service()
         .create_book(CreateBookCommand {
             title: "Bookmarks EPUB".into(),
-            hash: epub_hash,
+            file_hash: epub_hash,
         })
         .await
         .expect("create epub book");
@@ -807,7 +807,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
         .book_command_service()
         .create_book(CreateBookCommand {
             title: "Bookmarks PDF".into(),
-            hash: pdf_hash,
+            file_hash: pdf_hash,
         })
         .await
         .expect("create pdf book");

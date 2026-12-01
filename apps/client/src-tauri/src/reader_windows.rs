@@ -1166,7 +1166,7 @@ impl ReaderWindowCoordinator {
             })?;
             BookOpenSpec {
                 book_id: found.id,
-                book_hash: found.hash,
+                book_hash: found.file_hash,
                 title: found.title,
                 format: found.book_type,
             }

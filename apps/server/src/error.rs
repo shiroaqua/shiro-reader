@@ -341,8 +341,10 @@ impl From<LibraryApplicationError> for AppError {
                 BookFileApplicationError::SizeMismatch => AppError::BadRequest {
                     message: "library.book.file.size_mismatch",
                 },
-                BookFileApplicationError::RangeNotSatisfiable { size } => {
-                    AppError::RangeNotSatisfiable { total_size: size }
+                BookFileApplicationError::RangeNotSatisfiable { file_size } => {
+                    AppError::RangeNotSatisfiable {
+                        total_size: file_size,
+                    }
                 }
                 BookFileApplicationError::AlreadyExists => AppError::Conflict {
                     message: "library.book.file.already_exists",
@@ -790,7 +792,7 @@ mod tests {
                 ErrorCode::BookFileSizeMismatch,
             ),
             (
-                BookFileApplicationError::RangeNotSatisfiable { size: 123 },
+                BookFileApplicationError::RangeNotSatisfiable { file_size: 123 },
                 StatusCode::RANGE_NOT_SATISFIABLE,
                 ErrorCode::BookFileRangeNotSatisfiable,
             ),

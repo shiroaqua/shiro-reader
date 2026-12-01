@@ -22,9 +22,9 @@ use shiro_core::{
                 HighlightOutput, TrashedBookOutput,
             },
             queries::{
-                GetBookCoverQuery, GetBookFileInfoQuery, GetBookMetadataQuery, GetBookNavigationQuery,
-                GetBookmarkQuery, GetBooksQuery, GetHighlightQuery, ListBookmarksQuery,
-                ListHighlightsQuery,
+                GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookMetadataQuery,
+                GetBookNavigationQuery, GetBookmarkQuery, GetBooksQuery, GetHighlightQuery,
+                ListBookmarksQuery, ListHighlightsQuery,
             },
         },
         ports::CoverByteStream,
@@ -1992,7 +1992,7 @@ impl ClientRuntime {
             LibraryBackend::Local(lib) => {
                 let descriptor = lib
                     .book_query_service()
-                    .get_book_file_info(GetBookFileInfoQuery {
+                    .get_book_file_descriptor(GetBookFileDescriptorQuery {
                         id: book_id.to_owned(),
                     })
                     .await
@@ -2007,17 +2007,17 @@ impl ClientRuntime {
                 }
                 let source = BookByteSource::Local {
                     book_files: Arc::clone(lib.book_file_service()),
-                    hash: descriptor.hash,
-                    total_size: descriptor.size,
+                    hash: descriptor.file_hash,
+                    total_size: descriptor.file_size,
                 };
-                Ok((source, descriptor.hash, descriptor.size))
+                Ok((source, descriptor.file_hash, descriptor.file_size))
             }
             LibraryBackend::Cloud(cloud) => {
-                let info = cloud
+                let descriptor = cloud
                     .head_book_file(book_id)
                     .await
                     .map_err(|code| self.error_dispatcher.dispatch_operation(code))?;
-                if info.book_type != BookType::EPUB {
+                if descriptor.book_type != BookType::EPUB {
                     return Err(self
                         .error_dispatcher
                         .dispatch_operation(ErrorCode::ReaderUnsupportedFormat));
@@ -2026,10 +2026,10 @@ impl ClientRuntime {
                     client: Arc::clone(cloud),
                     cache: Arc::clone(self.epub_sessions.chunk_cache()),
                     book_id: Arc::from(book_id),
-                    hash: info.hash,
-                    total_size: info.size,
+                    hash: descriptor.file_hash,
+                    total_size: descriptor.file_size,
                 };
-                Ok((source, info.hash, info.size))
+                Ok((source, descriptor.file_hash, descriptor.file_size))
             }
         }
     }
