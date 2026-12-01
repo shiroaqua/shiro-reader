@@ -3,14 +3,15 @@ use std::{
     sync::Arc,
 };
 
+use blake3::Hash;
 use shiro_domain::library::{
     book::{
         entity::{Book, BookMetadata, Bookmark},
-        errors::{BookDomainError, BookMetadataDomainError},
+        errors::{BookDomainError, BookMetadataDomainError, BookmarkDomainError},
         locator::{BookAnchor, BookProgression, EpubResourcePath, SectionKey},
         value_objects::{
-            BookAuthor, BookDescription, BookType, BookHash, BookId, BookIdentifier,
-            BookLanguage, BookPublishedDate, BookPublisher, BookStatus, BookSubtitle, BookTitle,
+            BookAuthor, BookDescription, BookHash, BookId, BookIdentifier, BookLanguage,
+            BookPublishedDate, BookPublisher, BookStatus, BookSubtitle, BookTitle, BookType,
             BookmarkId, BookmarkLabel,
         },
     },
@@ -21,41 +22,63 @@ use shiro_domain::library::{
     },
     tag::value_objects::BookTagStatus,
 };
+use uuid::Uuid;
 
-use crate::library::{
-    book::{
-        commands::{
-            ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
-            ClearBookmarkLabelCommand, CreateBookCommand, CreateBookmarkCommand,
-            CreateHighlightCommand, DeleteBookCommand,
-            DeleteBookmarkCommand, DeleteBooksCommand, DeleteHighlightCommand, GetBookCoverCommand,
-            EditBookMetadataCommand, OpenBookFileRangeCommand, PermanentlyDeleteBooksCommand,
-            RenameBookCommand, RestoreBookIdCommand,
+use crate::{
+    db::{
+        models::{
+            BookBookmarkRecord, BookMetadataRecord, BookRecord, BookSpanRecord,
+            BookSpanSectionRecord,
         },
-        dto::{
-            BookFileDescriptor, BookMetadataOutput, BookNavigationOutput, BookmarkOutput,
-            CreateBookOutput, GetBookOutput, HighlightOutput, TrashedBookOutput,
-        },
-        errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
-        file::{errors::BookFileApplicationError, service::BookFileService},
-        queries::{
-            GetBookFileInfoQuery, GetBookMetadataQuery, GetBookNavigationQuery, GetBookmarkQuery,
-            GetBooksQuery, GetHighlightQuery, ListBookmarksQuery, ListHighlightsQuery,
+        scalars::{
+            DbBookAuthors, DbBookHash, DbBookmarkLocator, DbHighlightLocator, DbTimestamp,
         },
     },
-    errors::LibraryApplicationError,
-    ports::{
-        BookFileMetadata, BookFileStore, BookRepository, BookTransaction, CoverByteStream,
-        OpenedBookFile,
+    library::{
+        book::{
+            commands::{
+                ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
+                ClearBookmarkLabelCommand, CreateBookCommand, CreateBookmarkCommand,
+                CreateHighlightCommand, DeleteBookCommand, DeleteBookmarkCommand,
+                DeleteBooksCommand, DeleteHighlightCommand, EditBookMetadataCommand,
+                PermanentlyDeleteBooksCommand, RenameBookCommand, RestoreBookIdCommand,
+            },
+            dto::{
+                BookFileDescriptor, BookMetadataOutput, BookNavigationOutput, BookmarkOutput,
+                CreateBookOutput, GetBookOutput, HighlightAppearanceDto, HighlightOutput,
+                HighlightStyleDto, TrashedBookOutput,
+            },
+            errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
+            file::{errors::BookFileApplicationError, service::BookFileService},
+            queries::{
+                GetBookCoverQuery, GetBookFileInfoQuery, GetBookMetadataQuery,
+                GetBookNavigationQuery, GetBookmarkQuery, GetBooksQuery, GetHighlightQuery,
+                ListBookmarksQuery, ListHighlightsQuery, OpenBookFileRangeQuery,
+            },
+        },
+        errors::LibraryApplicationError,
+        ports::{
+            BookFileMetadata, BookFileStore, BookRepository, BookTransaction, CoverByteStream,
+            OpenedBookFile,
+        },
     },
 };
 
-pub struct BookService<R, F> {
+pub struct BookCommandService<R, F> {
     repository: R,
     bookfile: Arc<BookFileService<F>>,
 }
 
-impl<R, F> BookService<R, F> {
+impl<R: Clone, F> Clone for BookCommandService<R, F> {
+    fn clone(&self) -> Self {
+        Self {
+            repository: self.repository.clone(),
+            bookfile: Arc::clone(&self.bookfile),
+        }
+    }
+}
+
+impl<R, F> BookCommandService<R, F> {
     pub fn new(repository: R, bookfile: Arc<BookFileService<F>>) -> Self {
         Self {
             repository,
@@ -92,7 +115,7 @@ fn parse_optional_metadata<T>(
     }
 }
 
-impl<R, F> BookService<R, F>
+impl<R, F> BookCommandService<R, F>
 where
     R: BookRepository,
     F: BookFileStore,
@@ -234,27 +257,6 @@ where
         Ok(())
     }
 
-    pub async fn list_trashed_book(&mut self) -> Result<Vec<TrashedBookOutput>, LibraryApplicationError> {
-        self.repository
-            .list_trashed()
-            .await?
-            .into_iter()
-            .map(|book| {
-                let BookStatus::Deleted { deleted_at } = book.status() else {
-                    return Err(BookApplicationError::NotDeleted.into());
-                };
-                let book_type = self
-                    .bookfile
-                    .get_book_type(book.hash())
-                    .ok_or(BookFileApplicationError::Unsupported)?;
-                Ok(TrashedBookOutput {
-                    book: (book, book_type).into(),
-                    deleted_at: deleted_at.to_string(),
-                })
-            })
-            .collect()
-    }
-
     pub async fn rename_book(
         &mut self,
         command: RenameBookCommand,
@@ -267,96 +269,6 @@ where
         tx.apply_book_change(change).await?;
         tx.commit().await?;
         Ok(())
-    }
-
-    pub async fn list_books(
-        &mut self,
-        query: GetBooksQuery,
-    ) -> Result<Vec<GetBookOutput>, LibraryApplicationError> {
-        let ids = query
-            .ids
-            .iter()
-            .map(BookId::parse)
-            .collect::<Result<Vec<_>, _>>()?;
-        self.repository
-            .list_active(&ids)
-            .await?
-            .into_iter()
-            .map(|book| {
-                let book_type = self
-                    .bookfile
-                    .get_book_type(book.hash())
-                    .ok_or(BookFileApplicationError::Unsupported)?;
-                Ok((book, book_type).into())
-            })
-            .collect()
-    }
-
-    pub async fn get_cover(
-        &mut self,
-        command: GetBookCoverCommand,
-    ) -> Result<(CoverByteStream, String), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        let book = self.repository.find_by_id(&id).await?;
-        self.bookfile.download_book_cover_file(*book.hash()).await
-    }
-    
-    pub async fn get_book_navigation(
-        &mut self,
-        query: GetBookNavigationQuery,
-    ) -> Result<BookNavigationOutput, LibraryApplicationError> {
-        let id = BookId::parse(query.id)?;
-        let book = self.repository.find_by_id(&id).await?;
-        if book.status() != BookStatus::Active {
-            return Err(BookApplicationError::AlreadyDeleted.into());
-        }
-        let hash = *book.hash();
-        if self.bookfile.get_book_file_metadata(&hash).is_none() {
-            return Err(BookFileApplicationError::NotFound.into());
-        }
-        let navigation = self.bookfile.extract_book_navigation(&hash).await;
-        Ok(navigation.into())
-    }
-
-    pub async fn get_book_file_info(
-        &mut self,
-        query: GetBookFileInfoQuery,
-    ) -> Result<BookFileDescriptor, LibraryApplicationError> {
-        let id = BookId::parse(query.id)?;
-        let book = self.repository.find_by_id(&id).await?;
-        if book.status() != BookStatus::Active {
-            return Err(BookApplicationError::AlreadyDeleted.into());
-        }
-        let hash = *book.hash();
-        let file_meta = self
-            .bookfile
-            .get_book_file_metadata(&hash)
-            .ok_or(BookFileApplicationError::NotFound)?;
-        Ok(BookFileDescriptor {
-            hash,
-            book_type: file_meta.book_type(),
-            size: file_meta.file_size(),
-        })
-    }
-
-    pub async fn get_book_metadata(
-        &mut self,
-        query: GetBookMetadataQuery,
-    ) -> Result<BookMetadataOutput, LibraryApplicationError> {
-        let id = BookId::parse(query.id)?;
-        let book = self.repository.find_by_id(&id).await?;
-        if book.status() != BookStatus::Active {
-            return Err(BookApplicationError::AlreadyDeleted.into());
-        }
-        let file_meta = self
-            .bookfile
-            .get_book_file_metadata(book.hash())
-            .ok_or(BookFileApplicationError::NotFound)?;
-        let book_type = file_meta.book_type();
-        let file_size = file_meta.file_size();
-        let page_count = file_meta.page_count().await;
-        let metadata = self.repository.find_metadata_by_book_id(&id).await?;
-        Ok((book, metadata, book_type, file_size, page_count).into())
     }
 
     pub async fn edit_book_metadata(
@@ -394,34 +306,6 @@ where
         Ok(())
     }
 
-    pub async fn open_book_file_range(
-        &mut self,
-        command: OpenBookFileRangeCommand,
-    ) -> Result<(BookFileDescriptor, OpenedBookFile<F::Reader>), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        let book = self.repository.find_by_id(&id).await?;
-        if book.status() != BookStatus::Active {
-            return Err(BookApplicationError::AlreadyDeleted.into());
-        }
-        let hash = *book.hash();
-        let file_meta = self
-            .bookfile
-            .get_book_file_metadata(&hash)
-            .ok_or(BookFileApplicationError::NotFound)?;
-        let opened = self
-            .bookfile
-            .open_book_file_range(&hash, command.offset, command.length)
-            .await?;
-        Ok((
-            BookFileDescriptor {
-                hash,
-                book_type: file_meta.book_type(),
-                size: file_meta.file_size(),
-            },
-            opened,
-        ))
-    }
-
     pub async fn create_bookmark(
         &mut self,
         command: CreateBookmarkCommand,
@@ -432,12 +316,14 @@ where
         let label = command.label.map(BookmarkLabel::parse).transpose()?;
 
         let mut tx = self.repository.begin_transaction().await?;
-        let book = tx.find_by_id(&book_id).await?;
-        ensure_active_book(&book)?;
+        let guard = tx.find_book_write_guard(&book_id).await?;
+        if guard.is_deleted {
+            return Err(BookApplicationError::AlreadyDeleted.into());
+        }
 
         let file_meta = self
             .bookfile
-            .get_book_file_metadata(book.hash())
+            .get_book_file_metadata(&guard.hash)
             .ok_or(BookFileApplicationError::Unsupported)?;
         if locator.book_type() != file_meta.book_type() {
             return Err(BookApplicationError::LocatorFormatMismatch.into());
@@ -463,55 +349,6 @@ where
         let created = tx.create_bookmark(bookmark).await?;
         tx.commit().await?;
         Ok(created.into())
-    }
-
-    pub async fn get_bookmark(
-        &mut self,
-        query: GetBookmarkQuery,
-    ) -> Result<BookmarkOutput, LibraryApplicationError> {
-        let book_id = BookId::parse(query.book_id)?;
-        let bookmark_id = BookmarkId::parse(query.bookmark_id)?;
-
-        let book = self.repository.find_by_id(&book_id).await?;
-        ensure_active_book(&book)?;
-
-        let bookmark = self.repository.find_bookmark_by_id(&bookmark_id).await?;
-        if bookmark.book_id() != &book_id {
-            return Err(BookmarkApplicationError::NotFound.into());
-        }
-        Ok(bookmark.into())
-    }
-
-    pub async fn list_bookmarks(
-        &mut self,
-        query: ListBookmarksQuery,
-    ) -> Result<Vec<BookmarkOutput>, LibraryApplicationError> {
-        let book_id = BookId::parse(query.book_id)?;
-        let section = parse_section_filter(query.href, query.page_index)?;
-
-        let book = self.repository.find_by_id(&book_id).await?;
-        ensure_active_book(&book)?;
-
-        let file_meta = self
-            .bookfile
-            .get_book_file_metadata(book.hash())
-            .ok_or(BookFileApplicationError::Unsupported)?;
-        if let Some(section_key) = &section {
-            ensure_section_matches_book_type(section_key, file_meta.book_type())?;
-        }
-
-        let mut bookmarks = match section {
-            Some(section_key) => {
-                self.repository
-                    .list_bookmarks_by_book_and_section(&book_id, &section_key)
-                    .await?
-            }
-            None => self.repository.list_bookmarks_by_book(&book_id).await?,
-        };
-        bookmarks.sort_by(|a, b| {
-            (a.created_at(), a.id().as_uuid()).cmp(&(b.created_at(), b.id().as_uuid()))
-        });
-        Ok(bookmarks.into_iter().map(Into::into).collect())
     }
 
     pub async fn change_bookmark_label(
@@ -543,8 +380,10 @@ where
         let bookmark_id = BookmarkId::parse(command.bookmark_id)?;
 
         let mut tx = self.repository.begin_transaction().await?;
-        let book = tx.find_by_id(&book_id).await?;
-        ensure_active_book(&book)?;
+        let guard = tx.find_book_write_guard(&book_id).await?;
+        if guard.is_deleted {
+            return Err(BookApplicationError::AlreadyDeleted.into());
+        }
 
         let bookmark = tx.find_bookmark_by_id(&bookmark_id).await?;
         if bookmark.book_id() != &book_id {
@@ -562,8 +401,10 @@ where
         label: Option<BookmarkLabel>,
     ) -> Result<BookmarkOutput, LibraryApplicationError> {
         let mut tx = self.repository.begin_transaction().await?;
-        let book = tx.find_by_id(book_id).await?;
-        ensure_active_book(&book)?;
+        let guard = tx.find_book_write_guard(book_id).await?;
+        if guard.is_deleted {
+            return Err(BookApplicationError::AlreadyDeleted.into());
+        }
 
         let mut bookmark = tx.find_bookmark_by_id(bookmark_id).await?;
         if bookmark.book_id() != book_id {
@@ -586,12 +427,14 @@ where
         let appearance = command.appearance.try_into_domain()?;
 
         let mut tx = self.repository.begin_transaction().await?;
-        let book = tx.find_by_id(&book_id).await?;
-        ensure_active_book(&book)?;
+        let guard = tx.find_book_write_guard(&book_id).await?;
+        if guard.is_deleted {
+            return Err(BookApplicationError::AlreadyDeleted.into());
+        }
 
         let file_meta = self
             .bookfile
-            .get_book_file_metadata(book.hash())
+            .get_book_file_metadata(&guard.hash)
             .ok_or(BookFileApplicationError::Unsupported)?;
         if locator.book_type() != file_meta.book_type() {
             return Err(BookApplicationError::LocatorFormatMismatch.into());
@@ -628,59 +471,6 @@ where
         Ok(HighlightOutput::try_from_span(created).expect("created highlight has appearance"))
     }
 
-    pub async fn get_highlight(
-        &mut self,
-        query: GetHighlightQuery,
-    ) -> Result<HighlightOutput, LibraryApplicationError> {
-        let book_id = BookId::parse(query.book_id)?;
-        let span_id = BookSpanId::parse(query.highlight_id)?;
-
-        let book = self.repository.find_by_id(&book_id).await?;
-        ensure_active_book(&book)?;
-
-        let span = self.repository.find_span_by_id(&span_id).await?;
-        if span.book_id() != &book_id {
-            return Err(HighlightApplicationError::NotFound.into());
-        }
-        HighlightOutput::try_from_span(span)
-            .ok_or_else(|| HighlightApplicationError::NotFound.into())
-    }
-
-    pub async fn list_highlights(
-        &mut self,
-        query: ListHighlightsQuery,
-    ) -> Result<Vec<HighlightOutput>, LibraryApplicationError> {
-        let book_id = BookId::parse(query.book_id)?;
-        let section = parse_section_filter(query.href, query.page_index)?;
-
-        let book = self.repository.find_by_id(&book_id).await?;
-        ensure_active_book(&book)?;
-
-        let file_meta = self
-            .bookfile
-            .get_book_file_metadata(book.hash())
-            .ok_or(BookFileApplicationError::Unsupported)?;
-        if let Some(section_key) = &section {
-            ensure_section_matches_book_type(section_key, file_meta.book_type())?;
-        }
-
-        let mut spans = match section {
-            Some(section_key) => {
-                self.repository
-                    .list_spans_by_book_and_section(&book_id, &section_key)
-                    .await?
-            }
-            None => self.repository.list_spans_by_book(&book_id).await?,
-        };
-        spans.sort_by(|a, b| {
-            (a.created_at(), a.id().as_uuid()).cmp(&(b.created_at(), b.id().as_uuid()))
-        });
-        Ok(spans
-            .into_iter()
-            .filter_map(HighlightOutput::try_from_span)
-            .collect())
-    }
-
     pub async fn change_highlight_appearance(
         &mut self,
         command: ChangeHighlightAppearanceCommand,
@@ -690,8 +480,10 @@ where
         let new_appearance = command.appearance.try_into_domain()?;
 
         let mut tx = self.repository.begin_transaction().await?;
-        let book = tx.find_by_id(&book_id).await?;
-        ensure_active_book(&book)?;
+        let guard = tx.find_book_write_guard(&book_id).await?;
+        if guard.is_deleted {
+            return Err(BookApplicationError::AlreadyDeleted.into());
+        }
 
         let mut span = tx.find_span_by_id(&span_id).await?;
         if span.book_id() != &book_id || !span.is_highlight() {
@@ -730,8 +522,10 @@ where
         let span_id = BookSpanId::parse(command.highlight_id)?;
 
         let mut tx = self.repository.begin_transaction().await?;
-        let book = tx.find_by_id(&book_id).await?;
-        ensure_active_book(&book)?;
+        let guard = tx.find_book_write_guard(&book_id).await?;
+        if guard.is_deleted {
+            return Err(BookApplicationError::AlreadyDeleted.into());
+        }
 
         let span = tx.find_span_by_id(&span_id).await?;
         if span.book_id() != &book_id || !span.is_highlight() {
@@ -744,11 +538,644 @@ where
     }
 }
 
-fn ensure_active_book(book: &Book) -> Result<(), LibraryApplicationError> {
-    if book.status() != BookStatus::Active {
-        return Err(BookApplicationError::AlreadyDeleted.into());
+pub struct BookQueryService<F> {
+    db: toasty::Db,
+    bookfile: Arc<BookFileService<F>>,
+}
+
+impl<F> Clone for BookQueryService<F> {
+    fn clone(&self) -> Self {
+        Self {
+            db: self.db.clone(),
+            bookfile: Arc::clone(&self.bookfile),
+        }
     }
-    Ok(())
+}
+
+impl<F> BookQueryService<F> {
+    pub fn new(db: toasty::Db, bookfile: Arc<BookFileService<F>>) -> Self {
+        Self { db, bookfile }
+    }
+}
+
+impl<F> BookQueryService<F>
+where
+    F: BookFileStore,
+{
+    pub async fn list_books(
+        &self,
+        query: GetBooksQuery,
+    ) -> Result<Vec<GetBookOutput>, LibraryApplicationError> {
+        let ids = query
+            .ids
+            .iter()
+            .map(|raw| parse_book_uuid(raw))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut db = self.db.clone();
+        let bf = BookRecord::fields();
+        let filter = match ids.as_slice() {
+            [] => bf.deleted_at().is_none(),
+            [uid] => bf.id().eq(*uid).and(bf.deleted_at().is_none()),
+            uids => bf.id().in_list(uids.to_vec()).and(bf.deleted_at().is_none()),
+        };
+        let rows = BookRecord::filter(filter)
+            .select((
+                bf.id(),
+                bf.title(),
+                bf.hash(),
+                bf.created_at(),
+                bf.updated_at(),
+            ))
+            .exec(&mut db)
+            .await
+            .map_err(map_query_db_err)?;
+
+        rows.into_iter()
+            .map(
+                |(id, title, DbBookHash(hash), DbTimestamp(created_at), DbTimestamp(updated_at))| {
+                    let book_type = self
+                        .bookfile
+                        .get_book_type(&hash)
+                        .ok_or(BookFileApplicationError::Unsupported)?;
+                    Ok(GetBookOutput {
+                        id: id.to_string(),
+                        title,
+                        hash: hash.to_hex().to_string(),
+                        book_type: book_type.to_string(),
+                        created_at: created_at.to_string(),
+                        updated_at: updated_at.to_string(),
+                    })
+                },
+            )
+            .collect()
+    }
+
+    pub async fn get_book_metadata(
+        &self,
+        query: GetBookMetadataQuery,
+    ) -> Result<BookMetadataOutput, LibraryApplicationError> {
+        let book_uuid = parse_book_uuid(&query.id)?;
+        let mut db = self.db.clone();
+        let bf = BookRecord::fields();
+        let book_row = BookRecord::filter(bf.id().eq(book_uuid))
+            .select((bf.hash(), bf.created_at(), bf.updated_at(), bf.deleted_at()))
+            .first()
+            .exec(&mut db)
+            .await
+            .map_err(map_query_db_err)?;
+        let (DbBookHash(hash), DbTimestamp(book_created_at), DbTimestamp(book_updated_at)) =
+            match book_row {
+                None => return Err(BookApplicationError::NotFound.into()),
+                Some((_, _, _, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
+                Some((hash, created_at, updated_at, None)) => (hash, created_at, updated_at),
+            };
+
+        let file_meta = self
+            .bookfile
+            .get_book_file_metadata(&hash)
+            .ok_or(BookFileApplicationError::NotFound)?;
+        let book_type = file_meta.book_type();
+        let file_size = file_meta.file_size();
+        let page_count = file_meta.page_count().await;
+
+        let mf = BookMetadataRecord::fields();
+        let (
+            (subtitle, DbBookAuthors(authors), publisher, published_date),
+            (language, description, identifier, DbTimestamp(meta_updated_at)),
+        ) = BookMetadataRecord::filter(
+            mf.book_id()
+                .eq(book_uuid)
+                .and(mf.deleted_at().is_none()),
+        )
+        .select((
+            (
+                mf.subtitle(),
+                mf.authors(),
+                mf.publisher(),
+                mf.published_date(),
+            ),
+            (
+                mf.language(),
+                mf.description(),
+                mf.identifier(),
+                mf.updated_at(),
+            ),
+        ))
+        .first()
+        .exec(&mut db)
+        .await
+        .map_err(map_query_db_err)?
+        .ok_or(BookApplicationError::NotFound)?;
+
+        Ok(BookMetadataOutput {
+            book_id: book_uuid.to_string(),
+            subtitle,
+            authors,
+            publisher,
+            published_date,
+            language,
+            description,
+            identifier,
+            book_type: book_type.to_string(),
+            size: file_size,
+            page_count,
+            created_at: book_created_at.to_string(),
+            updated_at: book_updated_at.max(meta_updated_at).to_string(),
+        })
+    }
+
+    pub async fn get_bookmark(
+        &self,
+        query: GetBookmarkQuery,
+    ) -> Result<BookmarkOutput, LibraryApplicationError> {
+        let book_uuid = parse_book_uuid(&query.book_id)?;
+        let bookmark_uuid = parse_bookmark_uuid(&query.bookmark_id)?;
+        let mut db = self.db.clone();
+        let bf = BookRecord::fields();
+        match BookRecord::filter(bf.id().eq(book_uuid))
+            .select((bf.id(), bf.deleted_at()))
+            .first()
+            .exec(&mut db)
+            .await
+            .map_err(map_query_db_err)?
+        {
+            None => return Err(BookApplicationError::NotFound.into()),
+            Some((_, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
+            Some((_, None)) => {}
+        }
+
+        let bmf = BookBookmarkRecord::fields();
+        let (
+            (id, book_id, DbBookmarkLocator(locator), progression),
+            (label, DbTimestamp(created_at), DbTimestamp(updated_at)),
+        ) = BookBookmarkRecord::filter(
+            bmf.id()
+                .eq(bookmark_uuid)
+                .and(bmf.book_id().eq(book_uuid)),
+        )
+        .select((
+            (bmf.id(), bmf.book_id(), bmf.locator(), bmf.progression()),
+            (bmf.label(), bmf.created_at(), bmf.updated_at()),
+        ))
+        .first()
+        .exec(&mut db)
+        .await
+        .map_err(map_query_db_err)?
+        .ok_or(BookmarkApplicationError::NotFound)?;
+
+        Ok(BookmarkOutput {
+            id: id.to_string(),
+            book_id: book_id.to_string(),
+            locator,
+            progression,
+            label,
+            created_at: created_at.to_string(),
+            updated_at: updated_at.to_string(),
+        })
+    }
+
+    pub async fn list_bookmarks(
+        &self,
+        query: ListBookmarksQuery,
+    ) -> Result<Vec<BookmarkOutput>, LibraryApplicationError> {
+        let book_uuid = parse_book_uuid(&query.book_id)?;
+        let section = parse_section_filter(query.href, query.page_index)?;
+        let mut db = self.db.clone();
+        let bf = BookRecord::fields();
+        let DbBookHash(hash) = match BookRecord::filter(bf.id().eq(book_uuid))
+            .select((bf.hash(), bf.deleted_at()))
+            .first()
+            .exec(&mut db)
+            .await
+            .map_err(map_query_db_err)?
+        {
+            None => return Err(BookApplicationError::NotFound.into()),
+            Some((_, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
+            Some((hash, None)) => hash,
+        };
+
+        let file_meta = self
+            .bookfile
+            .get_book_file_metadata(&hash)
+            .ok_or(BookFileApplicationError::Unsupported)?;
+        if let Some(sk) = &section {
+            ensure_section_matches_book_type(sk, file_meta.book_type())?;
+        }
+
+        let bmf = BookBookmarkRecord::fields();
+        let filter = match &section {
+            Some(sk) => bmf
+                .book_id()
+                .eq(book_uuid)
+                .and(bmf.section_key().eq(sk.as_key_str().into_owned())),
+            None => bmf.book_id().eq(book_uuid),
+        };
+        let mut rows = BookBookmarkRecord::filter(filter)
+            .select((
+                (bmf.id(), bmf.book_id(), bmf.locator(), bmf.progression()),
+                (bmf.label(), bmf.created_at(), bmf.updated_at()),
+            ))
+            .exec(&mut db)
+            .await
+            .map_err(map_query_db_err)?;
+        rows.sort_by(|a, b| (a.1.1.0, a.0.0).cmp(&(b.1.1.0, b.0.0)));
+
+        Ok(rows
+            .into_iter()
+            .map(
+                |(
+                    (id, book_id, DbBookmarkLocator(locator), progression),
+                    (label, DbTimestamp(created_at), DbTimestamp(updated_at)),
+                )| BookmarkOutput {
+                    id: id.to_string(),
+                    book_id: book_id.to_string(),
+                    locator,
+                    progression,
+                    label,
+                    created_at: created_at.to_string(),
+                    updated_at: updated_at.to_string(),
+                },
+            )
+            .collect())
+    }
+
+    pub async fn get_highlight(
+        &self,
+        query: GetHighlightQuery,
+    ) -> Result<HighlightOutput, LibraryApplicationError> {
+        let book_uuid = parse_book_uuid(&query.book_id)?;
+        let span_uuid = parse_highlight_uuid(&query.highlight_id)?;
+        let mut db = self.db.clone();
+        let bf = BookRecord::fields();
+        match BookRecord::filter(bf.id().eq(book_uuid))
+            .select((bf.id(), bf.deleted_at()))
+            .first()
+            .exec(&mut db)
+            .await
+            .map_err(map_query_db_err)?
+        {
+            None => return Err(BookApplicationError::NotFound.into()),
+            Some((_, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
+            Some((_, None)) => {}
+        }
+
+        let sf = BookSpanRecord::fields();
+        let (
+            (id, book_id, DbHighlightLocator(locator), progression),
+            (quote, style, color, DbTimestamp(created_at), DbTimestamp(updated_at)),
+        ) = BookSpanRecord::filter(
+            sf.id()
+                .eq(span_uuid)
+                .and(sf.book_id().eq(book_uuid))
+                .and(sf.style().is_some()),
+        )
+        .select((
+            (sf.id(), sf.book_id(), sf.locator(), sf.progression()),
+            (
+                sf.quote(),
+                sf.style(),
+                sf.color(),
+                sf.created_at(),
+                sf.updated_at(),
+            ),
+        ))
+        .first()
+        .exec(&mut db)
+        .await
+        .map_err(map_query_db_err)?
+        .ok_or(HighlightApplicationError::NotFound)?;
+
+        let Some(raw_style) = style else {
+            return Err(HighlightApplicationError::NotFound.into());
+        };
+        let style = decode_highlight_style(&raw_style)?;
+
+        Ok(HighlightOutput {
+            id: id.to_string(),
+            book_id: book_id.to_string(),
+            locator,
+            progression,
+            quote,
+            appearance: HighlightAppearanceDto { style, color },
+            created_at: created_at.to_string(),
+            updated_at: updated_at.to_string(),
+        })
+    }
+
+    pub async fn list_highlights(
+        &self,
+        query: ListHighlightsQuery,
+    ) -> Result<Vec<HighlightOutput>, LibraryApplicationError> {
+        let book_uuid = parse_book_uuid(&query.book_id)?;
+        let section = parse_section_filter(query.href, query.page_index)?;
+        let mut db = self.db.clone();
+        let bf = BookRecord::fields();
+        let DbBookHash(hash) = match BookRecord::filter(bf.id().eq(book_uuid))
+            .select((bf.hash(), bf.deleted_at()))
+            .first()
+            .exec(&mut db)
+            .await
+            .map_err(map_query_db_err)?
+        {
+            None => return Err(BookApplicationError::NotFound.into()),
+            Some((_, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
+            Some((hash, None)) => hash,
+        };
+
+        let file_meta = self
+            .bookfile
+            .get_book_file_metadata(&hash)
+            .ok_or(BookFileApplicationError::Unsupported)?;
+        if let Some(sk) = &section {
+            ensure_section_matches_book_type(sk, file_meta.book_type())?;
+        }
+
+        let sf = BookSpanRecord::fields();
+        let filter = match &section {
+            Some(sk) => {
+                let secf = BookSpanSectionRecord::fields();
+                let span_ids = BookSpanSectionRecord::filter(
+                    secf.book_id()
+                        .eq(book_uuid)
+                        .and(secf.section_key().eq(sk.as_key_str().into_owned())),
+                )
+                .select(secf.span_id())
+                .exec(&mut db)
+                .await
+                .map_err(map_query_db_err)?;
+                match span_ids.as_slice() {
+                    [] => return Ok(Vec::new()),
+                    [uid] => sf.id().eq(*uid).and(sf.style().is_some()),
+                    _ => sf.id().in_list(span_ids).and(sf.style().is_some()),
+                }
+            }
+            None => sf.book_id().eq(book_uuid).and(sf.style().is_some()),
+        };
+
+        let mut rows = BookSpanRecord::filter(filter)
+            .select((
+                (sf.id(), sf.book_id(), sf.locator(), sf.progression()),
+                (
+                    sf.quote(),
+                    sf.style(),
+                    sf.color(),
+                    sf.created_at(),
+                    sf.updated_at(),
+                ),
+            ))
+            .exec(&mut db)
+            .await
+            .map_err(map_query_db_err)?;
+        rows.sort_by(|a, b| (a.1.3.0, a.0.0).cmp(&(b.1.3.0, b.0.0)));
+
+        let mut highlights = Vec::with_capacity(rows.len());
+        for (
+            (id, book_id, DbHighlightLocator(locator), progression),
+            (quote, style, color, DbTimestamp(created_at), DbTimestamp(updated_at)),
+        ) in rows
+        {
+            let Some(raw_style) = style else {
+                continue;
+            };
+            let style = decode_highlight_style(&raw_style)?;
+            highlights.push(HighlightOutput {
+                id: id.to_string(),
+                book_id: book_id.to_string(),
+                locator,
+                progression,
+                quote,
+                appearance: HighlightAppearanceDto { style, color },
+                created_at: created_at.to_string(),
+                updated_at: updated_at.to_string(),
+            });
+        }
+        Ok(highlights)
+    }
+
+    pub async fn list_trashed_books(&self) -> Result<Vec<TrashedBookOutput>, LibraryApplicationError> {
+        let mut db = self.db.clone();
+        let bf = BookRecord::fields();
+        let rows = BookRecord::filter(bf.deleted_at().is_some())
+            .select((
+                bf.id(),
+                bf.title(),
+                bf.hash(),
+                bf.created_at(),
+                bf.updated_at(),
+                bf.deleted_at(),
+            ))
+            .exec(&mut db)
+            .await
+            .map_err(map_query_db_err)?;
+
+        rows.into_iter()
+            .map(
+                |(
+                    id,
+                    title,
+                    DbBookHash(hash),
+                    DbTimestamp(created_at),
+                    DbTimestamp(updated_at),
+                    deleted_at,
+                )| {
+                    let Some(DbTimestamp(deleted_at)) = deleted_at else {
+                        return Err(BookApplicationError::NotDeleted.into());
+                    };
+                    let book_type = self
+                        .bookfile
+                        .get_book_type(&hash)
+                        .ok_or(BookFileApplicationError::Unsupported)?;
+                    Ok(TrashedBookOutput {
+                        book: GetBookOutput {
+                            id: id.to_string(),
+                            title,
+                            hash: hash.to_hex().to_string(),
+                            book_type: book_type.to_string(),
+                            created_at: created_at.to_string(),
+                            updated_at: updated_at.to_string(),
+                        },
+                        deleted_at: deleted_at.to_string(),
+                    })
+                },
+            )
+            .collect()
+    }
+
+    pub async fn get_trashed_book_metadata(
+        &self,
+        query: GetBookMetadataQuery,
+    ) -> Result<BookMetadataOutput, LibraryApplicationError> {
+        let book_uuid = parse_book_uuid(&query.id)?;
+        let mut db = self.db.clone();
+        let bf = BookRecord::fields();
+        let book_row = BookRecord::filter(bf.id().eq(book_uuid))
+            .select((bf.hash(), bf.created_at(), bf.updated_at(), bf.deleted_at()))
+            .first()
+            .exec(&mut db)
+            .await
+            .map_err(map_query_db_err)?;
+        let (DbBookHash(hash), DbTimestamp(book_created_at), DbTimestamp(book_updated_at)) =
+            match book_row {
+                None => return Err(BookApplicationError::NotFound.into()),
+                Some((_, _, _, None)) => return Err(BookApplicationError::NotDeleted.into()),
+                Some((hash, created_at, updated_at, Some(_))) => (hash, created_at, updated_at),
+            };
+
+        let file_meta = self
+            .bookfile
+            .get_book_file_metadata(&hash)
+            .ok_or(BookFileApplicationError::NotFound)?;
+        let book_type = file_meta.book_type();
+        let file_size = file_meta.file_size();
+        let page_count = file_meta.page_count().await;
+
+        let mf = BookMetadataRecord::fields();
+        let (
+            (subtitle, DbBookAuthors(authors), publisher, published_date),
+            (language, description, identifier, DbTimestamp(meta_updated_at)),
+        ) = BookMetadataRecord::filter(
+            mf.book_id()
+                .eq(book_uuid)
+                .and(mf.deleted_at().is_some()),
+        )
+        .select((
+            (
+                mf.subtitle(),
+                mf.authors(),
+                mf.publisher(),
+                mf.published_date(),
+            ),
+            (
+                mf.language(),
+                mf.description(),
+                mf.identifier(),
+                mf.updated_at(),
+            ),
+        ))
+        .first()
+        .exec(&mut db)
+        .await
+        .map_err(map_query_db_err)?
+        .ok_or(BookApplicationError::NotFound)?;
+
+        Ok(BookMetadataOutput {
+            book_id: book_uuid.to_string(),
+            subtitle,
+            authors,
+            publisher,
+            published_date,
+            language,
+            description,
+            identifier,
+            book_type: book_type.to_string(),
+            size: file_size,
+            page_count,
+            created_at: book_created_at.to_string(),
+            updated_at: book_updated_at.max(meta_updated_at).to_string(),
+        })
+    }
+
+    pub async fn get_cover(
+        &self,
+        query: GetBookCoverQuery,
+    ) -> Result<(CoverByteStream, String), LibraryApplicationError> {
+        let hash = self.find_book_hash_any(&query.id).await?;
+        self.bookfile.download_book_cover_file(hash).await
+    }
+
+    pub async fn get_book_navigation(
+        &self,
+        query: GetBookNavigationQuery,
+    ) -> Result<BookNavigationOutput, LibraryApplicationError> {
+        let hash = self.find_book_hash_any(&query.id).await?;
+        if self.bookfile.get_book_file_metadata(&hash).is_none() {
+            return Err(BookFileApplicationError::NotFound.into());
+        }
+        let navigation = self.bookfile.extract_book_navigation(&hash).await;
+        Ok(navigation.into())
+    }
+
+    pub async fn get_book_file_info(
+        &self,
+        query: GetBookFileInfoQuery,
+    ) -> Result<BookFileDescriptor, LibraryApplicationError> {
+        let hash = self.find_book_hash_any(&query.id).await?;
+        let file_meta = self
+            .bookfile
+            .get_book_file_metadata(&hash)
+            .ok_or(BookFileApplicationError::NotFound)?;
+        Ok(BookFileDescriptor {
+            hash,
+            book_type: file_meta.book_type(),
+            size: file_meta.file_size(),
+        })
+    }
+
+    pub async fn open_book_file_range(
+        &self,
+        query: OpenBookFileRangeQuery,
+    ) -> Result<(BookFileDescriptor, OpenedBookFile<F::Reader>), LibraryApplicationError> {
+        let hash = self.find_book_hash_any(&query.id).await?;
+        let file_meta = self
+            .bookfile
+            .get_book_file_metadata(&hash)
+            .ok_or(BookFileApplicationError::NotFound)?;
+        let opened = self
+            .bookfile
+            .open_book_file_range(&hash, query.offset, query.length)
+            .await?;
+        Ok((
+            BookFileDescriptor {
+                hash,
+                book_type: file_meta.book_type(),
+                size: file_meta.file_size(),
+            },
+            opened,
+        ))
+    }
+
+    async fn find_book_hash_any(&self, raw_id: &str) -> Result<Hash, LibraryApplicationError> {
+        let book_uuid = parse_book_uuid(raw_id)?;
+        let mut db = self.db.clone();
+        let bf = BookRecord::fields();
+        let DbBookHash(hash) = BookRecord::filter(bf.id().eq(book_uuid))
+            .select(bf.hash())
+            .first()
+            .exec(&mut db)
+            .await
+            .map_err(map_query_db_err)?
+            .ok_or(BookApplicationError::NotFound)?;
+        Ok(hash)
+    }
+}
+
+fn map_query_db_err(error: toasty::Error) -> LibraryApplicationError {
+    BookApplicationError::Storage(error.into()).into()
+}
+
+fn parse_book_uuid(raw: &str) -> Result<Uuid, LibraryApplicationError> {
+    Uuid::parse_str(raw).map_err(|_| BookApplicationError::InvalidId.into())
+}
+
+fn parse_bookmark_uuid(raw: &str) -> Result<Uuid, LibraryApplicationError> {
+    Uuid::parse_str(raw).map_err(|_| BookmarkApplicationError::from(BookmarkDomainError::InvalidId).into())
+}
+
+fn parse_highlight_uuid(raw: &str) -> Result<Uuid, LibraryApplicationError> {
+    Uuid::parse_str(raw).map_err(|_| HighlightApplicationError::from(BookSpanDomainError::InvalidId).into())
+}
+
+fn decode_highlight_style(raw: &str) -> Result<HighlightStyleDto, LibraryApplicationError> {
+    match raw {
+        "highlight" => Ok(HighlightStyleDto::Highlight),
+        "underline" => Ok(HighlightStyleDto::Underline),
+        "wavy_underline" => Ok(HighlightStyleDto::WavyUnderline),
+        "strikethrough" => Ok(HighlightStyleDto::Strikethrough),
+        other => Err(BookApplicationError::Storage(anyhow::anyhow!(
+            "unknown highlight style `{other}`"
+        ))
+        .into()),
+    }
 }
 
 fn parse_section_filter(

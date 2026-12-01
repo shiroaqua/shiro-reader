@@ -34,18 +34,6 @@ pub struct RenameBookCommand {
     pub title: String,
 }
 
-#[derive(Debug)]
-pub struct GetBookCoverCommand {
-    pub id: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct OpenBookFileRangeCommand {
-    pub id: String,
-    pub offset: u64,
-    pub length: Option<u64>,
-}
-
 #[derive(Debug, Clone)]
 pub struct EditBookMetadataCommand {
     pub id: String,

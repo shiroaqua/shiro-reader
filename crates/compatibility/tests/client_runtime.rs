@@ -850,7 +850,7 @@ async fn custom_regex_tags_resolve_to_text_while_preserving_regex_validation() {
             .expect("open local library");
 
         let custom_tag = local
-            .tag_service()
+            .tag_command_service()
             .define_tag(
                 shiro_application::library::tag::commands::CreateTagDefinitionCommand {
                     name: "Code".into(),
@@ -864,7 +864,7 @@ async fn custom_regex_tags_resolve_to_text_while_preserving_regex_validation() {
             .expect("define custom regex tag");
 
         let date_tag = local
-            .tag_service()
+            .tag_command_service()
             .define_tag(
                 shiro_application::library::tag::commands::CreateTagDefinitionCommand {
                     name: "Published".into(),
@@ -878,7 +878,7 @@ async fn custom_regex_tags_resolve_to_text_while_preserving_regex_validation() {
             .expect("define preset date tag");
 
         let plain_text_tag = local
-            .tag_service()
+            .tag_command_service()
             .define_tag(
                 shiro_application::library::tag::commands::CreateTagDefinitionCommand {
                     name: "Note".into(),
@@ -892,7 +892,7 @@ async fn custom_regex_tags_resolve_to_text_while_preserving_regex_validation() {
             .expect("define plain text tag");
 
         let none_tag = local
-            .tag_service()
+            .tag_command_service()
             .define_tag(
                 shiro_application::library::tag::commands::CreateTagDefinitionCommand {
                     name: "Favorite".into(),

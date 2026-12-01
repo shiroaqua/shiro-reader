@@ -4,6 +4,11 @@ pub struct GetBooksQuery {
 }
 
 #[derive(Debug, Clone)]
+pub struct GetBookCoverQuery {
+    pub id: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct GetBookNavigationQuery {
     pub id: String,
 }
@@ -11,6 +16,13 @@ pub struct GetBookNavigationQuery {
 #[derive(Debug, Clone)]
 pub struct GetBookFileInfoQuery {
     pub id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct OpenBookFileRangeQuery {
+    pub id: String,
+    pub offset: u64,
+    pub length: Option<u64>,
 }
 
 #[derive(Debug, Clone)]

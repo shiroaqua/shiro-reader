@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use shiro_application::library::ports::{
-    BookRepository, BookRepositoryError, BookTransaction,
+    BookRepository, BookRepositoryError, BookTransaction, BookWriteGuard,
 };
 use shiro_domain::library::{
     book::{
@@ -10,7 +10,7 @@ use shiro_domain::library::{
             Bookmark, BookmarkChange, BookmarkFields,
         },
         locator::SectionKey,
-        value_objects::{BookId, BookStatus, BookmarkId},
+        value_objects::{BookId, BookmarkId},
     },
     span::{
         entity::{BookSpan, BookSpanChange, BookSpanFields},
@@ -24,7 +24,8 @@ use uuid::Uuid;
 use crate::db::{
     models::{
         BookBookmarkRecord, BookMetadataRecord, BookRecord, BookSpanRecord, BookSpanSectionRecord,
-        BookTagRecord,
+        BookTagRecord, book_to_record, bookmark_to_record, metadata_to_record, record_to_book,
+        record_to_book_tag, record_to_bookmark, record_to_metadata, record_to_span, span_to_record,
     },
     scalars::{DbBookAuthors, DbTimestamp},
     sqlite::sqlite_error,
@@ -44,116 +45,6 @@ impl SqliteBookRepository {
 impl BookRepository for SqliteBookRepository {
     type Tx<'a> = SqliteBookTransaction<'a>;
 
-    async fn find_by_id(&mut self, id: &BookId) -> Result<Book, BookRepositoryError> {
-        find_book_by_id(&mut self.db, id).await
-    }
-
-    async fn find_metadata_by_book_id(
-        &mut self,
-        book_id: &BookId,
-    ) -> Result<BookMetadata, BookRepositoryError> {
-        find_book_metadata_by_id(&mut self.db, book_id).await
-    }
-
-    async fn list_active(&mut self, ids: &[BookId]) -> Result<Vec<Book>, BookRepositoryError> {
-        let books = if ids.is_empty() {
-            BookRecord::all()
-                .exec(&mut self.db)
-                .await
-                .map_err(map_book_db_error)?
-                .into_iter()
-                .map(Book::try_from)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(BookRepositoryError::Storage)?
-        } else {
-            find_books_by_ids(&mut self.db, ids).await?
-        };
-        Ok(books
-            .into_iter()
-            .filter(|book| book.status() == BookStatus::Active)
-            .collect())
-    }
-
-    async fn list_trashed(&mut self) -> Result<Vec<Book>, BookRepositoryError> {
-        let books = BookRecord::all()
-            .exec(&mut self.db)
-            .await
-            .map_err(map_book_db_error)?
-            .into_iter()
-            .map(Book::try_from)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(BookRepositoryError::Storage)?;
-        Ok(books
-            .into_iter()
-            .filter(|book| book.status() != BookStatus::Active)
-            .collect())
-    }
-
-    async fn find_bookmark_by_id(
-        &mut self,
-        id: &BookmarkId,
-    ) -> Result<Bookmark, BookRepositoryError> {
-        find_bookmark_by_id(&mut self.db, id).await
-    }
-
-    async fn list_bookmarks_by_book(
-        &mut self,
-        book_id: &BookId,
-    ) -> Result<Vec<Bookmark>, BookRepositoryError> {
-        let records = BookBookmarkRecord::filter(
-            BookBookmarkRecord::fields()
-                .book_id()
-                .eq(book_id.as_uuid()),
-        )
-        .exec(&mut self.db)
-        .await
-        .map_err(map_bookmark_db_error)?;
-        records
-            .into_iter()
-            .map(Bookmark::try_from)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(BookRepositoryError::Storage)
-    }
-
-    async fn list_bookmarks_by_book_and_section(
-        &mut self,
-        book_id: &BookId,
-        section: &SectionKey,
-    ) -> Result<Vec<Bookmark>, BookRepositoryError> {
-        list_bookmarks_by_book_and_section(&mut self.db, book_id, section).await
-    }
-
-    async fn find_span_by_id(
-        &mut self,
-        id: &BookSpanId,
-    ) -> Result<BookSpan, BookRepositoryError> {
-        find_span_by_id(&mut self.db, id).await
-    }
-
-    async fn list_spans_by_book(
-        &mut self,
-        book_id: &BookId,
-    ) -> Result<Vec<BookSpan>, BookRepositoryError> {
-        let records =
-            BookSpanRecord::filter(BookSpanRecord::fields().book_id().eq(book_id.as_uuid()))
-                .exec(&mut self.db)
-                .await
-                .map_err(map_span_db_error)?;
-        records
-            .into_iter()
-            .map(BookSpan::try_from)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(BookRepositoryError::Storage)
-    }
-
-    async fn list_spans_by_book_and_section(
-        &mut self,
-        book_id: &BookId,
-        section: &SectionKey,
-    ) -> Result<Vec<BookSpan>, BookRepositoryError> {
-        list_spans_by_book_and_section(&mut self.db, book_id, section).await
-    }
-
     async fn begin_transaction(
         &mut self,
     ) -> Result<SqliteBookTransaction<'_>, BookRepositoryError> {
@@ -168,24 +59,24 @@ pub struct SqliteBookTransaction<'a> {
 
 impl BookTransaction for SqliteBookTransaction<'_> {
     async fn create_book(&mut self, book: Book) -> Result<Book, BookRepositoryError> {
-        let record = BookRecord::from(book)
+        let record = book_to_record(book)
             .into_create()
             .exec(&mut self.tx)
             .await
             .map_err(map_book_db_error)?;
-        Book::try_from(record).map_err(BookRepositoryError::Storage)
+        record_to_book(record).map_err(BookRepositoryError::Storage)
     }
 
     async fn create_metadata(
         &mut self,
         metadata: BookMetadata,
     ) -> Result<BookMetadata, BookRepositoryError> {
-        let record = BookMetadataRecord::from(metadata)
+        let record = metadata_to_record(metadata)
             .into_create()
             .exec(&mut self.tx)
             .await
             .map_err(map_book_db_error)?;
-        BookMetadata::try_from(record).map_err(BookRepositoryError::Storage)
+        record_to_metadata(record).map_err(BookRepositoryError::Storage)
     }
 
     async fn find_by_id(&mut self, id: &BookId) -> Result<Book, BookRepositoryError> {
@@ -228,19 +119,38 @@ impl BookTransaction for SqliteBookTransaction<'_> {
         };
         records
             .into_iter()
-            .map(BookMetadata::try_from)
+            .map(record_to_metadata)
             .collect::<Result<Vec<_>, _>>()
             .map_err(BookRepositoryError::Storage)
     }
 
-    async fn list_active_titles(&mut self) -> Result<HashSet<String>, BookRepositoryError> {
-        Ok(BookRecord::all()
+    async fn find_book_write_guard(
+        &mut self,
+        id: &BookId,
+    ) -> Result<BookWriteGuard, BookRepositoryError> {
+        let (hash, deleted_at) = BookRecord::filter(BookRecord::fields().id().eq(id.as_uuid()))
+            .select((BookRecord::fields().hash(), BookRecord::fields().deleted_at()))
+            .first()
             .exec(&mut self.tx)
             .await
             .map_err(map_book_db_error)?
-            .into_iter()
-            .filter_map(|record| record.deleted_at.is_none().then_some(record.title))
-            .collect())
+            .ok_or(BookRepositoryError::NotFound)?;
+        Ok(BookWriteGuard {
+            hash: hash.0,
+            is_deleted: deleted_at.is_some(),
+        })
+    }
+
+    async fn list_active_titles(&mut self) -> Result<HashSet<String>, BookRepositoryError> {
+        Ok(
+            BookRecord::filter(BookRecord::fields().deleted_at().is_none())
+                .select(BookRecord::fields().title())
+                .exec(&mut self.tx)
+                .await
+                .map_err(map_book_db_error)?
+                .into_iter()
+                .collect(),
+        )
     }
 
     async fn apply_book_change(
@@ -285,7 +195,13 @@ impl BookTransaction for SqliteBookTransaction<'_> {
             update.set_subtitle(entity.subtitle().map(|v| v.as_str().to_owned()));
         }
         if fields.contains(BookMetadataFields::AUTHORS) {
-            update.set_authors(DbBookAuthors(entity.authors().to_vec()));
+            update.set_authors(DbBookAuthors(
+                entity
+                    .authors()
+                    .iter()
+                    .map(|author| author.as_str().to_owned())
+                    .collect(),
+            ));
         }
         if fields.contains(BookMetadataFields::PUBLISHER) {
             update.set_publisher(entity.publisher().map(|v| v.as_str().to_owned()));
@@ -347,7 +263,7 @@ impl BookTransaction for SqliteBookTransaction<'_> {
             .await
             .map_err(map_book_db_error)?,
         };
-        Ok(records.into_iter().map(BookTag::from).collect())
+        Ok(records.into_iter().map(record_to_book_tag).collect())
     }
 
     async fn apply_tag_binding_change(
@@ -378,12 +294,12 @@ impl BookTransaction for SqliteBookTransaction<'_> {
         &mut self,
         bookmark: Bookmark,
     ) -> Result<Bookmark, BookRepositoryError> {
-        let record = BookBookmarkRecord::from(bookmark)
+        let record = bookmark_to_record(bookmark)
             .into_create()
             .exec(&mut self.tx)
             .await
             .map_err(map_bookmark_db_error)?;
-        Bookmark::try_from(record).map_err(BookRepositoryError::Storage)
+        record_to_bookmark(record).map_err(BookRepositoryError::Storage)
     }
 
     async fn apply_bookmark_change(
@@ -436,7 +352,7 @@ impl BookTransaction for SqliteBookTransaction<'_> {
 
     async fn create_span(&mut self, span: BookSpan) -> Result<BookSpan, BookRepositoryError> {
         let covered_sections = span.locator().covered_section_keys();
-        let record = BookSpanRecord::from(span)
+        let record = span_to_record(span)
             .into_create()
             .exec(&mut self.tx)
             .await
@@ -452,7 +368,7 @@ impl BookTransaction for SqliteBookTransaction<'_> {
             .await
             .map_err(map_span_db_error)?;
         }
-        BookSpan::try_from(record).map_err(BookRepositoryError::Storage)
+        record_to_span(record).map_err(BookRepositoryError::Storage)
     }
 
     async fn apply_span_change(
@@ -534,7 +450,7 @@ async fn find_book_by_id(
     let record = BookRecord::get_by_id(executor, id.as_uuid())
         .await
         .map_err(map_book_db_error)?;
-    Book::try_from(record).map_err(BookRepositoryError::Storage)
+    record_to_book(record).map_err(BookRepositoryError::Storage)
 }
 
 async fn find_book_metadata_by_id(
@@ -544,7 +460,7 @@ async fn find_book_metadata_by_id(
     let record = BookMetadataRecord::get_by_book_id(executor, book_id.as_uuid())
         .await
         .map_err(map_book_db_error)?;
-    BookMetadata::try_from(record).map_err(BookRepositoryError::Storage)
+    record_to_metadata(record).map_err(BookRepositoryError::Storage)
 }
 
 async fn find_books_by_ids(
@@ -564,7 +480,7 @@ async fn find_books_by_ids(
     };
     records
         .into_iter()
-        .map(Book::try_from)
+        .map(record_to_book)
         .collect::<Result<Vec<_>, _>>()
         .map_err(BookRepositoryError::Storage)
 }
@@ -595,7 +511,7 @@ async fn find_bookmark_by_id(
     let record = BookBookmarkRecord::get_by_id(executor, id.as_uuid())
         .await
         .map_err(map_bookmark_db_error)?;
-    Bookmark::try_from(record).map_err(BookRepositoryError::Storage)
+    record_to_bookmark(record).map_err(BookRepositoryError::Storage)
 }
 
 async fn list_bookmarks_by_book_and_section(
@@ -618,7 +534,7 @@ async fn list_bookmarks_by_book_and_section(
     .map_err(map_bookmark_db_error)?;
     records
         .into_iter()
-        .map(Bookmark::try_from)
+        .map(record_to_bookmark)
         .collect::<Result<Vec<_>, _>>()
         .map_err(BookRepositoryError::Storage)
 }
@@ -645,7 +561,7 @@ async fn find_span_by_id(
     let record = BookSpanRecord::get_by_id(executor, id.as_uuid())
         .await
         .map_err(map_span_db_error)?;
-    BookSpan::try_from(record).map_err(BookRepositoryError::Storage)
+    record_to_span(record).map_err(BookRepositoryError::Storage)
 }
 
 async fn list_spans_by_book_and_section(
@@ -682,7 +598,7 @@ async fn list_spans_by_book_and_section(
 
     span_records
         .into_iter()
-        .map(BookSpan::try_from)
+        .map(record_to_span)
         .collect::<Result<Vec<_>, _>>()
         .map_err(BookRepositoryError::Storage)
 }

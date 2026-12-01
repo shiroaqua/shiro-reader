@@ -16,6 +16,7 @@ use crate::{
             RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
         },
         dto::{BookTagOutput, TagDefinitionOutput, TagTreeNodeOutput},
+        queries::GetBookTagsQuery,
     },
     error::AppError,
 };
@@ -25,7 +26,7 @@ pub async fn create_tag(
     Json(request): Json<DefineTagRequest>,
 ) -> Result<(StatusCode, Json<TagDefinitionOutput>), AppError> {
     let output = state
-        .tag_service()
+        .tag_command_service()
         .define_tag(CreateTagDefinitionCommand {
             name: request.name,
             parent_id: request.parent_id,
@@ -43,7 +44,7 @@ pub async fn change_tag_color(
     Json(request): Json<ChangeTagColorRequest>,
 ) -> Result<StatusCode, AppError> {
     state
-        .tag_service()
+        .tag_command_service()
         .change_tag_color(ChangeTagColorCommand {
             id: tag_id,
             color: request.color,
@@ -58,7 +59,7 @@ pub async fn rename_tag(
     Json(request): Json<RenameTagRequest>,
 ) -> Result<StatusCode, AppError> {
     state
-        .tag_service()
+        .tag_command_service()
         .rename_tag(RenameTagCommand {
             id: tag_id,
             name: request.name,
@@ -73,7 +74,7 @@ pub async fn move_tag(
     Json(request): Json<MoveTagRequest>,
 ) -> Result<StatusCode, AppError> {
     state
-        .tag_service()
+        .tag_command_service()
         .move_tag(MoveTagCommand {
             id: tag_id,
             parent_id: request.parent_id,
@@ -86,7 +87,10 @@ pub async fn get_book_tags(
     state: RoutedState,
     Path(book_id): Path<String>,
 ) -> Result<Json<Vec<BookTagOutput>>, AppError> {
-    let output = state.tag_service().get_book_tags(book_id).await?;
+    let output = state
+        .tag_query_service()
+        .get_book_tags(GetBookTagsQuery { book_id })
+        .await?;
     Ok(Json(output))
 }
 
@@ -96,7 +100,7 @@ pub async fn bind_tag(
     Json(request): Json<BindBookTagRequest>,
 ) -> Result<StatusCode, AppError> {
     state
-        .tag_service()
+        .tag_command_service()
         .bind_book_tag(BindBookTagCommand {
             book_id,
             tag_id: request.tag_id,
@@ -112,7 +116,7 @@ pub async fn unbind_tag(
     Json(request): Json<UnbindBookTagRequest>,
 ) -> Result<StatusCode, AppError> {
     state
-        .tag_service()
+        .tag_command_service()
         .unbind_book_tag(UnbindBookTagCommand {
             book_id,
             tag_id: request.tag_id,
@@ -122,7 +126,7 @@ pub async fn unbind_tag(
 }
 
 pub async fn get_tree(state: RoutedState) -> Result<Json<Vec<TagTreeNodeOutput>>, AppError> {
-    let output = state.tag_service().get_tree().await?;
+    let output = state.tag_query_service().get_tree().await?;
     Ok(Json(output))
 }
 
@@ -135,7 +139,7 @@ pub async fn delete_tag(
         message: "library.tag.invalid_delete_strategy",
     })?;
     state
-        .tag_service()
+        .tag_command_service()
         .undefine_tag(UndefineTagCommand {
             id: tag_id,
             strategy: map_delete_strategy(query.strategy),

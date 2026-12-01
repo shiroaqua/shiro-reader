@@ -5,10 +5,13 @@ use shiro_domain::identity::user::{
     entity::{User, UserChange, UserFields},
     value_objects::{UserId, UserName},
 };
-use toasty::{Db, Executor, Transaction};
-use uuid::Uuid;
+use toasty::{Db, Transaction};
 
-use crate::db::{models::UserRecord, scalars::DbTimestamp, sqlite::sqlite_error};
+use crate::db::{
+    models::{UserRecord, record_to_user, user_to_record},
+    scalars::DbTimestamp,
+    sqlite::sqlite_error,
+};
 
 #[derive(Clone)]
 pub struct SqliteUserRepository {
@@ -31,24 +34,32 @@ impl UserRepository for SqliteUserRepository {
     }
 
     async fn create(&self, user: User) -> Result<User, UserRepositoryError> {
-        let record = UserRecord::from(user)
+        let record = user_to_record(user)
             .into_create()
             .exec(&mut self.db.clone())
             .await
             .map_err(map_user_db_error)?;
-        User::try_from(record).map_err(UserRepositoryError::Storage)
+        record_to_user(record).map_err(UserRepositoryError::Storage)
     }
 
-    async fn delete(&self, user: User) -> Result<(), UserRepositoryError> {
-        UserRecord::filter(UserRecord::fields().id().eq(user.id().as_uuid()))
-            .delete()
-            .exec(&mut self.db.clone())
+    async fn delete_by_id(&self, id: &UserId) -> Result<(), UserRepositoryError> {
+        let mut db = self.db.clone();
+        let mut tx = db.transaction().await.map_err(map_user_db_error)?;
+        let exists = UserRecord::filter(UserRecord::fields().id().eq(id.as_uuid()))
+            .select(UserRecord::fields().id())
+            .first()
+            .exec(&mut tx)
             .await
-            .map_err(map_user_db_error)
-    }
-
-    async fn find_by_id(&self, id: &UserId) -> Result<User, UserRepositoryError> {
-        find_user_by_id(&mut self.db.clone(), id).await
+            .map_err(map_user_db_error)?;
+        if exists.is_none() {
+            return Err(UserRepositoryError::NotFound);
+        }
+        UserRecord::filter(UserRecord::fields().id().eq(id.as_uuid()))
+            .delete()
+            .exec(&mut tx)
+            .await
+            .map_err(map_user_db_error)?;
+        tx.commit().await.map_err(map_user_db_error)
     }
 
     async fn find_by_name(&self, name: UserName) -> Result<Option<User>, UserRepositoryError> {
@@ -58,28 +69,8 @@ impl UserRepository for SqliteUserRepository {
             .await
             .map_err(map_user_db_error)?;
         record
-            .map(User::try_from)
+            .map(record_to_user)
             .transpose()
-            .map_err(UserRepositoryError::Storage)
-    }
-
-    async fn list(&self, ids: &[UserId]) -> Result<Vec<User>, UserRepositoryError> {
-        let query = match ids {
-            [] => UserRecord::all(),
-            [id] => UserRecord::filter(UserRecord::fields().id().eq(id.as_uuid())),
-            ids => UserRecord::filter(
-                UserRecord::fields()
-                    .id()
-                    .in_list(ids.iter().map(UserId::as_uuid).collect::<Vec<Uuid>>()),
-            ),
-        };
-        query
-            .exec(&mut self.db.clone())
-            .await
-            .map_err(map_user_db_error)?
-            .into_iter()
-            .map(User::try_from)
-            .collect::<Result<Vec<_>, _>>()
             .map_err(UserRepositoryError::Storage)
     }
 }
@@ -105,7 +96,10 @@ pub struct SqliteUserTransaction<'a> {
 
 impl UserTransaction for SqliteUserTransaction<'_> {
     async fn find_by_id(&mut self, id: &UserId) -> Result<User, UserRepositoryError> {
-        find_user_by_id(&mut self.tx, id).await
+        let record = UserRecord::get_by_id(&mut self.tx, id.as_uuid())
+            .await
+            .map_err(map_user_db_error)?;
+        record_to_user(record).map_err(UserRepositoryError::Storage)
     }
 
     async fn apply_user_change(
@@ -134,16 +128,6 @@ impl UserTransaction for SqliteUserTransaction<'_> {
     async fn commit(self) -> Result<(), UserRepositoryError> {
         self.tx.commit().await.map_err(map_user_db_error)
     }
-}
-
-async fn find_user_by_id(
-    executor: &mut impl Executor,
-    id: &UserId,
-) -> Result<User, UserRepositoryError> {
-    let record = UserRecord::get_by_id(executor, id.as_uuid())
-        .await
-        .map_err(map_user_db_error)?;
-    User::try_from(record).map_err(UserRepositoryError::Storage)
 }
 
 fn map_user_db_error(error: toasty::Error) -> UserRepositoryError {

@@ -20,7 +20,7 @@ pub async fn login(
     Json(request): Json<LoginRequest>,
 ) -> Result<(StatusCode, Json<LoginOutput>), AppError> {
     let output = state
-        .auth_service
+        .auth_command_service
         .login(LoginCommand {
             username: request.username,
             password: request.password,
@@ -35,7 +35,7 @@ pub async fn refresh_access_token(
     Json(request): Json<RefreshAccessTokenRequest>,
 ) -> Result<(StatusCode, Json<RefreshAccessTokenOutput>), AppError> {
     let output = state
-        .auth_service
+        .auth_command_service
         .refresh_access_token(RefreshAccessTokenCommand {
             token: request.token,
         })
@@ -50,7 +50,7 @@ pub async fn logout(
     Json(request): Json<LogoutRequest>,
 ) -> Result<StatusCode, AppError> {
     state
-        .auth_service
+        .auth_command_service
         .logout(LogoutCommand {
             token: request.token,
         })
@@ -64,7 +64,7 @@ pub async fn me(
     routed: RoutedState,
 ) -> Result<Json<GetUserOutput>, AppError> {
     let mut users = state
-        .user_service
+        .user_query_service
         .get_users(GetUsersQuery {
             ids: vec![routed.user_id],
         })

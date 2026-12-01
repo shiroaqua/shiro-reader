@@ -139,7 +139,7 @@ impl ImportTarget {
     ) -> Result<GetBookOutput, ErrorCode> {
         match self {
             Self::Local(library) => library
-                .book_service()
+                .book_command_service()
                 .create_book(CreateBookCommand { title, hash })
                 .await
                 .map(Into::into)
@@ -457,7 +457,7 @@ where
     }
 
     let created = library
-        .book_service()
+        .book_command_service()
         .create_book(CreateBookCommand { title, hash })
         .await
         .map_err(|err| ErrorCode::from(&err))?;

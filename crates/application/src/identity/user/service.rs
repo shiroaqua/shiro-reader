@@ -4,28 +4,44 @@ use shiro_domain::identity::user::{
     entity::User,
     value_objects::{UserId, UserName, UserPasswordHash},
 };
+use uuid::Uuid;
 
-use crate::identity::{
-    errors::IdentityApplicationError,
-    ports::{IdentityCrypto, UserLibraryProvisioner, UserRepository, UserSession, UserTransaction},
-    user::{
-        commands::{
-            UserChangePasswordCommand, UserRegisterCommand, UserRenameCommand,
-            UserUnregisterCommand,
+use crate::{
+    db::models::UserRecord,
+    identity::{
+        errors::IdentityApplicationError,
+        ports::{
+            IdentityCrypto, UserLibraryProvisioner, UserRepository, UserSession, UserTransaction,
         },
-        dto::GetUserOutput,
-        errors::UserApplicationError,
-        queries::GetUsersQuery,
+        user::{
+            commands::{
+                UserChangePasswordCommand, UserRegisterCommand, UserRenameCommand,
+                UserUnregisterCommand,
+            },
+            dto::GetUserOutput,
+            errors::UserApplicationError,
+            queries::GetUsersQuery,
+        },
     },
 };
 
-pub struct UserService<R, P, C> {
+pub struct UserCommandService<R, P, C> {
     repository: R,
     library_provisioner: Arc<P>,
     crypto: Arc<C>,
 }
 
-impl<R, P, C> UserService<R, P, C> {
+impl<R: Clone, P, C> Clone for UserCommandService<R, P, C> {
+    fn clone(&self) -> Self {
+        Self {
+            repository: self.repository.clone(),
+            library_provisioner: Arc::clone(&self.library_provisioner),
+            crypto: Arc::clone(&self.crypto),
+        }
+    }
+}
+
+impl<R, P, C> UserCommandService<R, P, C> {
     pub fn new(repository: R, library_provisioner: Arc<P>, crypto: Arc<C>) -> Self {
         Self {
             repository,
@@ -35,7 +51,7 @@ impl<R, P, C> UserService<R, P, C> {
     }
 }
 
-impl<R, P, C> UserService<R, P, C>
+impl<R, P, C> UserCommandService<R, P, C>
 where
     R: UserRepository,
     P: UserLibraryProvisioner,
@@ -80,8 +96,7 @@ where
         command: UserUnregisterCommand,
     ) -> Result<(), IdentityApplicationError> {
         let id = UserId::parse(command.id)?;
-        let user = self.repository.find_by_id(&id).await?;
-        self.repository.delete(user).await?;
+        self.repository.delete_by_id(&id).await?;
         self.library_provisioner
             .remove_library(&id.to_string())
             .await
@@ -114,22 +129,54 @@ where
         tx.commit().await?;
         Ok(())
     }
+}
+
+#[derive(Clone)]
+pub struct UserQueryService {
+    db: toasty::Db,
+}
+
+impl UserQueryService {
+    pub fn new(db: toasty::Db) -> Self {
+        Self { db }
+    }
 
     pub async fn get_users(
         &self,
         query: GetUsersQuery,
     ) -> Result<Vec<GetUserOutput>, IdentityApplicationError> {
-        let ids = query
+        let uuids = query
             .ids
             .iter()
-            .map(UserId::parse)
+            .map(|id| Uuid::parse_str(id).map_err(|_| UserApplicationError::InvalidId))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(self
-            .repository
-            .list(&ids)
-            .await?
+
+        let stmt = match uuids.len() {
+            0 => UserRecord::all(),
+            1 => UserRecord::filter(UserRecord::fields().id().eq(uuids[0])),
+            _ => UserRecord::filter(UserRecord::fields().id().in_list(uuids)),
+        }
+        .select((
+            UserRecord::fields().id(),
+            UserRecord::fields().name(),
+            UserRecord::fields().created_at(),
+            UserRecord::fields().updated_at(),
+        ));
+
+        let mut db = self.db.clone();
+        let rows = stmt
+            .exec(&mut db)
+            .await
+            .map_err(|e| UserApplicationError::Storage(e.into()))?;
+
+        Ok(rows
             .into_iter()
-            .map(Into::into)
+            .map(|(id, name, created_at, updated_at)| GetUserOutput {
+                id: id.to_string(),
+                name,
+                created_at: created_at.0.to_string(),
+                updated_at: updated_at.0.to_string(),
+            })
             .collect())
     }
 }

@@ -83,7 +83,7 @@ async fn streaming_upload_is_exempt_from_standard_request_timeout_and_allows_mul
     let state = AppState::build(&cfg).await.unwrap();
 
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "SlowUploader".to_owned(),
             password: PASSWORD.to_owned(),
@@ -91,7 +91,7 @@ async fn streaming_upload_is_exempt_from_standard_request_timeout_and_allows_mul
         .await
         .unwrap();
     let login = state
-        .auth_service
+        .auth_command_service
         .login(LoginCommand {
             username: "SlowUploader".to_owned(),
             password: PASSWORD.to_owned(),

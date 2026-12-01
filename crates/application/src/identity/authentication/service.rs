@@ -5,25 +5,37 @@ use shiro_domain::identity::{
     user::value_objects::{UserId, UserName},
 };
 
-use crate::identity::{
-    authentication::{
-        commands::{
-            LoginCommand, LogoutCommand, RefreshAccessTokenCommand, VerifyAccessTokenCommand,
+use crate::{
+    db::models::AuthAccessTokenRecord,
+    identity::{
+        authentication::{
+            commands::{LoginCommand, LogoutCommand, RefreshAccessTokenCommand},
+            dto::{LoginOutput, RefreshAccessTokenOutput, VerifyAccessTokenOutput},
+            errors::AuthenticationApplicationError,
+            queries::VerifyAccessTokenQuery,
         },
-        dto::{LoginOutput, RefreshAccessTokenOutput, VerifyAccessTokenOutput},
-        errors::AuthenticationApplicationError,
+        errors::IdentityApplicationError,
+        ports::{IdentityCrypto, SessionRepository, UserRepository},
     },
-    errors::IdentityApplicationError,
-    ports::{IdentityCrypto, SessionRepository, UserRepository},
 };
 
-pub struct AuthenticationService<U, S, C> {
+pub struct AuthenticationCommandService<U, S, C> {
     user_repository: U,
     session_repository: S,
     crypto: Arc<C>,
 }
 
-impl<U, S, C> AuthenticationService<U, S, C> {
+impl<U: Clone, S: Clone, C> Clone for AuthenticationCommandService<U, S, C> {
+    fn clone(&self) -> Self {
+        Self {
+            user_repository: self.user_repository.clone(),
+            session_repository: self.session_repository.clone(),
+            crypto: Arc::clone(&self.crypto),
+        }
+    }
+}
+
+impl<U, S, C> AuthenticationCommandService<U, S, C> {
     pub fn new(user_repository: U, session_repository: S, crypto: Arc<C>) -> Self {
         Self {
             user_repository,
@@ -33,7 +45,7 @@ impl<U, S, C> AuthenticationService<U, S, C> {
     }
 }
 
-impl<U, S, C> AuthenticationService<U, S, C>
+impl<U, S, C> AuthenticationCommandService<U, S, C>
 where
     U: UserRepository,
     S: SessionRepository,
@@ -108,19 +120,55 @@ where
         }
         Ok(RefreshAccessTokenOutput { access_token })
     }
+}
 
+pub struct AuthenticationQueryService<C> {
+    db: toasty::Db,
+    crypto: Arc<C>,
+}
+
+impl<C> Clone for AuthenticationQueryService<C> {
+    fn clone(&self) -> Self {
+        Self {
+            db: self.db.clone(),
+            crypto: Arc::clone(&self.crypto),
+        }
+    }
+}
+
+impl<C> AuthenticationQueryService<C> {
+    pub fn new(db: toasty::Db, crypto: Arc<C>) -> Self {
+        Self { db, crypto }
+    }
+}
+
+impl<C> AuthenticationQueryService<C>
+where
+    C: IdentityCrypto,
+{
     pub async fn verify_access_token(
         &self,
-        command: VerifyAccessTokenCommand,
+        query: VerifyAccessTokenQuery,
     ) -> Result<VerifyAccessTokenOutput, IdentityApplicationError> {
-        let user_id = self.crypto.verify_access_token(&command.token)?;
-        if !self
-            .session_repository
-            .contains_access_token(token_hash(&command.token)?)
-            .await?
-        {
+        let user_id = self.crypto.verify_access_token(&query.token)?;
+        let access_hash = blake3::hash(query.token.as_bytes()).to_hex().to_string();
+
+        let mut db = self.db.clone();
+        let found = AuthAccessTokenRecord::filter(
+            AuthAccessTokenRecord::fields()
+                .access_hash()
+                .eq(access_hash),
+        )
+        .select(AuthAccessTokenRecord::fields().access_hash())
+        .first()
+        .exec(&mut db)
+        .await
+        .map_err(|e| AuthenticationApplicationError::Storage(e.into()))?;
+
+        if found.is_none() {
             return Err(AuthenticationApplicationError::InvalidToken.into());
         }
+
         Ok(VerifyAccessTokenOutput { user_id })
     }
 }

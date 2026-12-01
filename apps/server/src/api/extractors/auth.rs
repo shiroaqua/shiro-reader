@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use axum::{extract::FromRequestParts, http::header::AUTHORIZATION};
 use shiro_application::identity::{
-    authentication::{commands::VerifyAccessTokenCommand, errors::AuthenticationApplicationError},
+    authentication::{errors::AuthenticationApplicationError, queries::VerifyAccessTokenQuery},
     errors::IdentityApplicationError,
 };
 use shiro_infrastructure::library_runtime::{
-    SqliteBookService, SqliteLibraryContext, SqliteTagService,
+    SqliteBookCommandService, SqliteBookQueryService, SqliteLibraryContext,
+    SqliteTagCommandService, SqliteTagQueryService,
 };
 
 use crate::{error::AppError, state::AppState};
@@ -21,12 +22,20 @@ pub struct RoutedState {
 }
 
 impl RoutedState {
-    pub fn book_service(&self) -> SqliteBookService {
-        self.library.book_service()
+    pub fn book_command_service(&self) -> SqliteBookCommandService {
+        self.library.book_command_service()
     }
 
-    pub fn tag_service(&self) -> SqliteTagService {
-        self.library.tag_service()
+    pub fn book_query_service(&self) -> SqliteBookQueryService {
+        self.library.book_query_service()
+    }
+
+    pub fn tag_command_service(&self) -> SqliteTagCommandService {
+        self.library.tag_command_service()
+    }
+
+    pub fn tag_query_service(&self) -> SqliteTagQueryService {
+        self.library.tag_query_service()
     }
 }
 
@@ -52,8 +61,8 @@ impl FromRequestParts<AppState> for RoutedState {
         }
 
         let user_id = state
-            .auth_service
-            .verify_access_token(VerifyAccessTokenCommand {
+            .auth_query_service
+            .verify_access_token(VerifyAccessTokenQuery {
                 token: token.to_owned(),
             })
             .await?

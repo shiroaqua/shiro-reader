@@ -558,7 +558,7 @@ async fn cloud_single_flight_coalesces_duplicate_file_uploads_and_supports_leade
 
     let state = build_real_v1_server_state(&server_root).await;
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "UploadUser".to_owned(),
             password: "password123".to_owned(),
@@ -730,7 +730,7 @@ async fn cloud_session_invalidation_during_upload_aborts_without_deadlock() {
 
     let state = build_real_v1_server_state(&server_root).await;
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "RevokedUser".to_owned(),
             password: "password123".to_owned(),
@@ -1041,7 +1041,7 @@ async fn cloud_logout_and_session_invalidation_clear_failed_tasks_across_session
     let state = build_real_v1_server_state(&server_root).await;
     for name in ["AliceUser", "BobUser"] {
         state
-            .user_service
+            .user_command_service
             .register(UserRegisterCommand {
                 name: name.to_owned(),
                 password: "password123".to_owned(),
@@ -1115,7 +1115,7 @@ async fn cloud_single_flight_propagates_deterministic_error_without_redundant_re
 
     let state = build_real_v1_server_state(&server_root).await;
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "CorruptUser".to_owned(),
             password: "password123".to_owned(),

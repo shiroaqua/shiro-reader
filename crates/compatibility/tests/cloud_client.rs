@@ -354,7 +354,7 @@ async fn single_flight_refresh_coalescing_transient_offline_recovery_and_revocat
     let server_root = tempfile::tempdir().unwrap();
     let state = build_real_v1_server_state(server_root.path()).await;
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "Alice".into(),
             password: "password123".into(),
@@ -489,7 +489,7 @@ async fn single_flight_refresh_coalescing_transient_offline_recovery_and_revocat
         .refresh_token
         .clone();
     state
-        .auth_service
+        .auth_command_service
         .logout(
             shiro_reader_server::application::identity::authentication::commands::LogoutCommand {
                 token: saved_refresh,
@@ -516,7 +516,7 @@ async fn cloud_end_to_end_library_crud_streaming_upload_cover_and_user_isolation
     let state = build_real_v1_server_state(server_root.path()).await;
     for user in ["Alice", "Bob"] {
         state
-            .user_service
+            .user_command_service
             .register(UserRegisterCommand {
                 name: user.into(),
                 password: "password123".into(),
@@ -658,7 +658,7 @@ async fn client_runtime_cloud_lifecycle_mode_isolation_session_push_and_zero_tok
     let server_root = tempfile::tempdir().unwrap();
     let state = build_real_v1_server_state(server_root.path()).await;
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "CloudUser".into(),
             password: "password123".into(),
@@ -832,7 +832,7 @@ async fn client_runtime_cloud_lifecycle_mode_isolation_session_push_and_zero_tok
         .refresh_token
         .clone();
     state
-        .auth_service
+        .auth_command_service
         .logout(
             shiro_reader_server::application::identity::authentication::commands::LogoutCommand {
                 token: saved_refresh,
@@ -888,7 +888,7 @@ async fn persistent_401_after_successful_refresh_clears_session_and_notifies() {
     let server_root = tempfile::tempdir().unwrap();
     let state = build_real_v1_server_state(server_root.path()).await;
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "Alice".into(),
             password: "password123".into(),
@@ -944,7 +944,7 @@ async fn cloud_import_respects_server_max_upload_bytes_and_reports_upload_progre
     let server_root = tempfile::tempdir().unwrap();
     let state = build_real_v1_server_state(server_root.path()).await;
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "Alice".into(),
             password: "password123".into(),
@@ -1038,7 +1038,7 @@ async fn cloud_client_head_and_range_verify_headers_refresh_redirects_and_tamper
     let server_root = tempfile::tempdir().unwrap();
     let state = build_real_v1_server_state(server_root.path()).await;
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "RangeReader".into(),
             password: "password123".into(),
@@ -1092,7 +1092,7 @@ async fn cloud_client_head_and_range_verify_headers_refresh_redirects_and_tamper
     assert_eq!(info.book_type, BookType::EPUB);
     assert_eq!(info.size, epub_bytes.len() as u64);
 
-    // HEAD missing book -> BookNotFound; trashed book -> BookAlreadyDeleted.
+    // HEAD missing book -> BookNotFound.
     assert_eq!(
         client
             .head_book_file("ffffffff-ffff-ffff-ffff-ffffffffffff")
@@ -1118,18 +1118,33 @@ async fn cloud_client_head_and_range_verify_headers_refresh_redirects_and_tamper
     assert_eq!(tail.as_ref(), &epub_bytes[epub_bytes.len() - 64..]);
     assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
 
-    // Trashed book rejects HEAD and GET Range with BookAlreadyDeleted.
+    // Trashed book still serves HEAD and GET Range until permanent deletion.
     client.delete_books(vec![book.id.clone()]).await.unwrap();
+    let trashed_info = client
+        .head_book_file(&book.id)
+        .await
+        .expect("head book file while trashed");
+    assert_eq!(trashed_info.hash, expected_hash);
+    let trashed_slice = client
+        .get_book_file_range(&book.id, &info.hash, slice_range)
+        .await
+        .expect("get range while trashed");
+    assert_eq!(trashed_slice.as_ref(), &epub_bytes[10..=137]);
+
+    client
+        .permanently_delete_books(vec![book.id.clone()])
+        .await
+        .unwrap();
     assert_eq!(
         client.head_book_file(&book.id).await.unwrap_err(),
-        ErrorCode::BookAlreadyDeleted
+        ErrorCode::BookNotFound
     );
     assert_eq!(
         client
             .get_book_file_range(&book.id, &info.hash, slice_range)
             .await
             .unwrap_err(),
-        ErrorCode::BookAlreadyDeleted
+        ErrorCode::BookNotFound
     );
 
     // 3. Controllable mock server verifying cross-origin redirect, 200 downgrade, ETag/Hash/Content-Range/length mismatch.
@@ -1254,7 +1269,7 @@ async fn cloud_client_roundtrips_book_metadata_update_and_clear_with_real_server
     let server_root = tempfile::tempdir().unwrap();
     let state = build_real_v1_server_state(server_root.path()).await;
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "MetaUser".into(),
             password: "password123".into(),
@@ -1396,7 +1411,7 @@ async fn cloud_client_roundtrips_bookmarks_and_highlights_with_real_server() {
     let server_root = tempfile::tempdir().unwrap();
     let state = build_real_v1_server_state(server_root.path()).await;
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "AnnotationUser".into(),
             password: "password123".into(),

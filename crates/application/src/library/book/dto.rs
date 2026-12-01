@@ -2,7 +2,7 @@ use blake3::Hash;
 use serde::{Deserialize, Serialize};
 use shiro_domain::library::{
     book::{
-        entity::{Book, BookMetadata, Bookmark},
+        entity::{Book, Bookmark},
         errors::BookDomainError,
         locator::{
             BookAnchor, EpubFragment, EpubNavTarget, EpubPointCfi, EpubPointTarget, EpubRangeCfi,
@@ -75,21 +75,6 @@ impl From<(Book, BookType)> for CreateBookOutput {
     }
 }
 
-impl From<(Book, BookType)> for GetBookOutput {
-    fn from((book, book_type): (Book, BookType)) -> Self {
-        let book = book.into_inner();
-        Self {
-            id: book.id.to_string(),
-            title: book.title.into_inner(),
-            hash: book.hash.as_hash().to_hex().to_string(),
-            book_type: book_type.to_string(),
-            created_at: book.created_at.to_string(),
-            updated_at: book.updated_at.to_string(),
-        }
-    }
-}
-
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BookFileDescriptor {
     pub hash: Hash,
@@ -113,41 +98,6 @@ pub struct BookMetadataOutput {
     pub page_count: Option<u32>,
     pub created_at: String,
     pub updated_at: String,
-}
-
-impl From<(Book, BookMetadata, BookType, u64, Option<u32>)> for BookMetadataOutput {
-    fn from(
-        (book, metadata, book_type, file_size, page_count): (
-            Book,
-            BookMetadata,
-            BookType,
-            u64,
-            Option<u32>,
-        ),
-    ) -> Self {
-        let updated_at = if book.updated_at() > metadata.updated_at() {
-            book.updated_at()
-        } else {
-            metadata.updated_at()
-        };
-        let created_at = book.created_at();
-        let metadata = metadata.into_inner();
-        Self {
-            book_id: book.id().to_string(),
-            subtitle: metadata.subtitle.map(Into::into),
-            authors: metadata.authors.into_iter().map(Into::into).collect(),
-            publisher: metadata.publisher.map(Into::into),
-            published_date: metadata.published_date.map(|date| date.to_string()),
-            language: metadata.language.map(Into::into),
-            description: metadata.description.map(Into::into),
-            identifier: metadata.identifier.map(Into::into),
-            book_type: book_type.to_string(),
-            size: file_size,
-            page_count,
-            created_at: created_at.to_string(),
-            updated_at: updated_at.to_string(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

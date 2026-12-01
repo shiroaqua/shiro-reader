@@ -14,13 +14,19 @@ blake3.workspace = true
 bytes.workspace = true
 dashmap.workspace = true
 futures-util.workspace = true
+jiff.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 shiro-domain = { path = "../domain" }
 thiserror.workspace = true
+toasty.workspace = true
+toasty-core.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "time"] }
+uuid.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+tempfile.workspace = true
+toasty-driver-sqlite.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 
 [[test]]

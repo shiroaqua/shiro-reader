@@ -29,22 +29,15 @@ pub trait UserRepository: Clone + Send + Sync + 'static {
 
     fn create(&self, user: User) -> impl Future<Output = Result<User, UserRepositoryError>> + Send;
 
-    fn delete(&self, user: User) -> impl Future<Output = Result<(), UserRepositoryError>> + Send;
-
-    fn find_by_id(
+    fn delete_by_id(
         &self,
         id: &UserId,
-    ) -> impl Future<Output = Result<User, UserRepositoryError>> + Send;
+    ) -> impl Future<Output = Result<(), UserRepositoryError>> + Send;
 
     fn find_by_name(
         &self,
         name: UserName,
     ) -> impl Future<Output = Result<Option<User>, UserRepositoryError>> + Send;
-
-    fn list(
-        &self,
-        ids: &[UserId],
-    ) -> impl Future<Output = Result<Vec<User>, UserRepositoryError>> + Send;
 }
 
 pub trait UserSession: Send {
@@ -88,11 +81,6 @@ pub trait SessionRepository: Clone + Send + Sync + 'static {
         &self,
         user_id: &UserId,
         access_token: AuthAccessToken,
-    ) -> impl Future<Output = Result<bool, SessionRepositoryError>> + Send;
-
-    fn contains_access_token(
-        &self,
-        access_hash: TokenHash,
     ) -> impl Future<Output = Result<bool, SessionRepositoryError>> + Send;
 
     fn revoke(

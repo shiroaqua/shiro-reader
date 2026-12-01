@@ -47,61 +47,16 @@ pub enum BookRepositoryError {
     Storage(#[from] anyhow::Error),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BookWriteGuard {
+    pub hash: Hash,
+    pub is_deleted: bool,
+}
+
 pub trait BookRepository: Clone + Send + Sync + 'static {
     type Tx<'a>: BookTransaction + Send + 'a
     where
         Self: 'a;
-
-    fn find_by_id(
-        &mut self,
-        id: &BookId,
-    ) -> impl Future<Output = Result<Book, BookRepositoryError>> + Send;
-
-    fn find_metadata_by_book_id(
-        &mut self,
-        book_id: &BookId,
-    ) -> impl Future<Output = Result<BookMetadata, BookRepositoryError>> + Send;
-
-    fn list_active(
-        &mut self,
-        ids: &[BookId],
-    ) -> impl Future<Output = Result<Vec<Book>, BookRepositoryError>> + Send;
-
-    fn list_trashed(
-        &mut self,
-    ) -> impl Future<Output = Result<Vec<Book>, BookRepositoryError>> + Send;
-
-    fn find_bookmark_by_id(
-        &mut self,
-        id: &BookmarkId,
-    ) -> impl Future<Output = Result<Bookmark, BookRepositoryError>> + Send;
-
-    fn list_bookmarks_by_book(
-        &mut self,
-        book_id: &BookId,
-    ) -> impl Future<Output = Result<Vec<Bookmark>, BookRepositoryError>> + Send;
-
-    fn list_bookmarks_by_book_and_section(
-        &mut self,
-        book_id: &BookId,
-        section: &SectionKey,
-    ) -> impl Future<Output = Result<Vec<Bookmark>, BookRepositoryError>> + Send;
-
-    fn find_span_by_id(
-        &mut self,
-        id: &BookSpanId,
-    ) -> impl Future<Output = Result<BookSpan, BookRepositoryError>> + Send;
-
-    fn list_spans_by_book(
-        &mut self,
-        book_id: &BookId,
-    ) -> impl Future<Output = Result<Vec<BookSpan>, BookRepositoryError>> + Send;
-
-    fn list_spans_by_book_and_section(
-        &mut self,
-        book_id: &BookId,
-        section: &SectionKey,
-    ) -> impl Future<Output = Result<Vec<BookSpan>, BookRepositoryError>> + Send;
 
     fn begin_transaction(
         &mut self,
@@ -118,6 +73,11 @@ pub trait BookTransaction: Send {
         &mut self,
         metadata: BookMetadata,
     ) -> impl Future<Output = Result<BookMetadata, BookRepositoryError>> + Send;
+
+    fn find_book_write_guard(
+        &mut self,
+        id: &BookId,
+    ) -> impl Future<Output = Result<BookWriteGuard, BookRepositoryError>> + Send;
 
     fn find_by_id(
         &mut self,
@@ -247,20 +207,6 @@ pub trait TagRepository: Clone + Send + Sync + 'static {
         &mut self,
         definition: TagDefinition,
     ) -> impl Future<Output = Result<TagDefinition, TagRepositoryError>> + Send;
-
-    fn list_definitions(
-        &mut self,
-    ) -> impl Future<Output = Result<Vec<TagDefinition>, TagRepositoryError>> + Send;
-
-    fn active_book_exists(
-        &mut self,
-        book_id: &BookId,
-    ) -> impl Future<Output = Result<bool, TagRepositoryError>> + Send;
-
-    fn list_active_book_tags(
-        &mut self,
-        book_id: &BookId,
-    ) -> impl Future<Output = Result<Vec<BookTag>, TagRepositoryError>> + Send;
 
     fn begin_transaction(
         &mut self,

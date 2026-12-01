@@ -5,14 +5,17 @@ use shiro_domain::library::{
         entity::{
             BookTag, BookTagChange, TagDefinition, TagDefinitionChange, TagDefinitionFields,
         },
-        value_objects::{BookTagStatus, TagId},
+        value_objects::TagId,
     },
 };
-use toasty::{Db, Executor, Transaction};
+use toasty::{Db, Transaction};
 
 use crate::{
     db::{
-        models::{BookRecord, BookTagRecord, TagDefinitionRecord},
+        models::{
+            BookRecord, BookTagRecord, TagDefinitionRecord, book_tag_to_record,
+            record_to_book_tag, record_to_tag_def, tag_def_to_record,
+        },
         scalars::DbTimestamp,
         sqlite::sqlite_error,
     },
@@ -37,37 +40,12 @@ impl TagRepository for SqliteTagRepository {
         &mut self,
         definition: TagDefinition,
     ) -> Result<TagDefinition, TagRepositoryError> {
-        let record = TagDefinitionRecord::from(definition)
+        let record = tag_def_to_record(definition)
             .into_create()
             .exec(&mut self.db)
             .await
             .map_err(map_tag_db_error)?;
-        TagDefinition::try_from(record).map_err(TagRepositoryError::Storage)
-    }
-
-    async fn list_definitions(&mut self) -> Result<Vec<TagDefinition>, TagRepositoryError> {
-        list_tag_definitions(&mut self.db).await
-    }
-
-    async fn active_book_exists(&mut self, book_id: &BookId) -> Result<bool, TagRepositoryError> {
-        active_book_exists(&mut self.db, book_id).await
-    }
-
-    async fn list_active_book_tags(
-        &mut self,
-        book_id: &BookId,
-    ) -> Result<Vec<BookTag>, TagRepositoryError> {
-        let bindings =
-            BookTagRecord::filter(BookTagRecord::fields().book_id().eq(book_id.as_uuid()))
-                .order_by(BookTagRecord::fields().tag_id().asc())
-                .exec(&mut self.db)
-                .await
-                .map_err(map_tag_db_error)?;
-        Ok(bindings
-            .into_iter()
-            .map(BookTag::from)
-            .filter(|binding| binding.status() == BookTagStatus::Active)
-            .collect())
+        record_to_tag_def(record).map_err(TagRepositoryError::Storage)
     }
 
     async fn begin_transaction(&mut self) -> Result<SqliteTagTransaction<'_>, TagRepositoryError> {
@@ -88,12 +66,13 @@ impl TagTransaction for SqliteTagTransaction<'_> {
         let record = TagDefinitionRecord::get_by_id(&mut self.tx, id.as_uuid())
             .await
             .map_err(map_tag_db_error)?;
-        TagDefinition::try_from(record).map_err(TagRepositoryError::Storage)
+        record_to_tag_def(record).map_err(TagRepositoryError::Storage)
     }
 
     async fn definition_exists(&mut self, id: &TagId) -> Result<bool, TagRepositoryError> {
         Ok(
             TagDefinitionRecord::filter(TagDefinitionRecord::fields().id().eq(id.as_uuid()))
+                .select(TagDefinitionRecord::fields().id())
                 .first()
                 .exec(&mut self.tx)
                 .await
@@ -103,7 +82,16 @@ impl TagTransaction for SqliteTagTransaction<'_> {
     }
 
     async fn list_definitions(&mut self) -> Result<Vec<TagDefinition>, TagRepositoryError> {
-        list_tag_definitions(&mut self.tx).await
+        TagDefinitionRecord::all()
+            .order_by(TagDefinitionRecord::fields().name().asc())
+            .order_by(TagDefinitionRecord::fields().id().asc())
+            .exec(&mut self.tx)
+            .await
+            .map_err(map_tag_db_error)?
+            .into_iter()
+            .map(record_to_tag_def)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(TagRepositoryError::Storage)
     }
 
     async fn apply_definition_change(
@@ -153,7 +141,13 @@ impl TagTransaction for SqliteTagTransaction<'_> {
     }
 
     async fn active_book_exists(&mut self, book_id: &BookId) -> Result<bool, TagRepositoryError> {
-        active_book_exists(&mut self.tx, book_id).await
+        let book = BookRecord::filter(BookRecord::fields().id().eq(book_id.as_uuid()))
+            .select((BookRecord::fields().id(), BookRecord::fields().deleted_at()))
+            .first()
+            .exec(&mut self.tx)
+            .await
+            .map_err(map_tag_db_error)?;
+        Ok(book.is_some_and(|(_, deleted_at)| deleted_at.is_none()))
     }
 
     async fn find_binding(
@@ -171,11 +165,11 @@ impl TagTransaction for SqliteTagTransaction<'_> {
         .exec(&mut self.tx)
         .await
         .map_err(map_tag_db_error)?;
-        Ok(record.map(BookTag::from))
+        Ok(record.map(record_to_book_tag))
     }
 
     async fn create_binding(&mut self, binding: BookTag) -> Result<(), TagRepositoryError> {
-        BookTagRecord::from(binding)
+        book_tag_to_record(binding)
             .into_create()
             .exec(&mut self.tx)
             .await
@@ -212,33 +206,6 @@ impl TagTransaction for SqliteTagTransaction<'_> {
     async fn commit(self) -> Result<(), TagRepositoryError> {
         self.tx.commit().await.map_err(map_tag_db_error)
     }
-}
-
-async fn list_tag_definitions(
-    executor: &mut impl Executor,
-) -> Result<Vec<TagDefinition>, TagRepositoryError> {
-    TagDefinitionRecord::all()
-        .order_by(TagDefinitionRecord::fields().name().asc())
-        .order_by(TagDefinitionRecord::fields().id().asc())
-        .exec(executor)
-        .await
-        .map_err(map_tag_db_error)?
-        .into_iter()
-        .map(TagDefinition::try_from)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(TagRepositoryError::Storage)
-}
-
-async fn active_book_exists(
-    executor: &mut impl Executor,
-    id: &BookId,
-) -> Result<bool, TagRepositoryError> {
-    let book = BookRecord::filter(BookRecord::fields().id().eq(id.as_uuid()))
-        .first()
-        .exec(executor)
-        .await
-        .map_err(map_tag_db_error)?;
-    Ok(book.is_some_and(|book| book.deleted_at.is_none()))
 }
 
 fn map_tag_db_error(error: toasty::Error) -> TagRepositoryError {

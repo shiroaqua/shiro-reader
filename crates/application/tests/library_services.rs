@@ -9,40 +9,59 @@ use std::{
 
 use blake3::Hash;
 use bytes::Bytes;
-use shiro_application::library::{
-    book::{
-        commands::{
-            ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
-            ClearBookmarkLabelCommand, CreateBookCommand, CreateBookmarkCommand,
-            CreateHighlightCommand, DeleteBookCommand, EditBookMetadataCommand,
-            DeleteBookmarkCommand, DeleteHighlightCommand, OpenBookFileRangeCommand,
-            RestoreBookIdCommand,
+use futures_util::StreamExt;
+use shiro_application::{
+    db::{
+        models::{
+            BookBookmarkRecord, BookMetadataRecord, BookRecord, BookSpanRecord,
+            BookSpanSectionRecord, BookTagRecord, TagDefinitionRecord,
         },
-        dto::{
-            BookFileDescriptor, BookMetadataOutput, BookNavigationOutput, BookmarkLocatorDto,
-            EpubNavTargetDto, EpubPointTargetDto, EpubRangeTargetDto, HighlightAppearanceDto,
-            HighlightLocatorDto, HighlightStyleDto, NavigationLocatorDto, NormalizedRectDto,
-            PdfDestDto, PdfPageRectsDto, PdfSelectionTargetDto,
+        scalars::{
+            DbBookAuthors, DbBookHash, DbBookmarkLocator, DbHighlightLocator, DbTagValueRule,
+            DbTimestamp,
         },
-        errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
-        file::{
-            errors::BookFileApplicationError,
-            service::{BookFileService, UploadTimeoutPolicy},
-        },
-        queries::{
-            GetBookFileInfoQuery, GetBookMetadataQuery, GetBookmarkQuery, GetBooksQuery,
-            GetHighlightQuery, ListBookmarksQuery, ListHighlightsQuery,
-        },
-        service::BookService,
     },
-    context::LibraryContext,
-    errors::LibraryApplicationError,
-    ports::{
-        BookFileMetadata, BookFileStorageError, BookFileStore, BookRepository,
-        BookRepositoryError, BookTransaction, CoverByteStream, OpenedBookFile, TagRepository,
-        TagRepositoryError, TagTransaction,
+    library::{
+        book::{
+            commands::{
+                ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
+                ClearBookmarkLabelCommand, CreateBookCommand, CreateBookmarkCommand,
+                CreateHighlightCommand, DeleteBookCommand, DeleteBookmarkCommand,
+                DeleteHighlightCommand, EditBookMetadataCommand, PermanentlyDeleteBooksCommand,
+                RestoreBookIdCommand,
+            },
+            dto::{
+                BookFileDescriptor, BookMetadataOutput, BookNavigationOutput, BookmarkLocatorDto,
+                EpubNavTargetDto, EpubPointTargetDto, EpubRangeTargetDto, HighlightAppearanceDto,
+                HighlightLocatorDto, HighlightStyleDto, NavigationLocatorDto, NormalizedRectDto,
+                PdfDestDto, PdfPageRectsDto, PdfSelectionTargetDto,
+            },
+            errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
+            file::{
+                errors::BookFileApplicationError,
+                service::{BookFileService, UploadTimeoutPolicy},
+            },
+            queries::{
+                GetBookCoverQuery, GetBookFileInfoQuery, GetBookMetadataQuery,
+                GetBookNavigationQuery, GetBookmarkQuery, GetBooksQuery, GetHighlightQuery,
+                ListBookmarksQuery, ListHighlightsQuery, OpenBookFileRangeQuery,
+            },
+            service::{BookCommandService, BookQueryService},
+        },
+        context::LibraryContext,
+        errors::LibraryApplicationError,
+        ports::{
+            BookFileMetadata, BookFileStorageError, BookFileStore, BookRepository,
+            BookRepositoryError, BookTransaction, BookWriteGuard, CoverByteStream, OpenedBookFile,
+            TagRepository, TagRepositoryError, TagTransaction,
+        },
+        tag::{
+            commands::{BindBookTagCommand, CreateTagDefinitionCommand, UndefineTagCommand},
+            errors::TagApplicationError,
+            queries::GetBookTagsQuery,
+            service::{TagCommandService, TagQueryService},
+        },
     },
-    tag::service::TagService,
 };
 use shiro_domain::library::{
     book::{
@@ -70,7 +89,7 @@ use shiro_domain::library::{
     tag::{
         entity::{BookTag, BookTagChange, TagDefinition, TagDefinitionChange},
         errors::TagDomainError,
-        value_objects::{TagColor, TagId, TagName, TagValueRule},
+        value_objects::{TagColor, TagDeleteStrategy, TagId, TagName, TagValueRule},
     },
 };
 use tokio::{
@@ -172,6 +191,7 @@ impl BookFileMetadata for MockBookFileMetadata {
 #[derive(Default)]
 struct MockBookFileStore {
     files: Mutex<HashMap<Hash, (MockBookFileMetadata, Bytes)>>,
+    covers: Mutex<HashMap<Hash, (Bytes, String)>>,
     navigations: Mutex<HashMap<Hash, BookNavigation>>,
     save_error: Mutex<Option<BookFileStorageError>>,
     open_error: Mutex<Option<BookFileStorageError>>,
@@ -187,6 +207,10 @@ impl MockBookFileStore {
 
     fn set_open_error(&self, err: BookFileStorageError) {
         *self.open_error.lock().unwrap() = Some(err);
+    }
+
+    fn set_cover(&self, hash: Hash, data: Bytes, mime: impl Into<String>) {
+        self.covers.lock().unwrap().insert(hash, (data, mime.into()));
     }
 
     fn set_navigation(&self, hash: Hash, navigation: BookNavigation) {
@@ -406,9 +430,13 @@ impl BookFileStore for MockBookFileStore {
 
     async fn open_cover(
         &self,
-        _hash: Hash,
+        hash: Hash,
     ) -> Result<(CoverByteStream, String), BookFileStorageError> {
-        Err(BookFileStorageError::NotFound)
+        let Some((data, mime)) = self.covers.lock().unwrap().get(&hash).cloned() else {
+            return Err(BookFileStorageError::NotFound);
+        };
+        let stream: CoverByteStream = Box::pin(futures_util::stream::once(async move { Ok(data) }));
+        Ok((stream, mime))
     }
 
     async fn extract_navigation(&self, hash: &Hash) -> BookNavigation {
@@ -421,17 +449,218 @@ impl BookFileStore for MockBookFileStore {
     }
 }
 
-#[derive(Clone, Default)]
+async fn new_test_db() -> toasty::Db {
+    let db = toasty::Db::builder()
+        .models(toasty::models!(
+            BookRecord,
+            BookMetadataRecord,
+            TagDefinitionRecord,
+            BookTagRecord,
+            BookBookmarkRecord,
+            BookSpanRecord,
+            BookSpanSectionRecord,
+        ))
+        .max_pool_size(1)
+        .build(toasty_driver_sqlite::Sqlite::in_memory())
+        .await
+        .expect("build in-memory toasty db");
+    db.push_schema().await.expect("push toasty schema");
+    db
+}
+
+fn to_book_record(book: &Book) -> BookRecord {
+    let inner = book.clone().into_inner();
+    BookRecord {
+        id: inner.id.as_uuid(),
+        title: inner.title.into_inner(),
+        hash: DbBookHash(*inner.hash.as_hash()),
+        created_at: DbTimestamp(inner.created_at),
+        updated_at: DbTimestamp(inner.updated_at),
+        deleted_at: inner.deleted_at.map(DbTimestamp),
+    }
+}
+
+fn to_metadata_record(metadata: &BookMetadata) -> BookMetadataRecord {
+    let inner = metadata.clone().into_inner();
+    BookMetadataRecord {
+        book_id: inner.book_id.as_uuid(),
+        subtitle: inner.subtitle.map(Into::into),
+        authors: DbBookAuthors(inner.authors.into_iter().map(Into::into).collect()),
+        publisher: inner.publisher.map(Into::into),
+        published_date: inner.published_date.map(|date| date.to_string()),
+        language: inner.language.map(Into::into),
+        description: inner.description.map(Into::into),
+        identifier: inner.identifier.map(Into::into),
+        created_at: DbTimestamp(inner.created_at),
+        updated_at: DbTimestamp(inner.updated_at),
+        deleted_at: inner.deleted_at.map(DbTimestamp),
+    }
+}
+
+fn to_tag_def_record(definition: &TagDefinition) -> TagDefinitionRecord {
+    let inner = definition.clone().into_inner();
+    let (allows_value, value_regex) = inner.value_rule.into_inner();
+    TagDefinitionRecord {
+        id: inner.id.as_uuid(),
+        name: inner.name.into_inner(),
+        parent_id: inner.parent_id.map(|id| id.as_uuid()),
+        color: inner.color.into_inner(),
+        value_rule: DbTagValueRule(allows_value, value_regex),
+        created_at: DbTimestamp(inner.created_at),
+        updated_at: DbTimestamp(inner.updated_at),
+    }
+}
+
+fn to_book_tag_record(binding: &BookTag) -> BookTagRecord {
+    let inner = binding.clone().into_inner();
+    BookTagRecord {
+        tag_id: inner.tag_id.as_uuid(),
+        book_id: inner.book_id.as_uuid(),
+        value: inner.value,
+        created_at: DbTimestamp(inner.created_at),
+        updated_at: DbTimestamp(inner.updated_at),
+        deleted_at: inner.deleted_at.map(DbTimestamp),
+    }
+}
+
+fn to_bookmark_record(bookmark: &Bookmark) -> BookBookmarkRecord {
+    let inner = bookmark.clone().into_inner();
+    let section_key = inner.locator.section_key().as_key_str().into_owned();
+    let unit_index = inner.locator.unit_index();
+    BookBookmarkRecord {
+        id: inner.id.as_uuid(),
+        book_id: inner.book_id.as_uuid(),
+        section_key,
+        unit_index,
+        progression: inner.progression.map(|p| p.value()),
+        locator: DbBookmarkLocator((&inner.locator).into()),
+        label: inner.label.map(|l| l.into_inner()),
+        created_at: DbTimestamp(inner.created_at),
+        updated_at: DbTimestamp(inner.updated_at),
+    }
+}
+
+fn to_span_records(span: &BookSpan) -> (BookSpanRecord, Vec<BookSpanSectionRecord>) {
+    let inner = span.clone().into_inner();
+    let section_key = inner.locator.section_key().as_key_str().into_owned();
+    let unit_index = inner.locator.unit_index();
+    let covered = inner.locator.covered_section_keys();
+    let (style, color) = match inner.appearance {
+        Some(appearance) => {
+            let (style, color) = appearance.into_parts();
+            (
+                Some(style.as_str().to_owned()),
+                color.map(|c| c.into_inner()),
+            )
+        }
+        None => (None, None),
+    };
+    let span_id = inner.id.as_uuid();
+    let book_id = inner.book_id.as_uuid();
+    let record = BookSpanRecord {
+        id: span_id,
+        book_id,
+        section_key,
+        unit_index,
+        progression: inner.progression.map(|p| p.value()),
+        locator: DbHighlightLocator((&inner.locator).into()),
+        quote: inner.quote.into_inner(),
+        style,
+        color,
+        created_at: DbTimestamp(inner.created_at),
+        updated_at: DbTimestamp(inner.updated_at),
+    };
+    let sections = covered
+        .into_iter()
+        .map(|sk| BookSpanSectionRecord {
+            span_id,
+            book_id,
+            section_key: sk.as_key_str().into_owned(),
+        })
+        .collect();
+    (record, sections)
+}
+
+async fn sync_all_to_db(
+    db: &toasty::Db,
+    books: Vec<Book>,
+    metadata: Vec<BookMetadata>,
+    tag_defs: Vec<TagDefinition>,
+    tag_bindings: Vec<BookTag>,
+    bookmarks: Vec<Bookmark>,
+    spans: Vec<BookSpan>,
+) {
+    let mut db = db.clone();
+    BookSpanSectionRecord::all().delete().exec(&mut db).await.unwrap();
+    BookSpanRecord::all().delete().exec(&mut db).await.unwrap();
+    BookBookmarkRecord::all().delete().exec(&mut db).await.unwrap();
+    BookTagRecord::all().delete().exec(&mut db).await.unwrap();
+    BookMetadataRecord::all().delete().exec(&mut db).await.unwrap();
+    BookRecord::all().delete().exec(&mut db).await.unwrap();
+    TagDefinitionRecord::all().delete().exec(&mut db).await.unwrap();
+
+    let mut inserted_tags = HashSet::new();
+    let mut remaining_tags = tag_defs;
+    while !remaining_tags.is_empty() {
+        let before = remaining_tags.len();
+        let mut deferred = Vec::new();
+        for def in remaining_tags {
+            if def.parent_id().is_none_or(|pid| inserted_tags.contains(pid)) {
+                inserted_tags.insert(def.id().clone());
+                to_tag_def_record(&def).into_create().exec(&mut db).await.unwrap();
+            } else {
+                deferred.push(def);
+            }
+        }
+        if deferred.len() == before {
+            for def in deferred {
+                to_tag_def_record(&def).into_create().exec(&mut db).await.unwrap();
+            }
+            break;
+        }
+        remaining_tags = deferred;
+    }
+
+    for book in &books {
+        to_book_record(book).into_create().exec(&mut db).await.unwrap();
+    }
+    for meta in &metadata {
+        to_metadata_record(meta).into_create().exec(&mut db).await.unwrap();
+    }
+    for binding in &tag_bindings {
+        to_book_tag_record(binding).into_create().exec(&mut db).await.unwrap();
+    }
+    for bookmark in &bookmarks {
+        to_bookmark_record(bookmark).into_create().exec(&mut db).await.unwrap();
+    }
+    for span in &spans {
+        let (record, sections) = to_span_records(span);
+        record.into_create().exec(&mut db).await.unwrap();
+        for section in sections {
+            section.into_create().exec(&mut db).await.unwrap();
+        }
+    }
+}
+
+#[derive(Clone)]
 struct MockBookRepository {
+    db: toasty::Db,
     books: Arc<Mutex<Vec<Book>>>,
     metadata: Arc<Mutex<HashMap<BookId, BookMetadata>>>,
     occupied_titles: Arc<Mutex<HashSet<String>>>,
+    tag_definitions: Arc<Mutex<Vec<TagDefinition>>>,
+    tag_bindings: Arc<Mutex<Vec<BookTag>>>,
     bookmarks: Arc<Mutex<Vec<Bookmark>>>,
     spans: Arc<Mutex<Vec<BookSpan>>>,
 }
 
 impl MockBookRepository {
-    fn with_books(books: Vec<Book>, occupied_titles: HashSet<String>) -> Self {
+    async fn new_empty() -> Self {
+        Self::with_books(Vec::new(), HashSet::new()).await
+    }
+
+    async fn with_books(books: Vec<Book>, occupied_titles: HashSet<String>) -> Self {
+        let db = new_test_db().await;
         let metadata = books
             .iter()
             .map(|book| {
@@ -442,142 +671,74 @@ impl MockBookRepository {
                 (book.id().clone(), meta)
             })
             .collect();
-        Self {
+        let repo = Self {
+            db,
             books: Arc::new(Mutex::new(books)),
             metadata: Arc::new(Mutex::new(metadata)),
             occupied_titles: Arc::new(Mutex::new(occupied_titles)),
+            tag_definitions: Arc::new(Mutex::new(Vec::new())),
+            tag_bindings: Arc::new(Mutex::new(Vec::new())),
             bookmarks: Arc::new(Mutex::new(Vec::new())),
             spans: Arc::new(Mutex::new(Vec::new())),
+        };
+        repo.sync_db().await;
+        repo
+    }
+
+    fn db(&self) -> toasty::Db {
+        self.db.clone()
+    }
+
+    fn tag_repo(&self) -> MockTagRepository {
+        MockTagRepository {
+            db: Some(self.db.clone()),
+            definitions: Arc::clone(&self.tag_definitions),
+            books: Arc::clone(&self.books),
+            metadata: Arc::clone(&self.metadata),
+            tag_bindings: Arc::clone(&self.tag_bindings),
+            bookmarks: Arc::clone(&self.bookmarks),
+            spans: Arc::clone(&self.spans),
         }
+    }
+
+    async fn sync_db(&self) {
+        let (books, metadata, tag_defs, tag_bindings, bookmarks, spans) = {
+            (
+                self.books.lock().unwrap().clone(),
+                self.metadata.lock().unwrap().values().cloned().collect(),
+                self.tag_definitions.lock().unwrap().clone(),
+                self.tag_bindings.lock().unwrap().clone(),
+                self.bookmarks.lock().unwrap().clone(),
+                self.spans.lock().unwrap().clone(),
+            )
+        };
+        sync_all_to_db(
+            &self.db,
+            books,
+            metadata,
+            tag_defs,
+            tag_bindings,
+            bookmarks,
+            spans,
+        )
+        .await;
     }
 }
 
 impl BookRepository for MockBookRepository {
     type Tx<'a> = MockBookTransaction;
 
-    async fn find_by_id(&mut self, id: &BookId) -> Result<Book, BookRepositoryError> {
-        self.books
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|book| book.id() == id)
-            .cloned()
-            .ok_or(BookRepositoryError::NotFound)
-    }
-
-    async fn find_metadata_by_book_id(
-        &mut self,
-        book_id: &BookId,
-    ) -> Result<BookMetadata, BookRepositoryError> {
-        self.metadata
-            .lock()
-            .unwrap()
-            .get(book_id)
-            .cloned()
-            .ok_or(BookRepositoryError::NotFound)
-    }
-
-    async fn list_active(&mut self, _ids: &[BookId]) -> Result<Vec<Book>, BookRepositoryError> {
-        Ok(self.books.lock().unwrap().clone())
-    }
-
-    async fn list_trashed(&mut self) -> Result<Vec<Book>, BookRepositoryError> {
-        Ok(self.books.lock().unwrap().clone())
-    }
-
-    async fn find_bookmark_by_id(
-        &mut self,
-        id: &BookmarkId,
-    ) -> Result<Bookmark, BookRepositoryError> {
-        self.bookmarks
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|b| b.id() == id)
-            .cloned()
-            .ok_or(BookRepositoryError::BookmarkNotFound)
-    }
-
-    async fn list_bookmarks_by_book(
-        &mut self,
-        book_id: &BookId,
-    ) -> Result<Vec<Bookmark>, BookRepositoryError> {
-        Ok(self
-            .bookmarks
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|b| b.book_id() == book_id)
-            .cloned()
-            .collect())
-    }
-
-    async fn list_bookmarks_by_book_and_section(
-        &mut self,
-        book_id: &BookId,
-        section: &SectionKey,
-    ) -> Result<Vec<Bookmark>, BookRepositoryError> {
-        Ok(self
-            .bookmarks
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|b| b.book_id() == book_id && &b.locator().section_key() == section)
-            .cloned()
-            .collect())
-    }
-
-    async fn find_span_by_id(
-        &mut self,
-        id: &BookSpanId,
-    ) -> Result<BookSpan, BookRepositoryError> {
-        self.spans
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|s| s.id() == id)
-            .cloned()
-            .ok_or(BookRepositoryError::SpanNotFound)
-    }
-
-    async fn list_spans_by_book(
-        &mut self,
-        book_id: &BookId,
-    ) -> Result<Vec<BookSpan>, BookRepositoryError> {
-        Ok(self
-            .spans
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|s| s.book_id() == book_id)
-            .cloned()
-            .collect())
-    }
-
-    async fn list_spans_by_book_and_section(
-        &mut self,
-        book_id: &BookId,
-        section: &SectionKey,
-    ) -> Result<Vec<BookSpan>, BookRepositoryError> {
-        Ok(self
-            .spans
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|s| {
-                s.book_id() == book_id && s.locator().covered_section_keys().contains(section)
-            })
-            .cloned()
-            .collect())
-    }
-
     async fn begin_transaction(&mut self) -> Result<Self::Tx<'_>, BookRepositoryError> {
+        let staged_tag_bindings = self.tag_bindings.lock().unwrap().clone();
         let staged_bookmarks = self.bookmarks.lock().unwrap().clone();
         let staged_spans = self.spans.lock().unwrap().clone();
         Ok(MockBookTransaction {
+            db: self.db.clone(),
             books: Arc::clone(&self.books),
             metadata: Arc::clone(&self.metadata),
             occupied_titles: Arc::clone(&self.occupied_titles),
+            tag_definitions: Arc::clone(&self.tag_definitions),
+            tag_bindings: Arc::clone(&self.tag_bindings),
             bookmarks: Arc::clone(&self.bookmarks),
             spans: Arc::clone(&self.spans),
             pending_books: Vec::new(),
@@ -585,6 +746,7 @@ impl BookRepository for MockBookRepository {
             pending_metadata: Vec::new(),
             updated_metadata: Vec::new(),
             deleted_book_ids: Vec::new(),
+            staged_tag_bindings,
             staged_bookmarks,
             staged_spans,
         })
@@ -592,9 +754,12 @@ impl BookRepository for MockBookRepository {
 }
 
 struct MockBookTransaction {
+    db: toasty::Db,
     books: Arc<Mutex<Vec<Book>>>,
     metadata: Arc<Mutex<HashMap<BookId, BookMetadata>>>,
     occupied_titles: Arc<Mutex<HashSet<String>>>,
+    tag_definitions: Arc<Mutex<Vec<TagDefinition>>>,
+    tag_bindings: Arc<Mutex<Vec<BookTag>>>,
     bookmarks: Arc<Mutex<Vec<Bookmark>>>,
     spans: Arc<Mutex<Vec<BookSpan>>>,
     pending_books: Vec<Book>,
@@ -602,6 +767,7 @@ struct MockBookTransaction {
     pending_metadata: Vec<BookMetadata>,
     updated_metadata: Vec<BookMetadata>,
     deleted_book_ids: Vec<BookId>,
+    staged_tag_bindings: Vec<BookTag>,
     staged_bookmarks: Vec<Bookmark>,
     staged_spans: Vec<BookSpan>,
 }
@@ -618,6 +784,24 @@ impl BookTransaction for MockBookTransaction {
     ) -> Result<BookMetadata, BookRepositoryError> {
         self.pending_metadata.push(metadata.clone());
         Ok(metadata)
+    }
+
+    async fn find_book_write_guard(
+        &mut self,
+        id: &BookId,
+    ) -> Result<BookWriteGuard, BookRepositoryError> {
+        let book = self
+            .books
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|book| book.id() == id)
+            .cloned()
+            .ok_or(BookRepositoryError::NotFound)?;
+        Ok(BookWriteGuard {
+            hash: *book.hash(),
+            is_deleted: book.status() != BookStatus::Active,
+        })
     }
 
     async fn find_by_id(&mut self, id: &BookId) -> Result<Book, BookRepositoryError> {
@@ -694,15 +878,27 @@ impl BookTransaction for MockBookTransaction {
 
     async fn list_tag_bindings(
         &mut self,
-        _book_ids: &[BookId],
+        book_ids: &[BookId],
     ) -> Result<Vec<BookTag>, BookRepositoryError> {
-        Ok(Vec::new())
+        let id_set: HashSet<&BookId> = book_ids.iter().collect();
+        Ok(self
+            .staged_tag_bindings
+            .iter()
+            .filter(|binding| id_set.contains(binding.book_id()))
+            .cloned()
+            .collect())
     }
 
     async fn apply_tag_binding_change(
         &mut self,
-        _change: BookTagChange<'_>,
+        change: BookTagChange<'_>,
     ) -> Result<(), BookRepositoryError> {
+        let entity = change.entity();
+        if let Some(slot) = self.staged_tag_bindings.iter_mut().find(|binding| {
+            binding.book_id() == entity.book_id() && binding.tag_id() == entity.tag_id()
+        }) {
+            *slot = entity.clone();
+        }
         Ok(())
     }
 
@@ -858,39 +1054,69 @@ impl BookTransaction for MockBookTransaction {
     }
 
     async fn commit(mut self) -> Result<(), BookRepositoryError> {
-        let mut books = self.books.lock().unwrap();
-        books.extend(self.pending_books);
-        for updated in self.updated_books {
-            if let Some(existing) = books.iter_mut().find(|book| book.id() == updated.id()) {
-                *existing = updated;
+        let (books_snapshot, metadata_snapshot, tag_defs_snapshot, bindings_snapshot, bookmarks_snapshot, spans_snapshot) = {
+            let mut books = self.books.lock().unwrap();
+            books.extend(self.pending_books);
+            for updated in self.updated_books {
+                if let Some(existing) = books.iter_mut().find(|book| book.id() == updated.id()) {
+                    *existing = updated;
+                }
             }
-        }
-        if !self.deleted_book_ids.is_empty() {
-            books.retain(|b| !self.deleted_book_ids.contains(b.id()));
-            self.staged_bookmarks
-                .retain(|b| !self.deleted_book_ids.contains(b.book_id()));
-            self.staged_spans
-                .retain(|s| !self.deleted_book_ids.contains(s.book_id()));
-        }
-        let mut metadata = self.metadata.lock().unwrap();
-        for item in self.pending_metadata {
-            metadata.insert(item.book_id().clone(), item);
-        }
-        for item in self.updated_metadata {
-            metadata.insert(item.book_id().clone(), item);
-        }
-        for id in self.deleted_book_ids {
-            metadata.remove(&id);
-        }
-        *self.bookmarks.lock().unwrap() = self.staged_bookmarks;
-        *self.spans.lock().unwrap() = self.staged_spans;
+            if !self.deleted_book_ids.is_empty() {
+                books.retain(|b| !self.deleted_book_ids.contains(b.id()));
+                self.staged_tag_bindings
+                    .retain(|t| !self.deleted_book_ids.contains(t.book_id()));
+                self.staged_bookmarks
+                    .retain(|b| !self.deleted_book_ids.contains(b.book_id()));
+                self.staged_spans
+                    .retain(|s| !self.deleted_book_ids.contains(s.book_id()));
+            }
+            let mut metadata = self.metadata.lock().unwrap();
+            for item in self.pending_metadata {
+                metadata.insert(item.book_id().clone(), item);
+            }
+            for item in self.updated_metadata {
+                metadata.insert(item.book_id().clone(), item);
+            }
+            for id in self.deleted_book_ids {
+                metadata.remove(&id);
+            }
+            *self.tag_bindings.lock().unwrap() = self.staged_tag_bindings.clone();
+            *self.bookmarks.lock().unwrap() = self.staged_bookmarks.clone();
+            *self.spans.lock().unwrap() = self.staged_spans.clone();
+
+            (
+                books.clone(),
+                metadata.values().cloned().collect::<Vec<_>>(),
+                self.tag_definitions.lock().unwrap().clone(),
+                self.staged_tag_bindings,
+                self.staged_bookmarks,
+                self.staged_spans,
+            )
+        };
+        sync_all_to_db(
+            &self.db,
+            books_snapshot,
+            metadata_snapshot,
+            tag_defs_snapshot,
+            bindings_snapshot,
+            bookmarks_snapshot,
+            spans_snapshot,
+        )
+        .await;
         Ok(())
     }
 }
 
 #[derive(Clone, Default)]
 struct MockTagRepository {
+    db: Option<toasty::Db>,
     definitions: Arc<Mutex<Vec<TagDefinition>>>,
+    books: Arc<Mutex<Vec<Book>>>,
+    metadata: Arc<Mutex<HashMap<BookId, BookMetadata>>>,
+    tag_bindings: Arc<Mutex<Vec<BookTag>>>,
+    bookmarks: Arc<Mutex<Vec<Bookmark>>>,
+    spans: Arc<Mutex<Vec<BookSpan>>>,
 }
 
 impl TagRepository for MockTagRepository {
@@ -900,89 +1126,174 @@ impl TagRepository for MockTagRepository {
         &mut self,
         definition: TagDefinition,
     ) -> Result<TagDefinition, TagRepositoryError> {
+        {
+            let defs = self.definitions.lock().unwrap();
+            if let Some(parent_id) = definition.parent_id()
+                && !defs.iter().any(|d| d.id() == parent_id)
+            {
+                return Err(TagRepositoryError::ParentNotFound);
+            }
+            if defs
+                .iter()
+                .any(|d| d.parent_id() == definition.parent_id() && d.name() == definition.name())
+            {
+                return Err(TagRepositoryError::SiblingNameConflict);
+            }
+        }
+        self.definitions.lock().unwrap().push(definition.clone());
+        if let Some(db) = &self.db {
+            let mut db = db.clone();
+            to_tag_def_record(&definition)
+                .into_create()
+                .exec(&mut db)
+                .await
+                .unwrap();
+        }
         Ok(definition)
     }
 
-    async fn list_definitions(&mut self) -> Result<Vec<TagDefinition>, TagRepositoryError> {
-        Ok(self.definitions.lock().unwrap().clone())
-    }
-
-    async fn active_book_exists(&mut self, _book_id: &BookId) -> Result<bool, TagRepositoryError> {
-        Ok(true)
-    }
-
-    async fn list_active_book_tags(
-        &mut self,
-        _book_id: &BookId,
-    ) -> Result<Vec<BookTag>, TagRepositoryError> {
-        Ok(Vec::new())
-    }
-
     async fn begin_transaction(&mut self) -> Result<Self::Tx<'_>, TagRepositoryError> {
-        Ok(MockTagTransaction)
+        let staged_definitions = self.definitions.lock().unwrap().clone();
+        let staged_bindings = self.tag_bindings.lock().unwrap().clone();
+        Ok(MockTagTransaction {
+            db: self.db.clone(),
+            definitions: Arc::clone(&self.definitions),
+            books: Arc::clone(&self.books),
+            metadata: Arc::clone(&self.metadata),
+            tag_bindings: Arc::clone(&self.tag_bindings),
+            bookmarks: Arc::clone(&self.bookmarks),
+            spans: Arc::clone(&self.spans),
+            staged_definitions,
+            staged_bindings,
+        })
     }
 }
 
-struct MockTagTransaction;
+struct MockTagTransaction {
+    db: Option<toasty::Db>,
+    definitions: Arc<Mutex<Vec<TagDefinition>>>,
+    books: Arc<Mutex<Vec<Book>>>,
+    metadata: Arc<Mutex<HashMap<BookId, BookMetadata>>>,
+    tag_bindings: Arc<Mutex<Vec<BookTag>>>,
+    bookmarks: Arc<Mutex<Vec<Bookmark>>>,
+    spans: Arc<Mutex<Vec<BookSpan>>>,
+    staged_definitions: Vec<TagDefinition>,
+    staged_bindings: Vec<BookTag>,
+}
 
 impl TagTransaction for MockTagTransaction {
     async fn find_definition_by_id(
         &mut self,
-        _id: &TagId,
+        id: &TagId,
     ) -> Result<TagDefinition, TagRepositoryError> {
-        Err(TagRepositoryError::NotFound)
+        self.staged_definitions
+            .iter()
+            .find(|d| d.id() == id)
+            .cloned()
+            .ok_or(TagRepositoryError::NotFound)
     }
 
-    async fn definition_exists(&mut self, _id: &TagId) -> Result<bool, TagRepositoryError> {
-        Ok(false)
+    async fn definition_exists(&mut self, id: &TagId) -> Result<bool, TagRepositoryError> {
+        Ok(self.staged_definitions.iter().any(|d| d.id() == id))
     }
 
     async fn list_definitions(&mut self) -> Result<Vec<TagDefinition>, TagRepositoryError> {
-        Ok(Vec::new())
+        Ok(self.staged_definitions.clone())
     }
 
     async fn apply_definition_change(
         &mut self,
-        _change: TagDefinitionChange<'_>,
+        change: TagDefinitionChange<'_>,
     ) -> Result<(), TagRepositoryError> {
+        let entity = change.entity();
+        let slot = self
+            .staged_definitions
+            .iter_mut()
+            .find(|d| d.id() == entity.id())
+            .ok_or(TagRepositoryError::NotFound)?;
+        *slot = entity.clone();
         Ok(())
     }
 
     async fn delete_definitions(
         &mut self,
-        _definitions: Vec<TagDefinition>,
+        definitions: Vec<TagDefinition>,
     ) -> Result<(), TagRepositoryError> {
+        let deleted_ids: HashSet<TagId> = definitions.into_iter().map(|d| d.id().clone()).collect();
+        self.staged_definitions
+            .retain(|d| !deleted_ids.contains(d.id()));
+        self.staged_bindings
+            .retain(|b| !deleted_ids.contains(b.tag_id()));
         Ok(())
     }
 
-    async fn active_book_exists(&mut self, _book_id: &BookId) -> Result<bool, TagRepositoryError> {
-        Ok(false)
+    async fn active_book_exists(&mut self, book_id: &BookId) -> Result<bool, TagRepositoryError> {
+        Ok(self
+            .books
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|b| b.id() == book_id && b.status() == BookStatus::Active))
     }
 
     async fn find_binding(
         &mut self,
-        _book_id: &BookId,
-        _tag_id: &TagId,
+        book_id: &BookId,
+        tag_id: &TagId,
     ) -> Result<Option<BookTag>, TagRepositoryError> {
-        Ok(None)
+        Ok(self
+            .staged_bindings
+            .iter()
+            .find(|b| b.book_id() == book_id && b.tag_id() == tag_id)
+            .cloned())
     }
 
-    async fn create_binding(&mut self, _binding: BookTag) -> Result<(), TagRepositoryError> {
+    async fn create_binding(&mut self, binding: BookTag) -> Result<(), TagRepositoryError> {
+        self.staged_bindings.push(binding);
         Ok(())
     }
 
     async fn apply_binding_change(
         &mut self,
-        _change: BookTagChange<'_>,
+        change: BookTagChange<'_>,
     ) -> Result<(), TagRepositoryError> {
+        let entity = change.entity();
+        if let Some(slot) = self
+            .staged_bindings
+            .iter_mut()
+            .find(|b| b.book_id() == entity.book_id() && b.tag_id() == entity.tag_id())
+        {
+            *slot = entity.clone();
+        }
         Ok(())
     }
 
-    async fn delete_binding(&mut self, _binding: BookTag) -> Result<(), TagRepositoryError> {
+    async fn delete_binding(&mut self, binding: BookTag) -> Result<(), TagRepositoryError> {
+        self.staged_bindings.retain(|b| {
+            !(b.book_id() == binding.book_id() && b.tag_id() == binding.tag_id())
+        });
         Ok(())
     }
 
     async fn commit(self) -> Result<(), TagRepositoryError> {
+        let snapshot = {
+            *self.definitions.lock().unwrap() = self.staged_definitions.clone();
+            *self.tag_bindings.lock().unwrap() = self.staged_bindings.clone();
+            self.db.map(|db| {
+                (
+                    db,
+                    self.books.lock().unwrap().clone(),
+                    self.metadata.lock().unwrap().values().cloned().collect::<Vec<_>>(),
+                    self.staged_definitions,
+                    self.staged_bindings,
+                    self.bookmarks.lock().unwrap().clone(),
+                    self.spans.lock().unwrap().clone(),
+                )
+            })
+        };
+        if let Some((db, books, metadata, defs, bindings, bookmarks, spans)) = snapshot {
+            sync_all_to_db(&db, books, metadata, defs, bindings, bookmarks, spans).await;
+        }
         Ok(())
     }
 }
@@ -1153,6 +1464,7 @@ async fn book_file_service_maps_storage_errors_to_application_errors() {
 #[tokio::test]
 async fn book_service_get_file_info_and_open_range_enforce_active_status_and_existence() {
     let payload = Bytes::from_static(b"0123456789abcdef");
+    let cover_bytes = Bytes::from_static(b"cover-png-bytes");
     let hash = blake3::hash(&payload);
 
     let active = Book::new(
@@ -1178,52 +1490,79 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
     );
     let orphan_id = orphan_book.id().to_string();
 
-    let repo = MockBookRepository::with_books(vec![active, trashed, orphan_book], HashSet::new());
+    let repo = MockBookRepository::with_books(vec![active, trashed, orphan_book], HashSet::new()).await;
     let store = MockBookFileStore::default();
     store.insert_book_file(hash, BookType::EPUB, payload.clone());
+    store.set_cover(hash, cover_bytes.clone(), "image/png");
 
-    let mut service = BookService::new(repo, Arc::new(BookFileService::new(store)));
+    let bookfile = Arc::new(BookFileService::new(store));
+    let mut cmd_service = BookCommandService::new(repo.clone(), Arc::clone(&bookfile));
+    let query_service = BookQueryService::new(repo.db(), bookfile);
 
-    let descriptor = service
-        .get_book_file_info(GetBookFileInfoQuery {
-            id: active_id.clone(),
-        })
-        .await
-        .expect("active book file info");
-    assert_eq!(
-        descriptor,
-        BookFileDescriptor {
-            hash,
-            book_type: BookType::EPUB,
-            size: payload.len() as u64,
+    for id in [&active_id, &trashed_id] {
+        let (mut cover_stream, mime) = query_service
+            .get_cover(GetBookCoverQuery { id: id.clone() })
+            .await
+            .expect("cover read succeeds for active and trashed books");
+        assert_eq!(mime, "image/png");
+        let mut collected_cover = Vec::new();
+        while let Some(chunk) = cover_stream.next().await {
+            collected_cover.extend_from_slice(&chunk.unwrap());
         }
-    );
+        assert_eq!(collected_cover.as_slice(), cover_bytes.as_ref());
 
-    let (opened_desc, mut opened) = service
-        .open_book_file_range(OpenBookFileRangeCommand {
-            id: active_id,
-            offset: 4,
-            length: Some(6),
+        let descriptor = query_service
+            .get_book_file_info(GetBookFileInfoQuery { id: id.clone() })
+            .await
+            .expect("book file info succeeds for active and trashed books");
+        assert_eq!(
+            descriptor,
+            BookFileDescriptor {
+                hash,
+                book_type: BookType::EPUB,
+                size: payload.len() as u64,
+            }
+        );
+
+        let (opened_desc, mut opened) = query_service
+            .open_book_file_range(OpenBookFileRangeQuery {
+                id: id.clone(),
+                offset: 4,
+                length: Some(6),
+            })
+            .await
+            .expect("open book range succeeds for active and trashed books");
+        assert_eq!(opened_desc, descriptor);
+        assert_eq!(opened.total_size, payload.len() as u64);
+        assert_eq!(opened.offset, 4);
+        assert_eq!(opened.length, 6);
+        let mut slice = Vec::new();
+        opened.reader.read_to_end(&mut slice).await.unwrap();
+        assert_eq!(slice.as_slice(), b"456789");
+    }
+
+    // Permanent deletion causes all file-backed reads to return NotFound.
+    cmd_service
+        .permanently_delete_books(PermanentlyDeleteBooksCommand {
+            ids: vec![trashed_id.clone()],
         })
         .await
-        .expect("open active book range");
-    assert_eq!(opened_desc, descriptor);
-    assert_eq!(opened.total_size, payload.len() as u64);
-    assert_eq!(opened.offset, 4);
-    assert_eq!(opened.length, 6);
-    let mut slice = Vec::new();
-    opened.reader.read_to_end(&mut slice).await.unwrap();
-    assert_eq!(slice.as_slice(), b"456789");
-
-    for trashed_res in [
-        service
+        .unwrap();
+    for purged_res in [
+        query_service
+            .get_cover(GetBookCoverQuery {
+                id: trashed_id.clone(),
+            })
+            .await
+            .map(|_| ()),
+        query_service
             .get_book_file_info(GetBookFileInfoQuery {
                 id: trashed_id.clone(),
             })
             .await
             .map(|_| ()),
-        service
-            .open_book_file_range(OpenBookFileRangeCommand {
+        query_service
+            .open_book_file_range(OpenBookFileRangeQuery {
                 id: trashed_id,
                 offset: 0,
                 length: None,
@@ -1232,14 +1571,12 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
             .map(|_| ()),
     ] {
         assert!(matches!(
-            trashed_res,
-            Err(LibraryApplicationError::Book(
-                BookApplicationError::AlreadyDeleted
-            ))
+            purged_res,
+            Err(LibraryApplicationError::Book(BookApplicationError::NotFound))
         ));
     }
 
-    let missing_book_err = service
+    let missing_book_err = query_service
         .get_book_file_info(GetBookFileInfoQuery {
             id: BookId::new().to_string(),
         })
@@ -1250,8 +1587,8 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
         LibraryApplicationError::Book(BookApplicationError::NotFound)
     ));
 
-    let missing_file_err = service
-        .open_book_file_range(OpenBookFileRangeCommand {
+    let missing_file_err = query_service
+        .open_book_file_range(OpenBookFileRangeQuery {
             id: orphan_id,
             offset: 0,
             length: None,
@@ -1281,13 +1618,15 @@ async fn book_service_restore_exhausted_suffixes_and_missing_book_type_map_to_ap
         occupied.insert(format!("Title ({suffix})"));
     }
 
-    let repo = MockBookRepository::with_books(vec![trashed.clone()], occupied);
+    let repo = MockBookRepository::with_books(vec![trashed.clone()], occupied).await;
     let store = MockBookFileStore::default();
-    // Intentionally leave book type missing for hash -> get_trash and get_books reflect Unsupported.
+    // Intentionally leave book type missing for hash -> list_trashed_books and list_books reflect Unsupported.
     store.insert_existing(hash, None);
-    let mut service = BookService::new(repo.clone(), Arc::new(BookFileService::new(store)));
+    let bookfile = Arc::new(BookFileService::new(store));
+    let mut cmd_service = BookCommandService::new(repo.clone(), Arc::clone(&bookfile));
+    let query_service = BookQueryService::new(repo.db(), bookfile);
 
-    let restore_err = service
+    let restore_err = cmd_service
         .restore_book(RestoreBookIdCommand { id: trashed_id })
         .await
         .unwrap_err();
@@ -1296,7 +1635,7 @@ async fn book_service_restore_exhausted_suffixes_and_missing_book_type_map_to_ap
         LibraryApplicationError::Book(BookApplicationError::TitleConflict)
     ));
 
-    let trash_err = service.list_trashed_book().await.unwrap_err();
+    let trash_err = query_service.list_trashed_books().await.unwrap_err();
     assert!(matches!(
         trash_err,
         LibraryApplicationError::BookFile(BookFileApplicationError::Unsupported)
@@ -1307,12 +1646,12 @@ async fn book_service_restore_exhausted_suffixes_and_missing_book_type_map_to_ap
         BookTitle::parse("ActiveNoType").unwrap(),
         BookHash::new(hash),
     );
-    let active_repo = MockBookRepository::with_books(vec![active], HashSet::new());
-    let mut active_service = BookService::new(
-        active_repo,
+    let active_repo = MockBookRepository::with_books(vec![active], HashSet::new()).await;
+    let active_query_service = BookQueryService::new(
+        active_repo.db(),
         Arc::new(BookFileService::new(MockBookFileStore::default())),
     );
-    let books_err = active_service
+    let books_err = active_query_service
         .list_books(GetBooksQuery { ids: vec![] })
         .await
         .unwrap_err();
@@ -1330,17 +1669,66 @@ async fn tag_service_reflects_corrupted_tag_tree_from_repository_as_application_
         TagColor::parse("#112233").unwrap(),
         TagValueRule::new(false, None).unwrap(),
     );
+    let orphan_id = orphan.id().to_string();
     let repo = MockTagRepository {
         definitions: Arc::new(Mutex::new(vec![orphan])),
+        ..MockTagRepository::default()
     };
-    let mut service = TagService::new(repo);
-    let err = service.get_tree().await.unwrap_err();
+    let mut cmd_service = TagCommandService::new(repo);
+    let err = cmd_service
+        .undefine_tag(UndefineTagCommand {
+            id: orphan_id,
+            strategy: TagDeleteStrategy::Promote,
+        })
+        .await
+        .unwrap_err();
     assert!(matches!(
         err,
-        LibraryApplicationError::Tag(shiro_application::library::tag::errors::TagApplicationError::Domain(
-            TagDomainError::InvalidTree
-        ))
+        LibraryApplicationError::Tag(TagApplicationError::Domain(TagDomainError::InvalidTree))
     ));
+
+    // On the CQRS read path, TagQueryService builds hierarchical sorted trees directly from
+    // persisted rows without hydrating TagTree or running domain validation.
+    let book_repo = MockBookRepository::new_empty().await;
+    let mut tag_cmd = TagCommandService::new(book_repo.tag_repo());
+    let tag_query = TagQueryService::new(book_repo.db());
+    let root_b = tag_cmd
+        .define_tag(CreateTagDefinitionCommand {
+            name: "Beta".into(),
+            parent_id: None,
+            color: "#112233".into(),
+            allows_value: false,
+            value_regex: None,
+        })
+        .await
+        .unwrap();
+    let root_a = tag_cmd
+        .define_tag(CreateTagDefinitionCommand {
+            name: "Alpha".into(),
+            parent_id: None,
+            color: "#445566".into(),
+            allows_value: true,
+            value_regex: Some("^[0-9]+$".into()),
+        })
+        .await
+        .unwrap();
+    let child_a1 = tag_cmd
+        .define_tag(CreateTagDefinitionCommand {
+            name: "SubAlpha".into(),
+            parent_id: Some(root_a.id.clone()),
+            color: "#778899".into(),
+            allows_value: false,
+            value_regex: None,
+        })
+        .await
+        .unwrap();
+    let tree = tag_query.get_tree().await.unwrap();
+    assert_eq!(tree.len(), 2);
+    assert_eq!(tree[0].tag.id, root_a.id);
+    assert_eq!(tree[0].children.len(), 1);
+    assert_eq!(tree[0].children[0].tag.id, child_a1.id);
+    assert_eq!(tree[1].tag.id, root_b.id);
+    assert!(tree[1].children.is_empty());
 }
 
 struct PendingReader;
@@ -1686,8 +2074,6 @@ async fn book_file_service_eof_after_deadline_expiration_cannot_enter_finalizing
 
 #[tokio::test]
 async fn book_service_get_book_navigation_returns_navigation_and_enforces_invariants() {
-    use shiro_application::library::book::queries::GetBookNavigationQuery;
-
     let payload = Bytes::from_static(b"navigation-book-bytes");
     let hash = blake3::hash(&payload);
 
@@ -1737,37 +2123,55 @@ async fn book_service_get_book_navigation_returns_navigation_and_enforces_invari
     )
     .unwrap();
 
-    let repo = MockBookRepository::with_books(vec![active, trashed, orphan_book], HashSet::new());
+    let repo =
+        MockBookRepository::with_books(vec![active, trashed, orphan_book], HashSet::new()).await;
     let store = MockBookFileStore::default();
     store.insert_book_file(hash, BookType::EPUB, payload);
     store.set_navigation(hash, nav);
 
-    let mut service = BookService::new(repo, Arc::new(BookFileService::new(store)));
+    let bookfile = Arc::new(BookFileService::new(store));
+    let mut cmd_service = BookCommandService::new(repo.clone(), Arc::clone(&bookfile));
+    let query_service = BookQueryService::new(repo.db(), bookfile);
 
-    let output = service
-        .get_book_navigation(GetBookNavigationQuery {
-            id: active_id.clone(),
+    for id in [&active_id, &trashed_id] {
+        let output = query_service
+            .get_book_navigation(GetBookNavigationQuery { id: id.clone() })
+            .await
+            .expect("book navigation succeeds for active and trashed books");
+        assert_eq!(output.total_weight, 100);
+        assert_eq!(output.linear_units.len(), 1);
+        assert_eq!(output.toc.len(), 1);
+        assert_eq!(output.toc[0].title, "Chapter One");
+        assert_eq!(output.toc[0].start_progression, Some(0.25));
+        assert!(matches!(
+            output.toc[0].locator,
+            Some(NavigationLocatorDto::Epub {
+                spine_index: Some(0),
+                ref href,
+                target: EpubNavTargetDto::Fragment {
+                    fragment: ref frag,
+                },
+            }) if href == "EPUB/ch1.xhtml" && frag == "sec-1"
+        ));
+    }
+
+    cmd_service
+        .permanently_delete_books(PermanentlyDeleteBooksCommand {
+            ids: vec![trashed_id.clone()],
         })
         .await
-        .expect("active book navigation");
-    assert_eq!(output.total_weight, 100);
-    assert_eq!(output.linear_units.len(), 1);
-    assert_eq!(output.toc.len(), 1);
-    assert_eq!(output.toc[0].title, "Chapter One");
-    assert_eq!(output.toc[0].start_progression, Some(0.25));
+        .unwrap();
     assert!(matches!(
-        output.toc[0].locator,
-        Some(NavigationLocatorDto::Epub {
-            spine_index: Some(0),
-            ref href,
-            target: EpubNavTargetDto::Fragment {
-                fragment: ref frag,
-            },
-        }) if href == "EPUB/ch1.xhtml" && frag == "sec-1"
+        query_service
+            .get_book_navigation(GetBookNavigationQuery { id: trashed_id })
+            .await,
+        Err(LibraryApplicationError::Book(
+            BookApplicationError::NotFound
+        ))
     ));
 
     assert!(matches!(
-        service
+        query_service
             .get_book_navigation(GetBookNavigationQuery {
                 id: "not-a-uuid".to_owned()
             })
@@ -1777,7 +2181,7 @@ async fn book_service_get_book_navigation_returns_navigation_and_enforces_invari
         ))
     ));
     assert!(matches!(
-        service
+        query_service
             .get_book_navigation(GetBookNavigationQuery {
                 id: BookId::new().to_string()
             })
@@ -1787,15 +2191,7 @@ async fn book_service_get_book_navigation_returns_navigation_and_enforces_invari
         ))
     ));
     assert!(matches!(
-        service
-            .get_book_navigation(GetBookNavigationQuery { id: trashed_id })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
-        ))
-    ));
-    assert!(matches!(
-        service
+        query_service
             .get_book_navigation(GetBookNavigationQuery { id: orphan_id })
             .await,
         Err(LibraryApplicationError::BookFile(
@@ -2066,10 +2462,12 @@ async fn book_service_create_populates_file_metadata_and_converges_output() {
         },
     );
 
-    let repo = MockBookRepository::default();
-    let mut service = BookService::new(repo.clone(), Arc::new(BookFileService::new(store)));
+    let repo = MockBookRepository::new_empty().await;
+    let bookfile = Arc::new(BookFileService::new(store));
+    let mut cmd_service = BookCommandService::new(repo.clone(), Arc::clone(&bookfile));
+    let query_service = BookQueryService::new(repo.db(), bookfile);
 
-    let created = service
+    let created = cmd_service
         .create_book(CreateBookCommand {
             title: "PDF With Metadata".into(),
             hash: hash_hex,
@@ -2077,7 +2475,7 @@ async fn book_service_create_populates_file_metadata_and_converges_output() {
         .await
         .expect("create book");
 
-    let output: BookMetadataOutput = service
+    let output: BookMetadataOutput = query_service
         .get_book_metadata(GetBookMetadataQuery {
             id: created.id.clone(),
         })
@@ -2124,10 +2522,12 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
 
     let store = MockBookFileStore::default();
     store.insert_book_file(hash, BookType::EPUB, payload);
-    let repo = MockBookRepository::default();
-    let mut service = BookService::new(repo.clone(), Arc::new(BookFileService::new(store)));
+    let repo = MockBookRepository::new_empty().await;
+    let bookfile = Arc::new(BookFileService::new(store));
+    let mut cmd_service = BookCommandService::new(repo.clone(), Arc::clone(&bookfile));
+    let query_service = BookQueryService::new(repo.db(), bookfile);
 
-    let created = service
+    let created = cmd_service
         .create_book(CreateBookCommand {
             title: "Editable Metadata Book".into(),
             hash: hash_hex,
@@ -2136,7 +2536,7 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
         .expect("create book");
 
     // An unchanged full edit is accepted, and empty strings represent cleared optional values.
-    service
+    cmd_service
         .edit_book_metadata(empty_metadata_edit(created.id.clone()))
         .await
         .unwrap();
@@ -2145,42 +2545,42 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     let mut invalid = empty_metadata_edit(created.id.clone());
     invalid.subtitle = " Leading".into();
     assert!(matches!(
-        service.edit_book_metadata(invalid).await,
+        cmd_service.edit_book_metadata(invalid).await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidSubtitle))
     ));
 
     let mut invalid = empty_metadata_edit(created.id.clone());
     invalid.authors = vec!["Alice".into(), "Alice".into()];
     assert!(matches!(
-        service.edit_book_metadata(invalid).await,
+        cmd_service.edit_book_metadata(invalid).await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidAuthor))
     ));
 
     let mut invalid = empty_metadata_edit(created.id.clone());
     invalid.published_date = "2023-02-29".into();
     assert!(matches!(
-        service.edit_book_metadata(invalid).await,
+        cmd_service.edit_book_metadata(invalid).await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidPublishedDate))
     ));
 
     let mut invalid = empty_metadata_edit(created.id.clone());
     invalid.language = "english".into();
     assert!(matches!(
-        service.edit_book_metadata(invalid).await,
+        cmd_service.edit_book_metadata(invalid).await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidLanguage))
     ));
 
     let mut invalid = empty_metadata_edit(created.id.clone());
     invalid.description = "   ".into();
     assert!(matches!(
-        service.edit_book_metadata(invalid).await,
+        cmd_service.edit_book_metadata(invalid).await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidDescription))
     ));
 
     let mut invalid = empty_metadata_edit(created.id.clone());
     invalid.identifier = "978-0-306-40615-8".into();
     assert!(matches!(
-        service.edit_book_metadata(invalid).await,
+        cmd_service.edit_book_metadata(invalid).await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidIdentifier))
     ));
 
@@ -2193,9 +2593,9 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     edit.language = "ja-jp".into();
     edit.description = "Synopsis".into();
     edit.identifier = "ISBN-10:0-8044-2957-x".into();
-    service.edit_book_metadata(edit).await.unwrap();
+    cmd_service.edit_book_metadata(edit).await.unwrap();
 
-    let updated = service
+    let updated = query_service
         .get_book_metadata(GetBookMetadataQuery {
             id: created.id.clone(),
         })
@@ -2229,8 +2629,8 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     assert_eq!(updated.updated_at, expected_updated_at);
 
     let edit = empty_metadata_edit(created.id.clone());
-    service.edit_book_metadata(edit).await.unwrap();
-    let cleared = service
+    cmd_service.edit_book_metadata(edit).await.unwrap();
+    let cleared = query_service
         .get_book_metadata(GetBookMetadataQuery {
             id: created.id.clone(),
         })
@@ -2273,7 +2673,8 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
         .lock()
         .unwrap()
         .insert(distinct_id.clone(), distinct_meta);
-    let distinct_output = service
+    repo.sync_db().await;
+    let distinct_output = query_service
         .get_book_metadata(GetBookMetadataQuery {
             id: distinct_id.to_string(),
         })
@@ -2309,7 +2710,8 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
         .lock()
         .unwrap()
         .insert(book_newer_id.clone(), meta_older);
-    let book_newer_output = service
+    repo.sync_db().await;
+    let book_newer_output = query_service
         .get_book_metadata(GetBookMetadataQuery {
             id: book_newer_id.to_string(),
         })
@@ -2318,7 +2720,7 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     assert_eq!(book_newer_output.created_at, "2025-01-01T00:00:00Z");
     assert_eq!(book_newer_output.updated_at, "2026-08-02T00:00:00Z");
 
-    // Trashed books reject metadata edits, and restore enables them again.
+    // Trashed books reject active metadata reads and edits, and restore enables them again.
     let mut trashed = Book::new(
         BookId::new(),
         BookTitle::parse("Trashed").unwrap(),
@@ -2334,9 +2736,10 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
         .lock()
         .unwrap()
         .insert(trashed_book_id, trashed_meta);
+    repo.sync_db().await;
 
     assert!(matches!(
-        service
+        query_service
             .get_book_metadata(GetBookMetadataQuery {
                 id: trashed_id.clone(),
             })
@@ -2344,25 +2747,25 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
         Err(LibraryApplicationError::Book(BookApplicationError::AlreadyDeleted))
     ));
     assert!(matches!(
-        service
+        cmd_service
             .edit_book_metadata(empty_metadata_edit(trashed_id.clone()))
             .await,
         Err(LibraryApplicationError::Book(BookApplicationError::AlreadyDeleted))
     ));
 
-    service
+    cmd_service
         .delete_book(DeleteBookCommand {
             id: created.id.clone(),
         })
         .await
         .unwrap();
     assert!(matches!(
-        service
+        cmd_service
             .edit_book_metadata(empty_metadata_edit(created.id.clone()))
             .await,
         Err(LibraryApplicationError::Book(BookApplicationError::AlreadyDeleted))
     ));
-    service
+    cmd_service
         .restore_book(RestoreBookIdCommand {
             id: created.id.clone(),
         })
@@ -2370,7 +2773,263 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
         .unwrap();
     let mut edit = empty_metadata_edit(created.id);
     edit.publisher = "Restored Press".into();
-    service.edit_book_metadata(edit).await.unwrap();
+    cmd_service.edit_book_metadata(edit).await.unwrap();
+}
+
+#[tokio::test]
+async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_active_or_missing_books()
+{
+    let payload = Bytes::from_static(b"%PDF-1.4-trashed-query-fixture");
+    let hash = blake3::hash(&payload);
+    let hash_hex = hash.to_hex().to_string();
+
+    let store = MockBookFileStore::default();
+    store.insert_book_file_with_pages(hash, BookType::PDF, payload.clone(), Some(42));
+    store.set_file_metadata(
+        hash,
+        MockBookFileMetadata {
+            book_type: BookType::PDF,
+            file_size: payload.len() as u64,
+            page_count: Some(42),
+            subtitle: Some(BookSubtitle::parse("Trashed Subtitle").unwrap()),
+            authors: vec![BookAuthor::parse("Jane Doe").unwrap()],
+            publisher: Some(BookPublisher::parse("Archive House").unwrap()),
+            published_date: Some(BookPublishedDate::parse("2025-11").unwrap()),
+            language: Some(BookLanguage::parse("en").unwrap()),
+            description: Some(BookDescription::parse("Preserved in trash").unwrap()),
+            identifier: Some(BookIdentifier::parse("978-0-306-40615-7").unwrap()),
+        },
+    );
+
+    let book_repo = MockBookRepository::new_empty().await;
+    let ctx = LibraryContext::new(
+        book_repo.db(),
+        book_repo.clone(),
+        book_repo.tag_repo(),
+        Arc::new(BookFileService::new(store)),
+    );
+    let mut book_cmd = ctx.book_command_service();
+    let book_query = ctx.book_query_service();
+    let mut tag_cmd = ctx.tag_command_service();
+    let tag_query = ctx.tag_query_service();
+
+    let created = book_cmd
+        .create_book(CreateBookCommand {
+            title: "Lifecycle Book".into(),
+            hash: hash_hex,
+        })
+        .await
+        .unwrap();
+    let plain_tag = tag_cmd
+        .define_tag(CreateTagDefinitionCommand {
+            name: "Favorites".into(),
+            parent_id: None,
+            color: "#112233".into(),
+            allows_value: false,
+            value_regex: None,
+        })
+        .await
+        .unwrap();
+    let valued_tag = tag_cmd
+        .define_tag(CreateTagDefinitionCommand {
+            name: "Rating".into(),
+            parent_id: None,
+            color: "#445566".into(),
+            allows_value: true,
+            value_regex: Some("^[1-5]$".into()),
+        })
+        .await
+        .unwrap();
+    tag_cmd
+        .bind_book_tag(BindBookTagCommand {
+            book_id: created.id.clone(),
+            tag_id: plain_tag.id.clone(),
+            value: None,
+        })
+        .await
+        .unwrap();
+    tag_cmd
+        .bind_book_tag(BindBookTagCommand {
+            book_id: created.id.clone(),
+            tag_id: valued_tag.id.clone(),
+            value: Some("5".into()),
+        })
+        .await
+        .unwrap();
+
+    // Active book is invisible to trashed queries.
+    assert!(book_query.list_trashed_books().await.unwrap().is_empty());
+    assert!(matches!(
+        book_query
+            .get_trashed_book_metadata(GetBookMetadataQuery {
+                id: created.id.clone(),
+            })
+            .await,
+        Err(LibraryApplicationError::Book(BookApplicationError::NotDeleted))
+    ));
+    assert!(matches!(
+        tag_query
+            .get_trashed_book_tags(GetBookTagsQuery {
+                book_id: created.id.clone(),
+            })
+            .await,
+        Err(LibraryApplicationError::Book(BookApplicationError::NotFound))
+    ));
+
+    let active_tags = tag_query
+        .get_book_tags(GetBookTagsQuery {
+            book_id: created.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(active_tags.len(), 2);
+
+    // Soft-delete moves metadata & tag bindings to trashed read path.
+    book_cmd
+        .delete_book(DeleteBookCommand {
+            id: created.id.clone(),
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        book_query
+            .list_books(GetBooksQuery { ids: vec![] })
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let trashed_list = book_query.list_trashed_books().await.unwrap();
+    assert_eq!(trashed_list.len(), 1);
+    assert_eq!(trashed_list[0].book.id, created.id);
+    assert_eq!(trashed_list[0].book.title, "Lifecycle Book");
+    assert_eq!(trashed_list[0].book.book_type, "PDF");
+    assert!(!trashed_list[0].deleted_at.is_empty());
+
+    assert!(matches!(
+        book_query
+            .get_book_metadata(GetBookMetadataQuery {
+                id: created.id.clone(),
+            })
+            .await,
+        Err(LibraryApplicationError::Book(BookApplicationError::AlreadyDeleted))
+    ));
+    let trashed_meta = book_query
+        .get_trashed_book_metadata(GetBookMetadataQuery {
+            id: created.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(trashed_meta.book_id, created.id);
+    assert_eq!(trashed_meta.subtitle.as_deref(), Some("Trashed Subtitle"));
+    assert_eq!(trashed_meta.authors, vec!["Jane Doe"]);
+    assert_eq!(trashed_meta.publisher.as_deref(), Some("Archive House"));
+    assert_eq!(trashed_meta.published_date.as_deref(), Some("2025-11"));
+    assert_eq!(trashed_meta.language.as_deref(), Some("en"));
+    assert_eq!(trashed_meta.description.as_deref(), Some("Preserved in trash"));
+    assert_eq!(trashed_meta.identifier.as_deref(), Some("9780306406157"));
+    assert_eq!(trashed_meta.book_type, "PDF");
+    assert_eq!(trashed_meta.size, payload.len() as u64);
+    assert_eq!(trashed_meta.page_count, Some(42));
+
+    assert!(matches!(
+        tag_query
+            .get_book_tags(GetBookTagsQuery {
+                book_id: created.id.clone(),
+            })
+            .await,
+        Err(LibraryApplicationError::Book(BookApplicationError::NotFound))
+    ));
+    let trashed_tags = tag_query
+        .get_trashed_book_tags(GetBookTagsQuery {
+            book_id: created.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(trashed_tags, active_tags);
+
+    // Restore returns metadata & tag bindings to active read path.
+    book_cmd
+        .restore_book(RestoreBookIdCommand {
+            id: created.id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(book_query.list_trashed_books().await.unwrap().is_empty());
+    assert!(matches!(
+        book_query
+            .get_trashed_book_metadata(GetBookMetadataQuery {
+                id: created.id.clone(),
+            })
+            .await,
+        Err(LibraryApplicationError::Book(BookApplicationError::NotDeleted))
+    ));
+    assert!(matches!(
+        tag_query
+            .get_trashed_book_tags(GetBookTagsQuery {
+                book_id: created.id.clone(),
+            })
+            .await,
+        Err(LibraryApplicationError::Book(BookApplicationError::NotFound))
+    ));
+    assert_eq!(
+        tag_query
+            .get_book_tags(GetBookTagsQuery {
+                book_id: created.id.clone(),
+            })
+            .await
+            .unwrap(),
+        active_tags
+    );
+
+    // Soft-delete + permanent delete removes from both active and trashed queries.
+    book_cmd
+        .delete_book(DeleteBookCommand {
+            id: created.id.clone(),
+        })
+        .await
+        .unwrap();
+    book_cmd
+        .permanently_delete_books(PermanentlyDeleteBooksCommand {
+            ids: vec![created.id.clone()],
+        })
+        .await
+        .unwrap();
+    assert!(book_query.list_trashed_books().await.unwrap().is_empty());
+    assert!(matches!(
+        book_query
+            .get_trashed_book_metadata(GetBookMetadataQuery {
+                id: created.id.clone(),
+            })
+            .await,
+        Err(LibraryApplicationError::Book(BookApplicationError::NotFound))
+    ));
+    assert!(matches!(
+        tag_query
+            .get_trashed_book_tags(GetBookTagsQuery {
+                book_id: created.id,
+            })
+            .await,
+        Err(LibraryApplicationError::Book(BookApplicationError::NotFound))
+    ));
+
+    // Invalid IDs return BookApplicationError::InvalidId.
+    assert!(matches!(
+        book_query
+            .get_trashed_book_metadata(GetBookMetadataQuery {
+                id: "not-a-uuid".into(),
+            })
+            .await,
+        Err(LibraryApplicationError::Book(BookApplicationError::InvalidId))
+    ));
+    assert!(matches!(
+        tag_query
+            .get_trashed_book_tags(GetBookTagsQuery {
+                book_id: "not-a-uuid".into(),
+            })
+            .await,
+        Err(LibraryApplicationError::Book(BookApplicationError::InvalidId))
+    ));
 }
 
 #[tokio::test]
@@ -2412,14 +3071,17 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
     let book_repo = MockBookRepository::with_books(
         vec![epub_book, other_book, pdf_book, trashed_book],
         HashSet::new(),
-    );
+    )
+    .await;
     let ctx = LibraryContext::new(
-        book_repo,
-        MockTagRepository::default(),
+        book_repo.db(),
+        book_repo.clone(),
+        book_repo.tag_repo(),
         Arc::new(BookFileService::new(store)),
     );
 
-    let mut svc = ctx.book_service();
+    let mut svc = ctx.book_command_service();
+    let query_svc = ctx.book_query_service();
 
     // 1. Locator validation errors map to typed BookApplicationError variants (never Storage).
     assert!(matches!(
@@ -2503,34 +3165,37 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
         ))
     ));
     assert!(matches!(
-        svc.list_bookmarks(ListBookmarksQuery {
-            book_id: epub_id.clone(),
-            href: Some("OEBPS/ch1.xhtml".into()),
-            page_index: Some(0),
-        })
-        .await,
+        query_svc
+            .list_bookmarks(ListBookmarksQuery {
+                book_id: epub_id.clone(),
+                href: Some("OEBPS/ch1.xhtml".into()),
+                page_index: Some(0),
+            })
+            .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::ConflictingSectionFilter
         ))
     ));
     assert!(matches!(
-        svc.list_bookmarks(ListBookmarksQuery {
-            book_id: epub_id.clone(),
-            href: None,
-            page_index: Some(0),
-        })
-        .await,
+        query_svc
+            .list_bookmarks(ListBookmarksQuery {
+                book_id: epub_id.clone(),
+                href: None,
+                page_index: Some(0),
+            })
+            .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::LocatorFormatMismatch
         ))
     ));
     assert!(matches!(
-        svc.list_bookmarks(ListBookmarksQuery {
-            book_id: pdf_id.clone(),
-            href: Some("OEBPS/ch1.xhtml".into()),
-            page_index: None,
-        })
-        .await,
+        query_svc
+            .list_bookmarks(ListBookmarksQuery {
+                book_id: pdf_id.clone(),
+                href: Some("OEBPS/ch1.xhtml".into()),
+                page_index: None,
+            })
+            .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::LocatorFormatMismatch
         ))
@@ -2617,11 +3282,12 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
 
     // Cross-book access is rejected as BookmarkApplicationError::NotFound.
     assert!(matches!(
-        svc.get_bookmark(GetBookmarkQuery {
-            book_id: other_id.clone(),
-            bookmark_id: created.id.clone(),
-        })
-        .await,
+        query_svc
+            .get_bookmark(GetBookmarkQuery {
+                book_id: other_id.clone(),
+                bookmark_id: created.id.clone(),
+            })
+            .await,
         Err(LibraryApplicationError::Bookmark(
             BookmarkApplicationError::NotFound
         ))
@@ -2639,12 +3305,13 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
 
     // Trashed book rejects reads and writes with BookApplicationError::AlreadyDeleted.
     assert!(matches!(
-        svc.list_bookmarks(ListBookmarksQuery {
-            book_id: trashed_id,
-            href: None,
-            page_index: None,
-        })
-        .await,
+        query_svc
+            .list_bookmarks(ListBookmarksQuery {
+                book_id: trashed_id,
+                href: None,
+                page_index: None,
+            })
+            .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::AlreadyDeleted
         ))
@@ -2678,11 +3345,12 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
     .await
     .unwrap();
     assert!(matches!(
-        svc.get_bookmark(GetBookmarkQuery {
-            book_id: epub_id,
-            bookmark_id: created.id,
-        })
-        .await,
+        query_svc
+            .get_bookmark(GetBookmarkQuery {
+                book_id: epub_id,
+                bookmark_id: created.id,
+            })
+            .await,
         Err(LibraryApplicationError::Bookmark(
             BookmarkApplicationError::NotFound
         ))
@@ -2729,7 +3397,8 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     let book_repo = MockBookRepository::with_books(
         vec![epub_book, other_book, pdf_book, trashed_book],
         HashSet::new(),
-    );
+    )
+    .await;
     let hidden_anchor = BookSpan::new_anchor(
         epub_book_domain_id,
         HighlightLocator::epub(
@@ -2744,14 +3413,17 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     .unwrap();
     let hidden_anchor_id = hidden_anchor.id().to_string();
     book_repo.spans.lock().unwrap().push(hidden_anchor);
+    book_repo.sync_db().await;
 
     let ctx = LibraryContext::new(
-        book_repo,
-        MockTagRepository::default(),
+        book_repo.db(),
+        book_repo.clone(),
+        book_repo.tag_repo(),
         Arc::new(BookFileService::new(store)),
     );
 
-    let mut svc = ctx.book_service();
+    let mut svc = ctx.book_command_service();
+    let query_svc = ctx.book_query_service();
 
     let shared_locator = HighlightLocatorDto::Epub {
         spine_index: Some(0),
@@ -3024,7 +3696,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         .unwrap();
 
     // Non-highlight anchor is never returned by list_highlights or get_highlight.
-    let listed = svc
+    let listed = query_svc
         .list_highlights(ListHighlightsQuery {
             book_id: epub_id.clone(),
             href: Some("/OEBPS/ch1.xhtml".into()),
@@ -3035,11 +3707,12 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     assert_eq!(listed.len(), 7);
     assert!(!listed.iter().any(|h| h.id == hidden_anchor_id));
     assert!(matches!(
-        svc.get_highlight(GetHighlightQuery {
-            book_id: epub_id.clone(),
-            highlight_id: hidden_anchor_id.clone(),
-        })
-        .await,
+        query_svc
+            .get_highlight(GetHighlightQuery {
+                book_id: epub_id.clone(),
+                highlight_id: hidden_anchor_id.clone(),
+            })
+            .await,
         Err(LibraryApplicationError::Highlight(
             HighlightApplicationError::NotFound
         ))
@@ -3097,11 +3770,12 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         .unwrap();
     assert_eq!(merged.id, h1.id);
     assert!(matches!(
-        svc.get_highlight(GetHighlightQuery {
-            book_id: epub_id.clone(),
-            highlight_id: h3.id.clone(),
-        })
-        .await,
+        query_svc
+            .get_highlight(GetHighlightQuery {
+                book_id: epub_id.clone(),
+                highlight_id: h3.id.clone(),
+            })
+            .await,
         Err(LibraryApplicationError::Highlight(
             HighlightApplicationError::NotFound
         ))
@@ -3109,22 +3783,24 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
 
     // Cross-book & trashed-book protections.
     assert!(matches!(
-        svc.get_highlight(GetHighlightQuery {
-            book_id: other_id,
-            highlight_id: h4.id.clone(),
-        })
-        .await,
+        query_svc
+            .get_highlight(GetHighlightQuery {
+                book_id: other_id,
+                highlight_id: h4.id.clone(),
+            })
+            .await,
         Err(LibraryApplicationError::Highlight(
             HighlightApplicationError::NotFound
         ))
     ));
     assert!(matches!(
-        svc.list_highlights(ListHighlightsQuery {
-            book_id: trashed_id,
-            href: None,
-            page_index: None,
-        })
-        .await,
+        query_svc
+            .list_highlights(ListHighlightsQuery {
+                book_id: trashed_id,
+                href: None,
+                page_index: None,
+            })
+            .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::AlreadyDeleted
         ))
@@ -3137,7 +3813,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     })
     .await
     .unwrap();
-    let after_delete = svc
+    let after_delete = query_svc
         .list_highlights(ListHighlightsQuery {
             book_id: epub_id,
             href: None,

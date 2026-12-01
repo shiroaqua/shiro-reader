@@ -467,15 +467,26 @@ async fn local_epub_reader_reads_entries_blocks_pdf_evicts_deleted_and_enforces_
     assert_eq!(miss_err.code, ErrorCode::ReaderEntryNotFound.code());
     assert_eq!(sink.error_count(), 0);
 
-    // 4. Deleting epub_book (recycle bin) evicts active session and blocks re-open.
+    // 4. Deleting epub_book (recycle bin) evicts active session; file-backed open remains available until permanent delete.
     rt.delete_books(vec![epub_book.id.clone()]).await.unwrap();
     let evicted_err = rt
         .read_epub_entry(opened.session_id, "mimetype")
         .await
         .unwrap_err();
     assert_eq!(evicted_err.code, ErrorCode::ReaderSessionNotFound.code());
-    let reopen_deleted_err = rt.open_epub(epub_book.id.clone()).await.unwrap_err();
-    assert_eq!(reopen_deleted_err.code, ErrorCode::BookAlreadyDeleted.code());
+    let reopened_trashed = rt.open_epub(epub_book.id.clone()).await.unwrap();
+    rt.permanently_delete_books(vec![epub_book.id.clone()])
+        .await
+        .unwrap();
+    assert_eq!(
+        rt.read_epub_entry(reopened_trashed.session_id, "mimetype")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::ReaderSessionNotFound.code()
+    );
+    let reopen_perm_deleted_err = rt.open_epub(epub_book.id.clone()).await.unwrap_err();
+    assert_eq!(reopen_perm_deleted_err.code, ErrorCode::BookNotFound.code());
 
     // Also verify permanently_delete_books evicts any remaining active session after trash/restore check.
     let epub_again = rt
@@ -532,7 +543,7 @@ async fn cloud_epub_reader_streams_ranges_reuses_chunk_cache_avoids_error_storms
     let server_root = tempfile::tempdir().unwrap();
     let state = build_real_v1_server_state(server_root.path()).await;
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "CloudReader".into(),
             password: "password123".into(),
@@ -744,7 +755,7 @@ async fn cloud_epub_reader_streams_ranges_reuses_chunk_cache_avoids_error_storms
         .refresh_token
         .clone();
     state
-        .auth_service
+        .auth_command_service
         .logout(
             shiro_reader_server::application::identity::authentication::commands::LogoutCommand {
                 token: saved_refresh,
@@ -877,7 +888,7 @@ async fn open_epub_rejects_zombie_session_on_concurrent_delete_and_logout_but_al
     let server_root = tempfile::tempdir().unwrap();
     let state = build_real_v1_server_state(server_root.path()).await;
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "RaceReader".into(),
             password: "password123".into(),
@@ -971,7 +982,7 @@ async fn open_epub_rejects_zombie_session_on_concurrent_delete_and_logout_but_al
         .await
         .unwrap();
 
-    // 1. Concurrent delete of the same book while ZipIndex::parse is mid-flight -> rejected, no zombie session.
+    // 1. Concurrent permanent delete of the same book while ZipIndex::parse is mid-flight -> rejected, no zombie session.
     let (entered_tx, entered_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
     *gate.lock().await = Some(GateHandle {
@@ -985,9 +996,12 @@ async fn open_epub_rejects_zombie_session_on_concurrent_delete_and_logout_but_al
     };
     entered_rx.await.unwrap();
     rt.delete_books(vec![book_a.id.clone()]).await.unwrap();
+    rt.permanently_delete_books(vec![book_a.id.clone()])
+        .await
+        .unwrap();
     let _ = release_tx.send(());
     let err_a = open_a.await.unwrap().unwrap_err();
-    assert_eq!(err_a.code, ErrorCode::BookAlreadyDeleted.code());
+    assert_eq!(err_a.code, ErrorCode::BookNotFound.code());
 
     // 2. Concurrent delete of an unrelated book while ZipIndex::parse is mid-flight -> retries and succeeds.
     let (entered_tx, entered_rx) = oneshot::channel();

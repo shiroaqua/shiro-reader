@@ -7,10 +7,6 @@ pub struct RefreshAccessTokenCommand {
     pub token: String,
 }
 
-pub struct VerifyAccessTokenCommand {
-    pub token: String,
-}
-
 pub struct LogoutCommand {
     pub token: String,
 }

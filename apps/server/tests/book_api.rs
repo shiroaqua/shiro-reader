@@ -91,9 +91,13 @@ async fn rename_and_delete_preserve_shared_file() {
     book.delete().await.assert_empty(204);
     assert_eq!(app.books(&reader).await, std::slice::from_ref(&shared.data));
     book.delete().await.assert_error(BookAlreadyDeleted);
+    app.download(&reader, &book.data.id).await.assert_file(&Epub);
+    app.permanently_delete_book(&reader, &book.data.id)
+        .await
+        .assert_empty(204);
     app.download(&reader, &book.data.id)
         .await
-        .assert_error(BookAlreadyDeleted);
+        .assert_error(BookNotFound);
     app.find_file(&reader, &Epub.hash()).await.assert_empty(204);
     app.download(&reader, &shared.data.id).await.assert_file(&Epub);
 }
@@ -553,7 +557,13 @@ async fn book_navigation_returns_epub_and_pdf_chapters_and_enforces_contracts() 
     epub.delete().await.assert_empty(204);
     app.book_navigation(Some(&reader), &epub.data.id)
         .await
-        .assert_error(BookAlreadyDeleted);
+        .assert_status(200);
+    app.permanently_delete_book(&reader, &epub.data.id)
+        .await
+        .assert_empty(204);
+    app.book_navigation(Some(&reader), &epub.data.id)
+        .await
+        .assert_error(BookNotFound);
 }
 
 #[tokio::test]

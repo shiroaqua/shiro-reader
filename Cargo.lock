@@ -5256,11 +5256,17 @@ dependencies = [
  "bytes",
  "dashmap",
  "futures-util",
+ "jiff 1.0.2",
  "serde",
  "serde_json",
  "shiro-domain",
+ "tempfile",
  "thiserror 2.0.21",
+ "toasty",
+ "toasty-core",
+ "toasty-driver-sqlite",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

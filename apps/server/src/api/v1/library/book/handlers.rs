@@ -23,15 +23,16 @@ use crate::{
     application::library::book::{
         commands::{
             CreateBookCommand, DeleteBookCommand, DeleteBooksCommand, EditBookMetadataCommand,
-            GetBookCoverCommand,
-            OpenBookFileRangeCommand, PermanentlyDeleteBooksCommand, RenameBookCommand,
-            RestoreBookIdCommand,
+            PermanentlyDeleteBooksCommand, RenameBookCommand, RestoreBookIdCommand,
         },
         dto::{
             BookFileDescriptor, BookMetadataOutput, BookNavigationOutput, CreateBookOutput,
             GetBookOutput, TrashedBookOutput,
         },
-        queries::{GetBookFileInfoQuery, GetBookMetadataQuery, GetBookNavigationQuery, GetBooksQuery},
+        queries::{
+            GetBookCoverQuery, GetBookFileInfoQuery, GetBookMetadataQuery, GetBookNavigationQuery,
+            GetBooksQuery, OpenBookFileRangeQuery,
+        },
     },
     error::AppError,
 };
@@ -43,7 +44,7 @@ pub async fn create_book(
     Json(request): Json<CreateBookRequest>,
 ) -> Result<(StatusCode, Json<CreateBookOutput>), AppError> {
     let output = state
-        .book_service()
+        .book_command_service()
         .create_book(CreateBookCommand {
             title: request.title,
             hash: request.hash,
@@ -58,7 +59,7 @@ pub async fn delete_book(
     Path(book_id): Path<String>,
 ) -> Result<StatusCode, AppError> {
     state
-        .book_service()
+        .book_command_service()
         .delete_book(DeleteBookCommand { id: book_id })
         .await?;
 
@@ -70,14 +71,14 @@ pub async fn delete_books(
     Json(request): Json<BookIdsRequest>,
 ) -> Result<StatusCode, AppError> {
     state
-        .book_service()
+        .book_command_service()
         .delete_books(DeleteBooksCommand { ids: request.ids })
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn get_trash(state: RoutedState) -> Result<Json<Vec<TrashedBookOutput>>, AppError> {
-    let books = state.book_service().list_trashed_book().await?;
+    let books = state.book_query_service().list_trashed_books().await?;
     Ok(Json(books))
 }
 
@@ -86,7 +87,7 @@ pub async fn restore_book(
     Path(book_id): Path<String>,
 ) -> Result<StatusCode, AppError> {
     state
-        .book_service()
+        .book_command_service()
         .restore_book(RestoreBookIdCommand { id: book_id })
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -97,7 +98,7 @@ pub async fn permanently_delete_book(
     Path(book_id): Path<String>,
 ) -> Result<StatusCode, AppError> {
     state
-        .book_service()
+        .book_command_service()
         .permanently_delete_books(PermanentlyDeleteBooksCommand { ids: vec![book_id] })
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -108,7 +109,7 @@ pub async fn permanently_delete_books(
     Json(request): Json<BookIdsRequest>,
 ) -> Result<StatusCode, AppError> {
     state
-        .book_service()
+        .book_command_service()
         .permanently_delete_books(PermanentlyDeleteBooksCommand { ids: request.ids })
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -120,7 +121,7 @@ pub async fn rename_book(
     Json(request): Json<RenameBookRequest>,
 ) -> Result<StatusCode, AppError> {
     state
-        .book_service()
+        .book_command_service()
         .rename_book(RenameBookCommand {
             id: book_id,
             title: request.title,
@@ -135,8 +136,8 @@ pub async fn download_cover(
     Path(book_id): Path<String>,
 ) -> Result<Response<Body>, AppError> {
     let (stream, content_type) = state
-        .book_service()
-        .get_cover(GetBookCoverCommand { id: book_id })
+        .book_query_service()
+        .get_cover(GetBookCoverQuery { id: book_id })
         .await?;
     let body = Body::from_stream(stream);
 
@@ -152,7 +153,7 @@ pub async fn get_books(
     Query(query): Query<BooksQuery>,
 ) -> Result<(StatusCode, Json<Vec<GetBookOutput>>), AppError> {
     let response_data = state
-        .book_service()
+        .book_query_service()
         .list_books(GetBooksQuery { ids: query.id })
         .await?;
     Ok((StatusCode::OK, Json(response_data)))
@@ -163,7 +164,7 @@ pub async fn get_book_navigation(
     Path(book_id): Path<String>,
 ) -> Result<Json<BookNavigationOutput>, AppError> {
     let output = state
-        .book_service()
+        .book_query_service()
         .get_book_navigation(GetBookNavigationQuery { id: book_id })
         .await?;
     Ok(Json(output))
@@ -174,7 +175,7 @@ pub async fn get_book_metadata(
     Path(book_id): Path<String>,
 ) -> Result<Json<BookMetadataOutput>, AppError> {
     let output = state
-        .book_service()
+        .book_query_service()
         .get_book_metadata(GetBookMetadataQuery { id: book_id })
         .await?;
     Ok(Json(output))
@@ -186,7 +187,7 @@ pub async fn edit_book_metadata(
     Json(request): Json<EditBookMetadataRequest>,
 ) -> Result<StatusCode, AppError> {
     state
-        .book_service()
+        .book_command_service()
         .edit_book_metadata(EditBookMetadataCommand {
             id: book_id,
             subtitle: request.subtitle,
@@ -206,7 +207,7 @@ pub async fn head_book_file(
     Path(book_id): Path<String>,
 ) -> Result<Response<Body>, AppError> {
     let descriptor = state
-        .book_service()
+        .book_query_service()
         .get_book_file_info(GetBookFileInfoQuery { id: book_id })
         .await?;
     build_book_file_response(
@@ -226,8 +227,8 @@ pub async fn download_book_file(
     let mut range_headers = headers.get_all(RANGE).iter();
     let Some(first_range) = range_headers.next() else {
         let (descriptor, opened) = state
-            .book_service()
-            .open_book_file_range(OpenBookFileRangeCommand {
+            .book_query_service()
+            .open_book_file_range(OpenBookFileRangeQuery {
                 id: book_id,
                 offset: 0,
                 length: None,
@@ -243,8 +244,8 @@ pub async fn download_book_file(
         );
     };
 
-    let mut book_service = state.book_service();
-    let descriptor = book_service
+    let book_query = state.book_query_service();
+    let descriptor = book_query
         .get_book_file_info(GetBookFileInfoQuery {
             id: book_id.clone(),
         })
@@ -271,8 +272,8 @@ pub async fn download_book_file(
     };
 
     if if_range_fallback {
-        let (descriptor, opened) = book_service
-            .open_book_file_range(OpenBookFileRangeCommand {
+        let (descriptor, opened) = book_query
+            .open_book_file_range(OpenBookFileRangeQuery {
                 id: book_id,
                 offset: 0,
                 length: None,
@@ -309,8 +310,8 @@ pub async fn download_book_file(
         }
     };
 
-    let (descriptor, opened) = book_service
-        .open_book_file_range(OpenBookFileRangeCommand {
+    let (descriptor, opened) = book_query
+        .open_book_file_range(OpenBookFileRangeQuery {
             id: book_id,
             offset: resolved.start(),
             length: Some(resolved.len()),

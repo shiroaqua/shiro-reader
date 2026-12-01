@@ -8,9 +8,12 @@ use std::{
 use anyhow::{Context, bail};
 use pdfium_render::prelude::Pdfium;
 use shiro_application::library::{
-    book::{file::service::BookFileService, service::BookService},
+    book::{
+        file::service::BookFileService,
+        service::{BookCommandService, BookQueryService},
+    },
     context::LibraryContext,
-    tag::service::TagService,
+    tag::service::{TagCommandService, TagQueryService},
 };
 
 use crate::{
@@ -19,8 +22,10 @@ use crate::{
     storage::book_file_storage::LocalBookFileStorage,
 };
 
-pub type SqliteBookService = BookService<SqliteBookRepository, LocalBookFileStorage>;
-pub type SqliteTagService = TagService<SqliteTagRepository>;
+pub type SqliteBookCommandService = BookCommandService<SqliteBookRepository, LocalBookFileStorage>;
+pub type SqliteBookQueryService = BookQueryService<LocalBookFileStorage>;
+pub type SqliteTagCommandService = TagCommandService<SqliteTagRepository>;
+pub type SqliteTagQueryService = TagQueryService;
 pub type SqliteBookFileService = BookFileService<LocalBookFileStorage>;
 pub type SqliteLibraryContext =
     LibraryContext<SqliteBookRepository, SqliteTagRepository, LocalBookFileStorage>;
@@ -81,8 +86,9 @@ impl LocalLibrary {
 
         let book_files = Arc::new(BookFileService::new(storage));
         let context = LibraryContext::new(
+            db.clone(),
             SqliteBookRepository::new(db.clone()),
-            SqliteTagRepository::new(db.clone()),
+            SqliteTagRepository::new(db),
             book_files,
         );
 
@@ -105,12 +111,20 @@ impl LocalLibrary {
         &self.context
     }
 
-    pub fn book_service(&self) -> SqliteBookService {
-        self.context.book_service()
+    pub fn book_command_service(&self) -> SqliteBookCommandService {
+        self.context.book_command_service()
     }
 
-    pub fn tag_service(&self) -> SqliteTagService {
-        self.context.tag_service()
+    pub fn book_query_service(&self) -> SqliteBookQueryService {
+        self.context.book_query_service()
+    }
+
+    pub fn tag_command_service(&self) -> SqliteTagCommandService {
+        self.context.tag_command_service()
+    }
+
+    pub fn tag_query_service(&self) -> SqliteTagQueryService {
+        self.context.tag_query_service()
     }
 
     pub fn book_file_service(&self) -> &Arc<SqliteBookFileService> {

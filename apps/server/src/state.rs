@@ -5,10 +5,16 @@ use argon2::Params;
 use dashmap::DashMap;
 use shiro_application::{
     identity::{
-        authentication::{errors::AuthenticationApplicationError, service::AuthenticationService},
+        authentication::{
+            errors::AuthenticationApplicationError,
+            service::{AuthenticationCommandService, AuthenticationQueryService},
+        },
         errors::IdentityApplicationError,
-        ports::{UserLibraryProvisioner, UserRepository},
-        user::service::UserService,
+        ports::UserLibraryProvisioner,
+        user::{
+            queries::GetUsersQuery,
+            service::{UserCommandService, UserQueryService},
+        },
     },
     library::{
         book::file::service::{BookFileService, UploadTimeoutPolicy},
@@ -32,14 +38,18 @@ use toasty::Db;
 
 use crate::{app::DEFAULT_STANDARD_REQUEST_TIMEOUT, config::Config, infrastructure::dependencies};
 
-pub type ServerUserService = UserService<SqliteUserRepository, UserDatabaseProvider, CryptoService>;
-pub type ServerAuthenticationService =
-    AuthenticationService<SqliteUserRepository, SqliteSessionRepository, CryptoService>;
+pub type ServerUserCommandService =
+    UserCommandService<SqliteUserRepository, UserDatabaseProvider, CryptoService>;
+pub type ServerAuthenticationCommandService =
+    AuthenticationCommandService<SqliteUserRepository, SqliteSessionRepository, CryptoService>;
+pub type ServerAuthenticationQueryService = AuthenticationQueryService<CryptoService>;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub user_service: Arc<ServerUserService>,
-    pub auth_service: Arc<ServerAuthenticationService>,
+    pub user_command_service: Arc<ServerUserCommandService>,
+    pub user_query_service: Arc<UserQueryService>,
+    pub auth_command_service: Arc<ServerAuthenticationCommandService>,
+    pub auth_query_service: Arc<ServerAuthenticationQueryService>,
     pub bookfile_service: Arc<SqliteBookFileService>,
     pub user_database_provider: Arc<UserDatabaseProvider>,
     pub max_upload_size: usize,
@@ -71,13 +81,15 @@ impl AppState {
 
         let identity_db = connect_identity(&config.root_directory.join("user.db")).await?;
         let user_repository = SqliteUserRepository::new(identity_db.clone());
-        let session_repository = SqliteSessionRepository::new(identity_db);
+        let session_repository = SqliteSessionRepository::new(identity_db.clone());
+        let user_query_service = Arc::new(UserQueryService::new(identity_db.clone()));
 
         let user_database_provider = Arc::new(UserDatabaseProvider::new(config));
-        for user in user_repository.list(&[]).await? {
-            user_database_provider
-                .append(&user.id().to_string())
-                .await?;
+        for user in user_query_service
+            .get_users(GetUsersQuery { ids: Vec::new() })
+            .await?
+        {
+            user_database_provider.append(&user.id).await?;
         }
 
         let mem_gb = physical_memory_gb();
@@ -105,14 +117,19 @@ impl AppState {
         };
 
         Ok(Self {
-            user_service: Arc::new(UserService::new(
+            user_command_service: Arc::new(UserCommandService::new(
                 user_repository.clone(),
                 Arc::clone(&user_database_provider),
                 Arc::clone(&crypto_service),
             )),
-            auth_service: Arc::new(AuthenticationService::new(
+            user_query_service,
+            auth_command_service: Arc::new(AuthenticationCommandService::new(
                 user_repository,
                 session_repository,
+                Arc::clone(&crypto_service),
+            )),
+            auth_query_service: Arc::new(AuthenticationQueryService::new(
+                identity_db,
                 crypto_service,
             )),
             bookfile_service: Arc::new(BookFileService::with_timeout_policy(
@@ -156,8 +173,9 @@ impl UserDatabaseProvider {
     ) -> Result<SqliteLibraryContext, IdentityApplicationError> {
         let db = self.route_db(user_id)?;
         Ok(LibraryContext::new(
+            db.clone(),
             SqliteBookRepository::new(db.clone()),
-            SqliteTagRepository::new(db.clone()),
+            SqliteTagRepository::new(db),
             book_files,
         ))
     }

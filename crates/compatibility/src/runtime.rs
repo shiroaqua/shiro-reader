@@ -11,8 +11,7 @@ use shiro_application::library::{
         commands::{
             ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
             ClearBookmarkLabelCommand, CreateBookmarkCommand, CreateHighlightCommand,
-            DeleteBookmarkCommand,
-            DeleteBooksCommand, DeleteHighlightCommand, GetBookCoverCommand,
+            DeleteBookmarkCommand, DeleteBooksCommand, DeleteHighlightCommand,
             EditBookMetadataCommand, PermanentlyDeleteBooksCommand, RenameBookCommand,
             RestoreBookIdCommand,
         },
@@ -22,8 +21,9 @@ use shiro_application::library::{
             HighlightOutput, TrashedBookOutput,
         },
         queries::{
-            GetBookFileInfoQuery, GetBookMetadataQuery, GetBookNavigationQuery, GetBookmarkQuery,
-            GetBooksQuery, GetHighlightQuery, ListBookmarksQuery, ListHighlightsQuery,
+            GetBookCoverQuery, GetBookFileInfoQuery, GetBookMetadataQuery, GetBookNavigationQuery,
+            GetBookmarkQuery, GetBooksQuery, GetHighlightQuery, ListBookmarksQuery,
+            ListHighlightsQuery,
         },
     },
     ports::CoverByteStream,
@@ -33,6 +33,7 @@ use shiro_application::library::{
             RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
         },
         dto::BookTagOutput,
+        queries::GetBookTagsQuery,
     },
 };
 use shiro_domain::library::book::value_objects::{BookType, BookId};
@@ -1435,7 +1436,7 @@ impl ClientRuntime {
     pub async fn list_books(&self) -> Result<Vec<GetBookOutput>, CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_query_service()
                 .list_books(GetBooksQuery { ids: vec![] })
                 .await
                 .map_err(|err| {
@@ -1456,7 +1457,7 @@ impl ClientRuntime {
     {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_query_service()
                 .get_book_navigation(GetBookNavigationQuery { id })
                 .await
                 .map_err(|err| {
@@ -1476,7 +1477,7 @@ impl ClientRuntime {
     ) -> Result<BookMetadataOutput, CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_query_service()
                 .get_book_metadata(GetBookMetadataQuery { id })
                 .await
                 .map_err(|err| {
@@ -1497,7 +1498,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_command_service()
                 .edit_book_metadata(EditBookMetadataCommand {
                     id,
                     subtitle: metadata.subtitle,
@@ -1539,7 +1540,7 @@ impl ClientRuntime {
     ) -> Result<Vec<BookmarkOutput>, CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_query_service()
                 .list_bookmarks(ListBookmarksQuery {
                     book_id,
                     href,
@@ -1564,7 +1565,7 @@ impl ClientRuntime {
     ) -> Result<BookmarkOutput, CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_query_service()
                 .get_bookmark(GetBookmarkQuery {
                     book_id,
                     bookmark_id,
@@ -1590,7 +1591,7 @@ impl ClientRuntime {
     ) -> Result<BookmarkOutput, CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_command_service()
                 .create_bookmark(CreateBookmarkCommand {
                     book_id,
                     locator,
@@ -1624,7 +1625,7 @@ impl ClientRuntime {
     ) -> Result<BookmarkOutput, CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_command_service()
                 .change_bookmark_label(ChangeBookmarkLabelCommand {
                     book_id,
                     bookmark_id,
@@ -1649,7 +1650,7 @@ impl ClientRuntime {
     ) -> Result<BookmarkOutput, CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_command_service()
                 .clear_bookmark_label(ClearBookmarkLabelCommand {
                     book_id,
                     bookmark_id,
@@ -1673,7 +1674,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_command_service()
                 .delete_bookmark(DeleteBookmarkCommand {
                     book_id,
                     bookmark_id,
@@ -1698,7 +1699,7 @@ impl ClientRuntime {
     ) -> Result<Vec<HighlightOutput>, CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_query_service()
                 .list_highlights(ListHighlightsQuery {
                     book_id,
                     href,
@@ -1723,7 +1724,7 @@ impl ClientRuntime {
     ) -> Result<HighlightOutput, CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_query_service()
                 .get_highlight(GetHighlightQuery {
                     book_id,
                     highlight_id,
@@ -1750,7 +1751,7 @@ impl ClientRuntime {
     ) -> Result<HighlightOutput, CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_command_service()
                 .create_highlight(CreateHighlightCommand {
                     book_id,
                     locator,
@@ -1786,7 +1787,7 @@ impl ClientRuntime {
     ) -> Result<HighlightOutput, CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_command_service()
                 .change_highlight_appearance(ChangeHighlightAppearanceCommand {
                     book_id,
                     highlight_id,
@@ -1811,7 +1812,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_command_service()
                 .delete_highlight(DeleteHighlightCommand {
                     book_id,
                     highlight_id,
@@ -1831,7 +1832,7 @@ impl ClientRuntime {
     pub async fn rename_book(&self, id: String, title: String) -> Result<(), CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_command_service()
                 .rename_book(RenameBookCommand { id, title })
                 .await
                 .map_err(|err| {
@@ -1848,7 +1849,7 @@ impl ClientRuntime {
     pub async fn delete_books(&self, ids: Vec<String>) -> Result<(), CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_command_service()
                 .delete_books(DeleteBooksCommand { ids: ids.clone() })
                 .await
                 .map_err(|err| {
@@ -1867,8 +1868,8 @@ impl ClientRuntime {
     pub async fn list_trash(&self) -> Result<Vec<TrashedBookOutput>, CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
-                .list_trashed_book()
+                .book_query_service()
+                .list_trashed_books()
                 .await
                 .map_err(|err| {
                     self.error_dispatcher
@@ -1891,7 +1892,7 @@ impl ClientRuntime {
         let op = Uuid::new_v4().to_string();
         match backend {
             LibraryBackend::Local(lib) => {
-                let mut service = lib.book_service();
+                let mut service = lib.book_command_service();
                 let mut restored_ids = Vec::with_capacity(ids.len());
                 let mut failed = Vec::new();
 
@@ -1960,7 +1961,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
+                .book_command_service()
                 .permanently_delete_books(PermanentlyDeleteBooksCommand { ids: ids.clone() })
                 .await
                 .map_err(|err| {
@@ -1988,7 +1989,7 @@ impl ClientRuntime {
         match backend {
             LibraryBackend::Local(lib) => {
                 let descriptor = lib
-                    .book_service()
+                    .book_query_service()
                     .get_book_file_info(GetBookFileInfoQuery {
                         id: book_id.to_owned(),
                     })
@@ -2281,8 +2282,8 @@ impl ClientRuntime {
     ) -> Result<(CoverByteStream, String), ErrorCode> {
         match self.ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .book_service()
-                .get_cover(GetBookCoverCommand { id: book_id })
+                .book_query_service()
+                .get_cover(GetBookCoverQuery { id: book_id })
                 .await
                 .map_err(|err| ErrorCode::from(&err)),
             LibraryBackend::Cloud(cloud) => cloud.get_cover_stream(&book_id).await,
@@ -2427,7 +2428,7 @@ impl ClientRuntime {
 
     pub async fn get_tag_tree(&self) -> Result<Vec<TagTreeNodeDto>, CommandErrorPayload> {
         let nodes = match self.require_ready_backend()? {
-            LibraryBackend::Local(lib) => lib.tag_service().get_tree().await.map_err(|err| {
+            LibraryBackend::Local(lib) => lib.tag_query_service().get_tree().await.map_err(|err| {
                 self.error_dispatcher
                     .dispatch_operation(ErrorCode::from(&err))
             })?,
@@ -2449,7 +2450,7 @@ impl ClientRuntime {
         let (allows_value, value_regex) = value_type.to_value_rule();
         let output = match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .tag_service()
+                .tag_command_service()
                 .define_tag(CreateTagDefinitionCommand {
                     name,
                     parent_id,
@@ -2473,7 +2474,7 @@ impl ClientRuntime {
     pub async fn rename_tag(&self, id: String, name: String) -> Result<(), CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .tag_service()
+                .tag_command_service()
                 .rename_tag(RenameTagCommand { id, name })
                 .await
                 .map_err(|err| {
@@ -2494,7 +2495,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .tag_service()
+                .tag_command_service()
                 .change_tag_color(ChangeTagColorCommand { id, color })
                 .await
                 .map_err(|err| {
@@ -2515,7 +2516,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .tag_service()
+                .tag_command_service()
                 .move_tag(MoveTagCommand { id, parent_id })
                 .await
                 .map_err(|err| {
@@ -2536,7 +2537,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .tag_service()
+                .tag_command_service()
                 .undefine_tag(UndefineTagCommand {
                     id,
                     strategy: strategy.into(),
@@ -2559,8 +2560,8 @@ impl ClientRuntime {
     ) -> Result<Vec<BookTagOutput>, CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .tag_service()
-                .get_book_tags(book_id)
+                .tag_query_service()
+                .get_book_tags(GetBookTagsQuery { book_id })
                 .await
                 .map_err(|err| {
                     self.error_dispatcher
@@ -2581,7 +2582,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .tag_service()
+                .tag_command_service()
                 .bind_book_tag(BindBookTagCommand {
                     book_id,
                     tag_id,
@@ -2606,7 +2607,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         match self.require_ready_backend()? {
             LibraryBackend::Local(lib) => lib
-                .tag_service()
+                .tag_command_service()
                 .unbind_book_tag(UnbindBookTagCommand { book_id, tag_id })
                 .await
                 .map_err(|err| {

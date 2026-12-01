@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use shiro_domain::library::{
     book::value_objects::BookId,
     tag::{
@@ -7,32 +9,41 @@ use shiro_domain::library::{
         value_objects::{BookTagStatus, TagColor, TagId, TagName, TagValueRule},
     },
 };
+use uuid::Uuid;
 
-use crate::library::{
-    book::errors::BookApplicationError,
-    errors::LibraryApplicationError,
-    ports::{TagRepository, TagTransaction},
-    tag::{
-        commands::{
-            BindBookTagCommand, ChangeTagColorCommand, CreateTagDefinitionCommand, MoveTagCommand,
-            RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
+use crate::{
+    db::{
+        models::{BookRecord, BookTagRecord, TagDefinitionRecord},
+        scalars::{DbTagValueRule, DbTimestamp},
+    },
+    library::{
+        book::errors::BookApplicationError,
+        errors::LibraryApplicationError,
+        ports::{TagRepository, TagTransaction},
+        tag::{
+            commands::{
+                BindBookTagCommand, ChangeTagColorCommand, CreateTagDefinitionCommand,
+                MoveTagCommand, RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
+            },
+            dto::{BookTagOutput, TagDefinitionOutput, TagTreeNodeOutput},
+            errors::TagApplicationError,
+            queries::GetBookTagsQuery,
         },
-        dto::{BookTagOutput, TagDefinitionOutput, TagTreeNodeOutput},
-        errors::TagApplicationError,
     },
 };
 
-pub struct TagService<R> {
+#[derive(Clone)]
+pub struct TagCommandService<R> {
     repository: R,
 }
 
-impl<R> TagService<R> {
+impl<R> TagCommandService<R> {
     pub fn new(repository: R) -> Self {
         Self { repository }
     }
 }
 
-impl<R: TagRepository> TagService<R> {
+impl<R: TagRepository> TagCommandService<R> {
     pub async fn define_tag(
         &mut self,
         command: CreateTagDefinitionCommand,
@@ -172,31 +183,6 @@ impl<R: TagRepository> TagService<R> {
         Ok(())
     }
 
-    pub async fn get_tree(&mut self) -> Result<Vec<TagTreeNodeOutput>, LibraryApplicationError> {
-        let tree = TagTree::new(self.repository.list_definitions().await?)?;
-        Ok(tree.into_nodes(|tag, children| TagTreeNodeOutput {
-            tag: tag.into(),
-            children,
-        }))
-    }
-
-    pub async fn get_book_tags(
-        &mut self,
-        book_id: String,
-    ) -> Result<Vec<BookTagOutput>, LibraryApplicationError> {
-        let book_id = BookId::parse(book_id)?;
-        if !self.repository.active_book_exists(&book_id).await? {
-            return Err(BookApplicationError::NotFound.into());
-        }
-        Ok(self
-            .repository
-            .list_active_book_tags(&book_id)
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect())
-    }
-
     pub async fn bind_book_tag(
         &mut self,
         command: BindBookTagCommand,
@@ -244,5 +230,153 @@ impl<R: TagRepository> TagService<R> {
         }
         tx.commit().await?;
         Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct TagQueryService {
+    db: toasty::Db,
+}
+
+impl TagQueryService {
+    pub fn new(db: toasty::Db) -> Self {
+        Self { db }
+    }
+
+    pub async fn get_tree(&self) -> Result<Vec<TagTreeNodeOutput>, LibraryApplicationError> {
+        let mut db = self.db.clone();
+        let f = TagDefinitionRecord::fields();
+        let rows: Vec<(
+            Uuid,
+            String,
+            Option<Uuid>,
+            String,
+            DbTagValueRule,
+            DbTimestamp,
+            DbTimestamp,
+        )> = TagDefinitionRecord::all()
+            .order_by(f.name().asc())
+            .order_by(f.id().asc())
+            .select((
+                f.id(),
+                f.name(),
+                f.parent_id(),
+                f.color(),
+                f.value_rule(),
+                f.created_at(),
+                f.updated_at(),
+            ))
+            .exec(&mut db)
+            .await
+            .map_err(|e| TagApplicationError::Storage(e.into()))?;
+
+        let mut children_by_parent: HashMap<Option<Uuid>, Vec<(Uuid, TagDefinitionOutput)>> =
+            HashMap::new();
+        for (
+            id,
+            name,
+            parent_id,
+            color,
+            DbTagValueRule(allows_value, value_regex),
+            created_at,
+            updated_at,
+        ) in rows
+        {
+            let output = TagDefinitionOutput {
+                id: id.to_string(),
+                name,
+                parent_id: parent_id.map(|pid| pid.to_string()),
+                color,
+                allows_value,
+                value_regex,
+                created_at: created_at.0.to_string(),
+                updated_at: updated_at.0.to_string(),
+            };
+            children_by_parent
+                .entry(parent_id)
+                .or_default()
+                .push((id, output));
+        }
+
+        fn build_nodes(
+            parent_id: Option<Uuid>,
+            children_by_parent: &mut HashMap<Option<Uuid>, Vec<(Uuid, TagDefinitionOutput)>>,
+        ) -> Vec<TagTreeNodeOutput> {
+            let Some(entries) = children_by_parent.remove(&parent_id) else {
+                return Vec::new();
+            };
+            entries
+                .into_iter()
+                .map(|(id, tag)| TagTreeNodeOutput {
+                    tag,
+                    children: build_nodes(Some(id), children_by_parent),
+                })
+                .collect()
+        }
+
+        Ok(build_nodes(None, &mut children_by_parent))
+    }
+
+    pub async fn get_book_tags(
+        &self,
+        query: GetBookTagsQuery,
+    ) -> Result<Vec<BookTagOutput>, LibraryApplicationError> {
+        self.query_book_tags(query, false).await
+    }
+
+    pub async fn get_trashed_book_tags(
+        &self,
+        query: GetBookTagsQuery,
+    ) -> Result<Vec<BookTagOutput>, LibraryApplicationError> {
+        self.query_book_tags(query, true).await
+    }
+
+    async fn query_book_tags(
+        &self,
+        query: GetBookTagsQuery,
+        trashed: bool,
+    ) -> Result<Vec<BookTagOutput>, LibraryApplicationError> {
+        let book_uuid =
+            Uuid::parse_str(&query.book_id).map_err(|_| BookApplicationError::InvalidId)?;
+        let mut db = self.db.clone();
+
+        let bf = BookRecord::fields();
+        let book_status_filter = if trashed {
+            bf.deleted_at().is_some()
+        } else {
+            bf.deleted_at().is_none()
+        };
+        let book_exists: Option<Uuid> =
+            BookRecord::filter(bf.id().eq(book_uuid).and(book_status_filter))
+                .select(bf.id())
+                .first()
+                .exec(&mut db)
+                .await
+                .map_err(|e| TagApplicationError::Storage(e.into()))?;
+        if book_exists.is_none() {
+            return Err(BookApplicationError::NotFound.into());
+        }
+
+        let tf = BookTagRecord::fields();
+        let tag_status_filter = if trashed {
+            tf.deleted_at().is_some()
+        } else {
+            tf.deleted_at().is_none()
+        };
+        let rows: Vec<(Uuid, Option<String>)> =
+            BookTagRecord::filter(tf.book_id().eq(book_uuid).and(tag_status_filter))
+                .order_by(tf.tag_id().asc())
+                .select((tf.tag_id(), tf.value()))
+                .exec(&mut db)
+                .await
+                .map_err(|e| TagApplicationError::Storage(e.into()))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|(tag_id, value)| BookTagOutput {
+                tag_id: tag_id.to_string(),
+                value,
+            })
+            .collect())
     }
 }

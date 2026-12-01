@@ -3,29 +3,41 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use shiro_application::identity::{
-    crypto::errors::CryptoApplicationError,
-    errors::IdentityApplicationError,
-    ports::{
-        IdentityCrypto, UserLibraryProvisioner, UserRepository, UserRepositoryError, UserSession,
-        UserTransaction,
+use jiff::Timestamp;
+use shiro_application::{
+    db::{
+        models::{AuthAccessTokenRecord, AuthSessionRecord, UserRecord},
+        scalars::DbTimestamp,
     },
-    user::{
-        commands::{UserChangePasswordCommand, UserRegisterCommand},
-        errors::UserApplicationError,
-        queries::GetUsersQuery,
-        service::UserService,
+    identity::{
+        authentication::{
+            errors::AuthenticationApplicationError, queries::VerifyAccessTokenQuery,
+            service::AuthenticationQueryService,
+        },
+        crypto::errors::CryptoApplicationError,
+        errors::IdentityApplicationError,
+        ports::{
+            IdentityCrypto, UserLibraryProvisioner, UserRepository, UserRepositoryError,
+            UserSession, UserTransaction,
+        },
+        user::{
+            commands::{
+                UserChangePasswordCommand, UserRegisterCommand, UserUnregisterCommand,
+            },
+            errors::UserApplicationError,
+            queries::GetUsersQuery,
+            service::{UserCommandService, UserQueryService},
+        },
     },
 };
 use shiro_domain::identity::user::{
     entity::{User, UserChange},
     value_objects::{UserId, UserName, UserPasswordHash},
 };
+use uuid::Uuid;
 
 const VALID_HASH_1: &str =
     "$argon2id$v=19$m=1024,t=1,p=1$c2FsdHNhbHRzYWx0$YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE";
-const VALID_HASH_2: &str =
-    "$argon2id$v=19$m=1024,t=1,p=1$c2FsdHNhbHRzYWx0$YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI";
 
 #[derive(Clone)]
 struct MockUserRepository {
@@ -59,18 +71,13 @@ impl UserRepository for MockUserRepository {
         Ok(user)
     }
 
-    async fn delete(&self, _user: User) -> Result<(), UserRepositoryError> {
+    async fn delete_by_id(&self, id: &UserId) -> Result<(), UserRepositoryError> {
+        let mut users = self.users.lock().unwrap();
+        let Some(pos) = users.iter().position(|user| user.id() == id) else {
+            return Err(UserRepositoryError::NotFound);
+        };
+        users.swap_remove(pos);
         Ok(())
-    }
-
-    async fn find_by_id(&self, id: &UserId) -> Result<User, UserRepositoryError> {
-        self.users
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|user| user.id() == id)
-            .cloned()
-            .ok_or(UserRepositoryError::NotFound)
     }
 
     async fn find_by_name(&self, name: UserName) -> Result<Option<User>, UserRepositoryError> {
@@ -81,19 +88,6 @@ impl UserRepository for MockUserRepository {
             .iter()
             .find(|user| user.name() == &name)
             .cloned())
-    }
-
-    async fn list(&self, ids: &[UserId]) -> Result<Vec<User>, UserRepositoryError> {
-        let users = self.users.lock().unwrap();
-        if ids.is_empty() {
-            Ok(users.clone())
-        } else {
-            Ok(users
-                .iter()
-                .filter(|user| ids.contains(user.id()))
-                .cloned()
-                .collect())
-        }
     }
 }
 
@@ -172,12 +166,21 @@ impl UserLibraryProvisioner for MockProvisioner {
 
 struct MockCrypto {
     hash_result: Mutex<String>,
+    verified_user_id: Mutex<Option<String>>,
 }
 
 impl MockCrypto {
     fn returning(hash: &str) -> Self {
         Self {
             hash_result: Mutex::new(hash.to_owned()),
+            verified_user_id: Mutex::new(Some(String::new())),
+        }
+    }
+
+    fn verifying_user(user_id: Option<&str>) -> Self {
+        Self {
+            hash_result: Mutex::new(VALID_HASH_1.to_owned()),
+            verified_user_id: Mutex::new(user_id.map(str::to_owned)),
         }
     }
 }
@@ -204,12 +207,31 @@ impl IdentityCrypto for MockCrypto {
     }
 
     fn verify_access_token(&self, _token: &str) -> Result<String, CryptoApplicationError> {
-        Ok(String::new())
+        self.verified_user_id
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(CryptoApplicationError::InvalidToken)
     }
 
     fn verify_refresh_token(&self, _token: &str) -> Result<String, CryptoApplicationError> {
         Ok(String::new())
     }
+}
+
+async fn setup_identity_db() -> toasty::Db {
+    let db = toasty::Db::builder()
+        .models(toasty::models!(
+            UserRecord,
+            AuthSessionRecord,
+            AuthAccessTokenRecord
+        ))
+        .max_pool_size(1)
+        .build(toasty_driver_sqlite::Sqlite::in_memory())
+        .await
+        .unwrap();
+    db.push_schema().await.unwrap();
+    db
 }
 
 #[tokio::test]
@@ -218,7 +240,7 @@ async fn register_compensates_provisioned_library_when_repository_create_fails()
     *repo.create_error.lock().unwrap() = Some(UserRepositoryError::NameConflict);
     let provisioner = Arc::new(MockProvisioner::default());
     let crypto = Arc::new(MockCrypto::returning(VALID_HASH_1));
-    let service = UserService::new(repo.clone(), Arc::clone(&provisioner), crypto);
+    let service = UserCommandService::new(repo.clone(), Arc::clone(&provisioner), crypto);
 
     let err = service
         .register(UserRegisterCommand {
@@ -244,7 +266,7 @@ async fn register_reports_cleanup_context_when_both_create_and_remove_fail() {
     let provisioner = Arc::new(MockProvisioner::default());
     provisioner.fail_remove.store(true, Ordering::SeqCst);
     let crypto = Arc::new(MockCrypto::returning(VALID_HASH_1));
-    let service = UserService::new(repo, Arc::clone(&provisioner), crypto);
+    let service = UserCommandService::new(repo, Arc::clone(&provisioner), crypto);
 
     let err = service
         .register(UserRegisterCommand {
@@ -269,7 +291,7 @@ async fn register_cleans_up_failed_provision_when_provisioning_fails() {
     let provisioner = Arc::new(MockProvisioner::default());
     provisioner.fail_provision.store(true, Ordering::SeqCst);
     let crypto = Arc::new(MockCrypto::returning(VALID_HASH_1));
-    let service = UserService::new(repo, Arc::clone(&provisioner), crypto);
+    let service = UserCommandService::new(repo, Arc::clone(&provisioner), crypto);
 
     let err = service
         .register(UserRegisterCommand {
@@ -286,6 +308,43 @@ async fn register_cleans_up_failed_provision_when_provisioning_fails() {
 }
 
 #[tokio::test]
+async fn unregister_deletes_by_id_and_removes_library_or_returns_not_found() {
+    let repo = MockUserRepository::default();
+    let user = User::new(
+        UserId::new(),
+        UserName::parse("Alice").unwrap(),
+        UserPasswordHash::parse(VALID_HASH_1).unwrap(),
+    );
+    let user_id = user.id().to_string();
+    repo.users.lock().unwrap().push(user);
+
+    let provisioner = Arc::new(MockProvisioner::default());
+    let crypto = Arc::new(MockCrypto::returning(VALID_HASH_1));
+    let service = UserCommandService::new(repo.clone(), Arc::clone(&provisioner), crypto);
+
+    service
+        .unregister(UserUnregisterCommand {
+            id: user_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(repo.users.lock().unwrap().is_empty());
+    assert_eq!(provisioner.removed.lock().unwrap().as_slice(), &[user_id]);
+
+    let missing_err = service
+        .unregister(UserUnregisterCommand {
+            id: UserId::new().to_string(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        missing_err,
+        IdentityApplicationError::User(UserApplicationError::NotFound)
+    ));
+    assert_eq!(provisioner.removed.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn invalid_or_unchanged_password_hash_maps_to_user_application_errors() {
     let repo = MockUserRepository::default();
     let user = User::new(
@@ -298,7 +357,7 @@ async fn invalid_or_unchanged_password_hash_maps_to_user_application_errors() {
 
     let provisioner = Arc::new(MockProvisioner::default());
     let bad_crypto = Arc::new(MockCrypto::returning("not-a-valid-phc"));
-    let bad_service = UserService::new(repo.clone(), Arc::clone(&provisioner), bad_crypto);
+    let bad_service = UserCommandService::new(repo.clone(), Arc::clone(&provisioner), bad_crypto);
 
     let reg_err = bad_service
         .register(UserRegisterCommand {
@@ -326,7 +385,7 @@ async fn invalid_or_unchanged_password_hash_maps_to_user_application_errors() {
 
     // Same hash returned as current stored hash -> PasswordHashUnchanged.
     let same_crypto = Arc::new(MockCrypto::returning(VALID_HASH_1));
-    let same_service = UserService::new(repo, provisioner, same_crypto);
+    let same_service = UserCommandService::new(repo, provisioner, same_crypto);
     let unchanged = same_service
         .change_password(UserChangePasswordCommand {
             id: user_id,
@@ -341,27 +400,41 @@ async fn invalid_or_unchanged_password_hash_maps_to_user_application_errors() {
 }
 
 #[tokio::test]
-async fn get_users_filters_by_ids_and_rejects_invalid_id() {
-    let repo = MockUserRepository::default();
-    let alice = User::new(
-        UserId::new(),
-        UserName::parse("Alice").unwrap(),
-        UserPasswordHash::parse(VALID_HASH_1).unwrap(),
-    );
-    let bob = User::new(
-        UserId::new(),
-        UserName::parse("Bob").unwrap(),
-        UserPasswordHash::parse(VALID_HASH_2).unwrap(),
-    );
-    let alice_id = alice.id().to_string();
-    let bob_id = bob.id().to_string();
-    repo.users.lock().unwrap().extend([alice, bob]);
+async fn get_users_filters_by_ids_without_hydrating_password_hash_and_rejects_invalid_id() {
+    let mut db = setup_identity_db().await;
+    let now = DbTimestamp(Timestamp::now());
+    let alice_uuid = Uuid::new_v4();
+    let bob_uuid = Uuid::new_v4();
 
-    let service = UserService::new(
-        repo,
-        Arc::new(MockProvisioner::default()),
-        Arc::new(MockCrypto::returning(VALID_HASH_1)),
-    );
+    UserRecord {
+        id: alice_uuid,
+        name: "Alice".into(),
+        password_hash: VALID_HASH_1.into(),
+        created_at: now,
+        updated_at: now,
+    }
+    .into_create()
+    .exec(&mut db)
+    .await
+    .unwrap();
+
+    // Seed non-PHC password_hash to verify UserQueryService projects only non-secret columns
+    // and never validates or hydrates the User aggregate on read paths.
+    UserRecord {
+        id: bob_uuid,
+        name: "Bob".into(),
+        password_hash: "unprojected-non-phc-password-hash".into(),
+        created_at: now,
+        updated_at: now,
+    }
+    .into_create()
+    .exec(&mut db)
+    .await
+    .unwrap();
+
+    let service = UserQueryService::new(db);
+    let alice_id = alice_uuid.to_string();
+    let bob_id = bob_uuid.to_string();
 
     let all = service
         .get_users(GetUsersQuery { ids: vec![] })
@@ -397,5 +470,87 @@ async fn get_users_filters_by_ids_and_rejects_invalid_id() {
     assert!(matches!(
         err,
         IdentityApplicationError::User(UserApplicationError::InvalidId)
+    ));
+}
+
+#[tokio::test]
+async fn verify_access_token_checks_crypto_and_persisted_token_hash() {
+    let mut db = setup_identity_db().await;
+    let now = DbTimestamp(Timestamp::now());
+    let user_uuid = Uuid::new_v4();
+    let user_id = user_uuid.to_string();
+    let refresh_hash = blake3::hash(b"refresh-token-1").to_hex().to_string();
+    let active_token = "active-access-token";
+    let active_hash = blake3::hash(active_token.as_bytes()).to_hex().to_string();
+
+    UserRecord {
+        id: user_uuid,
+        name: "Alice".into(),
+        password_hash: VALID_HASH_1.into(),
+        created_at: now,
+        updated_at: now,
+    }
+    .into_create()
+    .exec(&mut db)
+    .await
+    .unwrap();
+
+    AuthSessionRecord {
+        refresh_hash: refresh_hash.clone(),
+        user_id: user_uuid,
+        created_at: now,
+        updated_at: now,
+    }
+    .into_create()
+    .exec(&mut db)
+    .await
+    .unwrap();
+
+    AuthAccessTokenRecord {
+        access_hash: active_hash,
+        refresh_hash,
+        created_at: now,
+        updated_at: now,
+    }
+    .into_create()
+    .exec(&mut db)
+    .await
+    .unwrap();
+
+    let valid_service = AuthenticationQueryService::new(
+        db.clone(),
+        Arc::new(MockCrypto::verifying_user(Some(&user_id))),
+    );
+
+    let verified = valid_service
+        .verify_access_token(VerifyAccessTokenQuery {
+            token: active_token.into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(verified.user_id, user_id);
+
+    let unpersisted_err = valid_service
+        .verify_access_token(VerifyAccessTokenQuery {
+            token: "revoked-or-unknown-access-token".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        unpersisted_err,
+        IdentityApplicationError::Authentication(AuthenticationApplicationError::InvalidToken)
+    ));
+
+    let invalid_jwt_service =
+        AuthenticationQueryService::new(db, Arc::new(MockCrypto::verifying_user(None)));
+    let jwt_err = invalid_jwt_service
+        .verify_access_token(VerifyAccessTokenQuery {
+            token: active_token.into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        jwt_err,
+        IdentityApplicationError::Crypto(CryptoApplicationError::InvalidToken)
     ));
 }

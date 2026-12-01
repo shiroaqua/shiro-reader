@@ -1,7 +1,7 @@
 use super::*;
 pub use shiro_reader_server::application::identity::user::errors::UserApplicationError as UserError;
 use shiro_reader_server::application::identity::{
-    authentication::commands::VerifyAccessTokenCommand,
+    authentication::queries::VerifyAccessTokenQuery,
     errors::IdentityApplicationError,
     user::commands::{
         UserChangePasswordCommand, UserRegisterCommand, UserRenameCommand, UserUnregisterCommand,
@@ -36,7 +36,7 @@ impl TestApp {
     pub async fn register(&self, name: &str) -> UserResult {
         UserResult(
             self.state
-                .user_service
+                .user_command_service
                 .register(UserRegisterCommand {
                     name: name.into(),
                     password: PASSWORD.into(),
@@ -73,8 +73,8 @@ impl TestApp {
         // Identity comes from the application's verifier, not a storage query.
         let user_id = self
             .state
-            .auth_service
-            .verify_access_token(VerifyAccessTokenCommand {
+            .auth_query_service
+            .verify_access_token(VerifyAccessTokenQuery {
                 token: access_token.clone(),
             })
             .await
@@ -100,8 +100,8 @@ impl TestApp {
         let access_token = text(&json, "access_token");
         let identity = self
             .state
-            .auth_service
-            .verify_access_token(VerifyAccessTokenCommand {
+            .auth_query_service
+            .verify_access_token(VerifyAccessTokenQuery {
                 token: access_token.clone(),
             })
             .await
@@ -135,7 +135,7 @@ impl TestApp {
     pub async fn rename_user(&self, id: &str, name: &str) -> UserResult {
         UserResult(
             self.state
-                .user_service
+                .user_command_service
                 .rename(UserRenameCommand {
                     id: id.into(),
                     name: name.into(),
@@ -146,7 +146,7 @@ impl TestApp {
     pub async fn change_password(&self, id: &str, password: &str) -> UserResult {
         UserResult(
             self.state
-                .user_service
+                .user_command_service
                 .change_password(UserChangePasswordCommand {
                     id: id.into(),
                     password: password.into(),
@@ -157,7 +157,7 @@ impl TestApp {
     pub async fn unregister(&self, id: &str) -> UserResult {
         UserResult(
             self.state
-                .user_service
+                .user_command_service
                 .unregister(UserUnregisterCommand { id: id.into() })
                 .await,
         )

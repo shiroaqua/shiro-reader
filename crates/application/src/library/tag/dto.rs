@@ -1,20 +1,10 @@
 use serde::{Deserialize, Serialize};
-use shiro_domain::library::tag::entity::{BookTag, TagDefinition};
+use shiro_domain::library::tag::entity::TagDefinition;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BookTagOutput {
     pub tag_id: String,
     pub value: Option<String>,
-}
-
-impl From<BookTag> for BookTagOutput {
-    fn from(binding: BookTag) -> Self {
-        let binding = binding.into_inner();
-        Self {
-            tag_id: binding.tag_id.to_string(),
-            value: binding.value,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -19,14 +19,14 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState::build(&config).await?;
 
     if state
-        .user_service
+        .user_query_service
         .get_users(GetUsersQuery { ids: vec![] })
         .await?
         .is_empty()
     {
         if cfg!(debug_assertions) {
             state
-                .user_service
+                .user_command_service
                 .register(UserRegisterCommand {
                     name: "admin".to_owned(),
                     password: "admin".to_owned(),
@@ -44,7 +44,7 @@ async fn main() -> anyhow::Result<()> {
 
             let password = option.generate_password().unwrap();
             state
-                .user_service
+                .user_command_service
                 .register(UserRegisterCommand {
                     name: "admin".to_owned(),
                     password: password.to_owned(),

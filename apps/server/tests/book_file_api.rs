@@ -304,7 +304,7 @@ async fn concurrent_same_hash_probe_and_upload_return_409_until_completion() {
 
     for name in ["Alice", "Bob"] {
         state
-            .user_service
+            .user_command_service
             .register(UserRegisterCommand {
                 name: name.to_owned(),
                 password: PASSWORD.to_owned(),
@@ -313,7 +313,7 @@ async fn concurrent_same_hash_probe_and_upload_return_409_until_completion() {
             .unwrap();
     }
     let alice = state
-        .auth_service
+        .auth_command_service
         .login(LoginCommand {
             username: "Alice".to_owned(),
             password: PASSWORD.to_owned(),
@@ -321,7 +321,7 @@ async fn concurrent_same_hash_probe_and_upload_return_409_until_completion() {
         .await
         .unwrap();
     let bob = state
-        .auth_service
+        .auth_command_service
         .login(LoginCommand {
             username: "Bob".to_owned(),
             password: PASSWORD.to_owned(),
@@ -506,7 +506,7 @@ async fn slow_stream_and_slow_header_return_408_and_unlock() {
     let state = AppState::build(&cfg).await.unwrap();
 
     state
-        .user_service
+        .user_command_service
         .register(UserRegisterCommand {
             name: "SlowUser".to_owned(),
             password: PASSWORD.to_owned(),
@@ -514,7 +514,7 @@ async fn slow_stream_and_slow_header_return_408_and_unlock() {
         .await
         .unwrap();
     let login = state
-        .auth_service
+        .auth_command_service
         .login(LoginCommand {
             username: "SlowUser".to_owned(),
             password: PASSWORD.to_owned(),
@@ -790,15 +790,28 @@ async fn book_file_supports_head_range_if_range_errors_trash_guard_and_drops_leg
             .assert_error(InvalidRange);
     }
 
-    // 7. Trashed books reject HEAD and GET (with or without Range) with 409 BookAlreadyDeleted.
+    // 7. Trashed books still allow HEAD and GET (with or without Range) until permanent deletion.
     book.delete().await.assert_empty(204);
     app.head_book_file(&reader, &book.data.id)
         .await
-        .assert_status(409);
+        .assert_empty(200);
+    app.download(&reader, &book.data.id).await.assert_file(&Epub);
+    let trashed_range = app
+        .download_with_headers(&reader, &book.data.id, &[("range", "bytes=0-9")])
+        .await;
+    trashed_range.assert_status(206);
+    assert_eq!(trashed_range.bytes(), &full_bytes[..10]);
+
+    app.permanently_delete_book(&reader, &book.data.id)
+        .await
+        .assert_empty(204);
+    app.head_book_file(&reader, &book.data.id)
+        .await
+        .assert_status(404);
     app.download(&reader, &book.data.id)
         .await
-        .assert_error(BookAlreadyDeleted);
+        .assert_error(BookNotFound);
     app.download_with_headers(&reader, &book.data.id, &[("range", "bytes=0-9")])
         .await
-        .assert_error(BookAlreadyDeleted);
+        .assert_error(BookNotFound);
 }
