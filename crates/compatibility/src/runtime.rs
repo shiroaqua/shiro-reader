@@ -603,7 +603,9 @@ impl ClientRuntime {
                 .dispatch_operation(ErrorCode::ConfigSaveFailed));
         }
 
-        Ok(self.bootstrap_state())
+        let state = self.bootstrap_state();
+        self.error_dispatcher.emit_runtime_state(&state);
+        Ok(state)
     }
 
     /// Immediately updates the UI color theme and persists it if configured.
@@ -631,7 +633,9 @@ impl ClientRuntime {
                 .dispatch_operation(ErrorCode::ConfigSaveFailed));
         }
 
-        Ok(self.bootstrap_state())
+        let state = self.bootstrap_state();
+        self.error_dispatcher.emit_runtime_state(&state);
+        Ok(state)
     }
 
     /// Updates persisted settings without hot-switching the current process launch mode.
@@ -746,7 +750,9 @@ impl ClientRuntime {
             self.upload_manager().relocalize_errors(locale);
         }
 
-        Ok(self.bootstrap_state())
+        let state = self.bootstrap_state();
+        self.error_dispatcher.emit_runtime_state(&state);
+        Ok(state)
     }
 
     /// Recovers from a broken/corrupted local library root on desktop by validating and opening

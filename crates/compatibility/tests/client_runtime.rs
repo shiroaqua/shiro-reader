@@ -7,8 +7,8 @@ use std::{
 
 use futures_util::TryStreamExt;
 use shiro_compatibility::{
-    AppTheme, ClientRuntime, DeleteTagStrategyDto, EditableBookMetadata, ErrorSink,
-    InitialSetupRequest, LaunchMode, PlatformCapabilities, StartupPhase, TagValueType,
+    AppTheme, BootstrapStateDto, ClientRuntime, DeleteTagStrategyDto, EditableBookMetadata,
+    ErrorSink, InitialSetupRequest, LaunchMode, PlatformCapabilities, StartupPhase, TagValueType,
     UpdateSettingsRequest,
 };
 use shiro_error_catalog::{AppLocale, ErrorCode, ErrorEventPayload};
@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Default)]
 struct RecordingSink {
     events: Mutex<Vec<ErrorEventPayload>>,
+    runtime_states: Mutex<Vec<BootstrapStateDto>>,
 }
 
 impl RecordingSink {
@@ -24,14 +25,23 @@ impl RecordingSink {
         self.events.lock().unwrap().clone()
     }
 
+    fn runtime_states(&self) -> Vec<BootstrapStateDto> {
+        self.runtime_states.lock().unwrap().clone()
+    }
+
     fn clear(&self) {
         self.events.lock().unwrap().clear();
+        self.runtime_states.lock().unwrap().clear();
     }
 }
 
 impl ErrorSink for RecordingSink {
     fn emit_error(&self, event: &ErrorEventPayload) {
         self.events.lock().unwrap().push(event.clone());
+    }
+
+    fn emit_runtime_state(&self, state: &BootstrapStateDto) {
+        self.runtime_states.lock().unwrap().push(state.clone());
     }
 }
 
@@ -1331,5 +1341,65 @@ async fn local_runtime_manages_bookmarks_and_highlights_and_dispatches_errors() 
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn set_locale_theme_and_update_settings_emit_runtime_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("config");
+    let custom_root = tmp.path().join("lib");
+    let sink = Arc::new(RecordingSink::default());
+
+    let runtime = ClientRuntime::initialize(
+        &config_dir,
+        desktop_caps(tmp.path().join("default_lib")),
+        AppLocale::En,
+        None,
+        sink.clone(),
+    )
+    .await;
+
+    runtime
+        .complete_initial_setup(InitialSetupRequest {
+            mode: LaunchMode::Local,
+            locale: AppLocale::En,
+            local_library_root: Some(custom_root.display().to_string()),
+            cloud_origin: None,
+        })
+        .await
+        .expect("complete setup");
+    sink.clear();
+
+    let zh_state = runtime.set_locale(AppLocale::Zh).expect("set_locale");
+    assert_eq!(zh_state.locale, AppLocale::Zh);
+    assert_eq!(zh_state.theme, AppTheme::Default);
+
+    let blue_state = runtime.set_theme(AppTheme::Blue).expect("set_theme");
+    assert_eq!(blue_state.locale, AppLocale::Zh);
+    assert_eq!(blue_state.theme, AppTheme::Blue);
+
+    let updated = runtime
+        .update_settings(UpdateSettingsRequest {
+            mode: None,
+            locale: Some(AppLocale::En),
+            local_library_root: None,
+            cloud_origin: None,
+        })
+        .await
+        .expect("update_settings");
+    assert_eq!(updated.locale, AppLocale::En);
+    assert_eq!(updated.theme, AppTheme::Blue);
+
+    let emitted = sink.runtime_states();
+    let summary: Vec<(AppLocale, AppTheme)> =
+        emitted.iter().map(|s| (s.locale, s.theme)).collect();
+    assert_eq!(
+        summary,
+        vec![
+            (AppLocale::Zh, AppTheme::Default),
+            (AppLocale::Zh, AppTheme::Blue),
+            (AppLocale::En, AppTheme::Blue),
+        ]
     );
 }

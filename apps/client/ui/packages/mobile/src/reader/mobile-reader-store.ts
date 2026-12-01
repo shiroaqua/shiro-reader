@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react"
 import { readerBridge } from "@shiro/ui-shared/api/reader-bridge"
+import { highlightColorMemory } from "@shiro/ui-shared/features/reader/annotations/highlight-color-memory"
 import type {
   EphemeralReaderViewState,
   NavigationLocator,
@@ -20,6 +21,7 @@ export interface MobileReaderState {
 }
 
 function closeTabSession(tab: ReaderTabSession): void {
+  highlightColorMemory.clearTab(tab.tabId)
   if (!tab.sessionId) return
   void readerBridge.epubClose(tab.sessionId).catch(() => {})
 }
@@ -83,6 +85,7 @@ class MobileReaderStoreController {
     if (!this.isOpen) return
     this.isOpen = false
     const current = this.tabStore.getSnapshot()
+    highlightColorMemory.clearTabs(current.tabs.map((tab) => tab.tabId))
     this.commit(current.tabs, current.activeTabId)
   }
 

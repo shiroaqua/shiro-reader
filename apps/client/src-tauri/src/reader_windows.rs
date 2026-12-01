@@ -1078,9 +1078,16 @@ impl ReaderWindowCoordinator {
         title: &str,
         position_phys: Option<(i32, i32)>,
     ) -> Result<(), CommandErrorPayload> {
-        let url = WebviewUrl::App(
-            format!("index.html?window=reader&windowId={window_id}").into(),
-        );
+        let url_path = match app
+            .try_state::<crate::ClientAppState>()
+            .map(|state| state.runtime.locale().as_str())
+        {
+            Some(locale) => {
+                format!("index.html?window=reader&windowId={window_id}&locale={locale}")
+            }
+            None => format!("index.html?window=reader&windowId={window_id}"),
+        };
+        let url = WebviewUrl::App(url_path.into());
         let builder = WebviewWindowBuilder::new(app, window_label, url)
             .title(title)
             .decorations(false)

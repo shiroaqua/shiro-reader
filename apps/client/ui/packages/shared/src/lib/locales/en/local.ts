@@ -447,7 +447,7 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.reader.highlight.color.red": "Coral Red",
   "local.reader.highlight.color.blue": "Dayflower Blue",
   "local.reader.highlight.color.green": "Bamboo Green",
-  "local.reader.highlight.color.purple": "Wisteria Purple",
+  "local.reader.highlight.color.black": "Sumi Black",
   "local.reader.highlight.remove": "Remove highlight",
   "local.reader.highlight.delete": "Delete highlight",
 }

@@ -20,8 +20,14 @@ import {
   bookAnnotationStore,
   resetBookAnnotationStoreForTest,
 } from "@shiro/ui-shared/features/reader/annotations/book-annotation-store"
+import { highlightColorMemory } from "@shiro/ui-shared/features/reader/annotations/highlight-color-memory"
 import {
   DEFAULT_HIGHLIGHT_COLOR,
+  DEFAULT_HIGHLIGHT_STYLE_COLORS,
+  HIGHLIGHT_COLOR_BLACK,
+  HIGHLIGHT_COLOR_BLUE,
+  HIGHLIGHT_COLOR_GREEN,
+  HIGHLIGHT_COLOR_RED,
   HIGHLIGHT_FILL_OPACITY,
   HIGHLIGHT_PALETTE,
 } from "@shiro/ui-shared/features/reader/annotations/palette"
@@ -43,10 +49,15 @@ import { readerEngineRegistry } from "@shiro/ui-shared/features/reader/engine/en
 import { canonicalCfiResolver } from "@shiro/ui-shared/features/reader/engine/epub/canonical-cfi"
 import { ContinuousScrollRenderer } from "@shiro/ui-shared/features/reader/engine/epub/continuous-scroll-renderer"
 import { FoliateEpubEngine } from "@shiro/ui-shared/features/reader/engine/epub/foliate-epub-engine"
-import { Overlayer } from "@shiro/ui-shared/features/reader/engine/epub/overlayer-renderer"
+import {
+  Overlayer,
+  resolveHighlightDrawSpec,
+} from "@shiro/ui-shared/features/reader/engine/epub/overlayer-renderer"
 import { getDefaultReaderProfile } from "@shiro/ui-shared/features/reader/settings/defaults"
 import { compileReaderStyle } from "@shiro/ui-shared/features/reader/settings/style-compiler"
+import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
 import { makeBook } from "../../../support/builders"
+import { tauriTestHost } from "../../../support/mock-tauri"
 import { renderWithProviders } from "../../../support/render"
 
 const BASE_CAPS: EngineCapabilities = {
@@ -238,11 +249,12 @@ describe("Bookmarks & Highlights UI", () => {
     })
     fireEvent.click(wavyBtn)
     expect(wavyBtn).toHaveAttribute("aria-pressed", "true")
+    expect(swatches[2]).toHaveAttribute("aria-pressed", "true")
     await waitFor(() => {
       expect(changeSpy).toHaveBeenCalledTimes(2)
       expect(changeSpy).toHaveBeenLastCalledWith("book-hl-1", createdId, {
         style: "wavy_underline",
-        color: HIGHLIGHT_PALETTE[1]!.hex,
+        color: HIGHLIGHT_PALETTE[2]!.hex,
       })
     })
     // Clicking already-selected style does not emit redundant update
@@ -253,7 +265,7 @@ describe("Bookmarks & Highlights UI", () => {
       bookAnnotationStore.getSnapshot("book-hl-1").highlights[0]?.appearance
     ).toEqual({
       style: "wavy_underline",
-      color: `${HIGHLIGHT_PALETTE[1]!.hex}FF`,
+      color: `${HIGHLIGHT_PALETTE[2]!.hex}FF`,
     })
 
     // 4. Re-clicking top Highlight toggle deletes highlight and collapses panel while keeping toolbar open
@@ -274,7 +286,7 @@ describe("Bookmarks & Highlights UI", () => {
     expect(resetToggleBtn).toHaveAttribute("aria-expanded", "false")
     expect(clearSpy).not.toHaveBeenCalled()
 
-    // Clicking Highlight again always starts fresh with default Yamabuki Yellow highlight
+    // Clicking Highlight again uses Highlight's remembered color (Coral Red)
     fireEvent.click(resetToggleBtn)
     await waitFor(() => {
       expect(createSpy).toHaveBeenCalledTimes(2)
@@ -285,7 +297,7 @@ describe("Bookmarks & Highlights UI", () => {
         quote: "Selected text",
         appearance: {
           style: "highlight",
-          color: DEFAULT_HIGHLIGHT_COLOR,
+          color: HIGHLIGHT_PALETTE[1]!.hex,
         },
       })
     })
@@ -361,12 +373,12 @@ describe("Bookmarks & Highlights UI", () => {
 
     const colorRow = screen.getByTestId("selection-toolbar-color-row")
     const styleRow = screen.getByTestId("selection-toolbar-style-row")
-    fireEvent.click(within(colorRow).getAllByRole("button")[2]!)
     fireEvent.click(
       within(styleRow).getByRole("button", {
         name: /^(Underline|下划线)$/i,
       })
     )
+    fireEvent.click(within(colorRow).getAllByRole("button")[2]!)
 
     // Still pending create: appearance change has not started yet
     expect(changeSpy).not.toHaveBeenCalled()
@@ -777,7 +789,7 @@ describe("Bookmarks & Highlights UI", () => {
     await waitFor(() => {
       expect(changeSpy).toHaveBeenCalledWith("b-edit-1", createdHighlight.id, {
         style: "strikethrough",
-        color: HIGHLIGHT_PALETTE[2]!.hex,
+        color: HIGHLIGHT_PALETTE[4]!.hex,
       })
     })
     expect(createSpy).not.toHaveBeenCalled()
@@ -1356,5 +1368,808 @@ describe("Bookmarks & Highlights UI", () => {
     // verticalPaddingPx(12) + center(920) - viewport(600)/2 = 632
     expect(scroller.scrollTop).toBe(632)
     renderer.destroy()
+  })
+
+  it("uses black instead of purple in palette and maps each style to its initial default color", async () => {
+    expect(HIGHLIGHT_PALETTE).toHaveLength(5)
+    expect(HIGHLIGHT_PALETTE.map((item) => item.id)).toEqual([
+      "yellow",
+      "red",
+      "blue",
+      "green",
+      "black",
+    ])
+    expect(DEFAULT_HIGHLIGHT_STYLE_COLORS).toEqual({
+      highlight: DEFAULT_HIGHLIGHT_COLOR,
+      underline: HIGHLIGHT_COLOR_RED,
+      wavy_underline: HIGHLIGHT_COLOR_BLUE,
+      strikethrough: HIGHLIGHT_COLOR_BLACK,
+    })
+    expect(
+      resolveHighlightDrawSpec({ style: "strikethrough", color: null }).options
+        .color
+    ).toBe(HIGHLIGHT_COLOR_BLACK)
+
+    const bridge = createMockReaderBridge()
+    const createSpy = vi.spyOn(bridge, "bookHighlightCreate")
+    const changeSpy = vi.spyOn(bridge, "bookHighlightAppearanceChange")
+    setReaderBridgeForTest(bridge)
+
+    const selection: SelectionContext = {
+      tabId: "tab-defaults-1",
+      bookId: "book-defaults-1",
+      bookHash: "f".repeat(64),
+      format: "EPUB",
+      sectionIndex: 0,
+      locator: {
+        kind: "epub",
+        spine_index: 0,
+        href: "OEBPS/ch1.xhtml",
+        target: { cfi: "epubcfi(/6/2[ch1]!/4/2,/1:0,/1:10)" },
+      },
+      progression: 0.15,
+      textOrigin: "original",
+      text: "Default color test",
+      anchorBlockOriginalText: null,
+      anchor: {
+        preferredPlacement: "top",
+        anchorX: 250,
+        topY: 180,
+        bottomY: 210,
+      },
+      clearSelection: vi.fn(),
+    }
+
+    render(
+      <SelectionToolbar
+        selection={selection}
+        capabilities={BASE_CAPS}
+        isDarkSurface={true}
+      />
+    )
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          appearance: {
+            style: "highlight",
+            color: DEFAULT_HIGHLIGHT_COLOR,
+          },
+        })
+      )
+    })
+
+    const createdId = bookAnnotationStore.getSnapshot("book-defaults-1")
+      .highlights[0]!.id
+    const colorRow = screen.getByTestId("selection-toolbar-color-row")
+    const styleRow = screen.getByTestId("selection-toolbar-style-row")
+    const blackSwatch = within(colorRow).getByRole("button", {
+      name: /Sumi Black|墨黑/i,
+    })
+    expect(blackSwatch).toBeInTheDocument()
+    expect(
+      within(colorRow).queryByRole("button", { name: /Purple|藤紫/i })
+    ).not.toBeInTheDocument()
+    expect(blackSwatch).toHaveClass("ring-white/30")
+
+    fireEvent.click(
+      within(styleRow).getByRole("button", { name: /^(Underline|下划线)$/i })
+    )
+    await waitFor(() => {
+      expect(changeSpy).toHaveBeenLastCalledWith("book-defaults-1", createdId, {
+        style: "underline",
+        color: HIGHLIGHT_COLOR_RED,
+      })
+    })
+
+    fireEvent.click(
+      within(styleRow).getByRole("button", {
+        name: /^(Wavy underline|波浪线)$/i,
+      })
+    )
+    await waitFor(() => {
+      expect(changeSpy).toHaveBeenLastCalledWith("book-defaults-1", createdId, {
+        style: "wavy_underline",
+        color: HIGHLIGHT_COLOR_BLUE,
+      })
+    })
+
+    fireEvent.click(
+      within(styleRow).getByRole("button", {
+        name: /^(Strikethrough|删除线)$/i,
+      })
+    )
+    await waitFor(() => {
+      expect(changeSpy).toHaveBeenLastCalledWith("book-defaults-1", createdId, {
+        style: "strikethrough",
+        color: HIGHLIGHT_COLOR_BLACK,
+      })
+    })
+    expect(blackSwatch).toHaveAttribute("aria-pressed", "true")
+  })
+
+  it("remembers latest manual color per style independently across selections without mutating memory when tapping existing highlights", async () => {
+    const bridge = createMockReaderBridge()
+    const createSpy = vi.spyOn(bridge, "bookHighlightCreate")
+    const changeSpy = vi.spyOn(bridge, "bookHighlightAppearanceChange")
+    setReaderBridgeForTest(bridge)
+
+    const makeSelection = (suffix: string): SelectionContext => ({
+      tabId: "tab-mem-1",
+      bookId: "book-mem-1",
+      bookHash: "9".repeat(64),
+      format: "EPUB",
+      sectionIndex: 0,
+      locator: {
+        kind: "epub",
+        spine_index: 0,
+        href: "OEBPS/ch1.xhtml",
+        target: { cfi: `epubcfi(/6/2[ch1]!/4/${suffix},/1:0,/1:8)` },
+      },
+      progression: 0.2,
+      textOrigin: "original",
+      text: `Quote ${suffix}`,
+      anchorBlockOriginalText: null,
+      anchor: {
+        preferredPlacement: "top",
+        anchorX: 280,
+        topY: 190,
+        bottomY: 220,
+      },
+      clearSelection: vi.fn(),
+    })
+
+    const { rerender } = render(
+      <SelectionToolbar selection={makeSelection("2")} capabilities={BASE_CAPS} />
+    )
+
+    // First selection: customize highlight -> Green, underline -> Black, strikethrough -> Red
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledTimes(1)
+    })
+
+    const colorRow1 = screen.getByTestId("selection-toolbar-color-row")
+    const styleRow1 = screen.getByTestId("selection-toolbar-style-row")
+    fireEvent.click(
+      within(colorRow1).getByRole("button", { name: /Bamboo Green|若竹绿/i })
+    )
+    fireEvent.click(
+      within(styleRow1).getByRole("button", { name: /^(Underline|下划线)$/i })
+    )
+    fireEvent.click(
+      within(colorRow1).getByRole("button", { name: /Sumi Black|墨黑/i })
+    )
+    fireEvent.click(
+      within(styleRow1).getByRole("button", {
+        name: /^(Strikethrough|删除线)$/i,
+      })
+    )
+    fireEvent.click(
+      within(colorRow1).getByRole("button", { name: /Coral Red|珊瑚红/i })
+    )
+
+    await waitFor(() => {
+      expect(
+        bookAnnotationStore.getSnapshot("book-mem-1").highlights[0]?.appearance
+      ).toEqual({
+        style: "strikethrough",
+        color: `${HIGHLIGHT_COLOR_RED}FF`,
+      })
+    })
+
+    // Switching back to highlight/underline restores their independent remembered colors; wavy stays default blue
+    fireEvent.click(
+      within(styleRow1).getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    await waitFor(() => {
+      expect(changeSpy).toHaveBeenLastCalledWith(
+        "book-mem-1",
+        expect.any(String),
+        {
+          style: "highlight",
+          color: HIGHLIGHT_COLOR_GREEN,
+        }
+      )
+    })
+    fireEvent.click(
+      within(styleRow1).getByRole("button", {
+        name: /^(Wavy underline|波浪线)$/i,
+      })
+    )
+    await waitFor(() => {
+      expect(changeSpy).toHaveBeenLastCalledWith(
+        "book-mem-1",
+        expect.any(String),
+        {
+          style: "wavy_underline",
+          color: HIGHLIGHT_COLOR_BLUE,
+        }
+      )
+    })
+
+    // Second selection in same tab starts with highlight's remembered Green, and switching to underline uses remembered Black
+    rerender(
+      <SelectionToolbar selection={makeSelection("4")} capabilities={BASE_CAPS} />
+    )
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          quote: "Quote 4",
+          appearance: {
+            style: "highlight",
+            color: HIGHLIGHT_COLOR_GREEN,
+          },
+        })
+      )
+    })
+    const styleRow2 = screen.getByTestId("selection-toolbar-style-row")
+    fireEvent.click(
+      within(styleRow2).getByRole("button", { name: /^(Underline|下划线)$/i })
+    )
+    await waitFor(() => {
+      expect(changeSpy).toHaveBeenLastCalledWith(
+        "book-mem-1",
+        expect.any(String),
+        {
+          style: "underline",
+          color: HIGHLIGHT_COLOR_BLACK,
+        }
+      )
+    })
+
+    // Tapping an existing highlight with a different saved color (Blue underline) must display Blue without overwriting underline memory (Black)
+    const existingBlueUnderline = await bookAnnotationStore.createHighlight(
+      {
+        bookId: "book-mem-1",
+        locator: {
+          kind: "epub",
+          spine_index: 0,
+          href: "OEBPS/ch1.xhtml",
+          target: { cfi: "epubcfi(/6/2[ch1]!/4/6,/1:0,/1:8)" },
+        },
+        progression: 0.35,
+        quote: "Existing blue underline",
+        appearance: {
+          style: "underline",
+          color: HIGHLIGHT_COLOR_BLUE,
+        },
+      },
+      bridge
+    )
+    const changeCallsBeforeTap = changeSpy.mock.calls.length
+    rerender(
+      <SelectionToolbar
+        selection={makeSelection("6")}
+        initialHighlight={existingBlueUnderline}
+        capabilities={BASE_CAPS}
+      />
+    )
+    const tapColorRow = screen.getByTestId("selection-toolbar-color-row")
+    const tapStyleRow = screen.getByTestId("selection-toolbar-style-row")
+    expect(within(tapColorRow).getAllByRole("button")[2]).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    )
+    fireEvent.click(
+      within(tapStyleRow).getByRole("button", { name: /^(Underline|下划线)$/i })
+    )
+    expect(changeSpy).toHaveBeenCalledTimes(changeCallsBeforeTap)
+    expect(highlightColorMemory.resolveColor("tab-mem-1", "underline")).toBe(
+      HIGHLIGHT_COLOR_BLACK
+    )
+
+    // Third selection confirms underline still remembers Black (call #3 created existingBlueUnderline)
+    rerender(
+      <SelectionToolbar selection={makeSelection("8")} capabilities={BASE_CAPS} />
+    )
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledTimes(4)
+    })
+    fireEvent.click(
+      within(screen.getByTestId("selection-toolbar-style-row")).getByRole(
+        "button",
+        { name: /^(Underline|下划线)$/i }
+      )
+    )
+    await waitFor(() => {
+      expect(changeSpy).toHaveBeenLastCalledWith(
+        "book-mem-1",
+        expect.any(String),
+        {
+          style: "underline",
+          color: HIGHLIGHT_COLOR_BLACK,
+        }
+      )
+    })
+  })
+
+  it("isolates style color memory per tab and resets it when closing a book tab or exiting the reader on desktop and mobile", async () => {
+    const bridge = createMockReaderBridge()
+    const createSpy = vi.spyOn(bridge, "bookHighlightCreate")
+    setReaderBridgeForTest(bridge)
+
+    // 1. Per-tab isolation in SelectionToolbar
+    const makeTabSelection = (tabId: string, bookId: string): SelectionContext => ({
+      tabId,
+      bookId,
+      bookHash: `hash-${bookId}`,
+      format: "EPUB",
+      sectionIndex: 0,
+      locator: {
+        kind: "epub",
+        spine_index: 0,
+        href: "OEBPS/ch1.xhtml",
+        target: { cfi: "epubcfi(/6/2[ch1]!/4/2,/1:0,/1:6)" },
+      },
+      progression: 0.1,
+      textOrigin: "original",
+      text: `Selection in ${tabId}`,
+      anchorBlockOriginalText: null,
+      anchor: {
+        preferredPlacement: "top",
+        anchorX: 220,
+        topY: 160,
+        bottomY: 190,
+      },
+      clearSelection: vi.fn(),
+    })
+
+    const { rerender, unmount } = render(
+      <SelectionToolbar
+        selection={makeTabSelection("tab-iso-a", "book-iso-a")}
+        capabilities={BASE_CAPS}
+      />
+    )
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledTimes(1)
+    })
+    fireEvent.click(
+      within(screen.getByTestId("selection-toolbar-color-row")).getByRole(
+        "button",
+        { name: /Coral Red|珊瑚红/i }
+      )
+    )
+    expect(highlightColorMemory.resolveColor("tab-iso-a", "highlight")).toBe(
+      HIGHLIGHT_COLOR_RED
+    )
+
+    rerender(
+      <SelectionToolbar
+        selection={makeTabSelection("tab-iso-b", "book-iso-b")}
+        capabilities={BASE_CAPS}
+      />
+    )
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    await waitFor(() => {
+      expect(createSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          bookId: "book-iso-b",
+          appearance: {
+            style: "highlight",
+            color: DEFAULT_HIGHLIGHT_COLOR,
+          },
+        })
+      )
+    })
+    unmount()
+
+    // 2. Desktop tab close & window close reset only closed tabs
+    tauriTestHost.setTauriRuntime(false)
+    vi.spyOn(readerEngineRegistry, "open").mockImplementation(
+      async (_format, params) => ({
+        format: "EPUB",
+        capabilities: BASE_CAPS,
+        metadata: {
+          title: params.fallbackTitle,
+          author: null,
+          language: "en",
+          direction: "ltr",
+          isFixedLayout: false,
+        },
+        navigation: { toc: [], linear_units: [], total_weight: 100 },
+        applyStyle: vi.fn(),
+        setViewState: vi.fn(),
+        goLeft: vi.fn().mockResolvedValue(undefined),
+        goRight: vi.fn().mockResolvedValue(undefined),
+        goPrev: vi.fn().mockResolvedValue(undefined),
+        goNext: vi.fn().mockResolvedValue(undefined),
+        goToLocator: vi.fn().mockResolvedValue(undefined),
+        goToFraction: vi.fn().mockResolvedValue(undefined),
+        clearSelection: vi.fn(),
+        destroy: vi.fn().mockResolvedValue(undefined),
+      })
+    )
+
+    await bridge.readerOpenBook({
+      bookId: "desk-mem-1",
+      bookHash: "1".repeat(64),
+      title: "Desk Book 1",
+      format: "EPUB",
+      newWindow: true,
+    })
+    const win = await bridge.readerOpenBook({
+      bookId: "desk-mem-2",
+      bookHash: "2".repeat(64),
+      title: "Desk Book 2",
+      format: "EPUB",
+      newWindow: false,
+    })
+    const deskTab1Id = win.tabs[0]!.tabId
+    const deskTab2Id = win.tabs[1]!.tabId
+
+    highlightColorMemory.rememberColor(
+      deskTab1Id,
+      "highlight",
+      HIGHLIGHT_COLOR_GREEN
+    )
+    highlightColorMemory.rememberColor(
+      deskTab2Id,
+      "underline",
+      HIGHLIGHT_COLOR_BLUE
+    )
+
+    const desk = render(
+      <StrictMode>
+        <DesktopReaderChrome windowId={win.windowId} embedded={true} />
+      </StrictMode>
+    )
+    const tab1CloseBtn = await screen.findByRole("button", {
+      name: /: Desk Book 1$/i,
+    })
+    fireEvent.click(tab1CloseBtn)
+
+    await waitFor(() => {
+      expect(highlightColorMemory.getSnapshot(deskTab1Id)).toEqual(
+        DEFAULT_HIGHLIGHT_STYLE_COLORS
+      )
+    })
+    expect(highlightColorMemory.resolveColor(deskTab2Id, "underline")).toBe(
+      HIGHLIGHT_COLOR_BLUE
+    )
+
+    const closeWinBtn = await screen.findByRole("button", {
+      name: /Close window|关闭窗口/i,
+    })
+    fireEvent.click(closeWinBtn)
+    await waitFor(() => {
+      expect(highlightColorMemory.getSnapshot(deskTab2Id)).toEqual(
+        DEFAULT_HIGHLIGHT_STYLE_COLORS
+      )
+    })
+    desk.unmount()
+
+    // 3. Mobile tab close & overlay exit reset
+    const mobBook1 = makeBook({
+      id: "mob-mem-1",
+      title: "Mobile Book 1",
+      book_type: "epub",
+    })
+    const mobBook2 = makeBook({
+      id: "mob-mem-2",
+      title: "Mobile Book 2",
+      book_type: "epub",
+    })
+    expect(mobileReaderStore.openBook(mobBook1)).toBe(true)
+    expect(mobileReaderStore.openBook(mobBook2)).toBe(true)
+    const mobTabs = mobileReaderStore.getSnapshot().tabs
+    const mobTab1Id = mobTabs[0]!.tabId
+    const mobTab2Id = mobTabs[1]!.tabId
+
+    highlightColorMemory.rememberColor(
+      mobTab1Id,
+      "highlight",
+      HIGHLIGHT_COLOR_RED
+    )
+    highlightColorMemory.rememberColor(
+      mobTab2Id,
+      "strikethrough",
+      HIGHLIGHT_COLOR_GREEN
+    )
+
+    mobileReaderStore.closeTab(mobTab1Id)
+    expect(highlightColorMemory.getSnapshot(mobTab1Id)).toEqual(
+      DEFAULT_HIGHLIGHT_STYLE_COLORS
+    )
+    expect(highlightColorMemory.resolveColor(mobTab2Id, "strikethrough")).toBe(
+      HIGHLIGHT_COLOR_GREEN
+    )
+
+    // Exiting reader overlay to bookshelf clears all remaining tab memories
+    mobileReaderStore.closeOverlay()
+    expect(highlightColorMemory.getSnapshot(mobTab2Id)).toEqual(
+      DEFAULT_HIGHLIGHT_STYLE_COLORS
+    )
+  })
+
+  it("places color/style panel above actions on top placement and preserves action button coordinates across expand/collapse and edge clamping", async () => {
+    const bridge = createMockReaderBridge()
+    setReaderBridgeForTest(bridge)
+
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        if (this.dataset.testid === "selection-toolbar") {
+          const expanded =
+            this.querySelector(
+              '[data-testid="selection-toolbar-highlight-panel"]'
+            ) !== null
+          return makeRect(0, 0, expanded ? 296 : 84, expanded ? 82 : 42)
+        }
+        if (this.parentElement?.dataset.testid === "selection-toolbar-actions") {
+          return makeRect(0, 0, 82, 40)
+        }
+        return origGetRect.call(this)
+      }
+    )
+
+    const clientWidthDesc = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "clientWidth"
+    )
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(
+      function (this: Element) {
+        if (
+          this instanceof HTMLElement &&
+          this.dataset.testid === "selection-toolbar"
+        ) {
+          const expanded =
+            this.querySelector(
+              '[data-testid="selection-toolbar-highlight-panel"]'
+            ) !== null
+          return expanded ? 294 : 82
+        }
+        return clientWidthDesc?.get ? clientWidthDesc.get.call(this) : 0
+      }
+    )
+
+    const makeSel = (
+      id: string,
+      anchor: SelectionContext["anchor"]
+    ): SelectionContext => ({
+      tabId: "tab-layout-1",
+      bookId: "book-layout-1",
+      bookHash: "7".repeat(64),
+      format: "EPUB",
+      sectionIndex: 0,
+      locator: {
+        kind: "epub",
+        spine_index: 0,
+        href: "OEBPS/ch1.xhtml",
+        target: { cfi: `epubcfi(/6/2[ch1]!/4/${id},/1:0,/1:8)` },
+      },
+      progression: 0.2,
+      textOrigin: "original",
+      text: `Layout quote ${id}`,
+      anchorBlockOriginalText: null,
+      anchor,
+      clearSelection: vi.fn(),
+    })
+
+    // 1. Centered top placement: panel renders above actions (border-b), action button X & Y stay identical
+    const { rerender } = render(
+      <SelectionToolbar
+        selection={makeSel("1", {
+          preferredPlacement: "top",
+          anchorX: 400,
+          topY: 200,
+          bottomY: 230,
+        })}
+        viewportBounds={{ left: 0, top: 0, width: 1000, height: 800 }}
+        capabilities={BASE_CAPS}
+      />
+    )
+
+    const toolbar = screen.getByTestId("selection-toolbar")
+    expect(toolbar).toHaveAttribute("data-placement", "top")
+    expect(toolbar.style.top).toBe("158px")
+    expect(toolbar.style.left).toBe("358px")
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    const panelTop = await screen.findByTestId(
+      "selection-toolbar-highlight-panel"
+    )
+    const actionsTop = screen.getByTestId("selection-toolbar-actions")
+    expect(
+      panelTop.compareDocumentPosition(actionsTop) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(panelTop).toHaveClass("border-b")
+    expect(toolbar.style.top).toBe("118px")
+    expect(toolbar.style.left).toBe("252px")
+    expect((actionsTop.firstElementChild as HTMLElement).style.marginLeft).toBe(
+      "106px"
+    )
+
+    // 2. Near left edge on mobile viewport: expanded toolbar clamps to 12px while action row shifts +6px to stay at 19px
+    rerender(
+      <SelectionToolbar
+        selection={makeSel("2", {
+          preferredPlacement: "top",
+          anchorX: 60,
+          topY: 200,
+          bottomY: 230,
+        })}
+        viewportBounds={{ left: 0, top: 0, width: 390, height: 800 }}
+        capabilities={BASE_CAPS}
+      />
+    )
+    expect(toolbar.style.left).toBe("18px")
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    await screen.findByTestId("selection-toolbar-highlight-panel")
+    expect(toolbar.style.left).toBe("12px")
+    expect(
+      (
+        screen.getByTestId("selection-toolbar-actions")
+          .firstElementChild as HTMLElement
+      ).style.marginLeft
+    ).toBe("6px")
+
+    // 3. Near right edge on mobile viewport: expanded toolbar clamps to 82px while action row shifts +206px to stay at 289px;
+    //    re-clicking Highlight cancels highlight and restores compact 158px / 288px
+    rerender(
+      <SelectionToolbar
+        selection={makeSel("3", {
+          preferredPlacement: "top",
+          anchorX: 330,
+          topY: 200,
+          bottomY: 230,
+        })}
+        viewportBounds={{ left: 0, top: 0, width: 390, height: 800 }}
+        capabilities={BASE_CAPS}
+      />
+    )
+    expect(toolbar.style.top).toBe("158px")
+    expect(toolbar.style.left).toBe("288px")
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    await screen.findByTestId("selection-toolbar-highlight-panel")
+    expect(toolbar.style.top).toBe("118px")
+    expect(toolbar.style.left).toBe("82px")
+    expect(
+      (
+        screen.getByTestId("selection-toolbar-actions")
+          .firstElementChild as HTMLElement
+      ).style.marginLeft
+    ).toBe("206px")
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Remove highlight|取消高亮)$/i })
+    )
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("selection-toolbar-highlight-panel")
+      ).not.toBeInTheDocument()
+    })
+    expect(toolbar.style.top).toBe("158px")
+    expect(toolbar.style.left).toBe("288px")
+
+    // 4. Bottom placement: panel renders below actions (border-t) and top remains anchored at anchor.bottomY
+    rerender(
+      <SelectionToolbar
+        selection={makeSel("4", {
+          preferredPlacement: "bottom",
+          anchorX: 400,
+          topY: 40,
+          bottomY: 80,
+        })}
+        viewportBounds={{ left: 0, top: 0, width: 1000, height: 800 }}
+        capabilities={BASE_CAPS}
+      />
+    )
+    expect(toolbar).toHaveAttribute("data-placement", "bottom")
+    expect(toolbar.style.top).toBe("80px")
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    const panelBottom = await screen.findByTestId(
+      "selection-toolbar-highlight-panel"
+    )
+    const actionsBottom = screen.getByTestId("selection-toolbar-actions")
+    expect(actionsBottom.compareDocumentPosition(panelBottom) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(panelBottom).toHaveClass("border-t")
+    expect(toolbar.style.top).toBe("80px")
+  })
+
+  it("renders SelectionToolbar hover titles in Chinese and updates them live when switching from English to Chinese", async () => {
+    const selection: SelectionContext = {
+      tabId: "tab-i18n-1",
+      bookId: "book-i18n-1",
+      bookHash: "8".repeat(64),
+      format: "EPUB",
+      sectionIndex: 0,
+      locator: {
+        kind: "epub",
+        spine_index: 0,
+        href: "OEBPS/ch1.xhtml",
+        target: { cfi: "epubcfi(/6/2[ch1]!/4/2,/1:0,/1:6)" },
+      },
+      progression: 0.3,
+      textOrigin: "original",
+      text: "Localized tooltip text",
+      anchorBlockOriginalText: null,
+      anchor: {
+        preferredPlacement: "top",
+        anchorX: 300,
+        topY: 200,
+        bottomY: 224,
+      },
+      clearSelection: vi.fn(),
+    }
+
+    setAppLocaleOverride("en")
+    render(<SelectionToolbar selection={selection} capabilities={BASE_CAPS} />)
+
+    expect(screen.getByRole("button", { name: "Copy" })).toHaveAttribute(
+      "title",
+      "Copy (Ctrl+C)"
+    )
+    expect(screen.getByRole("button", { name: "Highlight" })).toHaveAttribute(
+      "title",
+      "Highlight"
+    )
+
+    act(() => {
+      setAppLocaleOverride("zh")
+    })
+
+    expect(screen.getByRole("button", { name: "复制" })).toHaveAttribute(
+      "title",
+      "复制 (Ctrl+C)"
+    )
+    const highlightBtn = screen.getByRole("button", { name: "高亮" })
+    expect(highlightBtn).toHaveAttribute("title", "高亮")
+
+    fireEvent.click(highlightBtn)
+    const expandedPanel = await screen.findByTestId(
+      "selection-toolbar-highlight-panel"
+    )
+    expect(screen.getByRole("button", { name: "取消高亮" })).toHaveAttribute(
+      "title",
+      "取消高亮"
+    )
+
+    const swatchTitles = within(
+      within(expandedPanel).getByTestId("selection-toolbar-color-row")
+    )
+      .getAllByRole("button")
+      .map((btn) => btn.getAttribute("title"))
+    expect(swatchTitles).toEqual([
+      "山吹黄",
+      "珊瑚红",
+      "露草蓝",
+      "若竹绿",
+      "墨黑",
+    ])
+
+    const styleTitles = within(
+      within(expandedPanel).getByTestId("selection-toolbar-style-row")
+    )
+      .getAllByRole("button")
+      .map((btn) => btn.getAttribute("title"))
+    expect(styleTitles).toEqual(["高亮", "下划线", "波浪线", "删除线"])
   })
 })

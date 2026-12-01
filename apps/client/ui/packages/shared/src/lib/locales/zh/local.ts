@@ -423,7 +423,7 @@ export const zhLocal = {
   "local.reader.highlight.color.red": "珊瑚红",
   "local.reader.highlight.color.blue": "露草蓝",
   "local.reader.highlight.color.green": "若竹绿",
-  "local.reader.highlight.color.purple": "藤紫",
+  "local.reader.highlight.color.black": "墨黑",
   "local.reader.highlight.remove": "取消高亮",
   "local.reader.highlight.delete": "删除划线",
 }

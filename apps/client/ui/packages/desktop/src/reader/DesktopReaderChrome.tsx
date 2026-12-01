@@ -21,6 +21,7 @@ import {
   bookAnnotationStore,
   useBookAnnotations,
 } from "@shiro/ui-shared/features/reader/annotations/book-annotation-store"
+import { highlightColorMemory } from "@shiro/ui-shared/features/reader/annotations/highlight-color-memory"
 import {
   findMatchingBookmark,
   highlightLocatorToNavigationLocator,
@@ -119,6 +120,7 @@ export function DesktopReaderChrome({
   const topBarHoveredRef = useRef(false)
   const topBarRef = useRef<HTMLDivElement | null>(null)
   const snapshotRef = useRef<ReaderWindowSnapshot | null>(snapshot)
+  const trackedTabIdsRef = useRef<Set<string>>(new Set())
 
   useLayoutEffect(() => {
     zenModeRef.current = zenMode
@@ -128,6 +130,15 @@ export function DesktopReaderChrome({
   const applyWindowSnapshot = useCallback((next: ReaderWindowSnapshot) => {
     setSnapshot(next)
     const liveIds = new Set(next.tabs.map((tab) => tab.tabId))
+    for (const trackedTabId of [...trackedTabIdsRef.current]) {
+      if (!liveIds.has(trackedTabId)) {
+        trackedTabIdsRef.current.delete(trackedTabId)
+        highlightColorMemory.clearTab(trackedTabId)
+      }
+    }
+    for (const tab of next.tabs) {
+      trackedTabIdsRef.current.add(tab.tabId)
+    }
     for (const pendingTabId of pendingStateSyncMapRef.current.keys()) {
       if (!liveIds.has(pendingTabId)) {
         pendingStateSyncMapRef.current.delete(pendingTabId)
@@ -337,6 +348,10 @@ export function DesktopReaderChrome({
 
   const handleCloseWindowFallback = useCallback(() => {
     const currentTabs = snapshotRef.current?.tabs ?? []
+    for (const tab of currentTabs) {
+      trackedTabIdsRef.current.delete(tab.tabId)
+      highlightColorMemory.clearTab(tab.tabId)
+    }
     if (!isTauriRuntime() && currentTabs.length > 0) {
       void (async () => {
         for (const tab of currentTabs) {
@@ -387,6 +402,8 @@ export function DesktopReaderChrome({
     const toClose = snapshot.tabs.filter((tab) => tab.tabId !== keepTabId)
     for (const tab of toClose) {
       pendingStateSyncMapRef.current.delete(tab.tabId)
+      trackedTabIdsRef.current.delete(tab.tabId)
+      highlightColorMemory.clearTab(tab.tabId)
       try {
         const next = await readerBridge.readerCloseTab(windowId, tab.tabId)
         applyWindowSnapshot(next)
@@ -403,6 +420,8 @@ export function DesktopReaderChrome({
     const toClose = snapshot.tabs.slice(idx + 1)
     for (const tab of toClose) {
       pendingStateSyncMapRef.current.delete(tab.tabId)
+      trackedTabIdsRef.current.delete(tab.tabId)
+      highlightColorMemory.clearTab(tab.tabId)
       try {
         const next = await readerBridge.readerCloseTab(windowId, tab.tabId)
         applyWindowSnapshot(next)
@@ -479,6 +498,8 @@ export function DesktopReaderChrome({
   const closeTabAndMaybeFallback = useCallback(
     (tabId: string) => {
       pendingStateSyncMapRef.current.delete(tabId)
+      trackedTabIdsRef.current.delete(tabId)
+      highlightColorMemory.clearTab(tabId)
       void readerBridge
         .readerCloseTab(windowId, tabId)
         .then((next) => {

@@ -120,24 +120,33 @@ export function AppRuntimeProvider({
     const boot = async () => {
       try {
         // Register event listeners BEFORE requesting bootstrap state so no early events are lost.
+        // Isolate listener registration errors so a single listener failure never skips bootstrap locale/theme loading.
         if (listenGlobalErrors) {
-          unlistenError = await listenRustErrors((event) => {
-            if (!active) return
-            if (errorFilterRef.current && !errorFilterRef.current(event)) return
-            notifyRustError(event)
-          })
-          if (!active) {
-            unlistenError()
-            return
+          try {
+            unlistenError = await listenRustErrors((event) => {
+              if (!active) return
+              if (errorFilterRef.current && !errorFilterRef.current(event)) return
+              notifyRustError(event)
+            })
+            if (!active) {
+              unlistenError()
+              return
+            }
+          } catch {
+            // Continue bootstrapping runtime state even if error listener registration fails.
           }
         }
-        unlistenState = await listenRuntimeState((state) => {
-          if (!active) return
-          applyBootstrap(state, false)
-        })
-        if (!active) {
-          unlistenState()
-          return
+        try {
+          unlistenState = await listenRuntimeState((state) => {
+            if (!active) return
+            applyBootstrap(state, false)
+          })
+          if (!active) {
+            unlistenState()
+            return
+          }
+        } catch {
+          // Continue fetching initial bootstrap state so locale and theme still apply.
         }
         const initial = await tauriBridge.getBootstrapState()
         if (!active) return

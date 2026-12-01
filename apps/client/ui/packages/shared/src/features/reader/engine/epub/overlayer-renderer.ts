@@ -1,6 +1,7 @@
 import { Overlayer, type OverlayerDrawFn, type OverlayerRect } from "foliate-js/overlayer.js"
 import {
   HIGHLIGHT_FILL_OPACITY,
+  getDefaultHighlightStyleColor,
   toOpaqueHexColor,
 } from "../../annotations/palette"
 import { normalizeEpubHrefKey } from "../../annotations/locators"
@@ -128,7 +129,10 @@ export function resolveHighlightDrawSpec(
   appearance: HighlightAppearance,
   writingMode?: string
 ): HighlightDrawSpec {
-  const color = toOpaqueHexColor(appearance.color)
+  const color = toOpaqueHexColor(
+    appearance.color,
+    getDefaultHighlightStyleColor(appearance.style)
+  )
   switch (appearance.style) {
     case "highlight":
       return {

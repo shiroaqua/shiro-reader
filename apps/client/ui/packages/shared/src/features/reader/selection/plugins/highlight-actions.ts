@@ -1,5 +1,6 @@
 import { createElement } from "react"
 import { bookAnnotationStore } from "../../annotations/book-annotation-store"
+import { highlightColorMemory } from "../../annotations/highlight-color-memory"
 import { DEFAULT_HIGHLIGHT_COLOR } from "../../annotations/palette"
 import { HighlightStyleIcon } from "../../components/highlight-style-icons"
 import type { HighlightAppearance } from "../../contracts/annotations"
@@ -42,7 +43,13 @@ export const highlightActionPlugin: SelectionActionPlugin = {
       locator: ctx.locator,
       progression: ctx.progression ?? null,
       quote: ctx.text,
-      appearance: DEFAULT_HIGHLIGHT_APPEARANCE,
+      appearance: {
+        style: DEFAULT_HIGHLIGHT_APPEARANCE.style,
+        color: highlightColorMemory.resolveColor(
+          ctx.tabId,
+          DEFAULT_HIGHLIGHT_APPEARANCE.style
+        ),
+      },
     })
     return { outcome: "open_subpanel" }
   },

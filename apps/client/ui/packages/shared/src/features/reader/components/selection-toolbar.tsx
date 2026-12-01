@@ -13,9 +13,15 @@ import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { cn } from "cn"
 import { bookAnnotationStore } from "../annotations/book-annotation-store"
 import {
+  highlightColorMemory,
+  useTabHighlightStyleColors,
+  type HighlightStyleColorMap,
+} from "../annotations/highlight-color-memory"
+import {
   HIGHLIGHT_PALETTE,
   HIGHLIGHT_STYLES,
   colorsMatchHex,
+  getDefaultHighlightStyleColor,
   getHighlightStyleLabelKey,
   toOpaqueHexColor,
 } from "../annotations/palette"
@@ -67,6 +73,13 @@ interface HighlightUiState {
   readonly appearance: HighlightAppearance
 }
 
+interface MeasuredToolbarLayout {
+  readonly width: number
+  readonly height: number
+  readonly actionRowWidth: number
+  readonly borderX: number
+}
+
 interface HighlightSessionQueue {
   readonly selection: SelectionContext
   readonly initialHighlight: HighlightItem | null
@@ -76,24 +89,41 @@ interface HighlightSessionQueue {
   running: boolean
 }
 
-const INITIAL_HIGHLIGHT_UI_STATE: HighlightUiState = {
-  active: false,
-  appearance: DEFAULT_HIGHLIGHT_APPEARANCE,
-}
-
 function normalizeAppearance(
   appearance: HighlightAppearance
 ): HighlightAppearance {
   return {
     style: appearance.style,
-    color: toOpaqueHexColor(appearance.color),
+    color: toOpaqueHexColor(
+      appearance.color,
+      getDefaultHighlightStyleColor(appearance.style)
+    ),
+  }
+}
+
+function resolveDefaultHighlightAppearance(tabId: string): HighlightAppearance {
+  return {
+    style: DEFAULT_HIGHLIGHT_APPEARANCE.style,
+    color: highlightColorMemory.resolveColor(
+      tabId,
+      DEFAULT_HIGHLIGHT_APPEARANCE.style
+    ),
   }
 }
 
 function buildInitialHighlightUi(
-  initialHighlight: HighlightItem | null | undefined
+  initialHighlight: HighlightItem | null | undefined,
+  styleColors: HighlightStyleColorMap
 ): HighlightUiState {
-  if (!initialHighlight) return INITIAL_HIGHLIGHT_UI_STATE
+  if (!initialHighlight) {
+    return {
+      active: false,
+      appearance: {
+        style: DEFAULT_HIGHLIGHT_APPEARANCE.style,
+        color: styleColors[DEFAULT_HIGHLIGHT_APPEARANCE.style],
+      },
+    }
+  }
   return {
     active: true,
     appearance: normalizeAppearance(initialHighlight.appearance),
@@ -133,17 +163,21 @@ export function SelectionToolbar({
 }: SelectionToolbarProps) {
   const { t } = useTranslation()
   const toolbarRef = useRef<HTMLDivElement | null>(null)
+  const actionRowRef = useRef<HTMLDivElement | null>(null)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mountedRef = useRef(true)
   const queueRef = useRef<HighlightSessionQueue | null>(null)
-  const [toolbarSize, setToolbarSize] = useState<{
-    readonly width: number
-    readonly height: number
-  }>({ width: 120, height: 40 })
+  const [measuredLayout, setMeasuredLayout] = useState<MeasuredToolbarLayout>({
+    width: 120,
+    height: 40,
+    actionRowWidth: 0,
+    borderX: 0,
+  })
+  const styleColors = useTabHighlightStyleColors(selection?.tabId)
   const [activeSubpanelId, setActiveSubpanelId] = useState<string | null>(null)
   const [executingId, setExecutingId] = useState<string | null>(null)
   const [highlightUi, setHighlightUi] = useState<HighlightUiState>(() =>
-    buildInitialHighlightUi(initialHighlight)
+    buildInitialHighlightUi(initialHighlight, styleColors)
   )
   const [copiedToastPos, setCopiedToastPos] = useState<{
     readonly left: number
@@ -160,7 +194,7 @@ export function SelectionToolbar({
     setPrevInitialHighlight(initialHighlight)
     setActiveSubpanelId(null)
     setExecutingId(null)
-    setHighlightUi(buildInitialHighlightUi(initialHighlight))
+    setHighlightUi(buildInitialHighlightUi(initialHighlight, styleColors))
     if (selection !== null) {
       setCopiedToastPos(null)
     }
@@ -214,10 +248,23 @@ export function SelectionToolbar({
       const rect = el.getBoundingClientRect()
       const width = rect.width > 0 ? rect.width : el.offsetWidth || 120
       const height = rect.height > 0 ? rect.height : el.offsetHeight || 40
-      setToolbarSize((prev) =>
-        prev.width === width && prev.height === height
+      const borderX =
+        el.clientWidth > 0 && rect.width >= el.clientWidth
+          ? rect.width - el.clientWidth
+          : 0
+      const actionEl = actionRowRef.current
+      const actionRect = actionEl?.getBoundingClientRect()
+      const actionRowWidth =
+        actionRect && actionRect.width > 0
+          ? actionRect.width
+          : actionEl?.offsetWidth ?? 0
+      setMeasuredLayout((prev) =>
+        prev.width === width &&
+        prev.height === height &&
+        prev.actionRowWidth === actionRowWidth &&
+        prev.borderX === borderX
           ? prev
-          : { width, height }
+          : { width, height, actionRowWidth, borderX }
       )
     }
 
@@ -225,6 +272,9 @@ export function SelectionToolbar({
     if (typeof ResizeObserver === "undefined") return
     const observer = new ResizeObserver(measure)
     observer.observe(el)
+    if (actionRowRef.current) {
+      observer.observe(actionRowRef.current)
+    }
     return () => {
       observer.disconnect()
     }
@@ -299,11 +349,39 @@ export function SelectionToolbar({
 
   const position = computeToolbarPosition(
     selection.anchor,
-    toolbarSize,
+    { width: measuredLayout.width, height: measuredLayout.height },
     resolvedBounds,
     safeInsets,
     { width: viewportWidth, height: viewportHeight }
   )
+
+  const hasSubpanel = Boolean(activeSubpanelPlugin?.renderSubpanel)
+  const hasSecondaryPanel = showHighlightPanel || hasSubpanel
+  let actionRowOffsetLeft: number | null = null
+  if (
+    hasSecondaryPanel &&
+    measuredLayout.actionRowWidth > 0 &&
+    measuredLayout.width >
+      measuredLayout.actionRowWidth + measuredLayout.borderX + 0.5
+  ) {
+    const compactPosition = computeToolbarPosition(
+      selection.anchor,
+      {
+        width: measuredLayout.actionRowWidth + measuredLayout.borderX,
+        height: measuredLayout.height,
+      },
+      resolvedBounds,
+      safeInsets,
+      { width: viewportWidth, height: viewportHeight }
+    )
+    const innerWidth = Math.max(0, measuredLayout.width - measuredLayout.borderX)
+    const maxOffset = Math.max(0, innerWidth - measuredLayout.actionRowWidth)
+    actionRowOffsetLeft = Math.min(
+      maxOffset,
+      Math.max(0, compactPosition.left - position.left)
+    )
+  }
+  const expandPanelAbove = position.placement === "top"
 
   const isQueueCurrent = (q: HighlightSessionQueue): boolean =>
     mountedRef.current && queueRef.current === q
@@ -326,7 +404,7 @@ export function SelectionToolbar({
       desiredActive: resolvedInitial !== null,
       desiredAppearance: resolvedInitial
         ? normalizeAppearance(resolvedInitial.appearance)
-        : DEFAULT_HIGHLIGHT_APPEARANCE,
+        : resolveDefaultHighlightAppearance(currentSelection.tabId),
       running: false,
     }
     queueRef.current = created
@@ -338,10 +416,16 @@ export function SelectionToolbar({
       if (q.desiredActive && q.committed === null) {
         const locator = q.selection.locator
         if (!locator) {
+          const resetAppearance = resolveDefaultHighlightAppearance(
+            q.selection.tabId
+          )
           q.desiredActive = false
-          q.desiredAppearance = DEFAULT_HIGHLIGHT_APPEARANCE
+          q.desiredAppearance = resetAppearance
           if (isQueueCurrent(q)) {
-            setHighlightUi(INITIAL_HIGHLIGHT_UI_STATE)
+            setHighlightUi({
+              active: false,
+              appearance: resetAppearance,
+            })
           }
           break
         }
@@ -360,10 +444,16 @@ export function SelectionToolbar({
           }
           continue
         } catch {
+          const resetAppearance = resolveDefaultHighlightAppearance(
+            q.selection.tabId
+          )
           q.desiredActive = false
-          q.desiredAppearance = DEFAULT_HIGHLIGHT_APPEARANCE
+          q.desiredAppearance = resetAppearance
           if (isQueueCurrent(q)) {
-            setHighlightUi(INITIAL_HIGHLIGHT_UI_STATE)
+            setHighlightUi({
+              active: false,
+              appearance: resetAppearance,
+            })
           }
           break
         }
@@ -455,31 +545,40 @@ export function SelectionToolbar({
 
   const handleHighlightToggle = () => {
     const q = getOrCreateQueue(selection)
+    const defaultHighlightAppearance = resolveDefaultHighlightAppearance(
+      selection.tabId
+    )
     if (!q.desiredActive) {
       setActiveSubpanelId(null)
       q.desiredActive = true
-      q.desiredAppearance = DEFAULT_HIGHLIGHT_APPEARANCE
+      q.desiredAppearance = defaultHighlightAppearance
       setHighlightUi({
         active: true,
-        appearance: DEFAULT_HIGHLIGHT_APPEARANCE,
+        appearance: defaultHighlightAppearance,
       })
       ensureReconciling(q)
       return
     }
     q.desiredActive = false
-    q.desiredAppearance = DEFAULT_HIGHLIGHT_APPEARANCE
-    setHighlightUi(INITIAL_HIGHLIGHT_UI_STATE)
+    q.desiredAppearance = defaultHighlightAppearance
+    setHighlightUi({
+      active: false,
+      appearance: defaultHighlightAppearance,
+    })
     ensureReconciling(q)
   }
 
   const handleColorSelect = (hex: string) => {
     const q = getOrCreateQueue(selection)
     if (!q.desiredActive) return
+    const style = q.desiredAppearance.style
+    const nextColor = toOpaqueHexColor(hex, getDefaultHighlightStyleColor(style))
     const nextAppearance: HighlightAppearance = {
-      style: q.desiredAppearance.style,
-      color: toOpaqueHexColor(hex),
+      style,
+      color: nextColor,
     }
     if (sameAppearance(q.desiredAppearance, nextAppearance)) return
+    highlightColorMemory.rememberColor(selection.tabId, style, nextColor)
     q.desiredAppearance = nextAppearance
     setHighlightUi({
       active: true,
@@ -491,11 +590,11 @@ export function SelectionToolbar({
   const handleStyleSelect = (style: HighlightStyle) => {
     const q = getOrCreateQueue(selection)
     if (!q.desiredActive) return
+    if (q.desiredAppearance.style === style) return
     const nextAppearance: HighlightAppearance = {
       style,
-      color: toOpaqueHexColor(q.desiredAppearance.color),
+      color: highlightColorMemory.resolveColor(selection.tabId, style),
     }
-    if (sameAppearance(q.desiredAppearance, nextAppearance)) return
     q.desiredAppearance = nextAppearance
     setHighlightUi({
       active: true,
@@ -542,30 +641,145 @@ export function SelectionToolbar({
     }
   }
 
-  return createPortal(
+  const panelBorderClass = expandPanelAbove ? "border-b" : "border-t"
+
+  const secondaryPanel = showHighlightPanel ? (
     <div
-      ref={toolbarRef}
-      role="toolbar"
-      aria-label={t("local.reader.selection.toolbar_label")}
-      data-testid="selection-toolbar"
-      data-placement={position.placement}
-      data-dark-surface={isDarkSurface ? "true" : "false"}
+      data-testid="selection-toolbar-highlight-panel"
       style={{
-        ...surfaceVarsStyle,
-        colorScheme: isDarkSurface ? "dark" : "light",
-        position: "fixed",
-        left: `${position.left}px`,
-        top: `${position.top}px`,
-        zIndex: 120,
-        backgroundColor: "var(--reader-chrome-bg, var(--popover))",
-        color: "var(--reader-fg, var(--popover-foreground))",
         borderColor: "var(--reader-chrome-border, var(--border))",
       }}
       className={cn(
-        "relative flex flex-col rounded-xl border shadow-lg backdrop-blur-sm select-none"
+        "flex flex-nowrap items-center justify-center gap-1.5 px-2.5 py-1.5",
+        panelBorderClass
       )}
     >
-      <div className="flex items-center justify-center gap-1 p-1">
+      <div
+        role="group"
+        aria-label={t("local.reader.highlight.color.picker")}
+        data-testid="selection-toolbar-color-row"
+        className="flex items-center gap-2"
+      >
+        {HIGHLIGHT_PALETTE.map((preset) => {
+          const selected = colorsMatchHex(
+            highlightUi.appearance.color,
+            preset.hex
+          )
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              aria-label={t(preset.labelKey)}
+              aria-pressed={selected}
+              title={t(preset.labelKey)}
+              style={{ backgroundColor: preset.hex }}
+              onMouseDown={(event) => {
+                event.preventDefault()
+              }}
+              onClick={() => handleColorSelect(preset.hex)}
+              className={cn(
+                "flex size-5 shrink-0 items-center justify-center rounded-full ring-1 transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                isDarkSurface ? "ring-white/30" : "ring-black/15",
+                selected &&
+                  "ring-2 ring-foreground ring-offset-2 ring-offset-background"
+              )}
+            >
+              {selected && (
+                <Check
+                  className="size-3 text-white drop-shadow-xs"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+          )
+        })}
+      </div>
+
+      <span
+        aria-hidden="true"
+        style={{
+          backgroundColor: "var(--reader-chrome-border, var(--border))",
+        }}
+        className="mx-1 h-4 w-px shrink-0"
+      />
+
+      <div
+        role="group"
+        aria-label={t("local.reader.highlight.style.picker")}
+        data-testid="selection-toolbar-style-row"
+        className="flex items-center gap-0.5"
+      >
+        {HIGHLIGHT_STYLES.map((style) => {
+          const selected = highlightUi.appearance.style === style
+          return (
+            <button
+              key={style}
+              type="button"
+              aria-label={t(getHighlightStyleLabelKey(style))}
+              aria-pressed={selected}
+              title={t(getHighlightStyleLabelKey(style))}
+              onMouseDown={(event) => {
+                event.preventDefault()
+              }}
+              onClick={() => handleStyleSelect(style)}
+              className={cn(
+                "inline-flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                isDarkSurface ? "hover:bg-white/10" : "hover:bg-black/5",
+                selected && (isDarkSurface ? "bg-white/15" : "bg-black/10")
+              )}
+            >
+              <HighlightStyleIcon
+                style={style}
+                color={
+                  selected
+                    ? highlightUi.appearance.color
+                    : styleColors[style]
+                }
+              />
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  ) : activeSubpanelPlugin?.renderSubpanel ? (
+    <div
+      data-testid="selection-toolbar-subpanel"
+      style={{
+        borderColor: "var(--reader-chrome-border, var(--border))",
+      }}
+      className={cn("p-2 text-xs", panelBorderClass)}
+    >
+      {activeSubpanelPlugin.renderSubpanel(selection, {
+        closeToolbar: () => {
+          setActiveSubpanelId(null)
+          selection.clearSelection()
+          onDismiss?.()
+        },
+        collapseSubpanel: () => {
+          setActiveSubpanelId(null)
+        },
+      })}
+    </div>
+  ) : null
+
+  const actionRow = (
+    <div
+      data-testid="selection-toolbar-actions"
+      className={cn(
+        "flex w-full items-center",
+        actionRowOffsetLeft === null && "justify-center"
+      )}
+    >
+      <div
+        ref={actionRowRef}
+        style={
+          actionRowOffsetLeft !== null
+            ? { marginLeft: `${actionRowOffsetLeft}px` }
+            : undefined
+        }
+        className="flex w-fit items-center gap-1 p-1"
+      >
         {actions.map((plugin, idx) => {
           const prevPlugin = idx > 0 ? actions[idx - 1] : undefined
           const showGroupDivider =
@@ -633,7 +847,7 @@ export function SelectionToolbar({
                     color={
                       highlightUi.active
                         ? highlightUi.appearance.color
-                        : DEFAULT_HIGHLIGHT_APPEARANCE.color
+                        : styleColors[DEFAULT_HIGHLIGHT_APPEARANCE.style]
                     }
                   />
                 ) : (
@@ -645,120 +859,35 @@ export function SelectionToolbar({
           )
         })}
       </div>
+    </div>
+  )
 
-      {showHighlightPanel && (
-        <div
-          data-testid="selection-toolbar-highlight-panel"
-          style={{
-            borderColor: "var(--reader-chrome-border, var(--border))",
-          }}
-          className="flex flex-nowrap items-center justify-center gap-1.5 border-t px-2.5 py-1.5"
-        >
-          <div
-            role="group"
-            aria-label={t("local.reader.highlight.color.picker")}
-            data-testid="selection-toolbar-color-row"
-            className="flex items-center gap-2"
-          >
-            {HIGHLIGHT_PALETTE.map((preset) => {
-              const selected = colorsMatchHex(
-                highlightUi.appearance.color,
-                preset.hex
-              )
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  aria-label={t(preset.labelKey)}
-                  aria-pressed={selected}
-                  title={t(preset.labelKey)}
-                  style={{ backgroundColor: preset.hex }}
-                  onMouseDown={(event) => {
-                    event.preventDefault()
-                  }}
-                  onClick={() => handleColorSelect(preset.hex)}
-                  className={cn(
-                    "flex size-5 shrink-0 items-center justify-center rounded-full ring-1 ring-black/15 transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    selected &&
-                      "ring-2 ring-foreground ring-offset-2 ring-offset-background"
-                  )}
-                >
-                  {selected && (
-                    <Check
-                      className="size-3 text-white drop-shadow-xs"
-                      aria-hidden="true"
-                    />
-                  )}
-                </button>
-              )
-            })}
-          </div>
-
-          <span
-            aria-hidden="true"
-            style={{
-              backgroundColor: "var(--reader-chrome-border, var(--border))",
-            }}
-            className="mx-1 h-4 w-px shrink-0"
-          />
-
-          <div
-            role="group"
-            aria-label={t("local.reader.highlight.style.picker")}
-            data-testid="selection-toolbar-style-row"
-            className="flex items-center gap-0.5"
-          >
-            {HIGHLIGHT_STYLES.map((style) => {
-              const selected = highlightUi.appearance.style === style
-              return (
-                <button
-                  key={style}
-                  type="button"
-                  aria-label={t(getHighlightStyleLabelKey(style))}
-                  aria-pressed={selected}
-                  title={t(getHighlightStyleLabelKey(style))}
-                  onMouseDown={(event) => {
-                    event.preventDefault()
-                  }}
-                  onClick={() => handleStyleSelect(style)}
-                  className={cn(
-                    "inline-flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    isDarkSurface ? "hover:bg-white/10" : "hover:bg-black/5",
-                    selected && (isDarkSurface ? "bg-white/15" : "bg-black/10")
-                  )}
-                >
-                  <HighlightStyleIcon
-                    style={style}
-                    color={highlightUi.appearance.color}
-                  />
-                </button>
-              )
-            })}
-          </div>
-        </div>
+  return createPortal(
+    <div
+      ref={toolbarRef}
+      role="toolbar"
+      aria-label={t("local.reader.selection.toolbar_label")}
+      data-testid="selection-toolbar"
+      data-placement={position.placement}
+      data-dark-surface={isDarkSurface ? "true" : "false"}
+      style={{
+        ...surfaceVarsStyle,
+        colorScheme: isDarkSurface ? "dark" : "light",
+        position: "fixed",
+        left: `${position.left}px`,
+        top: `${position.top}px`,
+        zIndex: 120,
+        backgroundColor: "var(--reader-chrome-bg, var(--popover))",
+        color: "var(--reader-fg, var(--popover-foreground))",
+        borderColor: "var(--reader-chrome-border, var(--border))",
+      }}
+      className={cn(
+        "relative flex flex-col rounded-xl border shadow-lg backdrop-blur-sm select-none"
       )}
-
-      {activeSubpanelPlugin?.renderSubpanel && (
-        <div
-          data-testid="selection-toolbar-subpanel"
-          style={{
-            borderColor: "var(--reader-chrome-border, var(--border))",
-          }}
-          className="border-t p-2 text-xs"
-        >
-          {activeSubpanelPlugin.renderSubpanel(selection, {
-            closeToolbar: () => {
-              setActiveSubpanelId(null)
-              selection.clearSelection()
-              onDismiss?.()
-            },
-            collapseSubpanel: () => {
-              setActiveSubpanelId(null)
-            },
-          })}
-        </div>
-      )}
+    >
+      {expandPanelAbove && secondaryPanel}
+      {actionRow}
+      {!expandPanelAbove && secondaryPanel}
 
       {position.placement !== "inside-top" && (
         <span

@@ -1,5 +1,8 @@
 import { cn } from "cn"
-import { toOpaqueHexColor } from "../annotations/palette"
+import {
+  getDefaultHighlightStyleColor,
+  toOpaqueHexColor,
+} from "../annotations/palette"
 import type { HighlightStyle } from "../contracts/annotations"
 
 export interface HighlightStyleIconProps {
@@ -13,7 +16,7 @@ export function HighlightStyleIcon({
   color,
   className,
 }: HighlightStyleIconProps) {
-  const hex = toOpaqueHexColor(color)
+  const hex = toOpaqueHexColor(color, getDefaultHighlightStyleColor(style))
 
   switch (style) {
     case "highlight":

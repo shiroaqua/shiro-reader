@@ -288,4 +288,88 @@ describe("DesktopReaderChrome Zen mode & mock preview lifecycle", () => {
     fireEvent.keyDown(window, { key: "Escape" })
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument()
   })
+
+  it("updates DesktopReaderApp locale immediately when receiving shiro://runtime-state", async () => {
+    tauriTestHost.setTauriRuntime(true)
+    tauriTestHost.onInvoke("get_bootstrap_state", () =>
+      readyLocalState({ locale: "en" })
+    )
+
+    const bridge = createMockReaderBridge()
+    setReaderBridgeForTest(bridge)
+    const win = await bridge.readerOpenBook({
+      bookId: "b-locale-sync",
+      bookHash: "d".repeat(64),
+      title: "Locale Sync Book",
+      format: "EPUB",
+      newWindow: true,
+    })
+
+    const prevLang = document.documentElement.lang
+    try {
+      renderWithProviders(<DesktopReaderApp windowId={win.windowId} />)
+      await screen.findByTestId("mock-desktop-viewport")
+
+      expect(document.documentElement.lang).toBe("en")
+      expect(
+        screen.getByRole("button", { name: "Close window" })
+      ).toBeInTheDocument()
+
+      act(() => {
+        tauriTestHost.emitEvent(
+          "shiro://runtime-state",
+          readyLocalState({ locale: "zh" })
+        )
+      })
+
+      await waitFor(() => {
+        expect(document.documentElement.lang).toBe("zh-CN")
+        expect(
+          screen.getByRole("button", { name: "关闭窗口" })
+        ).toBeInTheDocument()
+      })
+      expect(screen.getByRole("button", { name: "目录" })).toBeInTheDocument()
+      expect(
+        screen.getByRole("button", { name: "阅读设置" })
+      ).toBeInTheDocument()
+    } finally {
+      document.documentElement.lang = prevLang
+    }
+  })
+
+  it("still applies bootstrap locale in DesktopReaderApp when event listener registration fails", async () => {
+    tauriTestHost.setTauriRuntime(true)
+    tauriTestHost.onInvoke("get_bootstrap_state", () =>
+      readyLocalState({ locale: "zh" })
+    )
+
+    const bridge = createMockReaderBridge()
+    setReaderBridgeForTest(bridge)
+    const win = await bridge.readerOpenBook({
+      bookId: "b-listener-err",
+      bookHash: "e".repeat(64),
+      title: "Listener Error Book",
+      format: "EPUB",
+      newWindow: true,
+    })
+
+    const prevLang = document.documentElement.lang
+    const listenSpy = vi
+      .spyOn(tauriTestHost, "listen")
+      .mockRejectedValue(new Error("listen denied"))
+    try {
+      renderWithProviders(<DesktopReaderApp windowId={win.windowId} />)
+      await screen.findByTestId("mock-desktop-viewport")
+
+      await waitFor(() => {
+        expect(document.documentElement.lang).toBe("zh-CN")
+        expect(
+          screen.getByRole("button", { name: "关闭窗口" })
+        ).toBeInTheDocument()
+      })
+    } finally {
+      listenSpy.mockRestore()
+      document.documentElement.lang = prevLang
+    }
+  })
 })
