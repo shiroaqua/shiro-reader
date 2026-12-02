@@ -1,7 +1,13 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import { setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
 import { createMockReaderBridge } from "../../../support/fake-reader"
+import {
+  Sheet,
+  SheetContent,
+  SheetTitle,
+} from "@shiro/ui-shared/components/ui/sheet"
 import { FontPickerModal } from "@shiro/ui-shared/features/reader/components/settings-panel/FontPickerModal"
 import { ReaderSettingsPanel } from "@shiro/ui-shared/features/reader/components/settings-panel/ReaderSettingsPanel"
 import type { EngineCapabilities } from "@shiro/ui-shared/features/reader/contracts/engine"
@@ -32,7 +38,8 @@ const FIXED_LAYOUT_CAPS: EngineCapabilities = {
 }
 
 describe("ReaderSettingsPanel", () => {
-  it("isolates Global Defaults vs Current Book scope, supports per-field & book/global resets, and disables paginated-only controls in scrolled flow", async () => {
+  it("isolates Global Defaults vs Current Book scope, uses switch toggles, consolidates resets into the overflow menu, and disables paginated-only controls in scrolled flow", async () => {
+    const user = userEvent.setup()
     const bridge = createMockReaderBridge()
     const updateGlobalSpy = vi.spyOn(bridge, "readerUpdateGlobalSettings")
     const resetOverrideSpy = vi.spyOn(bridge, "readerResetBookOverride")
@@ -47,14 +54,26 @@ describe("ReaderSettingsPanel", () => {
       />
     )
 
+    // No inline reset buttons exist directly in the panel body
     expect(
-      screen.getByRole("checkbox", {
+      screen.queryByRole("button", {
+        name: /Reset|重置默认配置|恢复跟随全局|恢复默认/i,
+      })
+    ).not.toBeInTheDocument()
+
+    expect(
+      screen.getByRole("switch", {
         name: /Tap Edges to Turn Page|轻点左右边缘翻页/i,
       })
     ).not.toBeChecked()
     expect(
-      screen.getByRole("checkbox", {
+      screen.getByRole("switch", {
         name: /Show Page Number|显示页码/i,
+      })
+    ).toBeChecked()
+    expect(
+      screen.getByRole("switch", {
+        name: /Hyphenation|自动断词/i,
       })
     ).toBeChecked()
 
@@ -64,27 +83,36 @@ describe("ReaderSettingsPanel", () => {
     fireEvent.change(fontSizeSlider, { target: { value: "20" } })
     expect(fontSizeSlider.value).toBe("20")
 
-    // Switch to Current Book -> override fontSizePx, overridePublisherStyles checkbox, and paragraphIndentEm
-    fireEvent.click(screen.getByRole("tab", { name: /Current Book|仅当前书籍/i }))
+    // Switch to Current Book -> initially zero overrides, overflow reset item is disabled
+    await user.click(screen.getByRole("tab", { name: /Current Book|仅当前书籍/i }))
+    await user.click(
+      screen.getByRole("button", { name: /More actions|更多操作/i })
+    )
+    const disabledBookReset = await screen.findByRole("menuitem", {
+      name: /Reset to Global|恢复跟随全局/i,
+    })
+    expect(disabledBookReset).toHaveAttribute("aria-disabled", "true")
+    expect(disabledBookReset).toHaveAttribute("data-disabled")
+    expect(screen.getAllByRole("menuitem")).toHaveLength(1)
+    await user.keyboard("{Escape}")
+
+    // Override fontSizePx, overridePublisherStyles switch, and paragraphIndentEm
     fireEvent.change(fontSizeSlider, { target: { value: "28" } })
     expect(fontSizeSlider.value).toBe("28")
 
-    const overrideCheckbox = screen.getByRole("checkbox", {
+    const overrideSwitch = screen.getByRole("switch", {
       name: /Override Publisher Styles|覆盖书籍内置样式/i,
     })
-    fireEvent.click(overrideCheckbox)
+    await user.click(overrideSwitch)
     expect(
       screen.getByTestId("override-dot-typography-overridePublisherStyles")
     ).toBeInTheDocument()
 
-    // Per-field reset on checkbox removes its override dot
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: /Reset.*Override Publisher Styles|恢复默认.*覆盖书籍内置样式/i,
-      })
-    )
+    // Per-field reset buttons are removed even when fields are overridden
     expect(
-      screen.queryByTestId("override-dot-typography-overridePublisherStyles")
+      screen.queryByRole("button", {
+        name: /Reset|重置默认配置|恢复跟随全局|恢复默认/i,
+      })
     ).not.toBeInTheDocument()
 
     const indentSlider = screen.getByRole("slider", {
@@ -95,44 +123,57 @@ describe("ReaderSettingsPanel", () => {
     await flushPendingReaderSettingsWrites()
 
     // Switch back to Global Defaults -> still displays 20, NOT book override 28
-    fireEvent.click(screen.getByRole("tab", { name: /Global Defaults|全局默认/i }))
+    await user.click(screen.getByRole("tab", { name: /Global Defaults|全局默认/i }))
     expect(fontSizeSlider.value).toBe("20")
 
-    const seamlessCheckbox = screen.getByRole("checkbox", {
+    const seamlessSwitch = screen.getByRole("switch", {
       name: /Seamless Chapter Scroll|无缝连续滚动/i,
     })
-    expect(seamlessCheckbox).not.toBeChecked()
-    expect(seamlessCheckbox).toBeDisabled()
+    expect(seamlessSwitch).not.toBeChecked()
+    expect(seamlessSwitch).toBeDisabled()
 
     // Switch to Scrolled flow -> paginated-only controls disabled, seamless scroll enabled
-    fireEvent.click(screen.getByRole("button", { name: /Scrolled|滚动/i }))
+    await user.click(screen.getByRole("button", { name: /Scrolled|滚动/i }))
     expect(
       screen.getByRole("button", { name: /2 Columns|双栏/i })
     ).toBeDisabled()
     expect(
-      screen.getByRole("checkbox", { name: /Page Turn Animation|翻页动画/i })
+      screen.getByRole("switch", { name: /Page Turn Animation|翻页动画/i })
     ).toBeDisabled()
-    expect(seamlessCheckbox).not.toBeDisabled()
+    expect(seamlessSwitch).not.toBeDisabled()
 
-    // Reset Global Defaults restores platform defaults while preserving per-book overrides
-    fireEvent.click(
-      screen.getByRole("button", { name: /Reset to Defaults|重置默认配置/i })
+    // Reset Global Defaults via the top-right "..." overflow menu while preserving per-book overrides
+    await user.click(
+      screen.getByRole("button", { name: /More actions|更多操作/i })
     )
-    await vi.waitFor(() => {
+    const resetGlobalItems = await screen.findAllByRole("menuitem")
+    expect(resetGlobalItems).toHaveLength(1)
+    await user.click(
+      screen.getByRole("menuitem", { name: /Reset to Defaults|重置默认配置/i })
+    )
+    await waitFor(() => {
       expect(updateGlobalSpy).toHaveBeenLastCalledWith(
         getDefaultReaderProfile(false)
       )
     })
     expect(fontSizeSlider.value).toBe("18")
 
-    fireEvent.click(screen.getByRole("tab", { name: /Current Book|仅当前书籍/i }))
+    await user.click(screen.getByRole("tab", { name: /Current Book|仅当前书籍/i }))
     expect(fontSizeSlider.value).toBe("28")
-    fireEvent.click(
-      screen.getByRole("button", { name: /Reset to Global|恢复跟随全局/i })
+    await user.click(
+      screen.getByRole("button", { name: /More actions|更多操作/i })
     )
+    const enabledBookReset = await screen.findByRole("menuitem", {
+      name: /Reset to Global|恢复跟随全局/i,
+    })
+    expect(enabledBookReset).not.toHaveAttribute("aria-disabled", "true")
+    await user.click(enabledBookReset)
     expect(resetOverrideSpy).toHaveBeenCalledWith("book-hash-iso")
+    expect(
+      screen.queryByTestId("override-dot-typography-overridePublisherStyles")
+    ).not.toBeInTheDocument()
 
-    // Mobile panel resets using mobile platform defaults
+    // Mobile panel resets using mobile platform defaults via the "..." overflow menu
     rerender(
       <ReaderSettingsPanel
         bookHash="book-hash-iso"
@@ -140,18 +181,24 @@ describe("ReaderSettingsPanel", () => {
         isMobile={true}
       />
     )
-    fireEvent.click(screen.getByRole("tab", { name: /Global Defaults|全局默认/i }))
-    fireEvent.click(
-      screen.getByRole("button", { name: /Reset to Defaults|重置默认配置/i })
+    await user.click(screen.getByRole("tab", { name: /Global Defaults|全局默认/i }))
+    await user.click(
+      screen.getByRole("button", { name: /More actions|更多操作/i })
     )
-    await vi.waitFor(() => {
+    await user.click(
+      await screen.findByRole("menuitem", {
+        name: /Reset to Defaults|重置默认配置/i,
+      })
+    )
+    await waitFor(() => {
       expect(updateGlobalSpy).toHaveBeenLastCalledWith(
         getDefaultReaderProfile(true)
       )
     })
   })
 
-  it("disables reflow typography, flow, and column controls under fixed-layout capabilities and propagates dark CSS vars to FontPickerModal", async () => {
+  it("disables reflow typography, flow, and column controls under fixed-layout capabilities and propagates dark CSS vars to FontPickerModal and overflow menu", async () => {
+    const user = userEvent.setup()
     setReaderBridgeForTest(createMockReaderBridge())
     await ensureReaderSettingsLoaded()
 
@@ -172,16 +219,24 @@ describe("ReaderSettingsPanel", () => {
       screen.getByRole("slider", { name: /Line Height|行高/i })
     ).toBeDisabled()
     expect(
+      screen.getByRole("switch", { name: /Hyphenation|自动断词/i })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole("switch", {
+        name: /Override Publisher Styles|覆盖书籍内置样式/i,
+      })
+    ).toBeDisabled()
+    expect(
       screen.getByRole("button", { name: /Scrolled|滚动/i })
     ).toBeDisabled()
     expect(
       screen.getByRole("button", { name: /2 Columns|双栏/i })
     ).toBeDisabled()
     expect(
-      screen.getByRole("checkbox", { name: /Page Turn Animation|翻页动画/i })
+      screen.getByRole("switch", { name: /Page Turn Animation|翻页动画/i })
     ).toBeDisabled()
     expect(
-      screen.getByRole("checkbox", {
+      screen.getByRole("switch", {
         name: /Seamless Chapter Scroll|无缝连续滚动/i,
       })
     ).toBeDisabled()
@@ -199,12 +254,61 @@ describe("ReaderSettingsPanel", () => {
       />
     )
 
+    await user.click(
+      screen.getByRole("button", { name: /More actions|更多操作/i })
+    )
+    await screen.findByRole("menuitem", {
+      name: /Reset to Defaults|重置默认配置/i,
+    })
+    const menuContent = document.querySelector<HTMLElement>(
+      '[data-slot="dropdown-menu-content"]'
+    )
+    expect(menuContent).not.toBeNull()
+    expect(menuContent).toHaveAttribute("data-dark-surface", "true")
+    expect(menuContent?.style.getPropertyValue("--popover")).toBe("#0b0c0e")
+    await user.keyboard("{Escape}")
+
     fireEvent.click(
       screen.getByRole("button", { name: /Publisher Default|书籍默认/i })
     )
     const dialog = screen.getByRole("dialog")
     expect(dialog).toHaveAttribute("data-dark-surface", "true")
     expect(dialog.style.getPropertyValue("--popover")).toBe("#0b0c0e")
+  })
+
+  it("keeps parent Sheet open when interacting with the overflow reset menu inside mobile sheet host", async () => {
+    const user = userEvent.setup()
+    const bridge = createMockReaderBridge()
+    const updateGlobalSpy = vi.spyOn(bridge, "readerUpdateGlobalSettings")
+    setReaderBridgeForTest(bridge)
+    await ensureReaderSettingsLoaded()
+
+    const onOpenChange = vi.fn()
+    render(
+      <Sheet open={true} onOpenChange={onOpenChange}>
+        <SheetContent side="bottom" showCloseButton={false}>
+          <ReaderSettingsPanel
+            bookHash="sheet-book-hash"
+            capabilities={REFLOW_CAPS}
+            isMobile={true}
+            titleElement={<SheetTitle>Reader Settings</SheetTitle>}
+          />
+        </SheetContent>
+      </Sheet>
+    )
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+    await user.click(
+      screen.getByRole("button", { name: /More actions|更多操作/i })
+    )
+    const resetItem = await screen.findByRole("menuitem", {
+      name: /Reset to Defaults|重置默认配置/i,
+    })
+    await user.click(resetItem)
+
+    expect(updateGlobalSpy).toHaveBeenCalledWith(getDefaultReaderProfile(true))
+    expect(onOpenChange).not.toHaveBeenCalledWith(false, expect.anything())
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
   })
 
   it("virtualizes large system font lists in FontPickerModal, resets scrollTop on search, supports custom font actions, and hides system section when unsupported", () => {

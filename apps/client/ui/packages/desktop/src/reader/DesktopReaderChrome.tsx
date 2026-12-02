@@ -758,9 +758,6 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
             }}
             className="flex w-80 shrink-0 flex-col border-l"
           >
-            <div className="flex items-center justify-between border-b px-3 py-2 text-xs font-semibold">
-              <span>{t("local.reader.settings.title")}</span>
-            </div>
             <ReaderSettingsPanel
               bookHash={activeTab.bookHash}
               capabilities={capabilities}

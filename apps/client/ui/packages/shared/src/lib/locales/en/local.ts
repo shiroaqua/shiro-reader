@@ -314,6 +314,7 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.reader.window.restore": "Restore",
   "local.reader.window.close": "Close window",
   "local.reader.settings.title": "Reader Settings",
+  "local.reader.settings.more_actions": "More actions",
   "local.reader.settings.scope.global": "Global Defaults",
   "local.reader.settings.scope.book": "Current Book",
   "local.reader.settings.override_count": "{count} book overrides",

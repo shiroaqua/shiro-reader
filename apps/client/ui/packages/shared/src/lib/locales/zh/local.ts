@@ -293,6 +293,7 @@ export const zhLocal = {
   "local.reader.window.restore": "还原",
   "local.reader.window.close": "关闭窗口",
   "local.reader.settings.title": "阅读设置",
+  "local.reader.settings.more_actions": "更多操作",
   "local.reader.settings.scope.global": "全局默认",
   "local.reader.settings.scope.book": "仅当前书籍",
   "local.reader.settings.override_count": "{count} 项独立覆写",

@@ -485,18 +485,18 @@ function MobileReaderOverlayContent({
             aria-hidden="true"
             className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-muted-foreground/25"
           />
-          <SheetHeader className="border-b px-4 py-3">
-            <SheetTitle className="text-sm font-semibold">
-              {t("local.reader.settings.title")}
-            </SheetTitle>
-          </SheetHeader>
           <ReaderSettingsPanel
             bookHash={activeTab.bookHash}
             capabilities={capabilities}
             isMobile={true}
             surfaceCssVars={compiledStyle.viewportCssVars}
             isDarkSurface={compiledStyle.isDarkSurface}
-            className="min-h-0 flex-1 overflow-y-auto"
+            titleElement={
+              <SheetTitle className="text-sm font-semibold">
+                {t("local.reader.settings.title")}
+              </SheetTitle>
+            }
+            className="min-h-0 flex-1"
           />
         </SheetContent>
       </Sheet>
