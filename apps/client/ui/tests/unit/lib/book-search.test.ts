@@ -4,6 +4,7 @@ import {
   buildBookTagIndex,
   buildSuggestions,
   commitSearchDraft,
+  formatBookTagSearchQuery,
   formatTagToken,
   getSearchContext,
   matchesBookSearch,
@@ -13,7 +14,6 @@ import {
   removeTagSegments,
   tokenizeBookSearch,
 } from "@shiro/ui-shared/lib/book-search"
-import { enTagNames } from "@shiro/ui-shared/lib/locales/en/tags"
 import { makeBook, makeBookTag, makeTagNode } from "../../support/builders"
 
 function createSampleLibrary() {
@@ -103,6 +103,51 @@ describe("book-search", () => {
       ])
     })
 
+    it("formats tag search queries and escapes spaces, colons, quotes, and backslashes cleanly", () => {
+      const tagDict = {
+        "tag.series": "Series",
+        "tag.spaced": "Code / Ref",
+        "tag.colon": "Dewey:Class",
+        "tag.quoted": 'Quote"Tag',
+      }
+      expect(
+        formatBookTagSearchQuery({ name: "SciFi" }, null, "en", tagDict)
+      ).toBe("#SciFi")
+      expect(
+        formatBookTagSearchQuery({ name: "SciFi" }, "", "en", tagDict)
+      ).toBe("#SciFi")
+      expect(
+        formatBookTagSearchQuery(
+          { name: "tag.series" },
+          'Book 1: "Dawn" \\ Vol.2',
+          "en",
+          tagDict
+        )
+      ).toBe('#Series:"Book 1: \\"Dawn\\" \\\\ Vol.2"')
+
+      // Localized display names containing spaces, colons, or quotes fall back to raw tag.name so token stays parseable
+      expect(
+        formatBookTagSearchQuery({ name: "tag.spaced" }, "A B", "en", tagDict)
+      ).toBe('#tag.spaced:"A B"')
+      expect(
+        formatBookTagSearchQuery({ name: "tag.colon" }, "005:1", "en", tagDict)
+      ).toBe('#tag.colon:"005:1"')
+      expect(
+        formatBookTagSearchQuery({ name: "tag.quoted" }, null, "en", tagDict)
+      ).toBe("#tag.quoted")
+
+      // Round-trips back through parseBookSearch losslessly
+      const query = formatBookTagSearchQuery(
+        { name: "tag.series" },
+        'Part: "One" \\ Two',
+        "en",
+        tagDict
+      )
+      expect(parseBookSearch(query).tagFilters).toEqual([
+        { name: "Series", value: 'Part: "One" \\ Two' },
+      ])
+    })
+
     it("excludes incomplete, unclosed, empty-value, or trailing-glued tag tokens from filters", () => {
       const query = '# #empty: #empty:"" #glued:"ok"tail #unclosed:"abc'
       const segments = tokenizeBookSearch(query)
@@ -120,24 +165,30 @@ describe("book-search", () => {
 
   describe("buildBookTagIndex and matchesBookSearch", () => {
     it("builds localized display names and falls back to raw tokenName when display name has spaces", () => {
-      enTagNames["tag.series"] = "Series"
-      enTagNames["tag.code"] = "Code / Ref"
-      try {
-        const seriesTag = makeTagNode({ id: "tag-series", name: "tag.series" })
-        const codeTag = makeTagNode({ id: "tag-code", name: "tag.code" })
-        const localizedIndex = buildBookTagIndex([seriesTag, codeTag], new Map(), "en")
-
-        const series = localizedIndex.tags.find((entry) => entry.tag.id === "tag-series")
-        const code = localizedIndex.tags.find((entry) => entry.tag.id === "tag-code")
-
-        expect(series?.displayName).toBe("Series")
-        expect(series?.tokenName).toBe("Series")
-        expect(code?.displayName).toBe("Code / Ref")
-        expect(code?.tokenName).toBe("tag.code")
-      } finally {
-        delete enTagNames["tag.series"]
-        delete enTagNames["tag.code"]
+      const tagDict = {
+        "tag.series": "Series",
+        "tag.code": "Code / Ref",
       }
+      const seriesTag = makeTagNode({ id: "tag-series", name: "tag.series" })
+      const codeTag = makeTagNode({ id: "tag-code", name: "tag.code" })
+      const localizedIndex = buildBookTagIndex(
+        [seriesTag, codeTag],
+        new Map(),
+        "en",
+        tagDict
+      )
+
+      const series = localizedIndex.tags.find(
+        (entry) => entry.tag.id === "tag-series"
+      )
+      const code = localizedIndex.tags.find(
+        (entry) => entry.tag.id === "tag-code"
+      )
+
+      expect(series?.displayName).toBe("Series")
+      expect(series?.tokenName).toBe("Series")
+      expect(code?.displayName).toBe("Code / Ref")
+      expect(code?.tokenName).toBe("tag.code")
     })
 
     it("matches case-insensitive title words and exact tag/value filters with AND semantics", () => {

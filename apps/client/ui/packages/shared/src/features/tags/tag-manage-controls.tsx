@@ -232,7 +232,7 @@ export function ManageTreeRow({
   )
 }
 
-function RenameTagInput({
+export function RenameTagInput({
   initialName,
   disabled,
   onStage,

@@ -9,10 +9,6 @@ pub const MAX_SPAN_QUOTE_CHARS: usize = 16_384;
 pub struct BookSpanId(Uuid);
 
 impl BookSpanId {
-    pub fn new() -> Self {
-        Self(Uuid::new_v4())
-    }
-
     pub const fn from_uuid(id: Uuid) -> Self {
         Self(id)
     }
@@ -33,12 +29,6 @@ impl BookSpanId {
         Uuid::parse_str(raw)
             .map(Self)
             .map_err(|_| BookSpanDomainError::InvalidId)
-    }
-}
-
-impl Default for BookSpanId {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

@@ -71,13 +71,6 @@ impl From<BookMetadataDomainError> for BookApplicationError {
             BookMetadataDomainError::InvalidLanguage => Self::InvalidLanguage,
             BookMetadataDomainError::InvalidDescription => Self::InvalidDescription,
             BookMetadataDomainError::InvalidIdentifier => Self::InvalidIdentifier,
-            BookMetadataDomainError::SubtitleUnchanged => Self::SubtitleUnchanged,
-            BookMetadataDomainError::AuthorsUnchanged => Self::AuthorsUnchanged,
-            BookMetadataDomainError::PublisherUnchanged => Self::PublisherUnchanged,
-            BookMetadataDomainError::PublishedDateUnchanged => Self::PublishedDateUnchanged,
-            BookMetadataDomainError::LanguageUnchanged => Self::LanguageUnchanged,
-            BookMetadataDomainError::DescriptionUnchanged => Self::DescriptionUnchanged,
-            BookMetadataDomainError::IdentifierUnchanged => Self::IdentifierUnchanged,
         }
     }
 }

@@ -62,7 +62,8 @@ export function loadLock(lockPath = ASSETS_LOCK_PATH) {
 }
 
 export function resolveTargetSpec(lock, target) {
-  const spec = lock.pdfium.targets[target]
+  // Own-property check so prototype keys (e.g. "constructor", "__proto__") are not valid targets.
+  const spec = Object.hasOwn(lock.pdfium.targets, target) ? lock.pdfium.targets[target] : undefined
   if (!spec) {
     const valid = Object.keys(lock.pdfium.targets).join("|")
     fail(`--target must be one of ${valid}`)

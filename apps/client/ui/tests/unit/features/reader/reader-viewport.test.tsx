@@ -1,5 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { READER_ERROR_CODES } from "@shiro/ui-shared/api/reader-bridge"
+import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
 import { ReaderViewport } from "@shiro/ui-shared/features/reader/components/reader-viewport"
 import type {
   FootnotePayload,
@@ -13,6 +15,8 @@ import {
   resolveReaderKeyCommand,
   resolveViewportTapCommand,
 } from "@shiro/ui-shared/features/reader/workspace/input-commands"
+import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
+import { makeCommandErrorPayload } from "../../../support/builders"
 
 function makeCompiledStyle() {
   return compileReaderStyle(
@@ -36,8 +40,6 @@ function makeFakeInstance(title: string): ReaderDocumentInstance {
       supportsTextSelection: true,
       supportsToc: true,
       supportsFixedZoom: false,
-      supportsFullTextTranslation: true,
-      supportsBilingualInterleave: true,
     },
     metadata: {
       title,
@@ -48,7 +50,6 @@ function makeFakeInstance(title: string): ReaderDocumentInstance {
     },
     navigation: { toc: [], linear_units: [], total_weight: 100 },
     applyStyle: vi.fn(),
-    setViewState: vi.fn(),
     goLeft: vi.fn().mockResolvedValue(undefined),
     goRight: vi.fn().mockResolvedValue(undefined),
     goPrev: vi.fn().mockResolvedValue(undefined),
@@ -61,6 +62,11 @@ function makeFakeInstance(title: string): ReaderDocumentInstance {
 }
 
 describe("input-commands and ReaderViewport states", () => {
+  afterEach(() => {
+    setAppLocaleOverride("en")
+    vi.restoreAllMocks()
+  })
+
   it("resolves tap zones and keyboard shortcuts accurately across paginated and scrolled flows", () => {
     expect(resolveViewportTapCommand(0.1, "paginated", true)).toBe("go_left")
     expect(resolveViewportTapCommand(0.5, "paginated", true)).toBe("toggle_chrome")
@@ -167,6 +173,94 @@ describe("input-commands and ReaderViewport states", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument()
   })
 
+  it("localizes CommandError codes/keys in zh and en and falls back to open_failed for unmapped CommandErrors without leaking raw dot-keys", async () => {
+    setAppLocaleOverride("en")
+    const openSpy = vi.spyOn(readerEngineRegistry, "open")
+
+    // 1. 3104 CORRUPTED_EPUB -> localized en & zh copy (never raw "client.reader.corrupted_epub")
+    openSpy.mockRejectedValueOnce(
+      new CommandError(
+        makeCommandErrorPayload({
+          code: READER_ERROR_CODES.CORRUPTED_EPUB,
+          key: "client.reader.corrupted_epub",
+        })
+      )
+    )
+
+    const { rerender } = render(
+      <ReaderViewport
+        tabId="vp-err-3104"
+        bookId="book-err-1"
+        bookHash={"a".repeat(64)}
+        format="EPUB"
+        title="Corrupted EPUB"
+        compiledStyle={makeCompiledStyle()}
+      />
+    )
+
+    const alert3104 = await screen.findByRole("alert")
+    expect(alert3104).toHaveTextContent(
+      "The EPUB archive is corrupted or uses an unsupported compression method."
+    )
+    expect(alert3104).not.toHaveTextContent("client.reader.corrupted_epub")
+
+    act(() => {
+      setAppLocaleOverride("zh")
+    })
+    expect(alert3104).toHaveTextContent(
+      "EPUB 文件结构损坏或包含不支持的压缩格式。"
+    )
+
+    // 2. 3105 ENTRY_TOO_LARGE -> localized zh copy
+    openSpy.mockRejectedValueOnce(
+      new CommandError(
+        makeCommandErrorPayload({
+          code: READER_ERROR_CODES.ENTRY_TOO_LARGE,
+          key: "client.reader.entry_too_large",
+        })
+      )
+    )
+    rerender(
+      <ReaderViewport
+        tabId="vp-err-3105"
+        bookId="book-err-2"
+        bookHash={"b".repeat(64)}
+        format="EPUB"
+        title="Bomb EPUB"
+        compiledStyle={makeCompiledStyle()}
+      />
+    )
+    const alert3105 = await screen.findByRole("alert")
+    expect(alert3105).toHaveTextContent("书籍内部条目或目录体积超过安全限制。")
+    expect(alert3105).not.toHaveTextContent("client.reader.entry_too_large")
+
+    // 3. Unmapped CommandError (e.g. 9002 common.internal_server_error) -> open_failed fallback without leaking dot-key
+    setAppLocaleOverride("en")
+    openSpy.mockRejectedValueOnce(
+      new CommandError(
+        makeCommandErrorPayload({
+          code: 9002,
+          key: "common.internal_server_error",
+        })
+      )
+    )
+    rerender(
+      <ReaderViewport
+        tabId="vp-err-unmapped"
+        bookId="book-err-3"
+        bookHash={"c".repeat(64)}
+        format="EPUB"
+        title="Internal Failure"
+        compiledStyle={makeCompiledStyle()}
+      />
+    )
+    const alertFallback = await screen.findByRole("alert")
+    expect(alertFallback).toHaveTextContent(
+      "Failed to open e-book. Please try again."
+    )
+    expect(alertFallback).not.toHaveTextContent("common.internal_server_error")
+  })
+
   it("renders bottom-right page number in paginated mode, percentage in scrolled mode, and hides when disabled", async () => {
     let capturedEvents:
       | Parameters<typeof readerEngineRegistry.open>[1]["events"]
@@ -262,7 +356,7 @@ describe("input-commands and ReaderViewport states", () => {
     ).not.toBeInTheDocument()
   })
 
-  it("renders fixed-layout zoom controls and EPUB3 footnote popover with jump & Escape dismissal", async () => {
+  it("renders fixed-layout zoom controls and EPUB3 footnote popover with source jump, internal/external link clicks, and Escape dismissal", async () => {
     const setFixedZoom = vi.fn()
     const fixedInstance: ReaderDocumentInstance = {
       ...makeFakeInstance("FXL & Footnote Book"),
@@ -283,15 +377,16 @@ describe("input-commands and ReaderViewport states", () => {
 
     let capturedOnFootnote: ((fn: FootnotePayload) => void) | undefined
     const onInternalLink = vi.fn()
+    const onExternalLink = vi.fn()
 
-    const spy = vi
-      .spyOn(readerEngineRegistry, "open")
-      .mockImplementation(async (_format, params) => {
+    vi.spyOn(readerEngineRegistry, "open").mockImplementation(
+      async (_format, params) => {
         capturedOnFootnote = params.events.onFootnote as typeof capturedOnFootnote
         return fixedInstance
-      })
+      }
+    )
 
-    render(
+    const { rerender } = render(
       <ReaderViewport
         tabId="vp-fxl-fn"
         bookId="book-fxl-fn"
@@ -300,6 +395,7 @@ describe("input-commands and ReaderViewport states", () => {
         title="FXL & Footnote Book"
         compiledStyle={makeCompiledStyle()}
         onInternalLink={onInternalLink}
+        onExternalLink={onExternalLink}
       />
     )
 
@@ -347,17 +443,74 @@ describe("input-commands and ReaderViewport states", () => {
     })
     expect(screen.queryByTestId("reader-footnote-popover")).not.toBeInTheDocument()
 
+    // Clicking an internal link inside footnote HTML navigates via goToLocator and closes popover
+    act(() => {
+      capturedOnFootnote?.({
+        href: "OEBPS/notes.xhtml#fn-links",
+        locator: null,
+        kind: "endnote",
+        html: '<p>See <a href="OEBPS/ch3.xhtml#sec-2">Chapter 3</a> or <a href="https://example.org/cite">Citation</a>.</p>',
+        text: "See Chapter 3 or Citation.",
+        anchorRect: null,
+      })
+    })
+    fireEvent.click(screen.getByRole("link", { name: "Chapter 3" }))
+    expect(screen.queryByTestId("reader-footnote-popover")).not.toBeInTheDocument()
+    expect(fixedInstance.goToLocator).toHaveBeenLastCalledWith({
+      kind: "epub",
+      spine_index: null,
+      href: "OEBPS/ch3.xhtml",
+      target: { kind: "fragment", fragment: "sec-2" },
+    })
+
+    // Clicking an external link inside footnote HTML delegates to onExternalLink when provided
+    act(() => {
+      capturedOnFootnote?.({
+        href: "OEBPS/notes.xhtml#fn-links",
+        locator: null,
+        kind: "biblioentry",
+        html: '<p><a href="https://example.org/cite">Citation</a></p>',
+        text: "Citation",
+        anchorRect: null,
+      })
+    })
+    fireEvent.click(screen.getByRole("link", { name: "Citation" }))
+    expect(screen.queryByTestId("reader-footnote-popover")).not.toBeInTheDocument()
+    expect(onExternalLink).toHaveBeenCalledWith("https://example.org/cite")
+
+    // Without onExternalLink callback, external link inside footnote opens ExternalLinkConfirmDialog
+    rerender(
+      <ReaderViewport
+        tabId="vp-fxl-fn"
+        bookId="book-fxl-fn"
+        bookHash={"f".repeat(64)}
+        format="EPUB"
+        title="FXL & Footnote Book"
+        compiledStyle={makeCompiledStyle()}
+      />
+    )
+    act(() => {
+      capturedOnFootnote?.({
+        href: "OEBPS/notes.xhtml#fn-ext",
+        locator: null,
+        kind: "note",
+        html: '<p><a href="mailto:author@example.org">Email Author</a></p>',
+        text: "Email Author",
+        anchorRect: null,
+      })
+    })
+    fireEvent.click(screen.getByRole("link", { name: "Email Author" }))
+    expect(
+      await screen.findByTestId("external-link-target-url")
+    ).toHaveTextContent("mailto:author@example.org")
+    fireEvent.click(screen.getByRole("button", { name: /Cancel|取消/i }))
+
     // Escape key dismisses open footnote popover
     act(() => {
       capturedOnFootnote?.({
         href: "OEBPS/notes.xhtml#fn-2",
-        locator: {
-          kind: "epub",
-          spine_index: 2,
-          href: "OEBPS/notes.xhtml",
-          target: { kind: "fragment", fragment: "fn-2" },
-        },
-        kind: "footnote",
+        locator: null,
+        kind: "definition",
         html: "<p>Second note.</p>",
         text: "Second note.",
         anchorRect: null,
@@ -366,7 +519,5 @@ describe("input-commands and ReaderViewport states", () => {
     expect(screen.getByTestId("reader-footnote-popover")).toBeInTheDocument()
     fireEvent.keyDown(document, { key: "Escape" })
     expect(screen.queryByTestId("reader-footnote-popover")).not.toBeInTheDocument()
-
-    spy.mockRestore()
   })
 })

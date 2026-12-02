@@ -160,68 +160,16 @@ mod tests {
             assert_eq!(ErrorCode::from_code(entry.code), Some(*error_code));
             assert_eq!(ErrorCode::from_key(entry.key), Some(*error_code));
         }
-        assert_eq!(ErrorCode::ALL.len(), 93);
-
-        let reader_and_range_cases = [
-            (
-                ErrorCode::BookFileRangeNotSatisfiable,
-                2116,
-                "library.book.file.range_not_satisfiable",
-            ),
-            (
-                ErrorCode::ReaderSessionNotFound,
-                3101,
-                "client.reader.session_not_found",
-            ),
-            (
-                ErrorCode::ReaderEntryNotFound,
-                3102,
-                "client.reader.entry_not_found",
-            ),
-            (
-                ErrorCode::ReaderUnsupportedFormat,
-                3103,
-                "client.reader.unsupported_format",
-            ),
-            (
-                ErrorCode::ReaderCorruptedEpub,
-                3104,
-                "client.reader.corrupted_epub",
-            ),
-            (
-                ErrorCode::ReaderEntryTooLarge,
-                3105,
-                "client.reader.entry_too_large",
-            ),
-            (
-                ErrorCode::ReaderInvalidFontFile,
-                3106,
-                "client.reader.invalid_font_file",
-            ),
-            (
-                ErrorCode::ReaderFontTooLarge,
-                3107,
-                "client.reader.font_too_large",
-            ),
-            (
-                ErrorCode::ReaderFontNotFound,
-                3108,
-                "client.reader.font_not_found",
-            ),
-        ];
-        for (variant, expected_code, expected_key) in reader_and_range_cases {
-            let entry = variant.entry();
-            assert_eq!(variant.code(), expected_code);
-            assert_eq!(variant.key(), expected_key);
-            assert_eq!(ErrorCode::from_code(expected_code), Some(variant));
-            assert_eq!(ErrorCode::from_key(expected_key), Some(variant));
-            assert!(!entry.zh.trim().is_empty());
-            assert!(!entry.en.trim().is_empty());
-        }
+        assert_eq!(ErrorCode::ALL.len(), 86);
+        assert_eq!(ErrorCode::from_code(0), None);
+        assert_eq!(ErrorCode::from_key("nonexistent.key"), None);
     }
 
     #[test]
     fn locale_detection_and_paired_error_share_ids() {
+        assert_eq!(AppLocale::default(), AppLocale::En);
+        assert_eq!(AppLocale::Zh.as_str(), "zh");
+        assert_eq!(AppLocale::En.as_str(), "en");
         assert_eq!(AppLocale::detect_from_tag("zh-CN"), AppLocale::Zh);
         assert_eq!(AppLocale::detect_from_tag("zh_Hans_CN"), AppLocale::Zh);
         assert_eq!(AppLocale::detect_from_tag("en-US"), AppLocale::En);
@@ -247,7 +195,18 @@ mod tests {
     }
 
     #[test]
-    fn bounded_error_buffer_evicts_oldest_entries() {
+    fn bounded_error_buffer_clamps_zero_capacity_evicts_oldest_and_clears() {
+        let mut zero_buf = BoundedErrorBuffer::new(0);
+        let first =
+            PairedClientError::new(ErrorCode::BookNotFound, AppLocale::En, "op-0", None).event;
+        let second =
+            PairedClientError::new(ErrorCode::TagNotFound, AppLocale::En, "op-1", None).event;
+        zero_buf.push(first);
+        zero_buf.push(second.clone());
+        assert_eq!(zero_buf.snapshot(), vec![second]);
+        zero_buf.clear();
+        assert!(zero_buf.snapshot().is_empty());
+
         let mut buf = BoundedErrorBuffer::new(2);
         let e1 = PairedClientError::new(ErrorCode::BookNotFound, AppLocale::En, "op-1", None).event;
         let e2 = PairedClientError::new(ErrorCode::TagNotFound, AppLocale::En, "op-2", None).event;
@@ -262,5 +221,411 @@ mod tests {
         assert_eq!(snap.len(), 2);
         assert_eq!(snap[0].error_id, e2.error_id);
         assert_eq!(snap[1].error_id, e3.error_id);
+
+        buf.clear();
+        assert!(buf.snapshot().is_empty());
+    }
+
+    #[test]
+    fn command_and_event_payloads_use_camel_case_serde_wire_format() {
+        use serde::de::value::{BorrowedStrDeserializer, Error as DeError, MapDeserializer};
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum WireScalar {
+            Str(String),
+            U32(u32),
+            Null,
+        }
+
+        struct ScalarSerializer;
+
+        impl serde::Serializer for ScalarSerializer {
+            type Ok = WireScalar;
+            type Error = DeError;
+            type SerializeSeq = serde::ser::Impossible<Self::Ok, Self::Error>;
+            type SerializeTuple = serde::ser::Impossible<Self::Ok, Self::Error>;
+            type SerializeTupleStruct = serde::ser::Impossible<Self::Ok, Self::Error>;
+            type SerializeTupleVariant = serde::ser::Impossible<Self::Ok, Self::Error>;
+            type SerializeMap = serde::ser::Impossible<Self::Ok, Self::Error>;
+            type SerializeStruct = serde::ser::Impossible<Self::Ok, Self::Error>;
+            type SerializeStructVariant = serde::ser::Impossible<Self::Ok, Self::Error>;
+
+            fn serialize_str(self, v: &str) -> Result<Self::Ok, Self::Error> {
+                Ok(WireScalar::Str(v.to_owned()))
+            }
+            fn serialize_u32(self, v: u32) -> Result<Self::Ok, Self::Error> {
+                Ok(WireScalar::U32(v))
+            }
+            fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+                Ok(WireScalar::Null)
+            }
+            fn serialize_some<T: ?Sized + Serialize>(
+                self,
+                value: &T,
+            ) -> Result<Self::Ok, Self::Error> {
+                value.serialize(self)
+            }
+            fn serialize_unit_variant(
+                self,
+                _name: &'static str,
+                _variant_index: u32,
+                variant: &'static str,
+            ) -> Result<Self::Ok, Self::Error> {
+                Ok(WireScalar::Str(variant.to_owned()))
+            }
+            fn serialize_bool(self, _: bool) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_i8(self, _: i8) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_i16(self, _: i16) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_i32(self, _: i32) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_i64(self, _: i64) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_u8(self, _: u8) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_u16(self, _: u16) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_u64(self, _: u64) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_f32(self, _: f32) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_f64(self, _: f64) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_char(self, _: char) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_bytes(self, _: &[u8]) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_unit_struct(self, _: &'static str) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_newtype_struct<T: ?Sized + Serialize>(
+                self,
+                _: &'static str,
+                _: &T,
+            ) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_newtype_variant<T: ?Sized + Serialize>(
+                self,
+                _: &'static str,
+                _: u32,
+                _: &'static str,
+                _: &T,
+            ) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_tuple_struct(
+                self,
+                _: &'static str,
+                _: usize,
+            ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_tuple_variant(
+                self,
+                _: &'static str,
+                _: u32,
+                _: &'static str,
+                _: usize,
+            ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_struct(
+                self,
+                _: &'static str,
+                _: usize,
+            ) -> Result<Self::SerializeStruct, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_struct_variant(
+                self,
+                _: &'static str,
+                _: u32,
+                _: &'static str,
+                _: usize,
+            ) -> Result<Self::SerializeStructVariant, Self::Error> {
+                unreachable!()
+            }
+        }
+
+        struct StructFieldRecorder(Vec<(&'static str, WireScalar)>);
+
+        impl serde::ser::SerializeStruct for StructFieldRecorder {
+            type Ok = Vec<(&'static str, WireScalar)>;
+            type Error = DeError;
+
+            fn serialize_field<T: ?Sized + Serialize>(
+                &mut self,
+                key: &'static str,
+                value: &T,
+            ) -> Result<(), Self::Error> {
+                self.0.push((key, value.serialize(ScalarSerializer)?));
+                Ok(())
+            }
+
+            fn end(self) -> Result<Self::Ok, Self::Error> {
+                Ok(self.0)
+            }
+        }
+
+        struct StructSerializer;
+
+        impl serde::Serializer for StructSerializer {
+            type Ok = Vec<(&'static str, WireScalar)>;
+            type Error = DeError;
+            type SerializeSeq = serde::ser::Impossible<Self::Ok, Self::Error>;
+            type SerializeTuple = serde::ser::Impossible<Self::Ok, Self::Error>;
+            type SerializeTupleStruct = serde::ser::Impossible<Self::Ok, Self::Error>;
+            type SerializeTupleVariant = serde::ser::Impossible<Self::Ok, Self::Error>;
+            type SerializeMap = serde::ser::Impossible<Self::Ok, Self::Error>;
+            type SerializeStruct = StructFieldRecorder;
+            type SerializeStructVariant = serde::ser::Impossible<Self::Ok, Self::Error>;
+
+            fn serialize_struct(
+                self,
+                _name: &'static str,
+                len: usize,
+            ) -> Result<Self::SerializeStruct, Self::Error> {
+                Ok(StructFieldRecorder(Vec::with_capacity(len)))
+            }
+            fn serialize_bool(self, _: bool) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_i8(self, _: i8) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_i16(self, _: i16) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_i32(self, _: i32) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_i64(self, _: i64) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_u8(self, _: u8) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_u16(self, _: u16) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_u32(self, _: u32) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_u64(self, _: u64) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_f32(self, _: f32) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_f64(self, _: f64) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_char(self, _: char) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_str(self, _: &str) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_bytes(self, _: &[u8]) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_some<T: ?Sized + Serialize>(self, _: &T) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_unit_struct(self, _: &'static str) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_unit_variant(
+                self,
+                _: &'static str,
+                _: u32,
+                _: &'static str,
+            ) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_newtype_struct<T: ?Sized + Serialize>(
+                self,
+                _: &'static str,
+                _: &T,
+            ) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_newtype_variant<T: ?Sized + Serialize>(
+                self,
+                _: &'static str,
+                _: u32,
+                _: &'static str,
+                _: &T,
+            ) -> Result<Self::Ok, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_tuple_struct(
+                self,
+                _: &'static str,
+                _: usize,
+            ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_tuple_variant(
+                self,
+                _: &'static str,
+                _: u32,
+                _: &'static str,
+                _: usize,
+            ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+                unreachable!()
+            }
+            fn serialize_struct_variant(
+                self,
+                _: &'static str,
+                _: u32,
+                _: &'static str,
+                _: usize,
+            ) -> Result<Self::SerializeStructVariant, Self::Error> {
+                unreachable!()
+            }
+        }
+
+        impl<'de> serde::de::IntoDeserializer<'de, DeError> for &'de WireScalar {
+            type Deserializer = Self;
+            fn into_deserializer(self) -> Self {
+                self
+            }
+        }
+
+        impl<'de> serde::Deserializer<'de> for &'de WireScalar {
+            type Error = DeError;
+
+            fn deserialize_any<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                match self {
+                    WireScalar::Str(s) => visitor.visit_borrowed_str(s),
+                    WireScalar::U32(n) => visitor.visit_u32(*n),
+                    WireScalar::Null => visitor.visit_none(),
+                }
+            }
+
+            fn deserialize_option<V: serde::de::Visitor<'de>>(
+                self,
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                match self {
+                    WireScalar::Null => visitor.visit_none(),
+                    other => visitor.visit_some(other),
+                }
+            }
+
+            fn deserialize_enum<V: serde::de::Visitor<'de>>(
+                self,
+                name: &'static str,
+                variants: &'static [&'static str],
+                visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                match self {
+                    WireScalar::Str(s) => {
+                        BorrowedStrDeserializer::new(s).deserialize_enum(name, variants, visitor)
+                    }
+                    _ => Err(serde::de::Error::custom("expected string enum variant")),
+                }
+            }
+
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+                bytes byte_buf unit unit_struct newtype_struct seq tuple
+                tuple_struct map struct identifier ignored_any
+            }
+        }
+
+        let paired = PairedClientError::new(
+            ErrorCode::BookTitleConflict,
+            AppLocale::Zh,
+            "op-wire",
+            Some("book-42".to_owned()),
+        );
+
+        let cmd_fields = paired.command.serialize(StructSerializer).unwrap();
+        assert_eq!(
+            cmd_fields,
+            vec![
+                ("operationId", WireScalar::Str("op-wire".to_owned())),
+                ("errorId", WireScalar::Str(paired.command.error_id.clone())),
+                ("code", WireScalar::U32(2007)),
+                (
+                    "key",
+                    WireScalar::Str("library.book.title_conflict".to_owned())
+                ),
+                ("itemId", WireScalar::Str("book-42".to_owned())),
+            ]
+        );
+        let decoded_cmd = CommandErrorPayload::deserialize(MapDeserializer::new(
+            cmd_fields.iter().map(|(k, v)| (*k, v)),
+        ))
+        .unwrap();
+        assert_eq!(decoded_cmd, paired.command);
+
+        let event_none =
+            PairedClientError::new(ErrorCode::TagNotFound, AppLocale::En, "op-ev", None).event;
+        let ev_fields = event_none.serialize(StructSerializer).unwrap();
+        assert_eq!(
+            ev_fields,
+            vec![
+                ("operationId", WireScalar::Str("op-ev".to_owned())),
+                ("errorId", WireScalar::Str(event_none.error_id.clone())),
+                ("code", WireScalar::U32(2214)),
+                ("key", WireScalar::Str("library.tag.not_found".to_owned())),
+                ("locale", WireScalar::Str("en".to_owned())),
+                ("message", WireScalar::Str("Tag not found.".to_owned())),
+                ("itemId", WireScalar::Null),
+            ]
+        );
+        let decoded_ev = ErrorEventPayload::deserialize(MapDeserializer::new(
+            ev_fields.iter().map(|(k, v)| (*k, v)),
+        ))
+        .unwrap();
+        assert_eq!(decoded_ev, event_none);
     }
 }

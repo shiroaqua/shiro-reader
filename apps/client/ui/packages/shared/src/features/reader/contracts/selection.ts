@@ -13,8 +13,6 @@ export interface SelectionAnchorGeometry {
   readonly bottomY: number
 }
 
-export type SelectionTextOrigin = "original" | "translation" | "mixed"
-
 export interface SelectionContext {
   readonly tabId: string
   readonly bookId: string
@@ -23,9 +21,7 @@ export interface SelectionContext {
   readonly sectionIndex: number
   readonly locator: HighlightLocator | null
   readonly progression?: number | null | undefined
-  readonly textOrigin: SelectionTextOrigin
   readonly text: string
-  readonly anchorBlockOriginalText: string | null
   readonly anchor: SelectionAnchorGeometry
   clearSelection(): void
   readonly clearNativeSelection?: (() => void) | undefined

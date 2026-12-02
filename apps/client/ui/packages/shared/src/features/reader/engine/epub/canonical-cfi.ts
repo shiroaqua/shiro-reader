@@ -1,28 +1,9 @@
 import * as CFI from "foliate-js/epubcfi.js"
-import type { SelectionTextOrigin } from "../../contracts/selection"
 import {
-  extractTranslatableText,
-  findHostElementByBlockId,
-  findSyntheticAncestor,
-  getDocumentTranslationMode,
   isElementDisplayNone,
   isElementNode,
-  isHostBlockVisuallyHidden,
-  isSyntheticElement,
   normalizeBlockText,
-  safeIntersectsNode,
-  SHIRO_ANCHOR_FOR_ATTR,
-  SHIRO_BLOCK_ID_ATTR,
-  SHIRO_SYNTHETIC_ATTR,
-  findSyntheticTranslationForBlock,
 } from "./xhtml-dom"
-
-export const shiroCfiFilter: CFI.CfiNodeFilter = (node: Node): number => {
-  if (isSyntheticElement(node)) {
-    return NodeFilter.FILTER_REJECT
-  }
-  return NodeFilter.FILTER_ACCEPT
-}
 
 const VALID_RANGE_SIDE_PREFIX_CHARS = new Set(["/", ":", "[", "@", "~", "!"])
 
@@ -111,11 +92,6 @@ export function isCanonicalRangeCfi(cfi: string): boolean {
   return true
 }
 
-export interface SelectionOriginInspection {
-  readonly textOrigin: SelectionTextOrigin
-  readonly anchorBlockOriginalText: string | null
-}
-
 interface RangeBoundaryPoint {
   readonly container: Node
   readonly offset: number
@@ -132,90 +108,12 @@ function findEdgeTextNode(root: Node, edge: "start" | "end"): Text | null {
   }
 
   for (const child of children) {
-    if (isSyntheticElement(child)) continue
     if (isTextOrCdataNode(child)) {
       return child
     }
     if (child.nodeType === 1) {
       const nested = findEdgeTextNode(child, edge)
       if (nested !== null) return nested
-    }
-  }
-
-  return null
-}
-
-function findFallbackNonSyntheticHost(
-  syntheticEl: Element,
-  edge: "start" | "end"
-): Element | null {
-  let prev = syntheticEl.previousElementSibling
-  while (prev) {
-    if (!isSyntheticElement(prev)) return prev
-    prev = prev.previousElementSibling
-  }
-
-  if (edge === "end") {
-    let next = syntheticEl.nextElementSibling
-    while (next) {
-      if (!isSyntheticElement(next)) return next
-      next = next.nextElementSibling
-    }
-  }
-
-  return syntheticEl.parentElement
-}
-
-function resolveHostElementForSynthetic(
-  doc: Document,
-  syntheticEl: Element,
-  edge: "start" | "end"
-): Element | null {
-  const anchorFor = syntheticEl.getAttribute(SHIRO_ANCHOR_FOR_ATTR)
-  if (anchorFor) {
-    const host = findHostElementByBlockId(doc, anchorFor)
-    if (host) return host
-  }
-  return findFallbackNonSyntheticHost(syntheticEl, edge)
-}
-
-function snapPointToHostEdge(
-  doc: Document,
-  syntheticEl: Element,
-  edge: "start" | "end"
-): RangeBoundaryPoint | null {
-  const hostEl = resolveHostElementForSynthetic(doc, syntheticEl, edge)
-  if (!hostEl) return null
-
-  const textNode = findEdgeTextNode(hostEl, edge)
-  if (textNode !== null) {
-    return {
-      container: textNode,
-      offset: edge === "start" ? 0 : (textNode.nodeValue?.length ?? 0),
-    }
-  }
-
-  return {
-    container: hostEl,
-    offset: edge === "start" ? 0 : hostEl.childNodes.length,
-  }
-}
-
-function detectSyntheticEndpoint(
-  container: Node,
-  offset: number,
-  edge: "start" | "end"
-): Element | null {
-  const ancestor = findSyntheticAncestor(container)
-  if (ancestor !== null) return ancestor
-
-  if (container.nodeType === 1) {
-    const childIndex = edge === "start" ? offset : offset - 1
-    if (childIndex >= 0 && childIndex < container.childNodes.length) {
-      const child = container.childNodes.item(childIndex)
-      if (isElementNode(child) && isSyntheticElement(child)) {
-        return child
-      }
     }
   }
 
@@ -250,10 +148,8 @@ function normalizeRootBoundary(
   }
 
   const firstChildEl =
-    edge === "start"
-      ? root.firstElementChild
-      : root.lastElementChild
-  if (firstChildEl && !isSyntheticElement(firstChildEl)) {
+    edge === "start" ? root.firstElementChild : root.lastElementChild
+  if (firstChildEl) {
     return {
       container: firstChildEl,
       offset: edge === "start" ? 0 : firstChildEl.childNodes.length,
@@ -278,7 +174,7 @@ function normalizeElementBoundary(
   if (edge === "start") {
     for (let i = Math.max(0, point.offset); i < children.length; i++) {
       const child = children.item(i)
-      if (!child || isSyntheticElement(child)) continue
+      if (!child) continue
       if (isTextOrCdataNode(child)) {
         return { container: child, offset: 0 }
       }
@@ -299,7 +195,7 @@ function normalizeElementBoundary(
     i--
   ) {
     const child = children.item(i)
-    if (!child || isSyntheticElement(child)) continue
+    if (!child) continue
     if (isTextOrCdataNode(child)) {
       return { container: child, offset: child.nodeValue?.length ?? 0 }
     }
@@ -320,23 +216,30 @@ function isNodeVisuallyHiddenForSelection(
   node: Node | null
 ): boolean {
   if (!node) return false
-  const mode = getDocumentTranslationMode(doc)
-  const syntheticAncestor = findSyntheticAncestor(node)
-  if (syntheticAncestor !== null) {
-    return mode === "original" || isElementDisplayNone(doc, syntheticAncestor)
-  }
   let current: Node | null = node
   while (current !== null) {
-    if (isElementNode(current)) {
-      if (isElementDisplayNone(doc, current)) return true
-      if (isSyntheticElement(current) && mode === "original") return true
-      if (!isSyntheticElement(current) && isHostBlockVisuallyHidden(doc, current)) {
-        return true
-      }
+    if (isElementNode(current) && isElementDisplayNone(doc, current)) {
+      return true
     }
     current = current.parentNode
   }
   return false
+}
+
+function comparePoints(
+  doc: Document,
+  a: RangeBoundaryPoint,
+  b: RangeBoundaryPoint
+): number {
+  const ra = doc.createRange()
+  ra.setStart(a.container, a.offset)
+  ra.collapse(true)
+
+  const rb = doc.createRange()
+  rb.setStart(b.container, b.offset)
+  rb.collapse(true)
+
+  return ra.compareBoundaryPoints(Range.START_TO_START, rb)
 }
 
 function clampTrailingZeroOffsetRange(doc: Document, range: Range): Range {
@@ -429,22 +332,6 @@ function clampTrailingZeroOffsetRange(doc: Document, range: Range): Range {
   return range
 }
 
-function comparePoints(
-  doc: Document,
-  a: RangeBoundaryPoint,
-  b: RangeBoundaryPoint
-): number {
-  const ra = doc.createRange()
-  ra.setStart(a.container, a.offset)
-  ra.collapse(true)
-
-  const rb = doc.createRange()
-  rb.setStart(b.container, b.offset)
-  rb.collapse(true)
-
-  return ra.compareBoundaryPoints(Range.START_TO_START, rb)
-}
-
 function joinSectionCfi(sectionBaseCfi: string, localCfi: string): string {
   const trimmedBase = sectionBaseCfi.trim()
   if (trimmedBase.length === 0) return localCfi
@@ -454,68 +341,6 @@ function joinSectionCfi(sectionBaseCfi: string, localCfi: string): string {
   if (inner.length === 0) return localCfi
 
   return CFI.joinIndir(inner, localCfi)
-}
-
-function findEnclosingHostBlock(node: Node): Element | null {
-  let current: Node | null = node
-  while (current !== null) {
-    if (
-      isElementNode(current) &&
-      !isSyntheticElement(current) &&
-      current.hasAttribute(SHIRO_BLOCK_ID_ATTR)
-    ) {
-      return current
-    }
-    current = current.parentNode
-  }
-  return null
-}
-
-function collectIntersectingSyntheticElements(
-  doc: Document,
-  range: Range
-): Element[] {
-  const candidates = doc.querySelectorAll(`[${SHIRO_SYNTHETIC_ATTR}]`)
-  const hits: Element[] = []
-  for (const el of Array.from(candidates)) {
-    if (safeIntersectsNode(range, el)) {
-      hits.push(el)
-    }
-  }
-  return hits
-}
-
-function hasVisibleOriginalTextBetweenSynthetics(
-  doc: Document,
-  range: Range
-): boolean {
-  const root = doc.body ?? doc.documentElement
-  if (!root) return false
-
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode(node: Node): number {
-      if (findSyntheticAncestor(node) !== null) {
-        return NodeFilter.FILTER_REJECT
-      }
-      if (normalizeBlockText(node.nodeValue ?? "").length === 0) {
-        return NodeFilter.FILTER_SKIP
-      }
-      return NodeFilter.FILTER_ACCEPT
-    },
-  })
-
-  let current = walker.nextNode()
-  while (current !== null) {
-    if (safeIntersectsNode(range, current)) {
-      const host = findEnclosingHostBlock(current)
-      if (!host || !isHostBlockVisuallyHidden(doc, host)) {
-        return true
-      }
-    }
-    current = walker.nextNode()
-  }
-
-  return false
 }
 
 export class CanonicalCfiResolver {
@@ -534,55 +359,22 @@ export class CanonicalCfiResolver {
 
     const normalizedRange = clampTrailingZeroOffsetRange(doc, range)
 
-    const startSynthetic = detectSyntheticEndpoint(
-      normalizedRange.startContainer,
-      normalizedRange.startOffset,
+    let cleanStart = normalizeRootBoundary(
+      doc,
+      {
+        container: normalizedRange.startContainer,
+        offset: normalizedRange.startOffset,
+      },
       "start"
     )
-    const endSynthetic = detectSyntheticEndpoint(
-      normalizedRange.endContainer,
-      normalizedRange.endOffset,
+    let cleanEnd = normalizeRootBoundary(
+      doc,
+      {
+        container: normalizedRange.endContainer,
+        offset: normalizedRange.endOffset,
+      },
       "end"
     )
-
-    let cleanStart: RangeBoundaryPoint
-    let cleanEnd: RangeBoundaryPoint
-
-    if (
-      startSynthetic !== null &&
-      endSynthetic !== null &&
-      startSynthetic === endSynthetic
-    ) {
-      const hostPoint = snapPointToHostEdge(doc, startSynthetic, "start")
-      if (!hostPoint) return null
-      cleanStart = hostPoint
-      cleanEnd = hostPoint
-    } else {
-      if (startSynthetic !== null) {
-        const hostPoint = snapPointToHostEdge(doc, startSynthetic, "start")
-        if (!hostPoint) return null
-        cleanStart = hostPoint
-      } else {
-        cleanStart = {
-          container: normalizedRange.startContainer,
-          offset: normalizedRange.startOffset,
-        }
-      }
-
-      if (endSynthetic !== null) {
-        const hostPoint = snapPointToHostEdge(doc, endSynthetic, "end")
-        if (!hostPoint) return null
-        cleanEnd = hostPoint
-      } else {
-        cleanEnd = {
-          container: normalizedRange.endContainer,
-          offset: normalizedRange.endOffset,
-        }
-      }
-    }
-
-    cleanStart = normalizeRootBoundary(doc, cleanStart, "start")
-    cleanEnd = normalizeRootBoundary(doc, cleanEnd, "end")
 
     const wasCollapsed =
       cleanStart.container === cleanEnd.container &&
@@ -610,7 +402,7 @@ export class CanonicalCfiResolver {
     cleanRange.setEnd(cleanEnd.container, cleanEnd.offset)
 
     try {
-      const localCfi = CFI.fromRange(cleanRange, shiroCfiFilter)
+      const localCfi = CFI.fromRange(cleanRange)
       if (!localCfi || localCfi.includes("/-1")) {
         return null
       }
@@ -640,125 +432,13 @@ export class CanonicalCfiResolver {
         return null
       }
 
-      const range = CFI.toRange(doc, parsed, shiroCfiFilter)
+      const range = CFI.toRange(doc, parsed)
       if (range.startContainer === doc || range.endContainer === doc) {
         return null
       }
       return range
     } catch {
       return null
-    }
-  }
-
-  resolveVisualTarget(
-    doc: Document,
-    target: Range | Element | number | null
-  ): Range | Element | number | null {
-    if (target === null || typeof target === "number") return target
-
-    const startNode: Node | null =
-      typeof target === "object" && "nodeType" in target
-        ? isElementNode(target)
-          ? target
-          : null
-        : (target.startContainer ?? null)
-    if (startNode === null) return target
-
-    const hostEl = findEnclosingHostBlock(startNode)
-    if (!hostEl) return target
-
-    if (isHostBlockVisuallyHidden(doc, hostEl)) {
-      const blockId = hostEl.getAttribute(SHIRO_BLOCK_ID_ATTR)
-      if (blockId) {
-        const syntheticEl = findSyntheticTranslationForBlock(doc, blockId)
-        if (syntheticEl && !isElementDisplayNone(doc, syntheticEl)) {
-          return syntheticEl
-        }
-      }
-    }
-
-    return target
-  }
-
-  resolveVisualAnchor(doc: Document, cfi: string): Range | Element | null {
-    const range = this.canonicalCfiToRange(doc, cfi)
-    if (!range) return null
-    const resolved = this.resolveVisualTarget(doc, range)
-    return typeof resolved === "number" ? range : resolved
-  }
-
-  inspectSelectionOrigin(range: Range): SelectionOriginInspection {
-    const doc = range.startContainer.ownerDocument
-    if (!doc) {
-      return { textOrigin: "original", anchorBlockOriginalText: null }
-    }
-
-    const normalizedRange = clampTrailingZeroOffsetRange(doc, range)
-
-    const startSynthetic = detectSyntheticEndpoint(
-      normalizedRange.startContainer,
-      normalizedRange.startOffset,
-      "start"
-    )
-    const endSynthetic = detectSyntheticEndpoint(
-      normalizedRange.endContainer,
-      normalizedRange.endOffset,
-      "end"
-    )
-
-    const getHostOriginalText = (syntheticEl: Element | null): string | null => {
-      if (!syntheticEl) return null
-      const host = resolveHostElementForSynthetic(doc, syntheticEl, "start")
-      if (!host) return null
-      const normalized = extractTranslatableText(host)
-      return normalized.length > 0 ? normalized : null
-    }
-
-    if (startSynthetic !== null && endSynthetic !== null) {
-      if (startSynthetic === endSynthetic) {
-        return {
-          textOrigin: "translation",
-          anchorBlockOriginalText: getHostOriginalText(startSynthetic),
-        }
-      }
-
-      const hasOriginal = hasVisibleOriginalTextBetweenSynthetics(
-        doc,
-        normalizedRange
-      )
-      return {
-        textOrigin: hasOriginal ? "mixed" : "translation",
-        anchorBlockOriginalText: getHostOriginalText(startSynthetic),
-      }
-    }
-
-    if (startSynthetic !== null || endSynthetic !== null) {
-      return {
-        textOrigin: "mixed",
-        anchorBlockOriginalText: getHostOriginalText(
-          startSynthetic ?? endSynthetic
-        ),
-      }
-    }
-
-    const mode = getDocumentTranslationMode(doc)
-    if (mode !== "original") {
-      const visibleSyntheticHit = collectIntersectingSyntheticElements(
-        doc,
-        normalizedRange
-      ).find((el) => !isElementDisplayNone(doc, el))
-
-      if (visibleSyntheticHit) {
-        return {
-          textOrigin: "mixed",
-          anchorBlockOriginalText: getHostOriginalText(visibleSyntheticHit),
-        }
-      }
-    }
-
-    return {
-      textOrigin: "original",
-      anchorBlockOriginalText: null,
     }
   }
 }

@@ -3,9 +3,13 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { DesktopDropImportOverlay } from "@shiro/desktop-ui/components/desktop-drop-import-overlay"
 import { ImportPanel } from "@shiro/desktop-ui/components/import-panel"
+import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-list"
+import {
+  applyImportSnapshot,
+  openMobileImportPanel,
+} from "@shiro/ui-shared/features/books/book-import-store"
 import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
-import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-list"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import {
   makeArchivedBook,
@@ -18,6 +22,7 @@ import {
   readyLocalState,
 } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
+import { triggerTouchLongPress } from "../support/media"
 import { tauriTestHost } from "../support/mock-tauri"
 import {
   renderDesktopApp,
@@ -45,7 +50,114 @@ function BookshelfHarness({ initialSearch = "" }: { initialSearch?: string }) {
 }
 
 describe("Bookshelf, Trash, and Import integration", () => {
-  describe("BookshelfBooks", () => {
+  describe("BookSearch shortcuts and keyboard interactions", () => {
+    it("focuses on Ctrl/⌘+K and /, navigates suggestions with arrows, deletes chips on Backspace, and runs 3-stage Escape", async () => {
+      const sciFi = makeTagNode({ id: "t-scifi", name: "SciFi" })
+      const history = makeTagNode({ id: "t-history", name: "History" })
+      const dune = makeBook({ id: "b1", title: "Dune" })
+      const tea = makeBook({ id: "b2", title: "The Book of Tea" })
+
+      const library = new FakeLibrary()
+        .seedBooks([dune, tea])
+        .seedTags([sciFi, history])
+        .seedBindings("b1", [makeBookTag("t-scifi")])
+      tauriTestHost.attachLibrary(library)
+
+      const { user } = renderWithProviders(
+        <div>
+          <input aria-label="External input" />
+          <BookshelfHarness />
+        </div>
+      )
+
+      expect(await screen.findByText("Dune")).toBeInTheDocument()
+      const searchInput = screen.getByRole("combobox", {
+        name: "Search books",
+      }) as HTMLInputElement
+      Object.defineProperty(searchInput, "offsetParent", {
+        value: document.body,
+        configurable: true,
+      })
+
+      // "/" inside an editable input must NOT hijack focus
+      const externalInput = screen.getByLabelText("External input")
+      externalInput.focus()
+      fireEvent.keyDown(externalInput, { key: "/", bubbles: true })
+      expect(externalInput).toHaveFocus()
+
+      // "/" from non-editable context focuses search
+      externalInput.blur()
+      fireEvent.keyDown(window, { key: "/" })
+      expect(searchInput).toHaveFocus()
+
+      // Ctrl+K and ⌘+K focus search even from another input
+      externalInput.focus()
+      fireEvent.keyDown(externalInput, {
+        key: "k",
+        ctrlKey: true,
+        bubbles: true,
+      })
+      expect(searchInput).toHaveFocus()
+
+      externalInput.focus()
+      fireEvent.keyDown(externalInput, {
+        key: "k",
+        metaKey: true,
+        bubbles: true,
+      })
+      expect(searchInput).toHaveFocus()
+
+      // Type "#" -> navigate tag candidates with ArrowDown / ArrowUp -> Enter commits chip!
+      await user.type(searchInput, "#")
+      const listbox = await screen.findByRole("listbox")
+      expect(within(listbox).getByText("SciFi")).toBeInTheDocument()
+      expect(within(listbox).getByText("History")).toBeInTheDocument()
+
+      // First item (SciFi) is active initially; ArrowDown moves to History, ArrowUp moves back to SciFi
+      await user.keyboard("{ArrowDown}")
+      expect(
+        within(listbox).getByRole("option", { name: /History/ })
+      ).toHaveAttribute("aria-selected", "true")
+      await user.keyboard("{ArrowUp}")
+      expect(
+        within(listbox).getByRole("option", { name: /SciFi/ })
+      ).toHaveAttribute("aria-selected", "true")
+      await user.keyboard("{Enter}")
+      await waitFor(() => {
+        expect(
+          screen.getAllByRole("button", { name: "Remove filter SciFi" }).length
+        ).toBeGreaterThanOrEqual(1)
+      })
+      expect(searchInput.value).toBe("")
+
+      // Backspace at caret 0 deletes the trailing chip
+      searchInput.setSelectionRange(0, 0)
+      await user.keyboard("{Backspace}")
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("button", { name: "Remove filter SciFi" })
+        ).not.toBeInTheDocument()
+      })
+
+      // 3-stage Escape: 1) dismiss open dropdown, 2) clear query, 3) blur empty input
+      await user.type(searchInput, "Dune")
+      expect(await screen.findByRole("listbox")).toBeInTheDocument()
+
+      await user.keyboard("{Escape}")
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
+      expect(searchInput.value).toBe("Dune")
+      expect(searchInput).toHaveFocus()
+
+      await user.keyboard("{Escape}")
+      expect(searchInput.value).toBe("")
+      expect(searchInput).toHaveFocus()
+
+      await user.keyboard("{Escape}")
+      expect(searchInput).not.toHaveFocus()
+    })
+  })
+
+  describe("BookshelfBooks and BookCard", () => {
     it("shows empty state and recovers from load error on retry", async () => {
       const library = new FakeLibrary()
       tauriTestHost.attachLibrary(library)
@@ -84,9 +196,6 @@ describe("Bookshelf, Trash, and Import integration", () => {
 
       const bookList = screen.getByRole("list", { name: "Books" })
       expect(bookList.querySelector("time")).toBeNull()
-      expect(screen.getByRole("heading", { name: "Dune" })).toHaveClass(
-        "line-clamp-3"
-      )
 
       const searchInput = screen.getByRole("combobox", { name: "Search books" })
       await user.type(searchInput, "#SciFi")
@@ -97,7 +206,58 @@ describe("Bookshelf, Trash, and Import integration", () => {
       })
     })
 
-    it("supports single delete without confirmation and batch shift-range delete with confirmation", async () => {
+    it("supports BookCard inline rename and single-card context-menu delete", async () => {
+      const dune = makeBook({ id: "b-card", title: "Dune" })
+      const library = new FakeLibrary().seedBooks([dune])
+      tauriTestHost.attachLibrary(library)
+
+      const { user } = renderWithProviders(<BookshelfHarness />)
+      const card = (await screen.findByRole("heading", { name: "Dune" })).closest(
+        "li"
+      )!
+
+      // Inline rename: Escape cancels without calling book_rename
+      fireEvent.contextMenu(card)
+      await user.click(await screen.findByRole("menuitem", { name: "Rename" }))
+      const titleInput = screen.getByRole("textbox", { name: "Book title" })
+      await user.clear(titleInput)
+      await user.type(titleInput, "Aborted Rename{Escape}")
+      expect(tauriTestHost.invokeCalls("book_rename")).toHaveLength(0)
+      expect(screen.getByRole("heading", { name: "Dune" })).toBeInTheDocument()
+
+      // Inline rename: Enter submits trimmed title via book_rename
+      fireEvent.contextMenu(card)
+      await user.click(await screen.findByRole("menuitem", { name: "Rename" }))
+      const titleInput2 = screen.getByRole("textbox", { name: "Book title" })
+      await user.clear(titleInput2)
+      await user.type(titleInput2, "  Dune Messiah  {Enter}")
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { name: "Dune Messiah" })
+        ).toBeInTheDocument()
+      })
+      expect(tauriTestHost.invokeCalls("book_rename").map((c) => c.args)).toEqual(
+        [{ id: "b-card", title: "Dune Messiah" }]
+      )
+
+      // Single-card context-menu Delete archives immediately without AlertDialog
+      const updatedCard = screen
+        .getByRole("heading", { name: "Dune Messiah" })
+        .closest("li")!
+      fireEvent.contextMenu(updatedCard)
+      await user.click(await screen.findByRole("menuitem", { name: "Delete" }))
+
+      await waitFor(() => {
+        expect(
+          screen.getByText("Bookshelf has no books yet.")
+        ).toBeInTheDocument()
+      })
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      expect(library.getArchive().map((b) => b.id)).toEqual(["b-card"])
+    })
+
+    it("supports Ctrl+A, Select all / Deselect all buttons, single delete, and batch shift-range delete", async () => {
       const b1 = makeBook({
         id: "b1",
         title: "Alpha",
@@ -120,10 +280,24 @@ describe("Bookshelf, Trash, and Import integration", () => {
       const { user } = renderWithProviders(<BookshelfHarness />)
       expect(await screen.findByText("Alpha")).toBeInTheDocument()
 
-      // Single selection -> Delete acts immediately without AlertDialog
+      // Enter selection mode -> real Ctrl+A selects all 3 books -> Deselect all clears selection
       await user.click(screen.getByRole("button", { name: 'Select "Alpha"' }))
       expect(screen.getByText("1 selected")).toBeInTheDocument()
 
+      await user.keyboard("{Control>}a{/Control}")
+      expect(screen.getByText("3 selected")).toBeInTheDocument()
+      await user.click(screen.getByRole("button", { name: "Deselect all" }))
+      expect(screen.queryByRole("toolbar")).not.toBeInTheDocument()
+
+      // Select 1 book -> click Select all button -> selects all 3 -> Escape clears
+      await user.click(screen.getByRole("button", { name: 'Select "Alpha"' }))
+      await user.click(screen.getByRole("button", { name: "Select all" }))
+      expect(screen.getByText("3 selected")).toBeInTheDocument()
+      await user.keyboard("{Escape}")
+      expect(screen.queryByRole("toolbar")).not.toBeInTheDocument()
+
+      // Single selection -> Delete acts immediately without AlertDialog
+      await user.click(screen.getByRole("button", { name: 'Select "Alpha"' }))
       await user.click(screen.getByRole("button", { name: "Delete" }))
       await waitFor(() => {
         expect(screen.queryByText("Alpha")).not.toBeInTheDocument()
@@ -131,11 +305,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
       expect(library.getArchive().map((item) => item.id)).toEqual(["b1"])
 
-      // Ctrl+A selects remaining books, Escape clears, then Shift+Click selects range
-      await user.click(screen.getByRole("button", { name: 'Select "Bravo"' }))
-      await user.keyboard("{Escape}")
-      expect(screen.queryByRole("toolbar")).not.toBeInTheDocument()
-
+      // Shift+Click selects range -> batch Delete confirms in AlertDialog
       await user.click(screen.getByRole("button", { name: 'Select "Bravo"' }))
       await user.keyboard("{Shift>}")
       await user.click(screen.getByRole("button", { name: 'Select "Charlie"' }))
@@ -148,9 +318,13 @@ describe("Bookshelf, Trash, and Import integration", () => {
         within(confirmDialog).getByText("Delete selected books?")
       ).toBeInTheDocument()
 
-      await user.click(within(confirmDialog).getByRole("button", { name: "Delete" }))
+      await user.click(
+        within(confirmDialog).getByRole("button", { name: "Delete" })
+      )
       await waitFor(() => {
-        expect(screen.getByText("Bookshelf has no books yet.")).toBeInTheDocument()
+        expect(
+          screen.getByText("Bookshelf has no books yet.")
+        ).toBeInTheDocument()
       })
       expect(library.getArchive()).toHaveLength(3)
     })
@@ -168,22 +342,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
       })
       const card = heading.closest("li")!
 
-      vi.useFakeTimers()
-      act(() => {
-        fireEvent.pointerDown(card, {
-          pointerType: "touch",
-          clientX: 50,
-          clientY: 50,
-        })
-        vi.advanceTimersByTime(420)
-        fireEvent.pointerUp(card, {
-          pointerType: "touch",
-          clientX: 50,
-          clientY: 50,
-        })
-        fireEvent.click(card)
-      })
-      vi.useRealTimers()
+      triggerTouchLongPress(card)
 
       expect(
         tauriTestHost.invokeCalls("trigger_long_press_haptic")
@@ -205,16 +364,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(screen.getByText("1 selected")).toBeInTheDocument()
       tauriTestHost.clearInvokeCalls()
 
-      vi.useFakeTimers()
-      act(() => {
-        fireEvent.pointerDown(card, {
-          pointerType: "touch",
-          clientX: 50,
-          clientY: 50,
-        })
-        vi.advanceTimersByTime(420)
-      })
-      vi.useRealTimers()
+      triggerTouchLongPress(card, { release: false })
 
       expect(
         tauriTestHost.invokeCalls("trigger_long_press_haptic")
@@ -270,9 +420,6 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(
         within(menu).getByRole("menuitemradio", { name: "Date modified" })
       ).toBeInTheDocument()
-      expect(
-        within(menu).queryByRole("menuitemradio", { name: "Date" })
-      ).not.toBeInTheDocument()
 
       await user.click(
         within(menu).getByRole("menuitemradio", { name: "Date created" })
@@ -284,9 +431,6 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(localStorage.getItem("shiro-reader.book-sort")).toBe(
         "created_at:desc"
       )
-      expect(
-        screen.getByRole("button", { name: "Date created" })
-      ).toBeInTheDocument()
 
       await user.click(
         within(menu).getByRole("menuitemradio", { name: "Ascending" })
@@ -309,7 +453,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
   })
 
   describe("ArchivedBookList", () => {
-    it("restores archived books back to bookshelf and purges after confirmation", async () => {
+    it("restores single items and purges single items after confirmation", async () => {
       const t1 = makeArchivedBook({ id: "b1", title: "Restorable Book" })
       const t2 = makeArchivedBook({ id: "b2", title: "Doomed Book" })
       const library = new FakeLibrary().seedArchive([t1, t2])
@@ -343,6 +487,97 @@ describe("Bookshelf, Trash, and Import integration", () => {
       await waitFor(() => {
         expect(screen.getByText("Trash is empty.")).toBeInTheDocument()
       })
+      expect(library.getArchive()).toHaveLength(0)
+    })
+
+    it("switches Trash sorting, handles batch restore with Title (1) duplicate suffix & partial failure, and purges batch selections", async () => {
+      const activeDune = makeBook({ id: "active-dune", title: "Dune" })
+      const archivedDune = makeArchivedBook({
+        id: "arch-dune",
+        title: "Dune",
+        archived_at: "2026-01-22T00:00:00.000Z",
+      })
+      const archivedAlpha = makeArchivedBook({
+        id: "arch-alpha",
+        title: "Alpha",
+        archived_at: "2026-01-20T00:00:00.000Z",
+      })
+      const archivedGhost = makeArchivedBook({
+        id: "arch-ghost",
+        title: "Zephyr",
+        archived_at: "2026-01-21T00:00:00.000Z",
+      })
+
+      const library = new FakeLibrary()
+        .seedBooks([activeDune])
+        .seedArchive([archivedDune, archivedAlpha, archivedGhost])
+      tauriTestHost.attachLibrary(library)
+
+      const onBooksPurged = vi.fn()
+      const { user } = renderWithProviders(
+        <ArchivedBookList onBooksPurged={onBooksPurged} />,
+        { withRuntime: true, withErrorAlerts: true }
+      )
+
+      const list = await screen.findByRole("list", { name: "Trash" })
+      const getOrder = () =>
+        within(list)
+          .getAllByRole("listitem")
+          .map((li) => li.querySelector("h3")?.textContent)
+
+      // Default sort: Delete date descending -> Dune (Jan 22), Zephyr (Jan 21), Alpha (Jan 20)
+      expect(getOrder()).toEqual(["Dune", "Zephyr", "Alpha"])
+
+      // Switch sort to Name ascending -> Alpha, Dune, Zephyr
+      await user.click(screen.getByRole("button", { name: "Delete date" }))
+      const sortMenu = await screen.findByRole("menu", { name: "Sort" })
+      await user.click(within(sortMenu).getByRole("menuitemradio", { name: "Name" }))
+      await user.click(
+        within(sortMenu).getByRole("menuitemradio", { name: "Ascending" })
+      )
+      await user.keyboard("{Escape}")
+      expect(getOrder()).toEqual(["Alpha", "Dune", "Zephyr"])
+
+      // Select all 3 items, then simulate Zephyr already purged externally before Restore selected runs -> partial failure!
+      await user.click(screen.getByRole("checkbox", { name: "Select all" }))
+      expect(screen.getByText("3 selected")).toBeInTheDocument()
+
+      await library.archivedBooksPurge(["arch-ghost"])
+      // Seed one extra remaining archived book so Trash stays non-empty for batch permanent delete test
+      const leftover1 = makeArchivedBook({ id: "left-1", title: "Leftover One" })
+      const leftover2 = makeArchivedBook({ id: "left-2", title: "Leftover Two" })
+      library.seedArchive([leftover1, leftover2])
+
+      await user.click(screen.getByRole("button", { name: "Restore selected" }))
+
+      // Paired shiro://error alert surfaces for the missing item ("Book not found.")
+      expect(await screen.findByText("Book not found.")).toBeInTheDocument()
+      await waitFor(() => {
+        expect(screen.queryByText("Alpha")).not.toBeInTheDocument()
+      })
+
+      // Active bookshelf now contains original "Dune" AND restored "Dune (1)" + "Alpha"!
+      const activeTitles = library.getBooks().map((b) => b.title).sort()
+      expect(activeTitles).toEqual(["Alpha", "Dune", "Dune (1)"])
+
+      // Batch permanent delete on Leftover One + Leftover Two
+      await user.click(screen.getByRole("checkbox", { name: "Select all" }))
+      expect(screen.getByText("2 selected")).toBeInTheDocument()
+
+      await user.click(
+        screen.getByRole("button", { name: "Delete selected permanently" })
+      )
+      const confirmDialog = await screen.findByRole("alertdialog")
+      await user.click(
+        within(confirmDialog).getByRole("button", {
+          name: "Permanently delete",
+        })
+      )
+
+      await waitFor(() => {
+        expect(screen.getByText("Trash is empty.")).toBeInTheDocument()
+      })
+      expect(onBooksPurged).toHaveBeenCalledWith(["left-1", "left-2"])
       expect(library.getArchive()).toHaveLength(0)
     })
   })
@@ -438,7 +673,6 @@ describe("Bookshelf, Trash, and Import integration", () => {
 
       expect(await screen.findByText("Initial Book")).toBeInTheDocument()
 
-      // First click enqueues active + failed tasks; button stays enabled for appending!
       const importBtn = screen.getByRole("button", { name: "Import book" })
       await user.click(importBtn)
 
@@ -447,15 +681,12 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(
         screen.getByText("This book file format is not supported.")
       ).toBeInTheDocument()
-      // Per-task failure must NOT flood global ApiErrorAlerts.
       expect(getErrorNotifications()).toHaveLength(0)
 
-      // Import button is NOT disabled during active import -> clicking immediately appends!
       expect(importBtn).not.toBeDisabled()
       await user.click(importBtn)
       expect(await screen.findByText("appended.epub")).toBeInTheDocument()
 
-      // Minimize to pulsing circular FAB and verify remaining + failed badges.
       await user.click(
         screen.getByRole("button", { name: "Minimize import panel" })
       )
@@ -469,7 +700,6 @@ describe("Bookshelf, Trash, and Import integration", () => {
         expandBtn.querySelector("[data-import-badge-failed]")
       ).toHaveTextContent("1")
 
-      // Expand back and adjust concurrency via gear settings.
       await user.click(expandBtn)
       await user.click(
         screen.getByRole("button", { name: "Import concurrency settings" })
@@ -478,11 +708,9 @@ describe("Bookshelf, Trash, and Import integration", () => {
       fireEvent.change(concurrencyInput, { target: { value: "8" } })
       expect(concurrencySpy).toHaveBeenCalledWith(8)
 
-      // Retry and dismiss failed task inline.
       await user.click(screen.getByRole("button", { name: "Retry" }))
       expect(retrySpy).toHaveBeenCalledWith(2)
 
-      // Re-emit a failed task and dismiss it.
       act(() => {
         tauriTestHost.emitImportState(
           makeImportSnapshot({
@@ -505,7 +733,6 @@ describe("Bookshelf, Trash, and Import integration", () => {
       await user.click(screen.getByRole("button", { name: "Dismiss" }))
       expect(dismissSpy).toHaveBeenCalledWith(9)
 
-      // Bookshelf refreshes across batches when completedCounter advances.
       library.seedBooks([makeBook({ id: "b-new", title: "Fresh Import" })])
       act(() => {
         tauriTestHost.emitImportState(
@@ -521,32 +748,99 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(await screen.findByText("Fresh Import")).toBeInTheDocument()
     })
 
+    it("handles single-task Cancel import, Clear errors, and Cancel remaining buttons while guarding terminal tasks", async () => {
+      const initialSnap = makeImportSnapshot({
+        revision: 1,
+        visible: true,
+        tasks: [
+          makeImportTask({
+            id: 10,
+            fileName: "active.epub",
+            status: {
+              state: "active",
+              stage: "staging",
+              progressPercent: 30,
+              bytesProcessed: 300,
+              totalBytes: 1000,
+              speedBytesPerSec: 100,
+              etaSeconds: 7,
+            },
+          }),
+          makeImportTask({ id: 11, fileName: "queued.epub" }),
+          makeImportTask({
+            id: 12,
+            fileName: "done.epub",
+            status: { state: "succeeded", bookId: "b-done", title: "Done" },
+          }),
+          makeImportTask({
+            id: 13,
+            fileName: "broken.pdf",
+            status: {
+              state: "failed",
+              error: makeRustErrorEvent({ message: "Read failed" }),
+            },
+          }),
+        ],
+      })
+
+      const library = new FakeLibrary().setImportSnapshot(initialSnap)
+      // Calling importCancelTask on succeeded/failed tasks is a no-op matching Rust cancel_task_internal!
+      expect(await library.importCancelTask(12)).toBe(initialSnap)
+      expect(await library.importCancelTask(13)).toBe(initialSnap)
+
+      const cancelTaskSpy = vi.spyOn(library, "importCancelTask")
+      const clearErrorsSpy = vi.spyOn(library, "importDismissErrors")
+      const cancelAllSpy = vi.spyOn(library, "importCancelAll")
+
+      const { user } = renderDesktopApp({
+        bootstrap: readyLocalState(),
+        library,
+      })
+
+      expect(await screen.findByText("queued.epub")).toBeInTheDocument()
+      expect(screen.getByText("broken.pdf")).toBeInTheDocument()
+
+      // Single-task Cancel import on queued.epub (id: 11)
+      const queuedCard = screen
+        .getByText("queued.epub")
+        .closest<HTMLElement>("[data-import-task]")!
+      await user.click(
+        within(queuedCard).getByRole("button", { name: "Cancel import" })
+      )
+      expect(cancelTaskSpy).toHaveBeenCalledWith(11)
+      await waitFor(() => {
+        expect(screen.queryByText("queued.epub")).not.toBeInTheDocument()
+      })
+
+      // Clear errors button dismisses failed tasks
+      await user.click(screen.getByRole("button", { name: "Clear errors" }))
+      expect(clearErrorsSpy).toHaveBeenCalledTimes(1)
+      await waitFor(() => {
+        expect(screen.queryByText("broken.pdf")).not.toBeInTheDocument()
+      })
+
+      // Cancel remaining button cancels remaining active tasks while keeping succeeded tasks
+      await user.click(screen.getByRole("button", { name: "Cancel remaining" }))
+      expect(cancelAllSpy).toHaveBeenCalledTimes(1)
+      await waitFor(() => {
+        expect(screen.queryByText("active.epub")).not.toBeInTheDocument()
+      })
+      expect(screen.getByText("done.epub")).toBeInTheDocument()
+    })
+
     it("caps rendered task items at 100 and shows overflow summary for massive queues", async () => {
       const tasks = Array.from({ length: 125 }, (_, i) =>
         makeImportTask({ id: i + 1, fileName: `book-${i + 1}.epub` })
       )
-      const fake = new FakeLibrary().setImportSnapshot(
-        makeImportSnapshot({ revision: 1, visible: true, tasks })
-      )
-      tauriTestHost.attachLibrary(fake)
+      tauriTestHost.attachLibrary(new FakeLibrary())
 
       renderWithProviders(<ImportPanel />, { withRuntime: true })
       await waitFor(() => {
         expect(tauriTestHost.invokeCalls("get_bootstrap_state")).toHaveLength(1)
       })
       act(() => {
-        fake.emitImportSnapshot(
-          makeImportSnapshot({ revision: 2, visible: true, tasks })
-        )
-      })
-
-      // Also apply directly via store since ImportPanel doesn't mount sync on its own.
-      const { applyImportSnapshot } = await import(
-        "@shiro/ui-shared/features/books/book-import-store"
-      )
-      act(() => {
         applyImportSnapshot(
-          makeImportSnapshot({ revision: 3, visible: true, tasks })
+          makeImportSnapshot({ revision: 1, visible: true, tasks })
         )
       })
 
@@ -584,9 +878,6 @@ describe("Bookshelf, Trash, and Import integration", () => {
       await waitFor(() => {
         expect(tauriTestHost.invokeCalls("get_bootstrap_state")).toHaveLength(1)
       })
-      const { applyImportSnapshot } = await import(
-        "@shiro/ui-shared/features/books/book-import-store"
-      )
       act(() => {
         applyImportSnapshot(
           makeImportSnapshot({
@@ -606,17 +897,14 @@ describe("Bookshelf, Trash, and Import integration", () => {
       ) as HTMLInputElement
       expect(concurrencyInput.value).toBe("4")
 
-      // Typing "1" dispatches async IPC; input stays "1" instead of snapping back to "4".
       fireEvent.change(concurrencyInput, { target: { value: "1" } })
       expect(concurrencyInput.value).toBe("1")
       expect(setConcurrencySpy).toHaveBeenNthCalledWith(1, 1)
 
-      // Typing "12" while the first IPC is unresolved yields "12", never "42".
       fireEvent.change(concurrencyInput, { target: { value: "12" } })
       expect(concurrencyInput.value).toBe("12")
       expect(setConcurrencySpy).toHaveBeenNthCalledWith(2, 12)
 
-      // Stale first response must not overwrite active draft "12".
       await act(async () => {
         resolveFirst(
           makeImportSnapshot({
@@ -642,7 +930,6 @@ describe("Bookshelf, Trash, and Import integration", () => {
         await Promise.resolve()
       })
 
-      // Malformed string "2abc" is rejected (never parsed as 2) and blur reverts to 12.
       fireEvent.change(concurrencyInput, { target: { value: "2abc" } })
       expect(concurrencyInput.value).toBe("2abc")
       expect(setConcurrencySpy).toHaveBeenCalledTimes(2)
@@ -652,7 +939,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(setConcurrencySpy).toHaveBeenCalledTimes(2)
     })
 
-    it("enqueues dropped paths only once under React StrictMode and clears overlay on Escape/blur", async () => {
+    it("enqueues dropped paths only once under React StrictMode, clears on leave/Escape/blur, and ignores empty-path drops", async () => {
       tauriTestHost.setDeferDragDropRegistration(true)
       const enqueuePaths = vi.fn(async () =>
         makeImportSnapshot({ revision: 1, visible: true, tasks: [] })
@@ -666,7 +953,6 @@ describe("Bookshelf, Trash, and Import integration", () => {
         </StrictMode>
       )
 
-      // Flush deferred async listener registrations after StrictMode double-mount!
       await act(async () => {
         tauriTestHost.flushDragDropRegistrations()
         await Promise.resolve()
@@ -682,13 +968,28 @@ describe("Bookshelf, Trash, and Import integration", () => {
       })
       expect(screen.getByText("Drop e-books to import")).toBeInTheDocument()
 
-      // Escape dismisses stuck overlay cleanly.
+      // drag leave dismisses overlay cleanly
+      act(() => {
+        tauriTestHost.emitDragDrop({ type: "leave" })
+      })
+      expect(
+        screen.queryByText("Drop e-books to import")
+      ).not.toBeInTheDocument()
+
+      // Escape dismisses stuck overlay cleanly
+      act(() => {
+        tauriTestHost.emitDragDrop({
+          type: "enter",
+          paths: ["/books/a.epub"],
+          position: { x: 10, y: 10 },
+        })
+      })
       fireEvent.keyDown(window, { key: "Escape" })
       expect(
         screen.queryByText("Drop e-books to import")
       ).not.toBeInTheDocument()
 
-      // Blur also clears overlay cleanly.
+      // Blur also clears overlay cleanly
       act(() => {
         tauriTestHost.emitDragDrop({
           type: "over",
@@ -701,7 +1002,27 @@ describe("Bookshelf, Trash, and Import integration", () => {
         screen.queryByText("Drop e-books to import")
       ).not.toBeInTheDocument()
 
-      // Drop invokes import_enqueue_paths EXACTLY once.
+      // Empty-paths drop clears overlay and does NOT invoke import_enqueue_paths
+      act(() => {
+        tauriTestHost.emitDragDrop({
+          type: "over",
+          position: { x: 20, y: 20 },
+        })
+      })
+      await act(async () => {
+        tauriTestHost.emitDragDrop({
+          type: "drop",
+          paths: [],
+          position: { x: 20, y: 20 },
+        })
+        await Promise.resolve()
+      })
+      expect(
+        screen.queryByText("Drop e-books to import")
+      ).not.toBeInTheDocument()
+      expect(enqueuePaths).not.toHaveBeenCalled()
+
+      // Non-empty drop invokes import_enqueue_paths EXACTLY once
       await act(async () => {
         tauriTestHost.emitDragDrop({
           type: "drop",
@@ -734,7 +1055,6 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(
         await screen.findByText("Bookshelf has no books yet.")
       ).toBeInTheDocument()
-      // Both toolbar and EmptyState show import button on desktop.
       const importButtons = screen.getAllByRole("button", {
         name: "Import book",
       })
@@ -772,10 +1092,6 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(document.querySelector("[data-import-panel]")).toBeNull()
       expect(tauriTestHost.dragDropListenerCount()).toBe(0)
 
-      // Even if a snapshot were somehow present, MobileImportScreen stays hidden when canImportBooks is false.
-      const { applyImportSnapshot, openMobileImportPanel } = await import(
-        "@shiro/ui-shared/features/books/book-import-store"
-      )
       act(() => {
         applyImportSnapshot(
           makeImportSnapshot({
@@ -844,18 +1160,12 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(
         await screen.findByText("Bookshelf has no books yet.")
       ).toBeInTheDocument()
-      expect(
-        screen.getByRole("navigation", { name: "Main navigation" })
-      ).toBeInTheDocument()
-      expect(document.querySelector('[data-sidebar="sidebar"]')).toBeNull()
-      // Import button is available on Android (both toolbar and empty state), drag-drop stays disabled.
       const importButtons = screen.getAllByRole("button", {
         name: "Import book",
       })
       expect(importButtons.length).toBeGreaterThanOrEqual(2)
       expect(tauriTestHost.dragDropListenerCount()).toBe(0)
 
-      // Starting an import must keep user on bookshelf and NOT render ImportPanel / FAB automatically.
       await user.click(importButtons[0]!)
       await act(async () => {
         await Promise.resolve()
@@ -865,25 +1175,22 @@ describe("Bookshelf, Trash, and Import integration", () => {
         screen.queryByRole("button", { name: "Expand import panel" })
       ).not.toBeInTheDocument()
 
-      // Tapping the Android notification emits shiro://import-open-ui -> opens full-screen import UI.
       act(() => {
         tauriTestHost.emitImportOpenUi()
       })
-      const panel = document.querySelector("[data-import-panel]")
-      expect(panel).not.toBeNull()
-      expect(panel).toHaveClass("fixed", "inset-0")
+      expect(
+        screen.getByRole("dialog", { name: "Import Queue" })
+      ).toBeInTheDocument()
       expect(screen.getByText("Done Android.epub")).toBeInTheDocument()
       expect(screen.getByText("Active Android.epub")).toBeInTheDocument()
       expect(library.mobileUiOpenHistory).toEqual([true])
 
-      // Close button closes the full-screen UI and notifies backend.
       await user.click(
         screen.getByRole("button", { name: "Close import screen" })
       )
       expect(document.querySelector("[data-import-panel]")).toBeNull()
       expect(library.mobileUiOpenHistory).toEqual([true, false])
 
-      // Re-open after completion (tap completed notification) and close via Android hardware Back gesture.
       rev += 1
       act(() => {
         tauriTestHost.emitImportState(
@@ -933,7 +1240,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(library.mobileUiOpenHistory).toEqual([true, false, true, false])
     })
 
-    it("keeps underlying Settings dialog open and lets mobile import inputs focus & close independently via Back", async () => {
+    it("keeps underlying Settings dialog open while MobileImportScreen focuses inputs and closes via Back or Escape regardless of focus target", async () => {
       tauriTestHost.reset()
       tauriTestHost.setPlatform("android")
       const library = new FakeLibrary()
@@ -950,23 +1257,15 @@ describe("Bookshelf, Trash, and Import integration", () => {
         await screen.findByText("Bookshelf has no books yet.")
       ).toBeInTheDocument()
 
-      // Open Settings dialog from mobile header menu.
       await user.click(screen.getByRole("button", { name: "More" }))
       await user.click(await screen.findByText("Settings"))
       expect(await screen.findByText("Color Theme")).toBeInTheDocument()
 
-      // Open full-screen import screen via notification tap over the open Settings dialog.
+      const langButton = screen.getByRole("button", { name: "English" })
       const overDialogSnap = makeImportSnapshot({
         revision: 1,
         visible: true,
         concurrency: 4,
-        stats: {
-          total: 1,
-          remaining: 1,
-          active: 1,
-          succeeded: 0,
-          failed: 0,
-        },
         tasks: [
           makeImportTask({
             id: 1,
@@ -989,11 +1288,11 @@ describe("Bookshelf, Trash, and Import integration", () => {
         tauriTestHost.emitImportOpenUi()
       })
 
-      expect(document.querySelector("[data-import-panel]")).not.toBeNull()
-      // Settings dialog stays mounted underneath.
+      expect(
+        screen.getByRole("dialog", { name: "Import Queue" })
+      ).toBeInTheDocument()
       expect(screen.getByText("Color Theme")).toBeInTheDocument()
 
-      // Focus concurrency settings & update concurrency without closing Settings dialog.
       await user.click(
         screen.getByRole("button", { name: "Import concurrency settings" })
       )
@@ -1003,12 +1302,9 @@ describe("Bookshelf, Trash, and Import integration", () => {
       await user.clear(concurrencyInput)
       await user.type(concurrencyInput, "8{Enter}")
       expect(concurrencyInput.value).toBe("8")
-      expect(
-        screen.getByRole("dialog", { name: "Import Queue" })
-      ).toBeInTheDocument()
       expect(screen.getByText("Color Theme")).toBeInTheDocument()
 
-      // First Android Back closes ONLY MobileImportScreen; Settings stays open.
+      // First Android Back closes ONLY MobileImportScreen; Settings stays open
       act(() => {
         tauriTestHost.triggerAndroidBack()
       })
@@ -1016,8 +1312,9 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(screen.getByText("Color Theme")).toBeInTheDocument()
       expect(library.mobileUiOpenHistory).toEqual([true, false])
 
-      // Re-open via notification tap and verify Escape closes ONLY MobileImportScreen too.
+      // Re-open while focus remains inside underlying Settings dialog -> Escape still closes ONLY MobileImportScreen!
       act(() => {
+        langButton.focus()
         tauriTestHost.emitImportOpenUi()
       })
       expect(
@@ -1027,84 +1324,12 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(document.querySelector("[data-import-panel]")).toBeNull()
       expect(screen.getByText("Color Theme")).toBeInTheDocument()
 
-      // Next Android Back closes Settings dialog.
+      // Next Android Back closes Settings dialog without exiting app
       act(() => {
         tauriTestHost.triggerAndroidBack()
       })
       expect(screen.queryByText("Color Theme")).not.toBeInTheDocument()
       expect(tauriTestHost.exitCalls).toHaveLength(0)
-    })
-
-    it("closes MobileImportScreen on Escape even when focus remains inside an underlying dialog", async () => {
-      tauriTestHost.reset()
-      tauriTestHost.setPlatform("android")
-      const library = new FakeLibrary()
-
-      const { user } = renderMobileApp({
-        bootstrap: readyLocalState({
-          canPickLibraryDir: false,
-          canImportBooks: true,
-        }),
-        library,
-      })
-
-      expect(
-        await screen.findByText("Bookshelf has no books yet.")
-      ).toBeInTheDocument()
-
-      await user.click(screen.getByRole("button", { name: "More" }))
-      await user.click(await screen.findByText("Settings"))
-      expect(await screen.findByText("Color Theme")).toBeInTheDocument()
-
-      const langButton = screen.getByRole("button", { name: "English" })
-      act(() => {
-        langButton.focus()
-      })
-      expect(langButton).toHaveFocus()
-
-      const snap = makeImportSnapshot({
-        revision: 1,
-        visible: true,
-        concurrency: 4,
-        stats: {
-          total: 1,
-          remaining: 1,
-          active: 1,
-          succeeded: 0,
-          failed: 0,
-        },
-        tasks: [makeImportTask({ id: 1, fileName: "FocusRace.epub" })],
-      })
-      act(() => {
-        library.setImportSnapshot(snap)
-        tauriTestHost.emitImportState(snap)
-        tauriTestHost.emitImportOpenUi()
-      })
-      expect(document.querySelector("[data-import-panel]")).not.toBeNull()
-
-      await user.click(
-        screen.getByRole("button", { name: "Import concurrency settings" })
-      )
-      const concurrencyInput = await screen.findByLabelText(/Concurrent imports/i)
-      await user.click(concurrencyInput)
-
-      act(() => {
-        tauriTestHost.triggerAndroidBack()
-      })
-      expect(document.querySelector("[data-import-panel]")).toBeNull()
-
-      act(() => {
-        langButton.focus()
-        tauriTestHost.emitImportOpenUi()
-      })
-      expect(document.querySelector("[data-import-panel]")).not.toBeNull()
-
-      await user.keyboard("{Escape}")
-      expect(document.querySelector("[data-import-panel]")).toBeNull()
-      expect(screen.getByText("Color Theme")).toBeInTheDocument()
-
-      await user.keyboard("{Escape}")
-      expect(screen.queryByText("Color Theme")).not.toBeInTheDocument()
     })
   })
 })

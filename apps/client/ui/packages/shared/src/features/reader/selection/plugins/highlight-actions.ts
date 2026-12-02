@@ -17,11 +17,7 @@ export const DEFAULT_HIGHLIGHT_APPEARANCE: HighlightAppearance = {
 }
 
 export function isAnnotationEligible(ctx: SelectionContext): boolean {
-  return (
-    ctx.locator !== null &&
-    ctx.text.trim().length > 0 &&
-    ctx.textOrigin === "original"
-  )
+  return ctx.locator !== null && ctx.text.trim().length > 0
 }
 
 export const highlightActionPlugin: SelectionActionPlugin = {

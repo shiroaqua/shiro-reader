@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.0.1",
   "type": "module",
+  "packageManager": "pnpm@12.11.2",
   "scripts": {
     "prepare:windows": "node ./package.mjs prepare --target windows-x64",
     "prepare:android": "node ./package.mjs prepare --target android-arm64",

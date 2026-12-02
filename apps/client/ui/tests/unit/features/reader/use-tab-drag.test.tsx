@@ -16,8 +16,6 @@ function makeTab(id: string, title: string): ReaderWindowTabDto {
     sessionId: `sess-${id}`,
     currentLocator: null,
     fraction: 0,
-    translationMode: "original",
-    targetLanguage: null,
   }
 }
 

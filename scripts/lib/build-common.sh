@@ -42,7 +42,8 @@ ensure_node_deps() {
 
   if [[ ! -d "${REPO_ROOT}/scripts/packaging/node_modules/tar" ]]; then
     log "Installing packaging script dependencies..."
-    pnpm --dir "${REPO_ROOT}/scripts/packaging" install --frozen-lockfile
+    PNPM_CONFIG_MANAGE_PACKAGE_MANAGER_VERSIONS=false \
+      pnpm --dir "${REPO_ROOT}/scripts/packaging" install --frozen-lockfile
   fi
 }
 
@@ -96,9 +97,25 @@ resolve_host_os() {
   case "$(uname -s)" in
     Linux*) printf 'linux' ;;
     MINGW*|MSYS*|CYGWIN*|Windows_NT*) printf 'windows' ;;
-    Darwin*) printf 'macos' ;;
     *) uname -s | tr '[:upper:]' '[:lower:]' ;;
   esac
+}
+
+# Succeeds only for a non-empty, repository-relative path that cannot escape
+# REPO_ROOT: rejects '', '/', '.', '..', absolute paths, and any '..' component.
+is_safe_rel_path() {
+  local rel="${1-}"
+  [[ -n "$rel" && "$rel" != "." && "$rel" != "/" ]] || return 1
+  [[ "$rel" != /* ]] || return 1
+  [[ "$rel" != *$'\n'* ]] || return 1
+  case "/${rel}/" in
+    */../*) return 1 ;;
+  esac
+  return 0
+}
+
+assert_safe_rel_path() {
+  is_safe_rel_path "${1-}" || die "Unsafe clean path: '${1-}'"
 }
 
 print_report_summary() {

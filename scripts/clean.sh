@@ -57,7 +57,7 @@ run_native_step() {
 
 remove_rel_path() {
   local rel="$1"
-  [[ -n "$rel" && "$rel" != "/" && "$rel" != "." && "$rel" != ".." ]] || die "Unsafe clean path: '$rel'"
+  assert_safe_rel_path "$rel"
 
   local abs="${REPO_ROOT}/${rel}"
   if [[ ! -e "$abs" && ! -L "$abs" ]]; then

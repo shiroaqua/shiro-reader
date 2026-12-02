@@ -1,82 +1,25 @@
-use std::{
-    collections::BTreeMap,
-    fs,
-    io::{Cursor, Write as _},
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-};
+mod support;
 
-use flate2::{Compression, Crc, write::DeflateEncoder};
+use std::{collections::BTreeMap, fs, io::Cursor, sync::Arc};
+
 use futures_util::future::join_all;
-use shiro_error_catalog::{AppLocale, ErrorCode, ErrorEventPayload};
+use shiro_error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{
     config::PlatformCapabilities,
-    dto::{BootstrapStateDto, StartupPhase},
-    error_sink::ErrorSink,
+    dto::StartupPhase,
     reader_config::{ReaderProfilePatchDto, ReaderSurfacePreset, ReaderTypographyPatchDto},
     runtime::ClientRuntime,
 };
-
-#[derive(Default)]
-struct RecordingSink {
-    errors: Mutex<Vec<ErrorEventPayload>>,
-    states: Mutex<Vec<BootstrapStateDto>>,
-}
-
-impl ErrorSink for RecordingSink {
-    fn emit_error(&self, event: &ErrorEventPayload) {
-        self.errors.lock().unwrap().push(event.clone());
-    }
-
-    fn emit_runtime_state(&self, state: &BootstrapStateDto) {
-        self.states.lock().unwrap().push(state.clone());
-    }
-}
-
-impl RecordingSink {
-    fn error_count(&self) -> usize {
-        self.errors.lock().unwrap().len()
-    }
-
-    fn clear_errors(&self) {
-        self.errors.lock().unwrap().clear();
-    }
-}
-
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .expect("workspace root")
-        .to_path_buf()
-}
+use support::{
+    RecordingSink, ZipMethod, build_zip, epub_container_xml, epub_package_opf, smoke_cover_epub,
+    smoke_pattern_pdf, xhtml_chapter,
+};
 
 /// Builds a valid multi-chunk EPUB (> 320 KiB) with stored `mimetype` + deflated container/OPF/chapters.
 fn build_multi_chunk_epub() -> (Vec<u8>, BTreeMap<String, Vec<u8>>) {
-    let container_xml = br#"<?xml version="1.0"?>
-<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-  <rootfiles>
-    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
-  </rootfiles>
-</container>"#
-        .to_vec();
-    let content_opf = br#"<?xml version="1.0" encoding="utf-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="uid">urn:uuid:multi-chunk-test</dc:identifier>
-    <dc:title>Multi Chunk EPUB</dc:title>
-    <dc:language>en</dc:language>
-  </metadata>
-  <manifest>
-    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
-    <item id="blob" href="large.bin" media-type="application/octet-stream"/>
-  </manifest>
-  <spine><itemref idref="ch1"/></spine>
-</package>"#
-        .to_vec();
-    let chapter1 =
-        br#"<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Chunked</p></body></html>"#
-            .to_vec();
+    let container_xml = epub_container_xml("OEBPS/content.opf");
+    let content_opf = epub_package_opf("multi-chunk-test", "Multi Chunk EPUB", Some("large.bin"));
+    let chapter1 = xhtml_chapter("Chunked");
     let large_blob: Vec<u8> = (0..(340 * 1024))
         .map(|i| ((i * 73 + 19) % 251) as u8)
         .collect();
@@ -90,70 +33,17 @@ fn build_multi_chunk_epub() -> (Vec<u8>, BTreeMap<String, Vec<u8>>) {
 
     // Order `mimetype` first (stored), remaining entries deflated/stored so total ZIP > 340 KiB.
     let ordered_keys = [
-        ("mimetype", false),
-        ("META-INF/container.xml", true),
-        ("OEBPS/content.opf", true),
-        ("OEBPS/chapter1.xhtml", true),
-        ("OEBPS/large.bin", false),
+        ("mimetype", ZipMethod::Stored),
+        ("META-INF/container.xml", ZipMethod::Deflated),
+        ("OEBPS/content.opf", ZipMethod::Deflated),
+        ("OEBPS/chapter1.xhtml", ZipMethod::Deflated),
+        ("OEBPS/large.bin", ZipMethod::Stored),
     ];
-
-    let mut out = Vec::new();
-    let mut cd = Vec::new();
-    for (name, use_deflate) in ordered_keys {
-        let raw = &files[name];
-        let mut crc = Crc::new();
-        crc.update(raw);
-        let crc32 = crc.sum();
-
-        let (method, payload) = if use_deflate {
-            let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
-            enc.write_all(raw).unwrap();
-            (8u16, enc.finish().unwrap())
-        } else {
-            (0u16, raw.clone())
-        };
-
-        let lh_offset = out.len() as u32;
-        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
-        out.extend_from_slice(&20u16.to_le_bytes());
-        out.extend_from_slice(&0x0800u16.to_le_bytes());
-        out.extend_from_slice(&method.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&crc32.to_le_bytes());
-        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(&payload);
-
-        cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
-        cd.extend_from_slice(&20u16.to_le_bytes());
-        cd.extend_from_slice(&20u16.to_le_bytes());
-        cd.extend_from_slice(&0x0800u16.to_le_bytes());
-        cd.extend_from_slice(&method.to_le_bytes());
-        cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&crc32.to_le_bytes());
-        cd.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        cd.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-        cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&lh_offset.to_le_bytes());
-        cd.extend_from_slice(name.as_bytes());
-    }
-
-    let cd_offset = out.len() as u32;
-    let cd_size = cd.len() as u32;
-    out.extend_from_slice(&cd);
-    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&(ordered_keys.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(ordered_keys.len() as u16).to_le_bytes());
-    out.extend_from_slice(&cd_size.to_le_bytes());
-    out.extend_from_slice(&cd_offset.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
+    let entries: Vec<(&str, &[u8], ZipMethod)> = ordered_keys
+        .iter()
+        .map(|&(name, method)| (name, files[name].as_slice(), method))
+        .collect();
+    let out = build_zip(&entries);
 
     (out, files)
 }
@@ -175,10 +65,8 @@ async fn local_epub_reader_reads_entries_blocks_pdf_evicts_deleted_and_enforces_
     .await;
     assert_eq!(rt.bootstrap_state().phase, StartupPhase::Ready);
 
-    let epub_bytes = fs::read(workspace_root().join("scripts/packaging/fixtures/smoke_cover.epub"))
-        .expect("smoke_cover.epub");
-    let pdf_bytes = fs::read(workspace_root().join("scripts/packaging/fixtures/smoke_pattern.pdf"))
-        .expect("smoke_pattern.pdf");
+    let epub_bytes = smoke_cover_epub();
+    let pdf_bytes = smoke_pattern_pdf();
     let (multi_epub_bytes, multi_expected) = build_multi_chunk_epub();
 
     let epub_book = rt

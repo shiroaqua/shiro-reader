@@ -1262,6 +1262,113 @@ mod tests {
     }
 
     #[test]
+    fn startup_cleans_up_dangling_font_ids_and_normalizes_custom_fonts() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid_id_upper = blake3::hash(b"registered-font")
+            .to_hex()
+            .to_string()
+            .to_uppercase();
+        let valid_id = valid_id_upper.to_lowercase();
+        let dangling_id = blake3::hash(b"deleted-font").to_hex().to_string();
+        let book_dangling = blake3::hash(b"book-dangling").to_hex().to_string();
+        let book_valid = blake3::hash(b"book-valid").to_hex().to_string();
+
+        let mut global = ReaderProfileDto::default_for_platform(false);
+        global.typography.font = ReaderFontChoiceDto::Custom {
+            font_id: dangling_id.clone(),
+        };
+
+        let mut book_overrides = BTreeMap::new();
+        book_overrides.insert(
+            book_dangling.clone(),
+            ReaderProfilePatchDto {
+                typography: Some(ReaderTypographyPatchDto {
+                    font: Some(ReaderFontChoiceDto::Custom {
+                        font_id: dangling_id,
+                    }),
+                    font_size_px: Some(22.0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        book_overrides.insert(
+            book_valid.clone(),
+            ReaderProfilePatchDto {
+                typography: Some(ReaderTypographyPatchDto {
+                    font: Some(ReaderFontChoiceDto::Custom {
+                        font_id: valid_id_upper.clone(),
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+
+        let persisted = ReaderSettingsConfig {
+            schema_version: READER_SETTINGS_SCHEMA_VERSION,
+            global,
+            book_overrides,
+            custom_fonts: vec![
+                CustomFontMetaDto {
+                    font_id: valid_id_upper,
+                    family_name: "Registered Serif".to_owned(),
+                    file_name: "registered.ttf".to_owned(),
+                    format: CustomFontFormat::Ttf,
+                    size_bytes: 1024,
+                },
+                CustomFontMetaDto {
+                    font_id: valid_id.clone(),
+                    family_name: "Duplicate Entry".to_owned(),
+                    file_name: "dup.ttf".to_owned(),
+                    format: CustomFontFormat::Ttf,
+                    size_bytes: 1024,
+                },
+                CustomFontMetaDto {
+                    font_id: "not-a-valid-blake3-hash".to_owned(),
+                    family_name: "Invalid Hash".to_owned(),
+                    file_name: "bad.ttf".to_owned(),
+                    format: CustomFontFormat::Ttf,
+                    size_bytes: 512,
+                },
+            ],
+        };
+        fs::write(
+            dir.path().join(READER_SETTINGS_FILE_NAME),
+            serde_json::to_vec_pretty(&persisted).unwrap(),
+        )
+        .unwrap();
+
+        let store = ReaderConfigStore::load_or_default(dir.path(), false);
+        let snap = store.snapshot(font_url(), true);
+
+        // Invalid and duplicate custom font entries are dropped; surviving ID is normalized.
+        assert_eq!(snap.custom_fonts.len(), 1);
+        assert_eq!(snap.custom_fonts[0].font_id, valid_id);
+        assert_eq!(snap.custom_fonts[0].family_name, "Registered Serif");
+
+        // Global dangling font_id falls back to Publisher on startup.
+        assert_eq!(snap.global.typography.font, ReaderFontChoiceDto::Publisher);
+
+        // Book override with dangling font_id falls back to Publisher while preserving fontSizePx;
+        // book override referencing the registered font keeps its normalized custom font_id.
+        let dangling_patch = snap.book_overrides.get(&book_dangling).unwrap();
+        assert_eq!(
+            dangling_patch.typography.as_ref().unwrap().font,
+            Some(ReaderFontChoiceDto::Publisher)
+        );
+        assert_eq!(
+            dangling_patch.typography.as_ref().unwrap().font_size_px,
+            Some(22.0)
+        );
+        let valid_patch = snap.book_overrides.get(&book_valid).unwrap();
+        assert_eq!(
+            valid_patch.typography.as_ref().unwrap().font,
+            Some(ReaderFontChoiceDto::Custom { font_id: valid_id })
+        );
+    }
+
+    #[test]
     fn union_types_serialize_matching_ts_contracts() {
         assert_eq!(
             serde_json::to_string(&ReaderFontWeightDto::Auto).unwrap(),

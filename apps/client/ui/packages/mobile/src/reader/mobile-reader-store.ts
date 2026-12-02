@@ -2,7 +2,6 @@ import { useSyncExternalStore } from "react"
 import { readerBridge } from "@shiro/ui-shared/api/reader-bridge"
 import { highlightColorMemory } from "@shiro/ui-shared/features/reader/annotations/highlight-color-memory"
 import type {
-  EphemeralReaderViewState,
   NavigationLocator,
   RelocationSnapshot,
 } from "@shiro/ui-shared/features/reader/contracts/engine"
@@ -117,10 +116,6 @@ class MobileReaderStoreController {
 
   updateRelocation(tabId: string, relocation: RelocationSnapshot): void {
     this.tabStore.updateRelocation(tabId, relocation)
-  }
-
-  updateViewState(tabId: string, viewState: EphemeralReaderViewState): void {
-    this.tabStore.updateViewState(tabId, viewState)
   }
 
   pushHistory(tabId: string, entry: NavigationHistoryEntry): void {

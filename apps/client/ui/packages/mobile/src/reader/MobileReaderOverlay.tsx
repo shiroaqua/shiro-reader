@@ -54,8 +54,6 @@ const MOBILE_FALLBACK_CAPS: EngineCapabilities = {
   supportsTextSelection: true,
   supportsToc: true,
   supportsFixedZoom: false,
-  supportsFullTextTranslation: true,
-  supportsBilingualInterleave: true,
 }
 
 function readSafeCssVarPx(name: string): number {
@@ -340,7 +338,6 @@ function MobileReaderOverlayContent({
           manageSessionLifecycleInFrontend={true}
           keepBackendSessionOnUnmount={true}
           initialLocator={activeTab.lastRelocation?.locator}
-          initialViewState={activeTab.viewState}
           compiledStyle={compiledStyle}
           tapZonesEnabled={effectiveProfile.behavior.tapZonesEnabled}
           safeInsets={safeInsets}

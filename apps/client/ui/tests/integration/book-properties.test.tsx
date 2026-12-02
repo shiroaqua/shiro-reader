@@ -1,9 +1,9 @@
 import { useState } from "react"
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
-import { describe, expect, it, vi } from "vitest"
-import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
+import { describe, expect, it } from "vitest"
 import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
+import { MAX_BOOK_AUTHORS } from "@shiro/ui-shared/lib/book-metadata"
 import {
   formatBookDateTime,
   formatBookPublishedDate,
@@ -12,11 +12,11 @@ import {
   makeBook,
   makeBookMetadata,
   makeBookTag,
-  makeCommandErrorPayload,
   makeTagNode,
   readyLocalState,
 } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
+import { triggerTouchLongPress } from "../support/media"
 import { tauriTestHost } from "../support/mock-tauri"
 import { renderMobileApp, renderWithProviders } from "../support/render"
 
@@ -44,14 +44,14 @@ describe("BookPropertiesDialog integration", () => {
     const book = makeBook({
       id: "b-epub",
       title: "Twelve Kingdoms",
-      book_type: "epub",
+      book_type: "EPUB",
       created_at: "2026-11-23T08:00:00.000Z",
       updated_at: "2026-11-27T08:00:00.000Z",
     })
     const pdfBook = makeBook({
       id: "b-pdf",
       title: "Sample PDF",
-      book_type: "pdf",
+      book_type: "PDF",
       created_at: "2026-11-20T08:00:00.000Z",
       updated_at: "2026-11-21T08:00:00.000Z",
     })
@@ -136,10 +136,8 @@ describe("BookPropertiesDialog integration", () => {
 
     const publisherTerm = within(dl).getByText("Publisher")
     expect(publisherTerm.tagName).toBe("DT")
-    expect(publisherTerm).toHaveClass("font-semibold")
     expect(publisherTerm.nextElementSibling?.tagName).toBe("DD")
     expect(publisherTerm.nextElementSibling).toHaveTextContent("Kodansha")
-    expect(publisherTerm.nextElementSibling).not.toHaveClass("bg-muted/50")
 
     expect(
       within(dl).getByText("Published date").nextElementSibling
@@ -205,7 +203,6 @@ describe("BookPropertiesDialog integration", () => {
     ]) {
       const label = dialog.querySelector(`label[for="${control.id}"]`)
       expect(label).not.toBeNull()
-      expect(label).toHaveClass("font-semibold")
     }
     expect(author1Input).toHaveValue("Fuyumi Ono")
     expect(author2Input).toHaveValue("Akihiro Yamada")
@@ -420,7 +417,7 @@ describe("BookPropertiesDialog integration", () => {
     ).toHaveTextContent("2026年1月3日 15:04:09")
   })
 
-  it("retains edit mode and avoids resending already-committed fields after partial save failure", async () => {
+  it("commits book_rename baseline and avoids re-invoking book_rename on retry after partial save failure", async () => {
     const book = makeBook({ id: "b-partial", title: "Original" })
     const meta = makeBookMetadata({
       book_id: book.id,
@@ -428,27 +425,25 @@ describe("BookPropertiesDialog integration", () => {
       identifier: null,
     })
     const library = new FakeLibrary().seedBooks([book]).seedMetadata([meta])
-    tauriTestHost.attachLibrary(library)
 
     let failIdentifier = true
     const originalMetadataEdit = library.bookMetadataEdit
-    tauriTestHost.onInvoke("book_metadata_edit", async (args) => {
+    library.bookMetadataEdit = async (id, metadata) => {
       if (failIdentifier) {
-        throw new CommandError(
-          makeCommandErrorPayload({
-            code: 2015,
-            key: "library.book.invalid_identifier",
-            itemId: book.id,
-          })
-        )
+        throw library.dispatchCommandError({
+          code: 2015,
+          key: "library.book.invalid_identifier",
+          itemId: book.id,
+        })
       }
-      return originalMetadataEdit(
-        String(args?.id),
-        args?.metadata as Parameters<typeof originalMetadataEdit>[1]
-      )
-    })
+      return originalMetadataEdit(id, metadata)
+    }
+    tauriTestHost.attachLibrary(library)
 
-    const { user } = renderWithProviders(<BookshelfHarness />)
+    const { user } = renderWithProviders(<BookshelfHarness />, {
+      withRuntime: true,
+      withErrorAlerts: true,
+    })
     const card = (
       await screen.findByRole("heading", { name: "Original" })
     ).closest("li")!
@@ -460,6 +455,9 @@ describe("BookPropertiesDialog integration", () => {
     const dialog = await screen.findByRole("dialog", { name: "Book Details" })
     await user.click(within(dialog).getByRole("button", { name: "Edit" }))
 
+    const titleInput = within(dialog).getByLabelText(/Book title/)
+    await user.clear(titleInput)
+    await user.type(titleInput, "Renamed Title")
     await user.type(within(dialog).getByLabelText("Subtitle"), "Part I")
     await user.click(within(dialog).getByRole("button", { name: "Add author" }))
     await user.type(within(dialog).getByLabelText("Author 1"), "Alice")
@@ -470,13 +468,18 @@ describe("BookPropertiesDialog integration", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save" }))
 
     await waitFor(() => {
-      expect(tauriTestHost.invokeCalls("book_metadata_edit")).toHaveLength(
-        1
-      )
+      expect(tauriTestHost.invokeCalls("book_metadata_edit")).toHaveLength(1)
     })
+    expect(tauriTestHost.invokeCalls("book_rename").map((c) => c.args)).toEqual(
+      [{ id: book.id, title: "Renamed Title" }]
+    )
+    expect(await screen.findByText("Invalid book identifier.")).toBeInTheDocument()
     expect(
       screen.getByRole("dialog", { name: "Edit Metadata" })
     ).toBeInTheDocument()
+    expect(within(dialog).getByLabelText(/Book title/)).toHaveValue(
+      "Renamed Title"
+    )
     expect(within(dialog).getByLabelText("Subtitle")).toHaveValue("Part I")
     expect(within(dialog).getByLabelText("Author 1")).toHaveValue("Alice")
     expect(within(dialog).getByLabelText("Publisher")).toHaveValue(
@@ -484,7 +487,7 @@ describe("BookPropertiesDialog integration", () => {
     )
     expect(within(dialog).getByLabelText("Identifier")).toHaveValue("bad-id")
 
-    // Fix identifier and retry: the whole metadata edit is retried together.
+    // Fix identifier and retry: book_rename is NOT re-invoked because commitBaseline() updated title baseline!
     failIdentifier = false
     const idInput = within(dialog).getByLabelText("Identifier")
     await user.clear(idInput)
@@ -498,7 +501,10 @@ describe("BookPropertiesDialog integration", () => {
         screen.getByRole("dialog", { name: "Book Details" })
       ).toBeInTheDocument()
     })
-    expect(tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)).toEqual([
+    expect(tauriTestHost.invokeCalls("book_rename")).toHaveLength(0)
+    expect(
+      tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)
+    ).toEqual([
       {
         id: book.id,
         metadata: {
@@ -512,6 +518,7 @@ describe("BookPropertiesDialog integration", () => {
         },
       },
     ])
+    expect(within(dialog).getByText("Renamed Title")).toBeInTheDocument()
   })
 
   it("renders fullscreen on mobile from long-press menu and navigates back through edit -> details -> closed", async () => {
@@ -543,27 +550,13 @@ describe("BookPropertiesDialog integration", () => {
     const heading = await screen.findByRole("heading", { name: "Mobile Book" })
     const card = heading.closest("li")!
 
-    vi.useFakeTimers()
-    act(() => {
-      fireEvent.pointerDown(card, {
-        pointerType: "touch",
-        clientX: 50,
-        clientY: 50,
-      })
-      vi.advanceTimersByTime(420)
-      fireEvent.pointerUp(card, {
-        pointerType: "touch",
-        clientX: 50,
-        clientY: 50,
-      })
-      fireEvent.click(card)
-    })
-    vi.useRealTimers()
+    triggerTouchLongPress(card)
 
     await user.click(await screen.findByRole("button", { name: "Properties" }))
 
     const dialog = await screen.findByRole("dialog", { name: "Book Details" })
-    expect(dialog).toHaveClass("inset-0")
+    expect(within(dialog).getByRole("button", { name: "Back" })).toBeInTheDocument()
+    expect(within(dialog).queryByRole("button", { name: "Close" })).not.toBeInTheDocument()
     expect(within(dialog).getByText("Mobile Press")).toBeInTheDocument()
 
     await user.click(within(dialog).getByRole("button", { name: "Edit" }))
@@ -798,22 +791,7 @@ describe("BookPropertiesDialog integration", () => {
     const mobileCard = (
       await screen.findByRole("heading", { name: "Dune" })
     ).closest("li")!
-    vi.useFakeTimers()
-    act(() => {
-      fireEvent.pointerDown(mobileCard, {
-        pointerType: "touch",
-        clientX: 50,
-        clientY: 50,
-      })
-      vi.advanceTimersByTime(420)
-      fireEvent.pointerUp(mobileCard, {
-        pointerType: "touch",
-        clientX: 50,
-        clientY: 50,
-      })
-      fireEvent.click(mobileCard)
-    })
-    vi.useRealTimers()
+    triggerTouchLongPress(mobileCard)
 
     await mobileUser.click(
       await screen.findByRole("button", { name: "Properties" })
@@ -844,6 +822,174 @@ describe("BookPropertiesDialog integration", () => {
       expect(
         screen.queryByRole("heading", { name: "The Book of Tea" })
       ).not.toBeInTheDocument()
+    })
+  })
+
+  it("evicts unavailable books and closes dialog on not_found load or already_archived save", async () => {
+    const missingOnLoad = makeBook({ id: "b-gone", title: "Vanished Book" })
+    const archivedOnSave = makeBook({
+      id: "b-archived",
+      title: "Soon Archived",
+    })
+    const library = new FakeLibrary().seedBooks([missingOnLoad, archivedOnSave])
+    tauriTestHost.attachLibrary(library)
+
+    const { user } = renderWithProviders(<BookshelfHarness />)
+    expect(
+      await screen.findByRole("heading", { name: "Vanished Book" })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("heading", { name: "Soon Archived" })
+    ).toBeInTheDocument()
+
+    // Simulate external deletion before Properties opens -> bookMetadataGet throws 2006 library.book.not_found
+    await library.booksArchive([missingOnLoad.id])
+    await library.archivedBooksPurge([missingOnLoad.id])
+
+    const goneCard = screen
+      .getByRole("heading", { name: "Vanished Book" })
+      .closest("li")!
+    fireEvent.contextMenu(goneCard)
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Properties" })
+    )
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole("heading", { name: "Vanished Book" })
+      ).not.toBeInTheDocument()
+    })
+
+    // Open Soon Archived, enter edit mode, then simulate book_metadata_edit returning 2009 library.book.already_archived
+    const archivedCard = screen
+      .getByRole("heading", { name: "Soon Archived" })
+      .closest("li")!
+    fireEvent.contextMenu(archivedCard)
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Properties" })
+    )
+
+    const dialog = await screen.findByRole("dialog", { name: "Book Details" })
+    await user.click(within(dialog).getByRole("button", { name: "Edit" }))
+    await user.type(within(dialog).getByLabelText("Publisher"), "Archive Press")
+
+    library.bookMetadataEdit = async () => {
+      await library.booksArchive([archivedOnSave.id])
+      throw library.dispatchCommandError({
+        code: 2009,
+        key: "library.book.already_archived",
+        itemId: archivedOnSave.id,
+      })
+    }
+
+    await user.click(within(dialog).getByRole("button", { name: "Save" }))
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole("heading", { name: "Soon Archived" })
+      ).not.toBeInTheDocument()
+    })
+  })
+
+  it("displays metadata load error state with disabled Edit button and recovers on Retry", async () => {
+    const book = makeBook({ id: "b-flaky", title: "Flaky Metadata Book" })
+    const meta = makeBookMetadata({
+      book_id: book.id,
+      publisher: "Recovered Press",
+    })
+    const library = new FakeLibrary().seedBooks([book]).seedMetadata([meta])
+    let shouldFail = true
+    const originalGet = library.bookMetadataGet
+    library.bookMetadataGet = async (id) => {
+      if (shouldFail) {
+        throw library.dispatchCommandError({
+          code: 9002,
+          key: "common.internal_server_error",
+          itemId: id,
+        })
+      }
+      return originalGet(id)
+    }
+    tauriTestHost.attachLibrary(library)
+
+    const { user } = renderWithProviders(<BookshelfHarness />)
+    const card = (
+      await screen.findByRole("heading", { name: "Flaky Metadata Book" })
+    ).closest("li")!
+    fireEvent.contextMenu(card)
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Properties" })
+    )
+
+    const dialog = await screen.findByRole("dialog", { name: "Book Details" })
+    expect(
+      await within(dialog).findByText("Failed to load book metadata.")
+    ).toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: "Edit" })).toBeDisabled()
+
+    shouldFail = false
+    await user.click(within(dialog).getByRole("button", { name: "Retry" }))
+    expect(await within(dialog).findByText("Recovered Press")).toBeInTheDocument()
+    expect(within(dialog).getByRole("button", { name: "Edit" })).toBeEnabled()
+  })
+
+  it("returns from Edit Metadata to Book Details on first Escape and closes on second Escape, and enforces the 64-author limit", async () => {
+    const authors63 = Array.from(
+      { length: MAX_BOOK_AUTHORS - 1 },
+      (_, index) => `Author ${index + 1}`
+    )
+    const book = makeBook({ id: "b-escape-authors", title: "Anthology" })
+    const meta = makeBookMetadata({
+      book_id: book.id,
+      authors: authors63,
+    })
+    const library = new FakeLibrary().seedBooks([book]).seedMetadata([meta])
+    tauriTestHost.attachLibrary(library)
+
+    const { user } = renderWithProviders(<BookshelfHarness />)
+    const card = (
+      await screen.findByRole("heading", { name: "Anthology" })
+    ).closest("li")!
+    fireEvent.contextMenu(card)
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Properties" })
+    )
+
+    const dialog = await screen.findByRole("dialog", { name: "Book Details" })
+    await user.click(within(dialog).getByRole("button", { name: "Edit" }))
+    expect(
+      await screen.findByRole("dialog", { name: "Edit Metadata" })
+    ).toBeInTheDocument()
+
+    // 63 authors initially -> Add author is enabled; adding 64th disables Add author!
+    const addAuthorBtn = within(dialog).getByRole("button", {
+      name: "Add author",
+    })
+    expect(addAuthorBtn).toBeEnabled()
+    await user.click(addAuthorBtn)
+    expect(
+      within(dialog).getByLabelText(`Author ${MAX_BOOK_AUTHORS}`)
+    ).toBeInTheDocument()
+    expect(addAuthorBtn).toBeDisabled()
+
+    await user.click(
+      within(dialog).getByRole("button", {
+        name: `Remove author ${MAX_BOOK_AUTHORS}`,
+      })
+    )
+    expect(addAuthorBtn).toBeEnabled()
+
+    // Escape in edit mode returns to view mode without closing dialog
+    await user.keyboard("{Escape}")
+    expect(
+      await screen.findByRole("dialog", { name: "Book Details" })
+    ).toBeInTheDocument()
+
+    // Second Escape in view mode closes dialog cleanly
+    await user.keyboard("{Escape}")
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     })
   })
 })

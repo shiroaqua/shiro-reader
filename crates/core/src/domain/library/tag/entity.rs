@@ -22,21 +22,25 @@ pub struct TagDefinition {
 
 impl TagDefinition {
     pub fn new(
+        id: TagId,
         name: TagName,
         parent_id: Option<TagId>,
         color: TagColor,
         value_rule: TagValueRule,
-    ) -> Self {
+    ) -> Result<Self, TagDomainError> {
+        if parent_id.as_ref() == Some(&id) {
+            return Err(TagDomainError::InvalidTree);
+        }
         let created_at = Timestamp::now();
-        Self {
-            id: TagId::new(),
+        Ok(Self {
+            id,
             name,
             parent_id,
             color,
             value_rule,
             created_at,
             updated_at: created_at,
-        }
+        })
     }
 
     pub fn reconstruct(

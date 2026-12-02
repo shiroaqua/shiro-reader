@@ -1,24 +1,24 @@
+mod support;
+
 use std::{
     collections::HashMap,
     fs,
     io::Cursor,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
 
-use flate2::Crc;
-use shiro_error_catalog::{AppLocale, ErrorCode, ErrorEventPayload};
+use shiro_error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{
     config::{AppTheme, ConfigStore, PlatformCapabilities},
     dto::{
-        BootstrapStateDto, ImportActiveStage, ImportPanelSnapshotDto, ImportSessionStatsDto,
+        ImportActiveStage, ImportPanelSnapshotDto, ImportSessionStatsDto,
         ImportTaskStatusDto, UpdateSettingsRequest,
     },
-    error_sink::ErrorSink,
     import_manager::{
         BoxedImportReader, EnqueueImportItem, ImportSourceLocator, ImportSourceOpener,
         OpenImportSourceFuture,
@@ -31,39 +31,10 @@ use tokio::{
     time::Instant,
 };
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .expect("workspace root")
-        .to_path_buf()
-}
-
-fn desktop_caps(default_root: PathBuf) -> PlatformCapabilities {
-    PlatformCapabilities {
-        can_pick_library_dir: true,
-        can_configure_log_level: true,
-        can_import_books: true,
-        retain_completed_imports: false,
-        default_library_root: default_root,
-        cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
-        font_url_base: "shiro-font://localhost/font/".to_owned(),
-        can_enumerate_system_fonts: true,
-    }
-}
-
-fn android_caps(private_root: PathBuf) -> PlatformCapabilities {
-    PlatformCapabilities {
-        can_pick_library_dir: false,
-        can_configure_log_level: false,
-        can_import_books: true,
-        retain_completed_imports: true,
-        default_library_root: private_root,
-        cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
-        font_url_base: "http://shiro-font.localhost/font/".to_owned(),
-        can_enumerate_system_fonts: false,
-    }
-}
+use support::{
+    RecordingSink, ZipMethod, android_caps, build_minimal_epub, desktop_caps,
+    sample_document_epub, smoke_pattern_pdf,
+};
 
 fn unsupported_platform_caps(private_root: PathBuf) -> PlatformCapabilities {
     PlatformCapabilities {
@@ -78,175 +49,14 @@ fn unsupported_platform_caps(private_root: PathBuf) -> PlatformCapabilities {
     }
 }
 
-fn sample_epub_bytes() -> Vec<u8> {
-    fs::read(workspace_root().join("crates/core/tests/samples/sample_document.epub"))
-        .expect("sample_document.epub")
-}
-
-fn sample_pdf_bytes() -> Vec<u8> {
-    fs::read(workspace_root().join("scripts/packaging/fixtures/smoke_pattern.pdf"))
-        .expect("smoke_pattern.pdf")
-}
-
 /// Builds a valid uncompressed EPUB of arbitrary size so `store_staged_file` performs many
 /// cooperative `tokio::fs` chunk reads/writes during `ImportActiveStage::Finalizing`.
 fn build_stored_epub(uid: &str, blob_bytes: usize) -> Vec<u8> {
-    let container_xml = br#"<?xml version="1.0"?>
-<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-  <rootfiles>
-    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
-  </rootfiles>
-</container>"#
-        .to_vec();
-    let content_opf = format!(
-        r#"<?xml version="1.0" encoding="utf-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="uid">urn:uuid:{uid}</dc:identifier>
-    <dc:title>Single Flight {uid}</dc:title>
-    <dc:language>en</dc:language>
-  </metadata>
-  <manifest>
-    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
-    <item id="blob" href="payload.bin" media-type="application/octet-stream"/>
-  </manifest>
-  <spine><itemref idref="ch1"/></spine>
-</package>"#
-    )
-    .into_bytes();
-    let chapter1 =
-        br#"<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Single-flight test</p></body></html>"#
-            .to_vec();
     let mut payload = vec![0x5Au8; blob_bytes];
-    for (idx, byte) in uid.as_bytes().iter().enumerate() {
-        if idx < payload.len() {
-            payload[idx] = *byte;
-        }
+    for (slot, byte) in payload.iter_mut().zip(uid.bytes()) {
+        *slot = byte;
     }
-
-    let entries: [(&str, &[u8]); 5] = [
-        ("mimetype", b"application/epub+zip"),
-        ("META-INF/container.xml", &container_xml),
-        ("OEBPS/content.opf", &content_opf),
-        ("OEBPS/chapter1.xhtml", &chapter1),
-        ("OEBPS/payload.bin", &payload),
-    ];
-
-    let mut out = Vec::with_capacity(blob_bytes + 4096);
-    let mut cd = Vec::new();
-    for (name, raw) in entries {
-        let mut crc = Crc::new();
-        crc.update(raw);
-        let crc32 = crc.sum();
-        let size = raw.len() as u32;
-        let lh_offset = out.len() as u32;
-
-        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
-        out.extend_from_slice(&20u16.to_le_bytes());
-        out.extend_from_slice(&0x0800u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&crc32.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&size.to_le_bytes());
-        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(raw);
-
-        cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
-        cd.extend_from_slice(&20u16.to_le_bytes());
-        cd.extend_from_slice(&20u16.to_le_bytes());
-        cd.extend_from_slice(&0x0800u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&crc32.to_le_bytes());
-        cd.extend_from_slice(&size.to_le_bytes());
-        cd.extend_from_slice(&size.to_le_bytes());
-        cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&lh_offset.to_le_bytes());
-        cd.extend_from_slice(name.as_bytes());
-    }
-
-    let cd_offset = out.len() as u32;
-    let cd_size = cd.len() as u32;
-    out.extend_from_slice(&cd);
-    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    out.extend_from_slice(&cd_size.to_le_bytes());
-    out.extend_from_slice(&cd_offset.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out
-}
-
-#[derive(Default)]
-struct RecordingSink {
-    errors: Mutex<Vec<ErrorEventPayload>>,
-    import_snapshots: Mutex<Vec<ImportPanelSnapshotDto>>,
-    runtime_states: Mutex<Vec<BootstrapStateDto>>,
-    notify: Notify,
-}
-
-impl RecordingSink {
-    fn errors(&self) -> Vec<ErrorEventPayload> {
-        self.errors.lock().unwrap().clone()
-    }
-
-    fn import_snapshots(&self) -> Vec<ImportPanelSnapshotDto> {
-        self.import_snapshots.lock().unwrap().clone()
-    }
-
-    fn clear_errors(&self) {
-        self.errors.lock().unwrap().clear();
-    }
-
-    async fn wait_for_import<F>(&self, timeout: Duration, mut predicate: F) -> ImportPanelSnapshotDto
-    where
-        F: FnMut(&ImportPanelSnapshotDto) -> bool,
-    {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if let Some(found) = self
-                .import_snapshots
-                .lock()
-                .unwrap()
-                .iter()
-                .rev()
-                .find(|snap| predicate(snap))
-                .cloned()
-            {
-                return found;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                let latest = self.import_snapshots.lock().unwrap().last().cloned();
-                panic!("timed out waiting for import snapshot condition; latest={latest:?}");
-            }
-            let _ = tokio::time::timeout(remaining, self.notify.notified()).await;
-        }
-    }
-}
-
-impl ErrorSink for RecordingSink {
-    fn emit_error(&self, event: &ErrorEventPayload) {
-        self.errors.lock().unwrap().push(event.clone());
-        self.notify.notify_waiters();
-    }
-
-    fn emit_runtime_state(&self, state: &BootstrapStateDto) {
-        self.runtime_states.lock().unwrap().push(state.clone());
-        self.notify.notify_waiters();
-    }
-
-    fn emit_import_state(&self, snapshot: &ImportPanelSnapshotDto) {
-        self.import_snapshots.lock().unwrap().push(snapshot.clone());
-        self.notify.notify_waiters();
-    }
+    build_minimal_epub(uid, &format!("Single Flight {uid}"), ZipMethod::Stored, Some(&payload))
 }
 
 fn assert_stats_invariant(snap: &ImportPanelSnapshotDto) {
@@ -303,8 +113,8 @@ async fn parallel_multi_thread_execution_and_lock_free_append_while_running() {
     let lib_root = tmp.path().join("lib");
     let sink = Arc::new(RecordingSink::default());
 
-    let epub = sample_epub_bytes();
-    let pdf = sample_pdf_bytes();
+    let epub = sample_document_epub();
+    let pdf = smoke_pattern_pdf();
     let mut payloads = HashMap::new();
     payloads.insert("mem://book1".to_owned(), epub.clone());
     payloads.insert("mem://book2".to_owned(), pdf.clone());
@@ -414,7 +224,7 @@ async fn dynamic_concurrency_scaling_and_settings_persistence_survives_theme_upd
     let lib_root = tmp.path().join("lib");
     let sink = Arc::new(RecordingSink::default());
 
-    let epub = sample_epub_bytes();
+    let epub = sample_document_epub();
     let mut payloads = HashMap::new();
     for i in 1..=3 {
         payloads.insert(format!("mem://scale{i}"), epub.clone());
@@ -921,7 +731,7 @@ async fn empty_directory_mobile_block_error_relocalization_and_retry_without_glo
         .await;
 
     // Fix the file on disk and retry without re-picking!
-    fs::write(&fixable_path, sample_epub_bytes()).unwrap();
+    fs::write(&fixable_path, sample_document_epub()).unwrap();
     desk_rt.import_retry_task(task_id).await.unwrap();
     let retried_ok = desk_sink
         .wait_for_import(Duration::from_secs(5), |s| s.completed_counter == 1)
@@ -950,7 +760,7 @@ async fn android_retains_completed_results_clears_explicitly_and_drops_prior_suc
 
     let ok_1 = tmp.path().join("Retained Book 1.epub");
     let bad_1 = tmp.path().join("Retained Bad 1.epub");
-    fs::write(&ok_1, sample_epub_bytes()).unwrap();
+    fs::write(&ok_1, sample_document_epub()).unwrap();
     fs::write(&bad_1, b"not valid epub").unwrap();
 
     runtime
@@ -976,7 +786,7 @@ async fn android_retains_completed_results_clears_explicitly_and_drops_prior_suc
 
     // Enqueuing a new batch after completion clears prior Succeeded tasks while keeping un-dismissed Failed tasks.
     let ok_2 = tmp.path().join("Retained Book 2.pdf");
-    fs::write(&ok_2, sample_pdf_bytes()).unwrap();
+    fs::write(&ok_2, smoke_pattern_pdf()).unwrap();
     runtime.import_enqueue_paths(vec![ok_2]).await.unwrap();
 
     let second_done = sink
@@ -1012,7 +822,7 @@ async fn import_clear_completed_is_noop_while_active() {
     let sink = Arc::new(RecordingSink::default());
 
     let mut payloads = HashMap::new();
-    payloads.insert("mem://gated.epub".to_owned(), sample_epub_bytes());
+    payloads.insert("mem://gated.epub".to_owned(), sample_document_epub());
     let opener = Arc::new(BarrierOpener {
         barrier: Arc::new(Barrier::new(2)),
         gated_uris: vec!["mem://gated.epub".to_owned()],
@@ -1058,4 +868,170 @@ async fn import_clear_completed_is_noop_while_active() {
     let cleared = runtime.import_clear_completed().await;
     assert!(!cleared.visible);
     assert!(cleared.tasks.is_empty());
+}
+
+#[tokio::test]
+async fn cancel_all_remaining_and_dismiss_task_and_failed_across_all_states() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("config");
+    let lib_root = tmp.path().join("lib");
+    let sink = Arc::new(RecordingSink::default());
+
+    let release_gate = Arc::new(Notify::new());
+    let mut payloads = HashMap::new();
+    payloads.insert("mem://active.epub".to_owned(), sample_document_epub());
+    payloads.insert("mem://queued-1.epub".to_owned(), smoke_pattern_pdf());
+    payloads.insert("mem://queued-2.epub".to_owned(), sample_document_epub());
+    let opener = Arc::new(BarrierOpener {
+        barrier: Arc::new(Barrier::new(2)),
+        gated_uris: vec!["mem://active.epub".to_owned()],
+        payloads,
+        release_notify: Some(Arc::clone(&release_gate)),
+        opened_count: Arc::new(AtomicUsize::new(0)),
+    });
+
+    let runtime = ClientRuntime::initialize_with_source_opener(
+        &config_dir,
+        android_caps(lib_root),
+        AppLocale::En,
+        None,
+        sink.clone(),
+        opener.clone(),
+    )
+    .await;
+    runtime.set_import_concurrency(1).await.unwrap();
+
+    // Calling cancel_all_remaining when already idle is a no-op.
+    let initial_idle_rev = runtime.import_snapshot().revision;
+    assert_eq!(runtime.import_cancel_all().await.revision, initial_idle_rev);
+
+    // 1. Enqueue 1 Active + 2 Queued tasks at concurrency = 1.
+    let enqueued = runtime
+        .import_enqueue(vec![
+            EnqueueImportItem {
+                file_name: "Active.epub".to_owned(),
+                total_bytes: Some(1024),
+                locator: ImportSourceLocator::Uri("mem://active.epub".to_owned()),
+            },
+            EnqueueImportItem {
+                file_name: "Queued1.pdf".to_owned(),
+                total_bytes: Some(1024),
+                locator: ImportSourceLocator::Uri("mem://queued-1.epub".to_owned()),
+            },
+            EnqueueImportItem {
+                file_name: "Queued2.epub".to_owned(),
+                total_bytes: Some(1024),
+                locator: ImportSourceLocator::Uri("mem://queued-2.epub".to_owned()),
+            },
+        ])
+        .await
+        .unwrap();
+    let active_id = enqueued.tasks[0].id;
+    let queued_id = enqueued.tasks[1].id;
+
+    // Wait until task 0 enters Active (BarrierOpener reached).
+    opener.barrier.wait().await;
+    let running = sink
+        .wait_for_import(Duration::from_secs(3), |s| {
+            s.stats.active == 1 && s.stats.remaining == 3
+        })
+        .await;
+    assert_stats_invariant(&running);
+
+    // Dismissing Active, Queued, or unknown task IDs must be no-ops.
+    let rev_before = runtime.import_snapshot().revision;
+    let after_dismiss_active = runtime.import_dismiss_task(active_id).await;
+    assert_eq!(after_dismiss_active.revision, rev_before);
+    assert_eq!(after_dismiss_active.tasks.len(), 3);
+
+    let after_dismiss_queued = runtime.import_dismiss_task(queued_id).await;
+    assert_eq!(after_dismiss_queued.revision, rev_before);
+    assert_eq!(after_dismiss_queued.tasks.len(), 3);
+
+    let after_dismiss_unknown = runtime.import_dismiss_task(999_999).await;
+    assert_eq!(after_dismiss_unknown.revision, rev_before);
+
+    // cancel_all_remaining cancels both Active and Queued tasks, resetting & hiding the empty panel.
+    let cancelled_all = runtime.import_cancel_all().await;
+    assert_stats_invariant(&cancelled_all);
+    assert!(!cancelled_all.visible);
+    assert!(cancelled_all.tasks.is_empty());
+    assert_eq!(cancelled_all.stats, ImportSessionStatsDto::default());
+    release_gate.notify_waiters();
+
+    // 2. Dismissing terminal tasks (Failed & Succeeded) and dismiss_failed batch cleanup.
+    let ok_file = tmp.path().join("DismissOk.epub");
+    let bad_file_1 = tmp.path().join("DismissBad1.epub");
+    let bad_file_2 = tmp.path().join("DismissBad2.pdf");
+    let bad_file_3 = tmp.path().join("DismissBad3.epub");
+    fs::write(&ok_file, sample_document_epub()).unwrap();
+    fs::write(&bad_file_1, b"corrupt-1").unwrap();
+    fs::write(&bad_file_2, b"corrupt-2").unwrap();
+    fs::write(&bad_file_3, b"corrupt-3").unwrap();
+
+    // Note: runtime uses BarrierOpener, so register file payloads by display path for URI/Path!
+    // Even simpler: use a second runtime with default StdFsSourceOpener on Android caps.
+    runtime.shutdown().await;
+
+    let sink2 = Arc::new(RecordingSink::default());
+    let rt2 = ClientRuntime::initialize(
+        tmp.path().join("config2"),
+        android_caps(tmp.path().join("lib2")),
+        AppLocale::En,
+        None,
+        sink2.clone(),
+    )
+    .await;
+
+    let batch = rt2
+        .import_enqueue_paths(vec![ok_file, bad_file_1, bad_file_2, bad_file_3])
+        .await
+        .unwrap();
+    let ok_id = batch
+        .tasks
+        .iter()
+        .find(|t| t.file_name == "DismissOk.epub")
+        .unwrap()
+        .id;
+    let bad1_id = batch
+        .tasks
+        .iter()
+        .find(|t| t.file_name == "DismissBad1.epub")
+        .unwrap()
+        .id;
+
+    let settled = sink2
+        .wait_for_import(Duration::from_secs(5), |s| {
+            s.stats.remaining == 0 && s.stats.succeeded == 1 && s.stats.failed == 3
+        })
+        .await;
+    assert_stats_invariant(&settled);
+    assert!(settled.has_dismissible_errors);
+
+    // Dismissing one Failed task decrements failed (3 -> 2) and total (4 -> 3).
+    let after_one_bad = rt2.import_dismiss_task(bad1_id).await;
+    assert_stats_invariant(&after_one_bad);
+    assert_eq!(after_one_bad.stats.failed, 2);
+    assert_eq!(after_one_bad.stats.total, 3);
+    assert!(after_one_bad.has_dismissible_errors);
+
+    // dismiss_failed removes all remaining Failed tasks while keeping the Succeeded task.
+    let after_dismiss_failed = rt2.import_dismiss_failed().await;
+    assert_stats_invariant(&after_dismiss_failed);
+    assert_eq!(after_dismiss_failed.stats.failed, 0);
+    assert_eq!(after_dismiss_failed.stats.succeeded, 1);
+    assert_eq!(after_dismiss_failed.tasks.len(), 1);
+    assert!(!after_dismiss_failed.has_dismissible_errors);
+    assert!(after_dismiss_failed.visible);
+
+    // Calling dismiss_failed again when failed == 0 is a no-op.
+    let no_err_rev = after_dismiss_failed.revision;
+    assert_eq!(rt2.import_dismiss_failed().await.revision, no_err_rev);
+
+    // Dismissing the remaining Succeeded task empties tasks and hides/resets the panel.
+    let after_dismiss_ok = rt2.import_dismiss_task(ok_id).await;
+    assert_stats_invariant(&after_dismiss_ok);
+    assert!(!after_dismiss_ok.visible);
+    assert!(after_dismiss_ok.tasks.is_empty());
+    rt2.shutdown().await;
 }

@@ -28,10 +28,20 @@ use crate::{
     import_manager::{EnqueueImportItem, ImportSourceLocator},
     reader_config::{ReaderProfileDto, ReaderProfilePatchDto, ReaderSettingsSnapshotDto},
     reader_fonts::SystemFontFamilyDto,
-    reader_windows::{ReaderWindowSnapshotDto, TabStateUpdate},
+    reader_windows::{ReaderWindowHost, ReaderWindowSnapshotDto, TabStateUpdate},
     runtime::EditableBookMetadata,
     tag_value::TagValueType,
 };
+
+pub(crate) trait CommandEventHost: ReaderWindowHost {
+    fn emit_reader_settings(&self, snapshot: &ReaderSettingsSnapshotDto);
+}
+
+impl CommandEventHost for AppHandle {
+    fn emit_reader_settings(&self, snapshot: &ReaderSettingsSnapshotDto) {
+        let _ = self.emit(crate::READER_SETTINGS_EVENT_NAME, snapshot);
+    }
+}
 
 // -----------------------------------------------------------------------------
 // Lifecycle, Settings & Platform Commands
@@ -65,18 +75,27 @@ pub async fn update_settings(
     state: State<'_, ClientAppState>,
     request: UpdateSettingsRequest,
 ) -> Result<BootstrapStateDto, CommandErrorPayload> {
-    let snapshot = state.runtime.update_settings(request).await?;
-    if snapshot.pending_restart {
-        state
-            .reader_windows
-            .close_all_windows_async(&app, &state.runtime)
-            .await;
-    }
+    let snapshot = update_settings_with_host(&app, &state, request).await?;
     crate::sync_window_title(&app, snapshot.locale);
     android_import_notification::on_locale_changed(
         snapshot.locale,
         &state.runtime.import_snapshot(),
     );
+    Ok(snapshot)
+}
+
+pub(crate) async fn update_settings_with_host<H: ReaderWindowHost>(
+    host: &H,
+    state: &ClientAppState,
+    request: UpdateSettingsRequest,
+) -> Result<BootstrapStateDto, CommandErrorPayload> {
+    let snapshot = state.runtime.update_settings(request).await?;
+    if snapshot.pending_restart {
+        state
+            .reader_windows
+            .close_all_windows_async_with_host(host, &state.runtime)
+            .await;
+    }
     Ok(snapshot)
 }
 
@@ -207,13 +226,21 @@ pub async fn repair_local_library_root(
     state: State<'_, ClientAppState>,
     path: String,
 ) -> Result<BootstrapStateDto, CommandErrorPayload> {
+    repair_local_library_root_with_host(&app, &state, path).await
+}
+
+pub(crate) async fn repair_local_library_root_with_host<H: ReaderWindowHost>(
+    host: &H,
+    state: &ClientAppState,
+    path: String,
+) -> Result<BootstrapStateDto, CommandErrorPayload> {
     let snapshot = state
         .runtime
         .repair_local_library_root(PathBuf::from(path))
         .await?;
     state
         .reader_windows
-        .close_all_windows_async(&app, &state.runtime)
+        .close_all_windows_async_with_host(host, &state.runtime)
         .await;
     Ok(snapshot)
 }
@@ -322,10 +349,18 @@ pub async fn books_archive(
     state: State<'_, ClientAppState>,
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
+    books_archive_with_host(&app, &state, ids).await
+}
+
+pub(crate) async fn books_archive_with_host<H: ReaderWindowHost>(
+    host: &H,
+    state: &ClientAppState,
+    ids: Vec<String>,
+) -> Result<(), CommandErrorPayload> {
     state.runtime.archive_books(ids.clone()).await?;
     state
         .reader_windows
-        .evict_books(&app, &state.runtime, &ids)
+        .evict_books_with_host(host, &state.runtime, &ids)
         .await;
     Ok(())
 }
@@ -351,10 +386,18 @@ pub async fn archived_books_purge(
     state: State<'_, ClientAppState>,
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
+    archived_books_purge_with_host(&app, &state, ids).await
+}
+
+pub(crate) async fn archived_books_purge_with_host<H: ReaderWindowHost>(
+    host: &H,
+    state: &ClientAppState,
+    ids: Vec<String>,
+) -> Result<(), CommandErrorPayload> {
     state.runtime.purge_archived_books(ids.clone()).await?;
     state
         .reader_windows
-        .evict_books(&app, &state.runtime, &ids)
+        .evict_books_with_host(host, &state.runtime, &ids)
         .await;
     Ok(())
 }
@@ -399,15 +442,6 @@ pub async fn book_bookmarks_list(
         .runtime
         .list_bookmarks(book_id, href, page_index)
         .await
-}
-
-#[tauri::command]
-pub async fn book_bookmark_get(
-    state: State<'_, ClientAppState>,
-    book_id: String,
-    bookmark_id: String,
-) -> Result<BookmarkOutput, CommandErrorPayload> {
-    state.runtime.get_bookmark(book_id, bookmark_id).await
 }
 
 #[tauri::command]
@@ -469,15 +503,6 @@ pub async fn book_highlights_list(
         .runtime
         .list_highlights(book_id, href, page_index)
         .await
-}
-
-#[tauri::command]
-pub async fn book_highlight_get(
-    state: State<'_, ClientAppState>,
-    book_id: String,
-    highlight_id: String,
-) -> Result<HighlightOutput, CommandErrorPayload> {
-    state.runtime.get_highlight(book_id, highlight_id).await
 }
 
 #[tauri::command]
@@ -575,8 +600,16 @@ pub fn reader_update_global_settings(
     state: State<'_, ClientAppState>,
     settings: ReaderProfileDto,
 ) -> Result<ReaderSettingsSnapshotDto, CommandErrorPayload> {
+    reader_update_global_settings_with_host(&app, &state, settings)
+}
+
+pub(crate) fn reader_update_global_settings_with_host<H: CommandEventHost>(
+    host: &H,
+    state: &ClientAppState,
+    settings: ReaderProfileDto,
+) -> Result<ReaderSettingsSnapshotDto, CommandErrorPayload> {
     let snapshot = state.runtime.update_reader_global_settings(settings)?;
-    emit_reader_settings_snapshot(&app, &snapshot);
+    host.emit_reader_settings(&snapshot);
     Ok(snapshot)
 }
 
@@ -587,10 +620,19 @@ pub fn reader_set_book_override(
     book_hash: String,
     patch: ReaderProfilePatchDto,
 ) -> Result<ReaderSettingsSnapshotDto, CommandErrorPayload> {
+    reader_set_book_override_with_host(&app, &state, book_hash, patch)
+}
+
+pub(crate) fn reader_set_book_override_with_host<H: CommandEventHost>(
+    host: &H,
+    state: &ClientAppState,
+    book_hash: String,
+    patch: ReaderProfilePatchDto,
+) -> Result<ReaderSettingsSnapshotDto, CommandErrorPayload> {
     let snapshot = state
         .runtime
         .set_reader_book_override(book_hash, patch)?;
-    emit_reader_settings_snapshot(&app, &snapshot);
+    host.emit_reader_settings(&snapshot);
     Ok(snapshot)
 }
 
@@ -600,8 +642,16 @@ pub fn reader_reset_book_override(
     state: State<'_, ClientAppState>,
     book_hash: String,
 ) -> Result<ReaderSettingsSnapshotDto, CommandErrorPayload> {
+    reader_reset_book_override_with_host(&app, &state, book_hash)
+}
+
+pub(crate) fn reader_reset_book_override_with_host<H: CommandEventHost>(
+    host: &H,
+    state: &ClientAppState,
+    book_hash: String,
+) -> Result<ReaderSettingsSnapshotDto, CommandErrorPayload> {
     let snapshot = state.runtime.reset_reader_book_override(book_hash)?;
-    emit_reader_settings_snapshot(&app, &snapshot);
+    host.emit_reader_settings(&snapshot);
     Ok(snapshot)
 }
 
@@ -668,8 +718,16 @@ pub fn reader_delete_custom_font(
     state: State<'_, ClientAppState>,
     font_id: String,
 ) -> Result<ReaderSettingsSnapshotDto, CommandErrorPayload> {
+    reader_delete_custom_font_with_host(&app, &state, font_id)
+}
+
+pub(crate) fn reader_delete_custom_font_with_host<H: CommandEventHost>(
+    host: &H,
+    state: &ClientAppState,
+    font_id: String,
+) -> Result<ReaderSettingsSnapshotDto, CommandErrorPayload> {
     let snapshot = state.runtime.delete_custom_font(font_id)?;
-    emit_reader_settings_snapshot(&app, &snapshot);
+    host.emit_reader_settings(&snapshot);
     Ok(snapshot)
 }
 
@@ -1117,16 +1175,71 @@ fn has_unsafe_external_url_char(value: &str) -> bool {
     })
 }
 
+fn decode_percent_strict_utf8(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_val(bytes[i + 1])?;
+            let lo = hex_val(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    if decoded
+        .chars()
+        .any(|ch| ch == '\0' || ch.is_control() || is_bidi_control(ch))
+    {
+        return None;
+    }
+    Some(decoded)
+}
+
+fn is_valid_mailto_recipients(raw_recipients: &str) -> bool {
+    let Some(decoded) = decode_percent_strict_utf8(raw_recipients) else {
+        return false;
+    };
+    let trimmed = decoded.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.split(',').all(|raw_addr| {
+        let addr = raw_addr.trim();
+        let Some(at) = addr.find('@') else {
+            return false;
+        };
+        !addr.is_empty()
+            && at > 0
+            && addr.rfind('@') == Some(at)
+            && at + 1 < addr.len()
+            && !addr.chars().any(|ch| {
+                ch.is_whitespace()
+                    || ch.is_control()
+                    || is_bidi_control(ch)
+                    || matches!(ch, '/' | '\\' | '"' | '<' | '>' | '`')
+            })
+    })
+}
+
 pub(crate) fn validate_external_url(raw_url: &str) -> Result<url::Url, &'static str> {
     const MAX_EXTERNAL_URL_LEN: usize = 4096;
     let trimmed = raw_url.trim();
     if trimmed.is_empty()
         || trimmed.len() > MAX_EXTERNAL_URL_LEN
-        || trimmed
-            .chars()
-            .any(|ch| ch.is_control() || is_bidi_control(ch))
+        || has_unsafe_external_url_char(trimmed)
     {
-        return Err("external URL is empty, too long, or contains control characters");
+        return Err("external URL is empty, too long, or contains unsafe characters");
+    }
+    if decode_percent_strict_utf8(trimmed).is_none() {
+        return Err("external URL contains invalid or unsafe percent-encoded bytes");
     }
     let parsed = url::Url::parse(trimmed).map_err(|_| "invalid external URL")?;
     if parsed.as_str().len() > MAX_EXTERNAL_URL_LEN || has_unsafe_external_url_char(parsed.as_str())
@@ -1135,13 +1248,16 @@ pub(crate) fn validate_external_url(raw_url: &str) -> Result<url::Url, &'static 
     }
     match parsed.scheme() {
         "http" | "https" => {
-            if !parsed.has_host() {
-                return Err("HTTP(S) external URL must include a host");
+            if !parsed.has_host() || !parsed.username().is_empty() || parsed.password().is_some() {
+                return Err("HTTP(S) external URL must include a host without credentials");
+            }
+            if parsed.port() == Some(0) {
+                return Err("HTTP(S) external URL port must be non-zero");
             }
             Ok(parsed)
         }
         "mailto" => {
-            if parsed.path().trim().is_empty() || has_unsafe_external_url_char(trimmed) {
+            if !parsed.cannot_be_a_base() || !is_valid_mailto_recipients(parsed.path()) {
                 return Err("mailto external URL must include a valid recipient");
             }
             Ok(parsed)
@@ -1150,7 +1266,7 @@ pub(crate) fn validate_external_url(raw_url: &str) -> Result<url::Url, &'static 
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn spawn_and_check_external_launcher(mut cmd: std::process::Command) -> io::Result<()> {
     let mut child = cmd
         .stdin(std::process::Stdio::null())
@@ -1241,13 +1357,6 @@ pub async fn reader_open_external_url(
             open_external_url_windows(&target)
         }
 
-        #[cfg(target_os = "macos")]
-        {
-            let mut cmd = std::process::Command::new("open");
-            cmd.arg(&target);
-            spawn_and_check_external_launcher(cmd)
-        }
-
         #[cfg(target_os = "android")]
         {
             let _ = target;
@@ -1260,7 +1369,6 @@ pub async fn reader_open_external_url(
         #[cfg(not(any(
             target_os = "linux",
             target_os = "windows",
-            target_os = "macos",
             target_os = "android"
         )))]
         {
@@ -1291,6 +1399,10 @@ pub(crate) fn open_book_source(
     let mut options = OpenOptions::new();
     options.read(true);
     let file = app.fs().open(file_path, options)?;
+    opened_book_source_from_std_file(file)
+}
+
+pub(crate) fn opened_book_source_from_std_file(file: std::fs::File) -> io::Result<OpenedBookSource> {
     let metadata = file.metadata()?;
 
     #[cfg(target_os = "android")]
@@ -1420,7 +1532,7 @@ mod tests {
         assert!(validate_external_url(&format!("https://example.com/{}", "a".repeat(4100))).is_err());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn external_launcher_reaps_child_and_reports_nonzero_exit() {
         let mut ok_cmd = std::process::Command::new("sh");
@@ -1458,5 +1570,798 @@ mod tests {
             ),
             "中文 Book.epub"
         );
+    }
+
+    #[test]
+    fn external_url_rejects_authority_spoofing_percent_control_injection_and_malformed_mailto() {
+        for blocked in [
+            "https://trusted.com@evil.example/login",
+            "https://user:pass@evil.example/",
+            "https://example.com:0/",
+            "https://example.com/%00",
+            "https://example.com/%0d%0aSet-Cookie:x",
+            "https://example.com/%E2%80%AEevil",
+            "https://example.com/%C0%AFetc",
+            "mailto:#fragment",
+            "mailto:?subject=only",
+            "mailto://evil.example/path",
+            "mailto:not-an-email",
+            "mailto:victim@example.com%0D%0Abcc:attacker@evil.example",
+        ] {
+            assert!(
+                validate_external_url(blocked).is_err(),
+                "expected validate_external_url to reject {blocked}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn open_book_source_filters_zero_byte_lengths_and_streams_non_empty_files() {
+        use std::fs;
+        use tokio::io::AsyncReadExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let empty_path = tmp.path().join("empty.epub");
+        let non_empty_path = tmp.path().join("payload.epub");
+        fs::write(&empty_path, b"").unwrap();
+        fs::write(&non_empty_path, b"hello-shiro-bytes").unwrap();
+
+        let (mut empty_reader, empty_len) =
+            super::opened_book_source_from_std_file(fs::File::open(&empty_path).unwrap()).unwrap();
+        assert_eq!(
+            empty_len, None,
+            "zero-byte length must be filtered to None"
+        );
+        let mut empty_buf = Vec::new();
+        empty_reader.read_to_end(&mut empty_buf).await.unwrap();
+        assert!(empty_buf.is_empty());
+
+        let (mut reader, reported_len) =
+            super::opened_book_source_from_std_file(fs::File::open(&non_empty_path).unwrap())
+                .unwrap();
+        assert_eq!(reported_len, Some(17));
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf).await.unwrap();
+        assert_eq!(buf, b"hello-shiro-bytes");
+    }
+
+    mod coordinator_and_command_side_effects {
+        use std::{
+            collections::HashMap,
+            fs,
+            io::Cursor,
+            sync::{Arc, Mutex},
+        };
+
+        use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorCode};
+
+        use crate::{
+            ClientAppState,
+            commands::{
+                CommandEventHost, archived_books_purge_with_host, books_archive_with_host,
+                reader_delete_custom_font_with_host, reader_reset_book_override_with_host,
+                reader_set_book_override_with_host, reader_update_global_settings_with_host,
+                repair_local_library_root_with_host, update_settings_with_host,
+            },
+            dto::{StartupPhase, UpdateSettingsRequest},
+            error_sink::NoopErrorSink,
+            reader_config::{
+                ReaderProfilePatchDto, ReaderSettingsSnapshotDto, ReaderSurfacePreset,
+                ReaderTypographyPatchDto,
+            },
+            reader_windows::{
+                ReaderWindowCoordinator, ReaderWindowHost, ReaderWindowSnapshotDto,
+                TabDropPreviewEventDto, TabStateUpdate, WindowHitRect,
+            },
+            runtime::ClientRuntime,
+            test_support::{
+                TTF_MAGIC, ZipMethod, build_minimal_epub, desktop_caps, minimal_sfnt,
+                smoke_cover_epub, smoke_pattern_pdf,
+            },
+        };
+
+        type CreateHook = Box<dyn FnOnce(&ReaderWindowCoordinator) + Send>;
+
+        #[derive(Default)]
+        struct FakeWindowHost {
+            open_labels: Mutex<HashMap<String, (f64, f64, f64)>>,
+            closed_labels: Mutex<Vec<String>>,
+            window_states: Mutex<Vec<(String, ReaderWindowSnapshotDto)>>,
+            drop_previews: Mutex<Vec<(String, TabDropPreviewEventDto)>>,
+            reader_settings: Mutex<Vec<ReaderSettingsSnapshotDto>>,
+            next_create_hook: Mutex<Option<CreateHook>>,
+        }
+
+        impl FakeWindowHost {
+            fn set_window_geometry(&self, label: &str, x: f64, y: f64, width: f64) {
+                self.open_labels
+                    .lock()
+                    .unwrap()
+                    .insert(label.to_owned(), (x, y, width));
+            }
+
+            fn closed_labels(&self) -> Vec<String> {
+                self.closed_labels.lock().unwrap().clone()
+            }
+
+            fn window_states(&self) -> Vec<(String, ReaderWindowSnapshotDto)> {
+                self.window_states.lock().unwrap().clone()
+            }
+
+            fn drop_previews(&self) -> Vec<(String, TabDropPreviewEventDto)> {
+                self.drop_previews.lock().unwrap().clone()
+            }
+
+            fn reader_settings(&self) -> Vec<ReaderSettingsSnapshotDto> {
+                self.reader_settings.lock().unwrap().clone()
+            }
+
+            fn clear_events(&self) {
+                self.window_states.lock().unwrap().clear();
+                self.drop_previews.lock().unwrap().clear();
+                self.reader_settings.lock().unwrap().clear();
+            }
+
+            fn arm_create_hook<F>(&self, hook: F)
+            where
+                F: FnOnce(&ReaderWindowCoordinator) + Send + 'static,
+            {
+                *self.next_create_hook.lock().unwrap() = Some(Box::new(hook));
+            }
+        }
+
+        impl ReaderWindowHost for FakeWindowHost {
+            fn emit_window_state(&self, window_label: &str, snapshot: &ReaderWindowSnapshotDto) {
+                self.window_states
+                    .lock()
+                    .unwrap()
+                    .push((window_label.to_owned(), snapshot.clone()));
+            }
+
+            fn emit_drop_preview(&self, window_label: &str, preview: TabDropPreviewEventDto) {
+                self.drop_previews
+                    .lock()
+                    .unwrap()
+                    .push((window_label.to_owned(), preview));
+            }
+
+            fn focus_existing_window(
+                &self,
+                window_label: &str,
+                _title: &str,
+                _position_phys: Option<(i32, i32)>,
+            ) -> bool {
+                self.open_labels.lock().unwrap().contains_key(window_label)
+            }
+
+            fn create_new_window(
+                &self,
+                coordinator: &ReaderWindowCoordinator,
+                _runtime: &ClientRuntime,
+                _window_id: &str,
+                window_label: &str,
+                _title: &str,
+                _position_phys: Option<(i32, i32)>,
+            ) -> Result<(), CommandErrorPayload> {
+                self.open_labels
+                    .lock()
+                    .unwrap()
+                    .insert(window_label.to_owned(), (0.0, 0.0, 1120.0));
+                if let Some(hook) = self.next_create_hook.lock().unwrap().take() {
+                    hook(coordinator);
+                }
+                Ok(())
+            }
+
+            fn close_window_labels(&self, labels: &[String]) {
+                let mut open = self.open_labels.lock().unwrap();
+                let mut closed = self.closed_labels.lock().unwrap();
+                for label in labels {
+                    open.remove(label);
+                    closed.push(label.clone());
+                }
+            }
+
+            fn set_window_title(&self, _window_label: &str, _title: &str) {}
+
+            fn focus_and_title_window(&self, _window_label: &str, _title: Option<&str>) {}
+
+            fn move_single_tab_window(
+                &self,
+                _window_label: &str,
+                _screen_x: Option<f64>,
+                _screen_y: Option<f64>,
+                _fallback_scale: f64,
+            ) {
+            }
+
+            fn window_scale_factor(&self, _window_label: &str) -> Option<f64> {
+                Some(1.0)
+            }
+
+            fn collect_window_hit_rects(
+                &self,
+                window_labels: &[(String, String)],
+            ) -> HashMap<String, WindowHitRect> {
+                let open = self.open_labels.lock().unwrap();
+                let mut rects = HashMap::new();
+                for (wid, label) in window_labels {
+                    if let Some(&(x, y, width)) = open.get(label) {
+                        rects.insert(
+                            wid.clone(),
+                            WindowHitRect {
+                                inner_x: x,
+                                inner_y: y,
+                                inner_width: width,
+                                scale_factor: 1.0,
+                                is_minimized: false,
+                            },
+                        );
+                    }
+                }
+                rects
+            }
+
+            fn client_to_physical(
+                &self,
+                source_label: &str,
+                client_x: f64,
+                client_y: f64,
+            ) -> Option<(f64, f64)> {
+                let &(x, y, _) = self.open_labels.lock().unwrap().get(source_label)?;
+                Some((x + client_x, y + client_y))
+            }
+        }
+
+        impl CommandEventHost for FakeWindowHost {
+            fn emit_reader_settings(&self, snapshot: &ReaderSettingsSnapshotDto) {
+                self.reader_settings.lock().unwrap().push(snapshot.clone());
+            }
+        }
+
+        fn state_with_hit_test(runtime: Arc<ClientRuntime>) -> ClientAppState {
+            ClientAppState {
+                runtime,
+                reader_windows: Arc::new(ReaderWindowCoordinator::with_hit_test_support(true)),
+            }
+        }
+
+        #[tokio::test]
+        async fn open_book_metadata_fallback_non_epub_3103_rejection_and_reset_generation_rollback()
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let runtime = ClientRuntime::initialize(
+                tmp.path().join("config"),
+                desktop_caps(tmp.path().join("library")),
+                AppLocale::En,
+                None,
+                Arc::new(NoopErrorSink),
+            )
+            .await;
+            let state = state_with_hit_test(runtime);
+            let host = FakeWindowHost::default();
+
+            let epub = state
+                .runtime
+                .import_stream(
+                    "op-epub",
+                    "Fallback Title.epub",
+                    Cursor::new(smoke_cover_epub()),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            let pdf = state
+                .runtime
+                .import_stream(
+                    "op-pdf",
+                    "Unsupported.pdf",
+                    Cursor::new(smoke_pattern_pdf()),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+
+            // 1. Missing book_id during metadata fallback returns BookNotFound.
+            let missing_err = state
+                .reader_windows
+                .open_book_with_host(
+                    &host,
+                    &state.runtime,
+                    "00000000-0000-0000-0000-000000000000".to_owned(),
+                    None,
+                    None,
+                    None,
+                    false,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(missing_err.code, ErrorCode::BookNotFound.code());
+
+            // 2. Non-EPUB book is rejected with 3103 (ReaderUnsupportedFormat) both via fallback and explicit format.
+            let pdf_fallback_err = state
+                .reader_windows
+                .open_book_with_host(
+                    &host,
+                    &state.runtime,
+                    pdf.id.clone(),
+                    None,
+                    None,
+                    None,
+                    false,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(pdf_fallback_err.code, 3103);
+            assert_eq!(
+                pdf_fallback_err.code,
+                ErrorCode::ReaderUnsupportedFormat.code()
+            );
+
+            let pdf_explicit_err = state
+                .reader_windows
+                .open_book_with_host(
+                    &host,
+                    &state.runtime,
+                    pdf.id,
+                    Some(pdf.file_hash),
+                    Some(pdf.title),
+                    Some("PDF".to_owned()),
+                    true,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(pdf_explicit_err.code, 3103);
+
+            // 3. Metadata fallback resolves book_hash, title, and "EPUB" from list_books() and emits shiro://reader-window-state.
+            let opened = state
+                .reader_windows
+                .open_book_with_host(
+                    &host,
+                    &state.runtime,
+                    epub.id.clone(),
+                    None,
+                    None,
+                    None,
+                    false,
+                )
+                .await
+                .unwrap();
+            assert_eq!(opened.tabs.len(), 1);
+            assert_eq!(opened.tabs[0].book_hash, epub.file_hash);
+            assert_eq!(opened.tabs[0].title, epub.title);
+            assert_eq!(opened.tabs[0].format, "EPUB");
+            assert_eq!(host.window_states().len(), 1);
+            assert_eq!(host.window_states()[0].0, opened.window_label);
+
+            // 4. Concurrent reset_generation advance during create_new_window rolls back open_book and tear_off_tab.
+            let epub2_bytes =
+                build_minimal_epub("uid-2", "Second EPUB", ZipMethod::Deflated, None);
+            let epub2 = state
+                .runtime
+                .import_stream("op-epub2", "Second.epub", Cursor::new(epub2_bytes), None, None)
+                .await
+                .unwrap();
+
+            let runtime_for_hook = Arc::clone(&state.runtime);
+            host.arm_create_hook(move |coord| {
+                let dummy = FakeWindowHost::default();
+                coord.close_all_windows_sync_with_host(&dummy, &runtime_for_hook);
+            });
+            let race_err = state
+                .reader_windows
+                .open_book_with_host(
+                    &host,
+                    &state.runtime,
+                    epub2.id.clone(),
+                    None,
+                    None,
+                    None,
+                    true,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(race_err.code, ErrorCode::RuntimeNotReady.code());
+            assert!(
+                !host.closed_labels().is_empty(),
+                "rolled-back OS window label must be closed"
+            );
+
+            // Re-open two tabs in one window and trigger reset_generation mid-tear_off_tab.
+            let w1 = state
+                .reader_windows
+                .open_book_with_host(&host, &state.runtime, epub.id, None, None, None, true)
+                .await
+                .unwrap();
+            state.reader_windows.on_window_focused(&w1.window_label);
+            let w1_two = state
+                .reader_windows
+                .open_book_with_host(&host, &state.runtime, epub2.id, None, None, None, false)
+                .await
+                .unwrap();
+            assert_eq!(w1_two.tabs.len(), 2);
+            let tear_tab_id = w1_two.tabs[1].tab_id.clone();
+
+            let runtime_for_tear = Arc::clone(&state.runtime);
+            host.closed_labels.lock().unwrap().clear();
+            host.arm_create_hook(move |coord| {
+                let dummy = FakeWindowHost::default();
+                coord.close_all_windows_sync_with_host(&dummy, &runtime_for_tear);
+            });
+            let tear_err = state
+                .reader_windows
+                .tear_off_tab_with_host(
+                    &host,
+                    &state.runtime,
+                    &w1_two.window_id,
+                    &tear_tab_id,
+                    Some(200.0),
+                    Some(100.0),
+                )
+                .unwrap_err();
+            assert_eq!(
+                tear_err.code,
+                ErrorCode::CommonInternalServerError.code()
+            );
+            assert_eq!(host.closed_labels().len(), 1);
+        }
+
+        #[tokio::test]
+        async fn command_evictions_close_sessions_and_broadcast_reader_events() {
+            let tmp = tempfile::tempdir().unwrap();
+            let runtime = ClientRuntime::initialize(
+                tmp.path().join("config"),
+                desktop_caps(tmp.path().join("library")),
+                AppLocale::En,
+                None,
+                Arc::new(NoopErrorSink),
+            )
+            .await;
+            let state = state_with_hit_test(runtime);
+            let host = FakeWindowHost::default();
+
+            let epub1 = state
+                .runtime
+                .import_stream(
+                    "op-b1",
+                    "BookOne.epub",
+                    Cursor::new(smoke_cover_epub()),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            let epub2 = state
+                .runtime
+                .import_stream(
+                    "op-b2",
+                    "BookTwo.epub",
+                    Cursor::new(build_minimal_epub(
+                        "uid-b2",
+                        "Book Two",
+                        ZipMethod::Deflated,
+                        None,
+                    )),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+
+            // Open Window A (BookOne + BookTwo) and Window B (BookTwo) and attach live EPUB sessions.
+            let win_a = state
+                .reader_windows
+                .open_book_with_host(
+                    &host,
+                    &state.runtime,
+                    epub1.id.clone(),
+                    None,
+                    None,
+                    None,
+                    true,
+                )
+                .await
+                .unwrap();
+            state.reader_windows.on_window_focused(&win_a.window_label);
+            let win_a = state
+                .reader_windows
+                .open_book_with_host(
+                    &host,
+                    &state.runtime,
+                    epub2.id.clone(),
+                    None,
+                    None,
+                    None,
+                    false,
+                )
+                .await
+                .unwrap();
+            let tab_b1 = win_a.tabs[0].tab_id.clone();
+            let tab_b2 = win_a.tabs[1].tab_id.clone();
+
+            let win_b = state
+                .reader_windows
+                .open_book_with_host(
+                    &host,
+                    &state.runtime,
+                    epub2.id.clone(),
+                    None,
+                    None,
+                    None,
+                    true,
+                )
+                .await
+                .unwrap();
+
+            let sess1 = state
+                .runtime
+                .open_epub(epub1.id.clone())
+                .await
+                .unwrap()
+                .session_id;
+            let sess2 = state
+                .runtime
+                .open_epub(epub2.id.clone())
+                .await
+                .unwrap()
+                .session_id;
+            state.reader_windows.update_tab_state(
+                &state.runtime,
+                &win_a.window_id,
+                &tab_b1,
+                TabStateUpdate {
+                    session_id: Some(sess1),
+                    current_locator: None,
+                    fraction: Some(0.25),
+                    translation_mode: None,
+                    target_language: None,
+                },
+            );
+            state.reader_windows.update_tab_state(
+                &state.runtime,
+                &win_a.window_id,
+                &tab_b2,
+                TabStateUpdate {
+                    session_id: Some(sess2),
+                    current_locator: None,
+                    fraction: Some(0.5),
+                    translation_mode: None,
+                    target_language: None,
+                },
+            );
+
+            // Exercise shiro://reader-tab-drop-preview broadcast on drag_over and drag_cancel.
+            host.set_window_geometry(&win_a.window_label, 0.0, 0.0, 900.0);
+            host.set_window_geometry(&win_b.window_label, 1000.0, 0.0, 900.0);
+            host.clear_events();
+            state.reader_windows.drag_start(&win_a.window_id, &tab_b1);
+            state
+                .reader_windows
+                .drag_over_with_host(&host, &win_a.window_id, 1050.0, 20.0);
+            let previews = host.drop_previews();
+            assert_eq!(previews.len(), 1);
+            assert_eq!(previews[0].0, win_b.window_label);
+            assert!(previews[0].1.insert_index.is_some());
+            assert_eq!(
+                previews[0].1.dragging_tab_title.as_deref(),
+                Some(epub1.title.as_str())
+            );
+
+            state
+                .reader_windows
+                .drag_cancel_with_host(&host, &win_a.window_id);
+            let after_cancel_previews = host.drop_previews();
+            assert_eq!(after_cancel_previews.len(), 2);
+            assert_eq!(after_cancel_previews[1].1.insert_index, None);
+            assert_eq!(after_cancel_previews[1].1.dragging_tab_title, None);
+
+            // Start another drag preview from tab_b1 onto win_b, then call books_archive:
+            // must evict tab_b1, close sess1, clear drop preview on win_b, and broadcast window-state!
+            state.reader_windows.drag_start(&win_a.window_id, &tab_b1);
+            state
+                .reader_windows
+                .drag_over_with_host(&host, &win_a.window_id, 1050.0, 20.0);
+            host.clear_events();
+
+            books_archive_with_host(&host, &state, vec![epub1.id.clone()])
+                .await
+                .unwrap();
+
+            assert_eq!(
+                state
+                    .runtime
+                    .read_epub_entry(sess1, "mimetype")
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::ReaderSessionNotFound.code()
+            );
+            assert!(state.runtime.read_epub_entry(sess2, "mimetype").await.is_ok());
+            assert!(
+                host.drop_previews()
+                    .iter()
+                    .any(|(lbl, p)| lbl == &win_b.window_label && p.insert_index.is_none()),
+                "evict_books must clear active drop preview"
+            );
+            assert!(
+                host.window_states()
+                    .iter()
+                    .any(|(lbl, s)| lbl == &win_a.window_label && s.tabs.len() == 1),
+                "evict_books must broadcast updated shiro://reader-window-state"
+            );
+
+            // Restore epub1, open it in its own window with a new session, archive at runtime, then
+            // call archived_books_purge_with_host -> evicts window, closes session & OS window!
+            state
+                .runtime
+                .restore_books(vec![epub1.id.clone()])
+                .await
+                .unwrap();
+            let win_purge = state
+                .reader_windows
+                .open_book_with_host(
+                    &host,
+                    &state.runtime,
+                    epub1.id.clone(),
+                    None,
+                    None,
+                    None,
+                    true,
+                )
+                .await
+                .unwrap();
+            let sess_purge = state
+                .runtime
+                .open_epub(epub1.id.clone())
+                .await
+                .unwrap()
+                .session_id;
+            state.reader_windows.update_tab_state(
+                &state.runtime,
+                &win_purge.window_id,
+                &win_purge.tabs[0].tab_id,
+                TabStateUpdate {
+                    session_id: Some(sess_purge),
+                    current_locator: None,
+                    fraction: None,
+                    translation_mode: None,
+                    target_language: None,
+                },
+            );
+            state
+                .runtime
+                .archive_books(vec![epub1.id.clone()])
+                .await
+                .unwrap();
+            host.closed_labels.lock().unwrap().clear();
+
+            archived_books_purge_with_host(&host, &state, vec![epub1.id])
+                .await
+                .unwrap();
+            assert!(host.closed_labels().contains(&win_purge.window_label));
+            assert_eq!(
+                state
+                    .runtime
+                    .read_epub_entry(sess_purge, "mimetype")
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::ReaderSessionNotFound.code()
+            );
+
+            // Reader settings mutations broadcast shiro://reader-settings snapshots.
+            host.clear_events();
+            let mut global = state.runtime.get_reader_settings().global;
+            global.appearance.surface = ReaderSurfacePreset::SepiaWarm;
+            reader_update_global_settings_with_host(&host, &state, global).unwrap();
+            reader_set_book_override_with_host(
+                &host,
+                &state,
+                epub2.file_hash.clone(),
+                ReaderProfilePatchDto {
+                    typography: Some(ReaderTypographyPatchDto {
+                        font_size_px: Some(24.0),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            reader_reset_book_override_with_host(&host, &state, epub2.file_hash).unwrap();
+
+            let font_snap = state
+                .runtime
+                .import_custom_font_bytes(
+                    "cmd-font.ttf".to_owned(),
+                    minimal_sfnt(TTF_MAGIC, "Cmd Broadcast Font"),
+                )
+                .unwrap();
+            let font_id = font_snap.custom_fonts[0].font_id.clone();
+            reader_delete_custom_font_with_host(&host, &state, font_id).unwrap();
+            assert_eq!(host.reader_settings().len(), 4);
+            assert!(host.reader_settings()[3].custom_fonts.is_empty());
+
+            // update_settings without pending_restart preserves open windows & sessions;
+            // update_settings WITH pending_restart closes all windows & sessions!
+            host.closed_labels.lock().unwrap().clear();
+            let locale_only = update_settings_with_host(
+                &host,
+                &state,
+                UpdateSettingsRequest {
+                    locale: Some(AppLocale::Zh),
+                    local_library_root: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(!locale_only.pending_restart);
+            assert!(host.closed_labels().is_empty());
+            assert!(state.runtime.read_epub_entry(sess2, "mimetype").await.is_ok());
+
+            let switched = update_settings_with_host(
+                &host,
+                &state,
+                UpdateSettingsRequest {
+                    locale: None,
+                    local_library_root: Some(tmp.path().join("switched_lib").display().to_string()),
+                },
+            )
+            .await
+            .unwrap();
+            assert!(switched.pending_restart);
+            assert!(host.closed_labels().contains(&win_a.window_label));
+            assert!(host.closed_labels().contains(&win_b.window_label));
+            assert_eq!(
+                state
+                    .runtime
+                    .read_epub_entry(sess2, "mimetype")
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::ReaderSessionNotFound.code()
+            );
+
+            // repair_local_library_root_with_host recovers StartupFailed and closes all reader windows.
+            let broken_dir = tmp.path().join("broken_lib");
+            fs::create_dir_all(&broken_dir).unwrap();
+            fs::write(broken_dir.join("library.db"), b"corrupt-sqlite").unwrap();
+            let broken_cfg = tmp.path().join("broken_cfg");
+            fs::create_dir_all(&broken_cfg).unwrap();
+            fs::write(
+                broken_cfg.join("settings.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "schemaVersion": 1,
+                    "locale": "en",
+                    "localLibraryRoot": broken_dir,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let broken_rt = ClientRuntime::initialize(
+                broken_cfg,
+                desktop_caps(tmp.path().join("default_broken")),
+                AppLocale::En,
+                None,
+                Arc::new(NoopErrorSink),
+            )
+            .await;
+            assert_eq!(broken_rt.bootstrap_state().phase, StartupPhase::StartupFailed);
+            let broken_state = state_with_hit_test(broken_rt);
+            let gen_before = broken_state
+                .reader_windows
+                .get_window_snapshot(&broken_state.runtime, "missing");
+            assert!(gen_before.is_err());
+
+            let repaired = repair_local_library_root_with_host(
+                &host,
+                &broken_state,
+                tmp.path().join("repaired_lib").display().to_string(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(repaired.phase, StartupPhase::Ready);
+        }
     }
 }

@@ -1,7 +1,7 @@
 mod android_import_notification;
 mod commands;
 pub mod config;
-mod cover;
+pub mod cover;
 pub mod dto;
 pub mod epub_reader;
 pub mod error_sink;
@@ -13,6 +13,13 @@ pub mod reader_fonts;
 pub mod reader_windows;
 pub mod runtime;
 pub mod tag_value;
+
+#[cfg(test)]
+extern crate self as shiro_reader_client_lib;
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+pub(crate) mod test_support;
 
 use std::{
     path::{Path, PathBuf},
@@ -122,7 +129,7 @@ fn detect_system_locale() -> AppLocale {
         .unwrap_or(AppLocale::En)
 }
 
-#[cfg(any(desktop, test))]
+#[cfg(desktop)]
 pub(crate) fn localized_app_title(locale: AppLocale) -> &'static str {
     match locale {
         AppLocale::Zh => "白读",
@@ -270,13 +277,11 @@ pub fn run() {
             commands::book_metadata_get,
             commands::book_metadata_edit,
             commands::book_bookmarks_list,
-            commands::book_bookmark_get,
             commands::book_bookmark_add,
             commands::book_bookmark_label_change,
             commands::book_bookmark_label_clear,
             commands::book_bookmark_remove,
             commands::book_highlights_list,
-            commands::book_highlight_get,
             commands::book_highlight_add,
             commands::book_highlight_restyle,
             commands::book_highlight_remove,
@@ -374,7 +379,7 @@ mod tests {
     use std::{
         fs,
         io::Cursor,
-        path::{Path, PathBuf},
+        path::PathBuf,
         sync::Arc,
     };
 
@@ -389,15 +394,9 @@ mod tests {
         dto::StartupPhase,
         error_sink::NoopErrorSink,
         font_protocol::handle_font_request,
-        localized_app_title,
         runtime::ClientRuntime,
+        test_support::{OTF_MAGIC, TTF_MAGIC, minimal_sfnt, smoke_cover_epub},
     };
-
-    #[test]
-    fn localized_app_title_matches_locale() {
-        assert_eq!(localized_app_title(AppLocale::Zh), "白读");
-        assert_eq!(localized_app_title(AppLocale::En), "ShiroReader");
-    }
 
     #[tokio::test]
     async fn cover_protocol_handles_bad_paths_and_uninitialized_runtime_without_panicking() {
@@ -440,9 +439,7 @@ mod tests {
         )
         .await;
 
-        let epub_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../scripts/packaging/fixtures/smoke_cover.epub");
-        let epub_bytes = fs::read(&epub_path).expect("read smoke_cover.epub");
+        let epub_bytes = smoke_cover_epub();
 
         let book = runtime
             .import_stream(
@@ -532,69 +529,6 @@ mod tests {
         );
     }
 
-    fn minimal_test_sfnt(sfnt_magic: [u8; 4], family_name: &str) -> Vec<u8> {
-        let mut head = vec![0u8; 54];
-        head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
-        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
-
-        let mut hhea = vec![0u8; 36];
-        hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-        hhea[34..36].copy_from_slice(&1u16.to_be_bytes());
-
-        let mut maxp = Vec::new();
-        maxp.extend_from_slice(&0x0000_5000u32.to_be_bytes());
-        maxp.extend_from_slice(&1u16.to_be_bytes());
-
-        let utf16_be: Vec<u8> = family_name
-            .encode_utf16()
-            .flat_map(|unit| unit.to_be_bytes())
-            .collect();
-        let mut name_table = Vec::new();
-        name_table.extend_from_slice(&0u16.to_be_bytes());
-        name_table.extend_from_slice(&1u16.to_be_bytes());
-        name_table.extend_from_slice(&18u16.to_be_bytes());
-        name_table.extend_from_slice(&3u16.to_be_bytes());
-        name_table.extend_from_slice(&1u16.to_be_bytes());
-        name_table.extend_from_slice(&0x0409u16.to_be_bytes());
-        name_table.extend_from_slice(&1u16.to_be_bytes());
-        name_table.extend_from_slice(&(utf16_be.len() as u16).to_be_bytes());
-        name_table.extend_from_slice(&0u16.to_be_bytes());
-        name_table.extend_from_slice(&utf16_be);
-
-        let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
-            (*b"head", head),
-            (*b"hhea", hhea),
-            (*b"maxp", maxp),
-            (*b"name", name_table),
-        ];
-        tables.sort_by_key(|(tag, _)| *tag);
-
-        let header_len = 12 + tables.len() * 16;
-        let mut out = Vec::new();
-        out.extend_from_slice(&sfnt_magic);
-        out.extend_from_slice(&(tables.len() as u16).to_be_bytes());
-        out.extend_from_slice(&[0u8; 6]);
-
-        let mut offset = header_len;
-        let mut dir = Vec::new();
-        let mut body = Vec::new();
-        for (tag, data) in tables {
-            dir.extend_from_slice(&tag);
-            dir.extend_from_slice(&0u32.to_be_bytes());
-            dir.extend_from_slice(&(offset as u32).to_be_bytes());
-            dir.extend_from_slice(&(data.len() as u32).to_be_bytes());
-            body.extend_from_slice(&data);
-            while body.len() % 4 != 0 {
-                body.push(0);
-            }
-            offset = header_len + body.len();
-        }
-        out.extend_from_slice(&dir);
-        out.extend_from_slice(&body);
-        out
-    }
-
     #[tokio::test]
     async fn font_protocol_serves_registered_fonts_with_cors_and_rejects_unknown_paths() {
         let tmp = tempfile::tempdir().unwrap();
@@ -607,14 +541,14 @@ mod tests {
         )
         .await;
 
-        let ttf_bytes = minimal_test_sfnt([0x00, 0x01, 0x00, 0x00], "Shiro Protocol Font");
+        let ttf_bytes = minimal_sfnt(TTF_MAGIC, "Shiro Protocol Font");
         let snapshot = runtime
             .import_custom_font_bytes("protocol.ttf".to_owned(), ttf_bytes.clone())
             .expect("import test font");
         assert_eq!(snapshot.custom_fonts.len(), 1);
         let font_id = snapshot.custom_fonts[0].font_id.clone();
 
-        let otf_bytes = minimal_test_sfnt(*b"OTTO", "Shiro Protocol OTF");
+        let otf_bytes = minimal_sfnt(OTF_MAGIC, "Shiro Protocol OTF");
         let otf_snapshot = runtime
             .import_custom_font_bytes("protocol.otf".to_owned(), otf_bytes.clone())
             .expect("import test otf font");

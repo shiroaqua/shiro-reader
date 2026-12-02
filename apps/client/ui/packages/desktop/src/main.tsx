@@ -1,5 +1,5 @@
 import { StrictMode, Suspense, lazy } from "react"
-import { createRoot } from "react-dom/client"
+import { createRoot, type Root } from "react-dom/client"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ErrorBoundary } from "@shiro/ui-shared/components/error-boundary"
 import { setAppLocaleOverride, type Locale } from "@shiro/ui-shared/lib/i18n"
@@ -23,27 +23,41 @@ const queryClient = new QueryClient({
   },
 })
 
-function resolveReaderWindowId(): string | null {
-  if (typeof window === "undefined") return null
-  const params = new URLSearchParams(window.location.search)
+export function resolveReaderWindowId(
+  search: string | undefined = typeof window !== "undefined"
+    ? window.location.search
+    : undefined
+): string | null {
+  if (search === undefined) return null
+  const params = new URLSearchParams(search)
   if (params.get("window") !== "reader") return null
   const windowId = params.get("windowId")?.trim()
   return windowId && windowId.length > 0 ? windowId : null
 }
 
-function resolveInitialLocale(): Locale | null {
-  if (typeof window === "undefined") return null
-  const locale = new URLSearchParams(window.location.search).get("locale")
+export function resolveInitialLocale(
+  search: string | undefined = typeof window !== "undefined"
+    ? window.location.search
+    : undefined
+): Locale | null {
+  if (search === undefined) return null
+  const locale = new URLSearchParams(search).get("locale")
   return locale === "zh" || locale === "en" ? locale : null
 }
 
-function render() {
+export function renderDesktopEntrypoint(
+  rootElement: HTMLElement | null = typeof document !== "undefined"
+    ? document.getElementById("root")
+    : null
+): Root | null {
+  if (!rootElement) return null
   const initialLocale = resolveInitialLocale()
   if (initialLocale) {
     setAppLocaleOverride(initialLocale)
   }
   const readerWindowId = resolveReaderWindowId()
-  createRoot(document.getElementById("root")!).render(
+  const root = createRoot(rootElement)
+  root.render(
     <StrictMode>
       <ErrorBoundary>
         <QueryClientProvider client={queryClient}>
@@ -58,6 +72,7 @@ function render() {
       </ErrorBoundary>
     </StrictMode>
   )
+  return root
 }
 
-render()
+renderDesktopEntrypoint()

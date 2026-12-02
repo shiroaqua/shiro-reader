@@ -1,10 +1,15 @@
-import { act, screen, waitFor } from "@testing-library/react"
+import { act, renderHook, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
 import type {
   BootstrapState,
   StartupPhase,
 } from "@shiro/ui-shared/api/tauri-bridge"
+import {
+  useAppRuntime,
+  useOptionalAppRuntime,
+} from "@shiro/ui-shared/context/app-runtime-context"
 import { applyImportSnapshot } from "@shiro/ui-shared/features/books/book-import-store"
+import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import { booksQueryKey } from "@shiro/ui-shared/lib/query-keys"
 import {
   makeBook,
@@ -17,7 +22,11 @@ import {
 } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
 import { tauriTestHost } from "../support/mock-tauri"
-import { renderDesktopApp, renderMobileApp } from "../support/render"
+import {
+  renderDesktopApp,
+  renderMobileApp,
+  renderWithProviders,
+} from "../support/render"
 
 describe("App runtime routing and event synchronization", () => {
   describe("desktop bootstrap startup phase routing", () => {
@@ -234,6 +243,83 @@ describe("App runtime routing and event synchronization", () => {
         expect(document.title).toBe("白读")
         expect(document.documentElement.lang).toBe("zh-CN")
       })
+    })
+  })
+
+  describe("getBootstrapState failure fallback and retryStartup", () => {
+    it("notifies unknown local error when getBootstrapState rejects, re-runs bootstrap on retryStartup when null, and invokes retry_startup IPC once bootstrapped", async () => {
+      let failBoot = true
+      tauriTestHost.onInvoke("get_bootstrap_state", () => {
+        if (failBoot) {
+          throw new Error("Bootstrap IPC failure")
+        }
+        return startupFailedState({
+          startupError: makeStartupDiagnostic({ errorId: "boot-diag" }),
+        })
+      })
+      tauriTestHost.onInvoke("retry_startup", () =>
+        readyLocalState({ configuredLibraryRoot: "/recovered" })
+      )
+
+      function RuntimeProbe() {
+        const runtime = useAppRuntime()
+        return (
+          <div>
+            <span data-testid="loading">{String(runtime.isLoading)}</span>
+            <span data-testid="phase">{runtime.bootstrap?.phase ?? "null"}</span>
+            <button
+              type="button"
+              onClick={() => {
+                void runtime.retryStartup()
+              }}
+            >
+              Retry Runtime
+            </button>
+          </div>
+        )
+      }
+
+      const { user, queryClient } = renderWithProviders(<RuntimeProbe />, {
+        withRuntime: true,
+      })
+
+      await waitFor(() => {
+        expect(screen.getByTestId("loading")).toHaveTextContent("false")
+      })
+      expect(screen.getByTestId("phase")).toHaveTextContent("null")
+      expect(getErrorNotifications()).toHaveLength(1)
+      expect(getErrorNotifications()[0]!.translation).toEqual({
+        source: "local",
+        key: "local.common.error.unknown",
+      })
+
+      // While bootstrap is null, retryStartup re-attempts get_bootstrap_state instead of retry_startup
+      failBoot = false
+      await user.click(screen.getByRole("button", { name: "Retry Runtime" }))
+
+      await waitFor(() => {
+        expect(screen.getByTestId("phase")).toHaveTextContent("startup_failed")
+      })
+      expect(tauriTestHost.invokeCalls("get_bootstrap_state")).toHaveLength(2)
+      expect(tauriTestHost.invokeCalls("retry_startup")).toHaveLength(0)
+
+      // Once bootstrap is populated, retryStartup calls retry_startup IPC and clears query cache
+      queryClient.setQueryData(booksQueryKey, [makeBook({ id: "stale" })])
+      await user.click(screen.getByRole("button", { name: "Retry Runtime" }))
+
+      await waitFor(() => {
+        expect(screen.getByTestId("phase")).toHaveTextContent("ready")
+      })
+      expect(tauriTestHost.invokeCalls("retry_startup")).toHaveLength(1)
+      expect(queryClient.getQueryData(booksQueryKey)).toBeUndefined()
+    })
+
+    it("throws from useAppRuntime outside provider while useOptionalAppRuntime returns null", () => {
+      expect(() => renderHook(() => useAppRuntime())).toThrow(
+        "useAppRuntime must be used within AppRuntimeProvider"
+      )
+      const { result } = renderHook(() => useOptionalAppRuntime())
+      expect(result.current).toBeNull()
     })
   })
 })

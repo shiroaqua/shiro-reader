@@ -1,5 +1,9 @@
 import type { Book, BookTag, Tag, TagTreeNode } from "@shiro/ui-shared/lib/types"
-import { translateTagName, type Locale } from "@shiro/ui-shared/lib/i18n"
+import {
+  translateTagName,
+  type Locale,
+  type TagNameDictionary,
+} from "@shiro/ui-shared/lib/i18n"
 
 /**
  * Client-side book search.
@@ -163,9 +167,10 @@ export function formatTagToken(name: string, value?: string | null): string {
 export function formatBookTagSearchQuery(
   tag: Pick<Tag, "name">,
   value: string | null | undefined,
-  locale: Locale
+  locale: Locale,
+  tagDictionary?: TagNameDictionary
 ): string {
-  const displayName = translateTagName(tag.name, locale)
+  const displayName = translateTagName(tag.name, locale, tagDictionary)
   const tokenName = TAG_NAME_STOP.test(displayName) ? tag.name : displayName
   return formatTagToken(
     tokenName,
@@ -196,13 +201,14 @@ export type BookTagIndex = {
 export function buildBookTagIndex(
   tree: TagTreeNode[],
   bindings: ReadonlyMap<string, BookTag[]>,
-  locale: Locale
+  locale: Locale,
+  tagDictionary?: TagNameDictionary
 ): BookTagIndex {
   const tags: IndexedTag[] = []
   const walk = (nodes: TagTreeNode[], path: string[]) => {
     for (const node of nodes) {
       const { children, ...tag } = node
-      const displayName = translateTagName(tag.name, locale)
+      const displayName = translateTagName(tag.name, locale, tagDictionary)
       tags.push({
         tag,
         displayName,

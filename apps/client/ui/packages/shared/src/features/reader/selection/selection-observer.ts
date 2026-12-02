@@ -509,7 +509,6 @@ export class SelectionObserver {
       this.format === "EPUB"
         ? this.resolver.rangeToCanonicalCfi(doc, sectionBaseCfi, range)
         : null
-    const inspection = this.resolver.inspectSelectionOrigin(range)
 
     const locator: HighlightLocator | null =
       this.format === "EPUB" && canonicalCfi && isCanonicalRangeCfi(canonicalCfi)
@@ -531,9 +530,7 @@ export class SelectionObserver {
       sectionIndex,
       locator,
       progression: this.getProgression(),
-      textOrigin: inspection.textOrigin,
       text,
-      anchorBlockOriginalText: inspection.anchorBlockOriginalText,
       anchor,
       clearSelection: () => this.clearSelection(),
       clearNativeSelection: () => this.clearNativeSelection(),

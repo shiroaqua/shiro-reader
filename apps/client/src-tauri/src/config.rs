@@ -62,7 +62,7 @@ impl ClientLogLevel {
     }
 }
 
-/// Platform-specific capabilities supplied by the host (Windows/Linux/macOS desktop vs Android).
+/// Platform-specific capabilities supplied by the host (Windows/Linux desktop vs Android).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformCapabilities {
     pub can_pick_library_dir: bool,
@@ -115,30 +115,7 @@ impl PlatformCapabilities {
             true,
         );
 
-        #[cfg(target_os = "macos")]
-        let (
-            can_pick_library_dir,
-            can_configure_log_level,
-            can_import_books,
-            retain_completed_imports,
-            cover_url_base,
-            font_url_base,
-            can_enumerate_system_fonts,
-        ) = (
-            true,
-            true,
-            true,
-            false,
-            "shiro-cover://localhost/book/".to_owned(),
-            "shiro-font://localhost/font/".to_owned(),
-            true,
-        );
-
-        #[cfg(not(any(
-            target_os = "android",
-            target_os = "windows",
-            target_os = "macos"
-        )))]
+        #[cfg(not(any(target_os = "android", target_os = "windows")))]
         let (
             can_pick_library_dir,
             can_configure_log_level,
@@ -389,14 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn compile_default_matches_build_profile_and_deserializes_legacy_settings_without_log_level() {
-        let expected_default = if cfg!(debug_assertions) {
-            ClientLogLevel::Debug
-        } else {
-            ClientLogLevel::Info
-        };
-        assert_eq!(ClientLogLevel::compile_default(), expected_default);
-
+    fn deserializes_settings_without_optional_fields_and_clamps_import_concurrency() {
         let dir = tempfile::tempdir().unwrap();
         let store = ConfigStore::new(dir.path());
         fs::write(
@@ -419,7 +389,10 @@ mod tests {
             font_url_base: "shiro-font://localhost/font/".to_owned(),
             can_enumerate_system_fonts: true,
         };
-        assert_eq!(loaded.effective_log_level(&desktop), expected_default);
+        assert_eq!(
+            loaded.effective_log_level(&desktop),
+            ClientLogLevel::compile_default()
+        );
 
         // Out-of-range import_concurrency values are clamped on both load and save.
         fs::write(

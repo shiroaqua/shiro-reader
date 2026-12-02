@@ -68,7 +68,6 @@ export interface RestoreBooksResult {
   operationId: string
   restoredIds: string[]
   failed: RestoreBooksItemResult[]
-  skippedIds: string[]
 }
 
 export type ImportActiveStage = "staging" | "finalizing"

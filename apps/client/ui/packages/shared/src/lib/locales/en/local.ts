@@ -251,8 +251,26 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.reader.selection.copied": "Copied",
   "local.reader.selection.toolbar_label": "Selection actions",
   "local.reader.action.open_new_window": "Open in New Window",
+  "local.reader.error.book_not_found": "Book not found.",
+  "local.reader.error.book_file_not_found": "Book file not found.",
+  "local.reader.error.runtime_not_ready":
+    "The library runtime is not ready. Resolve the startup error first.",
+  "local.reader.error.session_not_found":
+    "The reader session was not found or has been closed.",
+  "local.reader.error.entry_not_found":
+    "The requested entry was not found in the book archive.",
   "local.reader.error.unsupported_format":
-    "This e-book format is not supported in the reader yet.",
+    "The reader currently only supports EPUB books.",
+  "local.reader.error.corrupted_epub":
+    "The EPUB archive is corrupted or uses an unsupported compression method.",
+  "local.reader.error.entry_too_large":
+    "An archive entry or directory exceeds the safety size limit.",
+  "local.reader.error.invalid_font_file":
+    "The font file format is invalid or corrupted.",
+  "local.reader.error.font_too_large":
+    "The font file exceeds the maximum size limit (64 MiB).",
+  "local.reader.error.font_not_found":
+    "The specified custom font was not found.",
   "local.reader.error.open_failed": "Failed to open e-book. Please try again.",
   "local.reader.error.retry": "Retry",
   "local.reader.loading": "Loading book…",

@@ -142,7 +142,9 @@ fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     build_custom_stored_zip(&custom_entries)
 }
 
-fn build_custom_stored_zip(entries: &[(&str, &[u8], u16, &[u8], bool)]) -> Vec<u8> {
+type CustomZipEntry<'a> = (&'a str, &'a [u8], u16, &'a [u8], bool);
+
+fn build_custom_stored_zip(entries: &[CustomZipEntry<'_>]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
 
@@ -925,4 +927,270 @@ async fn book_file_metadata_keeps_resident_fields_and_lazily_caches_via_moka() {
     tokio::time::sleep(Duration::from_millis(120)).await;
     injected_cache.run_pending_tasks().await;
     assert_eq!(injected_cache.entry_count(), 0);
+}
+
+#[test]
+fn scan_book_storage_skips_corrupted_truncated_mismatched_and_trailing_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let books_dir = dir.path().join("books");
+    let mut storage = LocalBookFileStorage::new(
+        books_dir.clone(),
+        "book",
+        None,
+        moka::future::Cache::new(16),
+    )
+    .unwrap();
+
+    let valid_payload = b"%PDF-1.4\n%valid\n";
+    let valid_hash = blake3::hash(valid_payload);
+    let valid_header = container::encode_book_file_header(
+        BookType::PDF,
+        &valid_hash,
+        valid_payload.len() as u64,
+    );
+    let mut valid_bytes = valid_header.to_vec();
+    valid_bytes.extend_from_slice(valid_payload);
+    std::fs::write(
+        books_dir.join(format!("{}.book", valid_hash.to_hex())),
+        &valid_bytes,
+    )
+    .unwrap();
+
+    // 1. Unsupported container version.
+    let bad_ver_hash = blake3::hash(b"bad-version");
+    let mut bad_ver = valid_bytes.clone();
+    bad_ver[0] = 99;
+    std::fs::write(
+        books_dir.join(format!("{}.book", bad_ver_hash.to_hex())),
+        bad_ver,
+    )
+    .unwrap();
+
+    // 2. Invalid book type byte.
+    let bad_type_hash = blake3::hash(b"bad-type");
+    let mut bad_type = valid_bytes.clone();
+    bad_type[1] = 0xFF;
+    std::fs::write(
+        books_dir.join(format!("{}.book", bad_type_hash.to_hex())),
+        bad_type,
+    )
+    .unwrap();
+
+    // 3. Truncated header (cannot read hash/size).
+    let short_hdr_hash = blake3::hash(b"short-header");
+    std::fs::write(
+        books_dir.join(format!("{}.book", short_hdr_hash.to_hex())),
+        &valid_bytes[..12],
+    )
+    .unwrap();
+
+    // 4. Truncated payload (declared size > actual payload).
+    let short_body_hash = blake3::hash(b"short-body-payload");
+    let short_body_header =
+        container::encode_book_file_header(BookType::PDF, &short_body_hash, 64);
+    let mut short_body = short_body_header.to_vec();
+    short_body.extend_from_slice(b"tiny");
+    std::fs::write(
+        books_dir.join(format!("{}.book", short_body_hash.to_hex())),
+        short_body,
+    )
+    .unwrap();
+
+    // 5. Trailing garbage after declared payload size.
+    let trailing_payload = b"%PDF-1.4\n%trailing\n";
+    let trailing_hash = blake3::hash(trailing_payload);
+    let mut trailing_bytes = container::encode_book_file_header(
+        BookType::PDF,
+        &trailing_hash,
+        trailing_payload.len() as u64,
+    )
+    .to_vec();
+    trailing_bytes.extend_from_slice(trailing_payload);
+    trailing_bytes.push(0xAA);
+    std::fs::write(
+        books_dir.join(format!("{}.book", trailing_hash.to_hex())),
+        trailing_bytes,
+    )
+    .unwrap();
+
+    // 6. Corrupted payload bytes (hash mismatch).
+    let corrupt_payload = b"%PDF-1.4\n%clean\n";
+    let corrupt_hash = blake3::hash(corrupt_payload);
+    let mut corrupt_bytes = container::encode_book_file_header(
+        BookType::PDF,
+        &corrupt_hash,
+        corrupt_payload.len() as u64,
+    )
+    .to_vec();
+    corrupt_bytes.extend_from_slice(b"%PDF-1.4\n%tampr\n");
+    std::fs::write(
+        books_dir.join(format!("{}.book", corrupt_hash.to_hex())),
+        corrupt_bytes,
+    )
+    .unwrap();
+
+    // 7. File stem does not match embedded hash.
+    let wrong_stem_hash = blake3::hash(b"wrong-stem");
+    std::fs::write(
+        books_dir.join(format!("{}.book", wrong_stem_hash.to_hex())),
+        &valid_bytes,
+    )
+    .unwrap();
+
+    // 8. Non-hex cover filename and corrupted image cover file are ignored cleanly.
+    let covers_dir = books_dir.join("covers");
+    std::fs::write(covers_dir.join("not-a-hex-hash.png"), b"junk").unwrap();
+    std::fs::write(
+        covers_dir.join(format!("{}.bin", valid_hash.to_hex())),
+        b"not-an-image",
+    )
+    .unwrap();
+
+    storage.scan().unwrap();
+    assert!(storage.contains(&valid_hash));
+    assert!(!storage.contains(&bad_ver_hash));
+    assert!(!storage.contains(&bad_type_hash));
+    assert!(!storage.contains(&short_hdr_hash));
+    assert!(!storage.contains(&short_body_hash));
+    assert!(!storage.contains(&trailing_hash));
+    assert!(!storage.contains(&corrupt_hash));
+    assert!(!storage.contains(&wrong_stem_hash));
+}
+
+fn build_zip64_archive(entries: &[(&str, &[u8])], use_zip64_lh_offset_extra: bool) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut offsets = Vec::with_capacity(entries.len());
+
+    for &(name, data) in entries {
+        offsets.push(buf.len() as u64);
+        let crc = crc32(data);
+        buf.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+        buf.extend_from_slice(&45u16.to_le_bytes()); // version needed (4.5 for ZIP64)
+        buf.extend_from_slice(&0u16.to_le_bytes()); // flags
+        buf.extend_from_slice(&0u16.to_le_bytes()); // method = store
+        buf.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        buf.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        buf.extend_from_slice(name.as_bytes());
+        buf.extend_from_slice(data);
+    }
+
+    let cd_offset = buf.len() as u64;
+    for (&(name, data), &lh_offset) in entries.iter().zip(&offsets) {
+        let crc = crc32(data);
+        let mut extra = Vec::new();
+        let raw_lh_offset = if use_zip64_lh_offset_extra {
+            extra.extend_from_slice(&0x0001u16.to_le_bytes()); // ZIP64 extra field ID
+            extra.extend_from_slice(&8u16.to_le_bytes()); // field size = 8 (offset only)
+            extra.extend_from_slice(&lh_offset.to_le_bytes());
+            u32::MAX
+        } else {
+            lh_offset as u32
+        };
+
+        buf.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        buf.extend_from_slice(&45u16.to_le_bytes()); // version made by
+        buf.extend_from_slice(&45u16.to_le_bytes()); // version needed
+        buf.extend_from_slice(&0u16.to_le_bytes()); // flags
+        buf.extend_from_slice(&0u16.to_le_bytes()); // method = store
+        buf.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        buf.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        buf.extend_from_slice(&0u16.to_le_bytes()); // disk number start
+        buf.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        buf.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        buf.extend_from_slice(&raw_lh_offset.to_le_bytes());
+        buf.extend_from_slice(name.as_bytes());
+        buf.extend_from_slice(&extra);
+    }
+    let cd_size = (buf.len() as u64) - cd_offset;
+
+    // ZIP64 EOCD record (56 bytes)
+    let zip64_eocd_offset = buf.len() as u64;
+    buf.extend_from_slice(&[0x50, 0x4b, 0x06, 0x06]);
+    buf.extend_from_slice(&44u64.to_le_bytes()); // size of remaining ZIP64 EOCD record
+    buf.extend_from_slice(&45u16.to_le_bytes()); // version made by
+    buf.extend_from_slice(&45u16.to_le_bytes()); // version needed
+    buf.extend_from_slice(&0u32.to_le_bytes()); // disk number
+    buf.extend_from_slice(&0u32.to_le_bytes()); // disk with CD
+    buf.extend_from_slice(&(entries.len() as u64).to_le_bytes()); // entries on disk
+    buf.extend_from_slice(&(entries.len() as u64).to_le_bytes()); // total entries
+    buf.extend_from_slice(&cd_size.to_le_bytes());
+    buf.extend_from_slice(&cd_offset.to_le_bytes());
+
+    // ZIP64 EOCD Locator (20 bytes)
+    buf.extend_from_slice(&[0x50, 0x4b, 0x06, 0x07]);
+    buf.extend_from_slice(&0u32.to_le_bytes()); // disk with ZIP64 EOCD
+    buf.extend_from_slice(&zip64_eocd_offset.to_le_bytes());
+    buf.extend_from_slice(&1u32.to_le_bytes()); // total disks
+
+    // Classic EOCD with 0xFFFF / 0xFFFF_FFFF sentinels (22 bytes)
+    buf.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    buf.extend_from_slice(&0u16.to_le_bytes()); // disk number
+    buf.extend_from_slice(&0u16.to_le_bytes()); // disk with CD
+    buf.extend_from_slice(&u16::MAX.to_le_bytes()); // entries on disk sentinel
+    buf.extend_from_slice(&u16::MAX.to_le_bytes()); // total entries sentinel
+    buf.extend_from_slice(&u32::MAX.to_le_bytes()); // cd_size sentinel
+    buf.extend_from_slice(&u32::MAX.to_le_bytes()); // cd_offset sentinel
+    buf.extend_from_slice(&0u16.to_le_bytes()); // comment len
+
+    buf
+}
+
+#[test]
+fn detect_book_type_parses_zip64_eocd_and_zip64_extra_header_offsets() {
+    // Reordered entries force fallback past fast-path LFH check into ZIP64 EOCD parsing.
+    let z64_container_epub = build_zip64_archive(
+        &[
+            ("OEBPS/ch1.xhtml", b"<html></html>"),
+            ("META-INF/container.xml", b"<container/>"),
+        ],
+        false,
+    );
+    assert_eq!(
+        detect_book_type(&mut Cursor::new(&z64_container_epub)).unwrap(),
+        BookType::EPUB
+    );
+
+    // Reordered mimetype-only archive with 0xFFFFFFFF local header offset resolved via ZIP64 extra field.
+    let z64_mimetype_epub = build_zip64_archive(
+        &[
+            ("OEBPS/ch1.xhtml", b"<html></html>"),
+            ("mimetype", EPUB_MIMETYPE),
+        ],
+        true,
+    );
+    assert_eq!(
+        detect_book_type(&mut Cursor::new(&z64_mimetype_epub)).unwrap(),
+        BookType::EPUB
+    );
+
+    // ZIP64 archive without EPUB markers is rejected as Unsupported.
+    let z64_plain = build_zip64_archive(&[("notes.txt", b"plain zip64")], true);
+    assert_eq!(
+        detect_book_type(&mut Cursor::new(&z64_plain))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
+
+    // Corrupting the ZIP64 EOCD Locator signature causes sentinel fallback to reject cleanly.
+    let mut broken_locator = z64_container_epub.clone();
+    let locator_pos = broken_locator.len() - 22 - 20;
+    broken_locator[locator_pos..locator_pos + 4].copy_from_slice(&[0, 0, 0, 0]);
+    assert_eq!(
+        detect_book_type(&mut Cursor::new(&broken_locator))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::Unsupported
+    );
 }

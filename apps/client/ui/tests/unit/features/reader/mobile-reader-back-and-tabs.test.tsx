@@ -19,6 +19,10 @@ import type {
 import type { SelectionContext } from "@shiro/ui-shared/features/reader/contracts/selection"
 import { readerEngineRegistry } from "@shiro/ui-shared/features/reader/engine/engine-registry"
 import {
+  resetReaderSettingsStoreForTest,
+  updateGlobalReaderField,
+} from "@shiro/ui-shared/features/reader/settings/reader-settings-store"
+import {
   BACK_PRIORITY,
   dispatchBack,
   registerBackHandler,
@@ -53,8 +57,6 @@ function setupMockReaderEngine() {
           supportsTextSelection: true,
           supportsToc: true,
           supportsFixedZoom: false,
-          supportsFullTextTranslation: true,
-          supportsBilingualInterleave: true,
         },
         metadata: {
           title: params.fallbackTitle,
@@ -70,7 +72,6 @@ function setupMockReaderEngine() {
         },
         getSessionId: () => params.reattachSessionId ?? null,
         applyStyle: vi.fn(),
-        setViewState: vi.fn(),
         goLeft: vi.fn().mockResolvedValue(undefined),
         goRight: vi.fn().mockResolvedValue(undefined),
         goPrev: vi.fn().mockResolvedValue(undefined),
@@ -87,7 +88,15 @@ function setupMockReaderEngine() {
   return { opened, openSpy }
 }
 
-function makeSelectionContext(clearSelection: () => void): SelectionContext {
+function makeSelectionContext(
+  clearSelection: () => void,
+  anchor: SelectionContext["anchor"] = {
+    preferredPlacement: "top",
+    anchorX: 160,
+    topY: 120,
+    bottomY: 140,
+  }
+): SelectionContext {
   return {
     tabId: "tab-1",
     bookId: "book-1",
@@ -95,21 +104,15 @@ function makeSelectionContext(clearSelection: () => void): SelectionContext {
     format: "EPUB",
     sectionIndex: 0,
     locator: null,
-    textOrigin: "original",
     text: "Sample quote",
-    anchorBlockOriginalText: null,
-    anchor: {
-      preferredPlacement: "top",
-      anchorX: 160,
-      topY: 120,
-      bottomY: 140,
-    },
+    anchor,
     clearSelection,
   }
 }
 
 describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
   beforeEach(() => {
+    resetReaderSettingsStoreForTest()
     setReaderBridgeForTest(createMockReaderBridge())
   })
 
@@ -141,7 +144,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
     )
 
     try {
-      const book = makeBook({ id: "m-1", title: "Mobile Book One", book_type: "epub" })
+      const book = makeBook({ id: "m-1", title: "Mobile Book One", book_type: "EPUB" })
       const { user } = renderWithProviders(<MobileReaderOverlay />)
 
       act(() => {
@@ -164,16 +167,13 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
         expect.any(String)
       )
 
-      // Bottom chrome keeps TOC & Reader Settings without Paginated/Scrolled flow toggle button
+      // Bottom chrome renders TOC & Reader Settings buttons
       expect(
         screen.getByRole("button", { name: /Contents|目录/i })
       ).toBeInTheDocument()
       expect(
         screen.getByRole("button", { name: /Reader Settings|阅读设置/i })
       ).toBeInTheDocument()
-      expect(
-        screen.queryByRole("button", { name: /^(Paginated|Scrolled|翻页|滚动)$/i })
-      ).not.toBeInTheDocument()
 
       // Open Settings Sheet -> [role="dialog"]
       await user.click(screen.getByRole("button", { name: "Reader Settings" }))
@@ -242,9 +242,9 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
       .spyOn(readerBridge, "epubClose")
       .mockResolvedValue(undefined)
 
-    const bookA = makeBook({ id: "book-a", title: "Book A", book_type: "epub" })
-    const bookB = makeBook({ id: "book-b", title: "Book B", book_type: "epub" })
-    const bookC = makeBook({ id: "book-c", title: "Book C", book_type: "epub" })
+    const bookA = makeBook({ id: "book-a", title: "Book A", book_type: "EPUB" })
+    const bookB = makeBook({ id: "book-b", title: "Book B", book_type: "EPUB" })
+    const bookC = makeBook({ id: "book-c", title: "Book C", book_type: "EPUB" })
 
     const locA: NavigationLocator = {
       kind: "epub",
@@ -384,7 +384,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
 
     act(() => {
       mobileReaderStore.openBook(
-        makeBook({ id: "local-1", title: "Local Book 1", book_type: "epub" })
+        makeBook({ id: "local-1", title: "Local Book 1", book_type: "EPUB" })
       )
     })
     await waitFor(() => {
@@ -414,7 +414,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
 
   it("dismisses nested FontPickerModal on Android back before dismissing the parent Settings sheet", async () => {
     const { opened } = setupMockReaderEngine()
-    const book = makeBook({ id: "m-font-back", title: "Font Stack Book", book_type: "epub" })
+    const book = makeBook({ id: "m-font-back", title: "Font Stack Book", book_type: "EPUB" })
     const { user } = renderWithProviders(<MobileReaderOverlay />)
 
     act(() => {
@@ -458,5 +458,111 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
       ).not.toBeInTheDocument()
     })
     expect(mobileReaderStore.getSnapshot().isOpen).toBe(true)
+  })
+
+  it("parses getSafeAreaInsetsJson with CSS-variable fallback on malformed JSON and syncs status-bar light/dark surface in real time", async () => {
+    const { opened } = setupMockReaderEngine()
+    const setSystemUi = vi.fn()
+    let safeAreaJson = '{"top":44,"right":8,"bottom":34,"left":-4}'
+    window.__SHIRO_ANDROID_READER__ = {
+      setSuppressSelectionMenu: vi.fn(),
+      setReaderSystemUi: setSystemUi,
+      getSafeAreaInsetsJson: () => safeAreaJson,
+    }
+
+    document.documentElement.style.setProperty("--shiro-safe-top", "28px")
+    document.documentElement.style.setProperty("--shiro-safe-left", "16px")
+
+    try {
+      const book = makeBook({
+        id: "m-safe-ui",
+        title: "Safe Area & Theme Book",
+        book_type: "EPUB",
+      })
+      const { unmount } = renderWithProviders(<MobileReaderOverlay />)
+
+      act(() => {
+        mobileReaderStore.openBook(book)
+      })
+      await waitFor(() => {
+        expect(opened).toHaveLength(1)
+      })
+
+      // Initial follow_app (default theme) surface syncs light status bar (#fafafa, isDarkSurface=false)
+      expect(setSystemUi).toHaveBeenLastCalledWith(true, true, false, "#fafafa")
+
+      // Selection near top-left clamps using parsed JSON insets (top=44 -> 44+12=56px, left=-4 clamped to 0 -> 0+12=12px)
+      act(() => {
+        opened[0]!.params.events.onSelectionChange(
+          makeSelectionContext(vi.fn(), {
+            preferredPlacement: "top",
+            anchorX: 10,
+            topY: 20,
+            bottomY: 40,
+          })
+        )
+      })
+      const toolbar = await screen.findByTestId("selection-toolbar")
+      expect(toolbar.style.top).toBe("56px")
+      expect(toolbar.style.left).toBe("12px")
+
+      // Malformed native JSON falls back cleanly to CSS variables (--shiro-safe-top: 28px -> 40px, --shiro-safe-left: 16px -> 28px)
+      safeAreaJson = "{bad-json"
+      act(() => {
+        window.dispatchEvent(new Event("shiro:safe-area-change"))
+      })
+      await waitFor(() => {
+        expect(toolbar.style.top).toBe("40px")
+        expect(toolbar.style.left).toBe("28px")
+      })
+
+      // Switching reader surface updates Android status/navigation bar dark mode & hex color in real time
+      act(() => {
+        updateGlobalReaderField("appearance", "surface", "night_dark")
+      })
+      await waitFor(() => {
+        expect(setSystemUi).toHaveBeenLastCalledWith(
+          true,
+          true,
+          true,
+          "#1c1d21"
+        )
+      })
+
+      act(() => {
+        updateGlobalReaderField("appearance", "surface", "amoled_black")
+      })
+      await waitFor(() => {
+        expect(setSystemUi).toHaveBeenLastCalledWith(
+          true,
+          true,
+          true,
+          "#000000"
+        )
+      })
+
+      act(() => {
+        updateGlobalReaderField("appearance", "surface", "sepia_warm")
+      })
+      await waitFor(() => {
+        expect(setSystemUi).toHaveBeenLastCalledWith(
+          true,
+          true,
+          false,
+          "#f6efe2"
+        )
+      })
+
+      unmount()
+      expect(setSystemUi).toHaveBeenLastCalledWith(
+        false,
+        false,
+        false,
+        "#ffffff"
+      )
+    } finally {
+      document.documentElement.style.removeProperty("--shiro-safe-top")
+      document.documentElement.style.removeProperty("--shiro-safe-left")
+    }
   })
 })

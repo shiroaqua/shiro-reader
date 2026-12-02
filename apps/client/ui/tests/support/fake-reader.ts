@@ -788,19 +788,6 @@ export function createMockReaderBridge(
         .map((item) => structuredClone(item))
     },
 
-    async bookBookmarkGet(bookId, bookmarkId) {
-      const item = bookmarks.find(
-        (entry) => entry.id === bookmarkId && entry.book_id === bookId
-      )
-      if (!item) {
-        throw createReaderCommandError(
-          BOOKMARK_ERROR_CODES.NOT_FOUND,
-          "library.bookmark.not_found"
-        )
-      }
-      return structuredClone(item)
-    },
-
     async bookBookmarkAdd(input) {
       const locator = normalizeBookmarkLocator(input.locator)
       const progression = validateProgression(input.progression)
@@ -907,19 +894,6 @@ export function createMockReaderBridge(
             locatorMatchesSection(item.locator, section)
         )
         .map((item) => structuredClone(item))
-    },
-
-    async bookHighlightGet(bookId, highlightId) {
-      const item = highlights.find(
-        (entry) => entry.id === highlightId && entry.book_id === bookId
-      )
-      if (!item) {
-        throw createReaderCommandError(
-          HIGHLIGHT_ERROR_CODES.NOT_FOUND,
-          "library.highlight.not_found"
-        )
-      }
-      return structuredClone(item)
     },
 
     async bookHighlightAdd(input) {
@@ -1139,8 +1113,6 @@ export function createMockReaderBridge(
           sessionId: null,
           currentLocator: null,
           fraction: 0,
-          translationMode: "original",
-          targetLanguage: null,
         }
         targetWin.tabs = [...targetWin.tabs, newTab]
         targetWin.activeTabId = newTab.tabId
@@ -1246,13 +1218,6 @@ export function createMockReaderBridge(
               sessionId: req.sessionId ?? tab.sessionId,
               currentLocator: req.currentLocator ?? tab.currentLocator,
               fraction: req.fraction ?? tab.fraction,
-              translationMode: req.translationMode ?? tab.translationMode,
-              targetLanguage:
-                req.targetLanguage === undefined
-                  ? tab.targetLanguage
-                  : req.targetLanguage === null
-                    ? null
-                    : req.targetLanguage.trim() || null,
             }
       )
     },

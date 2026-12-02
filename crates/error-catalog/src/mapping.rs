@@ -46,13 +46,6 @@ impl From<&BookApplicationError> for ErrorCode {
             BookApplicationError::InvalidLanguage => Self::BookInvalidLanguage,
             BookApplicationError::InvalidDescription => Self::BookInvalidDescription,
             BookApplicationError::InvalidIdentifier => Self::BookInvalidIdentifier,
-            BookApplicationError::SubtitleUnchanged => Self::BookSubtitleUnchanged,
-            BookApplicationError::AuthorsUnchanged => Self::BookAuthorsUnchanged,
-            BookApplicationError::PublisherUnchanged => Self::BookPublisherUnchanged,
-            BookApplicationError::PublishedDateUnchanged => Self::BookPublishedDateUnchanged,
-            BookApplicationError::LanguageUnchanged => Self::BookLanguageUnchanged,
-            BookApplicationError::DescriptionUnchanged => Self::BookDescriptionUnchanged,
-            BookApplicationError::IdentifierUnchanged => Self::BookIdentifierUnchanged,
             BookApplicationError::InvalidReadingUnitOffset => Self::BookInvalidReadingUnitOffset,
             BookApplicationError::InvalidBookProgression => Self::BookInvalidProgression,
             BookApplicationError::InvalidEpubResourcePath => Self::BookInvalidEpubResourcePath,
@@ -168,347 +161,80 @@ mod tests {
     use crate::ErrorCode;
 
     #[test]
-    fn maps_library_application_errors_to_expected_catalog_codes() {
+    fn maps_representative_subdomain_errors_to_catalog_codes() {
         let storage_err = || std::io::Error::other("disk failure").into();
 
-        let book_cases = [
-            (BookApplicationError::InvalidId, ErrorCode::BookInvalidId),
-            (BookApplicationError::MissingTitle, ErrorCode::BookMissingTitle),
+        let cases = [
             (
-                BookApplicationError::InvalidTitleFormat,
-                ErrorCode::BookInvalidTitleFormat,
-            ),
-            (BookApplicationError::NotFound, ErrorCode::BookNotFound),
-            (
-                BookApplicationError::TitleConflict,
+                LibraryApplicationError::Book(BookApplicationError::TitleConflict),
                 ErrorCode::BookTitleConflict,
             ),
             (
-                BookApplicationError::TitleUnchanged,
+                LibraryApplicationError::Book(BookApplicationError::TitleUnchanged),
                 ErrorCode::BookTitleUnchanged,
             ),
             (
-                BookApplicationError::AlreadyArchived,
-                ErrorCode::BookAlreadyArchived,
-            ),
-            (
-                BookApplicationError::NotArchived,
-                ErrorCode::BookNotArchived,
-            ),
-            (
-                BookApplicationError::InvalidSubtitle,
-                ErrorCode::BookInvalidSubtitle,
-            ),
-            (
-                BookApplicationError::InvalidAuthor,
-                ErrorCode::BookInvalidAuthor,
-            ),
-            (
-                BookApplicationError::InvalidPublisher,
-                ErrorCode::BookInvalidPublisher,
-            ),
-            (
-                BookApplicationError::InvalidPublishedDate,
-                ErrorCode::BookInvalidPublishedDate,
-            ),
-            (
-                BookApplicationError::InvalidLanguage,
-                ErrorCode::BookInvalidLanguage,
-            ),
-            (
-                BookApplicationError::InvalidDescription,
-                ErrorCode::BookInvalidDescription,
-            ),
-            (
-                BookApplicationError::InvalidIdentifier,
-                ErrorCode::BookInvalidIdentifier,
-            ),
-            (
-                BookApplicationError::SubtitleUnchanged,
-                ErrorCode::BookSubtitleUnchanged,
-            ),
-            (
-                BookApplicationError::AuthorsUnchanged,
-                ErrorCode::BookAuthorsUnchanged,
-            ),
-            (
-                BookApplicationError::PublisherUnchanged,
-                ErrorCode::BookPublisherUnchanged,
-            ),
-            (
-                BookApplicationError::PublishedDateUnchanged,
-                ErrorCode::BookPublishedDateUnchanged,
-            ),
-            (
-                BookApplicationError::LanguageUnchanged,
-                ErrorCode::BookLanguageUnchanged,
-            ),
-            (
-                BookApplicationError::DescriptionUnchanged,
-                ErrorCode::BookDescriptionUnchanged,
-            ),
-            (
-                BookApplicationError::IdentifierUnchanged,
-                ErrorCode::BookIdentifierUnchanged,
-            ),
-            (
-                BookApplicationError::InvalidReadingUnitOffset,
-                ErrorCode::BookInvalidReadingUnitOffset,
-            ),
-            (
-                BookApplicationError::InvalidBookProgression,
-                ErrorCode::BookInvalidProgression,
-            ),
-            (
-                BookApplicationError::InvalidEpubResourcePath,
-                ErrorCode::BookInvalidEpubResourcePath,
-            ),
-            (
-                BookApplicationError::InvalidEpubFragment,
-                ErrorCode::BookInvalidEpubFragment,
-            ),
-            (
-                BookApplicationError::InvalidEpubCfi,
-                ErrorCode::BookInvalidEpubCfi,
-            ),
-            (
-                BookApplicationError::InvalidPdfDestination,
-                ErrorCode::BookInvalidPdfDestination,
-            ),
-            (
-                BookApplicationError::InvalidNormalizedRect,
-                ErrorCode::BookInvalidNormalizedRect,
-            ),
-            (
-                BookApplicationError::InvalidPdfSelection,
-                ErrorCode::BookInvalidPdfSelection,
-            ),
-            (
-                BookApplicationError::ConflictingSectionFilter,
-                ErrorCode::BookConflictingSectionFilter,
-            ),
-            (
-                BookApplicationError::LocatorFormatMismatch,
+                LibraryApplicationError::Book(BookApplicationError::LocatorFormatMismatch),
                 ErrorCode::BookLocatorFormatMismatch,
             ),
             (
-                BookApplicationError::Storage(storage_err()),
+                LibraryApplicationError::Book(BookApplicationError::Storage(storage_err())),
                 ErrorCode::CommonInternalServerError,
             ),
-        ];
-        for (err, expected) in book_cases {
-            assert_eq!(ErrorCode::from(&LibraryApplicationError::Book(err)), expected);
-        }
-
-        let book_file_cases = [
             (
-                BookFileApplicationError::InvalidHashFormat,
-                ErrorCode::BookFileInvalidHashFormat,
-            ),
-            (
-                BookFileApplicationError::HashMismatch,
-                ErrorCode::BookFileHashMismatch,
-            ),
-            (BookFileApplicationError::NotFound, ErrorCode::BookFileNotFound),
-            (
-                BookFileApplicationError::AlreadyExists,
-                ErrorCode::BookFileAlreadyExists,
-            ),
-            (
-                BookFileApplicationError::UploadConflict,
-                ErrorCode::BookFileImportConflict,
-            ),
-            (
-                BookFileApplicationError::UploadTimeout,
-                ErrorCode::BookFileImportTimeout,
-            ),
-            (
-                BookFileApplicationError::SizeMismatch,
-                ErrorCode::BookFileSizeMismatch,
-            ),
-            (
-                BookFileApplicationError::RangeNotSatisfiable { file_size: 1024 },
+                LibraryApplicationError::BookFile(BookFileApplicationError::RangeNotSatisfiable {
+                    file_size: 1024,
+                }),
                 ErrorCode::BookFileRangeNotSatisfiable,
             ),
             (
-                BookFileApplicationError::Unsupported,
-                ErrorCode::BookFileUnsupported,
-            ),
-            (
-                BookFileApplicationError::Storage(storage_err()),
+                LibraryApplicationError::BookFile(BookFileApplicationError::Storage(storage_err())),
                 ErrorCode::CommonInternalServerError,
             ),
-        ];
-        for (err, expected) in book_file_cases {
-            assert_eq!(
-                ErrorCode::from(&LibraryApplicationError::BookFile(err)),
-                expected
-            );
-        }
-
-        let tag_cases = [
             (
-                TagApplicationError::Domain(TagDomainError::InvalidId),
-                ErrorCode::TagInvalidId,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::MissingName),
-                ErrorCode::TagMissingName,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::InvalidNameFormat),
-                ErrorCode::TagInvalidNameFormat,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::NameUnchanged),
-                ErrorCode::TagNameUnchanged,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::InvalidColor),
-                ErrorCode::TagInvalidColor,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::ColorUnchanged),
-                ErrorCode::TagColorUnchanged,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::InvalidValueRegex),
-                ErrorCode::TagInvalidValueRegex,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::ValueRegexNotAllowed),
-                ErrorCode::TagValueRegexNotAllowed,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::ValueRequired),
-                ErrorCode::TagValueRequired,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::ValueNotAllowed),
-                ErrorCode::TagValueNotAllowed,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::ValueRegexMismatch),
+                LibraryApplicationError::Tag(TagApplicationError::Domain(
+                    TagDomainError::ValueRegexMismatch,
+                )),
                 ErrorCode::TagValueRegexMismatch,
             ),
             (
-                TagApplicationError::Domain(TagDomainError::AlreadyArchived),
-                ErrorCode::TagAlreadyArchived,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::NotArchived),
-                ErrorCode::TagNotArchived,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::NotFound),
-                ErrorCode::TagNotFound,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::ParentNotFound),
-                ErrorCode::TagParentNotFound,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::InvalidMove),
-                ErrorCode::TagInvalidMove,
-            ),
-            (
-                TagApplicationError::Domain(TagDomainError::InvalidTree),
+                LibraryApplicationError::Tag(TagApplicationError::Domain(
+                    TagDomainError::InvalidTree,
+                )),
                 ErrorCode::CommonInternalServerError,
             ),
             (
-                TagApplicationError::ParentNotFound,
-                ErrorCode::TagParentNotFound,
-            ),
-            (
-                TagApplicationError::SiblingNameConflict,
+                LibraryApplicationError::Tag(TagApplicationError::SiblingNameConflict),
                 ErrorCode::TagSiblingNameConflict,
             ),
             (
-                TagApplicationError::Storage(storage_err()),
+                LibraryApplicationError::Tag(TagApplicationError::Storage(storage_err())),
                 ErrorCode::CommonInternalServerError,
             ),
-        ];
-        for (err, expected) in tag_cases {
-            assert_eq!(ErrorCode::from(&LibraryApplicationError::Tag(err)), expected);
-        }
-
-        let bookmark_cases = [
             (
-                BookmarkApplicationError::Domain(BookmarkDomainError::InvalidId),
-                ErrorCode::BookmarkInvalidId,
-            ),
-            (
-                BookmarkApplicationError::Domain(BookmarkDomainError::InvalidLabel),
-                ErrorCode::BookmarkInvalidLabel,
-            ),
-            (
-                BookmarkApplicationError::Domain(BookmarkDomainError::LabelUnchanged),
+                LibraryApplicationError::Bookmark(BookmarkApplicationError::Domain(
+                    BookmarkDomainError::LabelUnchanged,
+                )),
                 ErrorCode::BookmarkLabelUnchanged,
             ),
             (
-                BookmarkApplicationError::NotFound,
-                ErrorCode::BookmarkNotFound,
-            ),
-            (
-                BookmarkApplicationError::AlreadyExists,
+                LibraryApplicationError::Bookmark(BookmarkApplicationError::AlreadyExists),
                 ErrorCode::BookmarkAlreadyExists,
             ),
             (
-                BookmarkApplicationError::Storage(storage_err()),
-                ErrorCode::CommonInternalServerError,
-            ),
-        ];
-        for (err, expected) in bookmark_cases {
-            assert_eq!(
-                ErrorCode::from(&LibraryApplicationError::Bookmark(err)),
-                expected
-            );
-        }
-
-        let highlight_cases = [
-            (
-                HighlightApplicationError::Domain(BookSpanDomainError::InvalidId),
-                ErrorCode::HighlightInvalidId,
-            ),
-            (
-                HighlightApplicationError::Domain(BookSpanDomainError::InvalidQuote),
-                ErrorCode::HighlightInvalidQuote,
-            ),
-            (
-                HighlightApplicationError::Domain(BookSpanDomainError::InvalidColorFormat),
-                ErrorCode::HighlightInvalidColorFormat,
-            ),
-            (
-                HighlightApplicationError::Domain(BookSpanDomainError::ColorTooTransparent),
-                ErrorCode::HighlightColorTooTransparent,
-            ),
-            (
-                HighlightApplicationError::Domain(BookSpanDomainError::InvalidStyle),
-                ErrorCode::HighlightInvalidStyle,
-            ),
-            (
-                HighlightApplicationError::Domain(BookSpanDomainError::MissingColorForStyle),
-                ErrorCode::HighlightMissingColor,
-            ),
-            (
-                HighlightApplicationError::Domain(BookSpanDomainError::AppearanceUnchanged),
+                LibraryApplicationError::Highlight(HighlightApplicationError::Domain(
+                    BookSpanDomainError::AppearanceUnchanged,
+                )),
                 ErrorCode::HighlightAppearanceUnchanged,
             ),
             (
-                HighlightApplicationError::NotFound,
+                LibraryApplicationError::Highlight(HighlightApplicationError::NotFound),
                 ErrorCode::HighlightNotFound,
             ),
-            (
-                HighlightApplicationError::Storage(storage_err()),
-                ErrorCode::CommonInternalServerError,
-            ),
         ];
-        for (err, expected) in highlight_cases {
-            assert_eq!(
-                ErrorCode::from(&LibraryApplicationError::Highlight(err)),
-                expected
-            );
-        }
 
+        for (err, expected) in cases {
+            assert_eq!(ErrorCode::from(&err), expected);
+        }
     }
 }

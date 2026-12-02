@@ -27,6 +27,7 @@ pub struct BookSpan {
 
 impl BookSpan {
     pub fn new_highlight(
+        id: BookSpanId,
         book_id: BookId,
         locator: HighlightLocator,
         progression: Option<BookProgression>,
@@ -36,32 +37,12 @@ impl BookSpan {
         locator.validate()?;
         let now = Timestamp::now();
         Ok(Self {
-            id: BookSpanId::new(),
+            id,
             book_id,
             locator,
             progression,
             quote,
             appearance: Some(appearance),
-            created_at: now,
-            updated_at: now,
-        })
-    }
-
-    pub fn new_anchor(
-        book_id: BookId,
-        locator: HighlightLocator,
-        progression: Option<BookProgression>,
-        quote: SpanQuote,
-    ) -> Result<Self, BookDomainError> {
-        locator.validate()?;
-        let now = Timestamp::now();
-        Ok(Self {
-            id: BookSpanId::new(),
-            book_id,
-            locator,
-            progression,
-            quote,
-            appearance: None,
             created_at: now,
             updated_at: now,
         })
@@ -135,18 +116,6 @@ impl BookSpan {
             return Err(BookSpanDomainError::AppearanceUnchanged);
         }
         self.appearance = Some(appearance);
-        self.updated_at = Timestamp::now();
-        Ok(BookSpanChange::new(
-            self,
-            BookSpanFields::APPEARANCE | BookSpanFields::UPDATED_AT,
-        ))
-    }
-
-    pub fn clear_appearance(&mut self) -> Result<BookSpanChange<'_>, BookSpanDomainError> {
-        if self.appearance.is_none() {
-            return Err(BookSpanDomainError::AppearanceUnchanged);
-        }
-        self.appearance = None;
         self.updated_at = Timestamp::now();
         Ok(BookSpanChange::new(
             self,

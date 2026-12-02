@@ -30,8 +30,6 @@ function mockWindowSnapshot(bookId: string, title: string): ReaderWindowSnapshot
         sessionId: "sess-1",
         currentLocator: null,
         fraction: 0,
-        translationMode: "original",
-        targetLanguage: null,
       },
     ],
     activeTabId: "tab-1",
@@ -54,8 +52,6 @@ function mockLightReaderEngine() {
           supportsTextSelection: true,
           supportsToc: true,
           supportsFixedZoom: false,
-          supportsFullTextTranslation: true,
-          supportsBilingualInterleave: true,
         },
         metadata: {
           title: params.fallbackTitle,
@@ -66,7 +62,6 @@ function mockLightReaderEngine() {
         },
         navigation: { toc: [], linear_units: [], total_weight: 100 },
         applyStyle: vi.fn(),
-        setViewState: vi.fn(),
         goLeft: vi.fn().mockResolvedValue(undefined),
         goRight: vi.fn().mockResolvedValue(undefined),
         goPrev: vi.fn().mockResolvedValue(undefined),
@@ -86,8 +81,8 @@ describe("BookCard reader launch entrypoints and eviction", () => {
   })
 
   it("opens EPUB on cover click, skips open in selection mode, and supports desktop Open in New Window", async () => {
-    const epub1 = makeBook({ id: "epub-1", title: "Tea Book", book_type: "epub" })
-    const epub2 = makeBook({ id: "epub-2", title: "Stone Story", book_type: "epub" })
+    const epub1 = makeBook({ id: "epub-1", title: "Tea Book", book_type: "EPUB" })
+    const epub2 = makeBook({ id: "epub-2", title: "Stone Story", book_type: "EPUB" })
     const library = new FakeLibrary().seedBooks([epub1, epub2])
     const openBookSpy = vi
       .spyOn(readerBridge, "readerOpenBook")
@@ -134,7 +129,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
   })
 
   it("blocks PDF launch with unsupported_format notification without opening a window or mobile tab", async () => {
-    const pdfBook = makeBook({ id: "pdf-1", title: "Reference PDF", book_type: "pdf" })
+    const pdfBook = makeBook({ id: "pdf-1", title: "Reference PDF", book_type: "PDF" })
     const library = new FakeLibrary().seedBooks([pdfBook])
     const openBookSpy = vi.spyOn(readerBridge, "readerOpenBook")
 
@@ -164,8 +159,8 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     tauriTestHost.setPlatform("android")
     tauriTestHost.onInvoke("trigger_long_press_haptic", () => undefined)
 
-    const b1 = makeBook({ id: "mob-1", title: "Moonlight", book_type: "epub" })
-    const b2 = makeBook({ id: "mob-2", title: "Starlight", book_type: "epub" })
+    const b1 = makeBook({ id: "mob-1", title: "Moonlight", book_type: "EPUB" })
+    const b2 = makeBook({ id: "mob-2", title: "Starlight", book_type: "EPUB" })
     const library = new FakeLibrary().seedBooks([b1, b2])
 
     const { user } = renderMobileApp({ library })
@@ -257,7 +252,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     const archivedBook = makeBook({
       id: "trash-evict-1",
       title: "Trashed Novel",
-      book_type: "epub",
+      book_type: "EPUB",
     })
     const library = new FakeLibrary().seedArchive([
       {
@@ -315,7 +310,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
       const desktopBook = makeBook({
         id: "tablet-1",
         title: "Tablet EPUB",
-        book_type: "epub",
+        book_type: "EPUB",
       })
       const desktopLib = new FakeLibrary().seedBooks([desktopBook])
       const openBookSpy = vi

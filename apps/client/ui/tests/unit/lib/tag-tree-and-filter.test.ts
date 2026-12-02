@@ -1,6 +1,4 @@
 import { describe, expect, it } from "vitest"
-import { enTagNames } from "@shiro/ui-shared/lib/locales/en/tags"
-import { zhTagNames } from "@shiro/ui-shared/lib/locales/zh/tags"
 import { filterTagTree } from "@shiro/ui-shared/lib/tag-filter"
 import { collectBranchIds, collectSubtreeIds, findTag } from "@shiro/ui-shared/lib/tag-tree"
 import { makeTagNode } from "../../support/builders"
@@ -76,22 +74,19 @@ describe("tag-tree and tag-filter", () => {
     })
 
     it("matches dotted tag keys by their localized display name", () => {
-      enTagNames["tag.sample"] = "Author"
-      zhTagNames["tag.sample"] = "作者"
-      try {
-        const sample = makeTagNode({ id: "sample", name: "tag.sample" })
-        const localizedTree = [sample]
+      const sample = makeTagNode({ id: "sample", name: "tag.sample" })
+      const localizedTree = [sample]
 
-        expect(
-          filterTagTree(localizedTree, "作者", "zh").map((node) => node.id)
-        ).toEqual(["sample"])
-        expect(
-          filterTagTree(localizedTree, "auth", "en").map((node) => node.id)
-        ).toEqual(["sample"])
-      } finally {
-        delete enTagNames["tag.sample"]
-        delete zhTagNames["tag.sample"]
-      }
+      expect(
+        filterTagTree(localizedTree, "作者", "zh", {
+          "tag.sample": "作者",
+        }).map((node) => node.id)
+      ).toEqual(["sample"])
+      expect(
+        filterTagTree(localizedTree, "auth", "en", {
+          "tag.sample": "Author",
+        }).map((node) => node.id)
+      ).toEqual(["sample"])
     })
   })
 })

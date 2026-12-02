@@ -37,7 +37,6 @@ pub struct RestoreBooksResult {
     pub operation_id: String,
     pub restored_ids: Vec<String>,
     pub failed: Vec<RestoreBooksItemResult>,
-    pub skipped_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

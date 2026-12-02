@@ -83,27 +83,6 @@ pub enum BookMetadataDomainError {
 
     #[error("invalid book identifier")]
     InvalidIdentifier,
-
-    #[error("unchanged book subtitle")]
-    SubtitleUnchanged,
-
-    #[error("unchanged book authors")]
-    AuthorsUnchanged,
-
-    #[error("unchanged book publisher")]
-    PublisherUnchanged,
-
-    #[error("unchanged book published date")]
-    PublishedDateUnchanged,
-
-    #[error("unchanged book language")]
-    LanguageUnchanged,
-
-    #[error("unchanged book description")]
-    DescriptionUnchanged,
-
-    #[error("unchanged book identifier")]
-    IdentifierUnchanged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

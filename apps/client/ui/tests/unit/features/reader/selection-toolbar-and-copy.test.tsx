@@ -23,8 +23,6 @@ const BASE_CAPS: EngineCapabilities = {
   supportsTextSelection: true,
   supportsToc: true,
   supportsFixedZoom: false,
-  supportsFullTextTranslation: true,
-  supportsBilingualInterleave: true,
 }
 
 function makeRect(left: number, top: number, width: number, height: number): DOMRect {
@@ -208,9 +206,7 @@ describe("SelectionObserver, SelectionToolbar, and copyActionPlugin", () => {
       format: "EPUB",
       sectionIndex: 0,
       locator: null,
-      textOrigin: "original",
       text: "Selected excerpt",
-      anchorBlockOriginalText: null,
       anchor: {
         preferredPlacement: "top",
         anchorX: 300,
@@ -376,8 +372,6 @@ describe("SelectionObserver, SelectionToolbar, and copyActionPlugin", () => {
       format: "EPUB",
       sectionIndex: 0,
       text: "Sidebar edge selection",
-      textOrigin: "original",
-      anchorBlockOriginalText: null,
       locator: {
         kind: "epub",
         spine_index: 0,

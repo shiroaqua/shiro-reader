@@ -339,10 +339,6 @@ export function compileReaderStyle(
   --shiro-body-word-spacing: ${wordSpacingEm}em;
   --shiro-body-fg: ${palette.foregroundHex};
   --shiro-body-bg: ${palette.backgroundHex};
-  --shiro-trans-font: ${effectiveBodyFont};
-  --shiro-trans-scale: 0.92;
-  --shiro-trans-fg-muted: ${palette.mutedHex};
-  --shiro-bilingual-inner-gap: 0.35em;
 }`)
 
   const textAlignRule =
@@ -387,7 +383,7 @@ ${fontFamilyRule}${fontWeightRule}${textAlignRule}${hyphensRule}}${scrolledBodyM
   background-image: none !important;
 }
 html:root body,
-html:root body *:not(img, picture, video, canvas, svg, svg *, hr, pre, code, kbd, samp, mark, [data-shiro-synthetic], [data-shiro-synthetic] *) {
+html:root body *:not(img, picture, video, canvas, svg, svg *, hr, pre, code, kbd, samp, mark) {
   background-color: transparent !important;
   background-image: none !important;
 }
@@ -427,14 +423,14 @@ ${indentRule}}`)
     const protectedSubtree =
       "pre, pre *, code, code *, kbd, kbd *, samp, samp *, math, math *, svg, svg *, rt, rt *, rp, rp *, table, table *"
 
-    cssParts.push(`body:not([data-shiro-synthetic="translation"]),
-p:not([data-shiro-synthetic="translation"], ${protectedSubtree}),
-div:not([data-shiro-synthetic="translation"], ${protectedSubtree}),
-li:not([data-shiro-synthetic="translation"], ${protectedSubtree}),
-blockquote:not([data-shiro-synthetic="translation"], ${protectedSubtree}),
-dd:not([data-shiro-synthetic="translation"], ${protectedSubtree}),
-dt:not([data-shiro-synthetic="translation"], ${protectedSubtree}),
-span:not([class*="math"], [data-shiro-synthetic="translation"], ${protectedSubtree}) {
+    cssParts.push(`body,
+p:not(${protectedSubtree}),
+div:not(${protectedSubtree}),
+li:not(${protectedSubtree}),
+blockquote:not(${protectedSubtree}),
+dd:not(${protectedSubtree}),
+dt:not(${protectedSubtree}),
+span:not([class*="math"], ${protectedSubtree}) {
 ${importantFont}${importantWeight}${importantAlign}  line-height: var(--shiro-body-line-height) !important;
   letter-spacing: var(--shiro-body-letter-spacing) !important;
   word-spacing: var(--shiro-body-word-spacing) !important;
@@ -474,7 +470,7 @@ ${protectedResetWeight}  text-align: center;
   color: ${palette.foregroundHex} !important;
 }`
     cssParts.push(`${darkBgRule}
-p:not([data-shiro-synthetic="translation"]), div:not([data-shiro-synthetic="translation"]), span:not([data-shiro-synthetic="translation"]), li:not([data-shiro-synthetic="translation"]), blockquote:not([data-shiro-synthetic="translation"]), h1, h2, h3, h4, h5, h6, dt, dd:not([data-shiro-synthetic="translation"]), figcaption, em:not([data-shiro-synthetic="translation"]), strong:not([data-shiro-synthetic="translation"]), i:not([data-shiro-synthetic="translation"]), b:not([data-shiro-synthetic="translation"]), u:not([data-shiro-synthetic="translation"]), s:not([data-shiro-synthetic="translation"]), del:not([data-shiro-synthetic="translation"]), ins:not([data-shiro-synthetic="translation"]), sub:not([data-shiro-synthetic="translation"]), sup:not([data-shiro-synthetic="translation"]), small:not([data-shiro-synthetic="translation"]), cite:not([data-shiro-synthetic="translation"]), q:not([data-shiro-synthetic="translation"]), dfn:not([data-shiro-synthetic="translation"]), abbr:not([data-shiro-synthetic="translation"]), time:not([data-shiro-synthetic="translation"]), var:not([data-shiro-synthetic="translation"]), samp:not([data-shiro-synthetic="translation"]), kbd:not([data-shiro-synthetic="translation"]), code:not([data-shiro-synthetic="translation"]), pre:not([data-shiro-synthetic="translation"]), caption:not([data-shiro-synthetic="translation"]), label:not([data-shiro-synthetic="translation"]), summary:not([data-shiro-synthetic="translation"]) {
+p, div, span, li, blockquote, h1, h2, h3, h4, h5, h6, dt, dd, figcaption, em, strong, i, b, u, s, del, ins, sub, sup, small, cite, q, dfn, abbr, time, var, samp, kbd, code, pre, caption, label, summary {
   color: inherit !important;
 }
 table, thead, tbody, tr, th, td {
@@ -506,48 +502,6 @@ svg:not(:has(image)) :is([fill="#000" i], [fill="#000000" i], [fill="black" i], 
 h1, h2, h3, h4, h5, h6 {
   break-after: avoid-column;
   page-break-after: avoid;
-}
-html[data-shiro-trans-mode="original"] [data-shiro-synthetic="translation"] {
-  display: none !important;
-}
-html[data-shiro-trans-mode="bilingual"] [data-shiro-has-translation="ready"],
-html[data-shiro-trans-mode="bilingual"] [data-shiro-has-translation="streaming"] {
-  margin-block-end: 0 !important;
-}
-html[data-shiro-trans-mode="bilingual"] [data-shiro-synthetic="translation"] {
-  display: block;
-  margin-block-start: var(--shiro-bilingual-inner-gap);
-  margin-block-end: ${paragraphSpacingEm}em;
-  font-family: var(--shiro-trans-font) !important;
-  font-size: calc(var(--shiro-body-size) * var(--shiro-trans-scale));
-  line-height: var(--shiro-body-line-height);
-  color: var(--shiro-trans-fg-muted) !important;
-  break-inside: auto;
-}
-html[data-shiro-trans-mode="translated_only"] [data-shiro-has-translation="ready"]:not(td, th, caption) {
-  display: none !important;
-}
-html[data-shiro-trans-mode="translated_only"] :is(td, th, caption)[data-shiro-has-translation="ready"] {
-  font-size: 0 !important;
-  line-height: 0 !important;
-  color: transparent !important;
-}
-html[data-shiro-trans-mode="translated_only"] :is(td, th, caption)[data-shiro-has-translation="ready"] > :not([data-shiro-synthetic="translation"]) {
-  display: none !important;
-}
-html[data-shiro-trans-mode="translated_only"] :is(td, th, caption)[data-shiro-has-translation="ready"] > [data-shiro-synthetic="translation"] {
-  font-size: var(--shiro-body-size) !important;
-  line-height: var(--shiro-body-line-height) !important;
-}
-html[data-shiro-trans-mode="translated_only"] [data-shiro-synthetic="translation"] {
-  display: block;
-  font-family: var(--shiro-trans-font) !important;
-  color: var(--shiro-body-fg) !important;
-  break-inside: auto;
-}
-html:not([data-shiro-trans-mode="original"]) li[data-shiro-synthetic="translation"] {
-  display: block !important;
-  list-style: none !important;
 }`)
 
   return {

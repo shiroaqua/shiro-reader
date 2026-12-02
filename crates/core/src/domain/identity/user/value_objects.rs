@@ -10,10 +10,6 @@ use crate::domain::identity::user::errors::UserDomainError;
 pub struct UserId(Uuid);
 
 impl UserId {
-    pub fn new() -> Self {
-        Self(Uuid::new_v4())
-    }
-
     pub const fn from_uuid(id: Uuid) -> Self {
         Self(id)
     }
@@ -29,12 +25,6 @@ impl UserId {
     pub fn parse(value: impl AsRef<str>) -> Result<Self, UserDomainError> {
         let parsed = Uuid::parse_str(value.as_ref()).map_err(|_| UserDomainError::InvalidId)?;
         Ok(Self(parsed))
-    }
-}
-
-impl Default for UserId {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

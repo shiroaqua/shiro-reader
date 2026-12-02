@@ -5,12 +5,10 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use anyhow::Context;
 use pdfium_render::prelude::{Pdfium, PdfiumError};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 static BUNDLED_PDFIUM: OnceLock<Option<Arc<Mutex<Pdfium>>>> = OnceLock::new();
-static SERVER_PDFIUM: Mutex<Option<Arc<Mutex<Pdfium>>>> = Mutex::new(None);
 
 /// Loads the client's bundled PDFium library once per process.
 ///
@@ -26,57 +24,6 @@ pub fn load_bundled_pdfium(resource_dir: Option<&Path>) -> Option<Arc<Mutex<Pdfi
 pub fn load_pdfium_from_path(path: &Path) -> Result<Arc<Mutex<Pdfium>>, PdfiumError> {
     let pdfium = bind_path(path)?;
     Ok(Arc::new(Mutex::new(pdfium)))
-}
-
-/// Loads PDFium for the standalone server runtime: checks `libs_dir` first, then falls back
-/// to the system library.
-pub fn load_server_pdfium(libs_dir: &Path) -> anyhow::Result<Arc<Mutex<Pdfium>>> {
-    let mut shared = SERVER_PDFIUM
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Pdfium initialization lock poisoned"))?;
-    if let Some(pdfium) = shared.as_ref() {
-        return Ok(Arc::clone(pdfium));
-    }
-
-    let local_library = Pdfium::pdfium_platform_library_name_at_path(libs_dir);
-    let pdfium = if local_library.is_file() {
-        let resolved_path =
-            std::path::absolute(&local_library).unwrap_or_else(|_| local_library.clone());
-        match bind_path(&resolved_path) {
-            Ok(pdfium) => {
-                info!(path = %resolved_path.display(), "loaded Pdfium library");
-                pdfium
-            }
-            Err(local_error) => {
-                warn!(
-                    path = %resolved_path.display(),
-                    error = %local_error,
-                    "failed to load Pdfium from libs directory, falling back to system library"
-                );
-                bind_system_pdfium().map_err(|system_error| {
-                    anyhow::anyhow!(
-                        "failed to load Pdfium from {} ({local_error}) and system library ({system_error})",
-                        resolved_path.display()
-                    )
-                })?
-            }
-        }
-    } else {
-        debug!(
-            path = %local_library.display(),
-            "Pdfium library not found in libs directory, loading system library"
-        );
-        bind_system_pdfium().with_context(|| {
-            format!(
-                "failed to load Pdfium (not found at {} and system library unavailable)",
-                local_library.display()
-            )
-        })?
-    };
-
-    let pdfium = Arc::new(Mutex::new(pdfium));
-    *shared = Some(Arc::clone(&pdfium));
-    Ok(pdfium)
 }
 
 #[cfg(target_os = "android")]
@@ -177,14 +124,6 @@ pub fn resolve_desktop_candidates(
 
 fn bind_path(path: &Path) -> Result<Pdfium, PdfiumError> {
     match Pdfium::bind_to_library(path) {
-        Ok(bindings) => Ok(Pdfium::new(bindings)),
-        Err(PdfiumError::PdfiumLibraryBindingsAlreadyInitialized) => Ok(Pdfium::default()),
-        Err(err) => Err(err),
-    }
-}
-
-fn bind_system_pdfium() -> Result<Pdfium, PdfiumError> {
-    match Pdfium::bind_to_system_library() {
         Ok(bindings) => Ok(Pdfium::new(bindings)),
         Err(PdfiumError::PdfiumLibraryBindingsAlreadyInitialized) => Ok(Pdfium::default()),
         Err(err) => Err(err),

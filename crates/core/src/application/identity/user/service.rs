@@ -61,7 +61,7 @@ where
         &self,
         command: RegisterUserCommand,
     ) -> Result<(), IdentityApplicationError> {
-        let id = UserId::new();
+        let id = UserId::parse(command.id)?;
         let name = UserName::parse(command.name)?;
         let password_hash = UserPasswordHash::parse(self.crypto.hash_password(&command.password)?)?;
         let user = User::new(id, name, password_hash);

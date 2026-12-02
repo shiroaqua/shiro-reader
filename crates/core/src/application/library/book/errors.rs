@@ -50,27 +50,6 @@ pub enum BookApplicationError {
     #[error("invalid book identifier")]
     InvalidIdentifier,
 
-    #[error("unchanged book subtitle")]
-    SubtitleUnchanged,
-
-    #[error("unchanged book authors")]
-    AuthorsUnchanged,
-
-    #[error("unchanged book publisher")]
-    PublisherUnchanged,
-
-    #[error("unchanged book published date")]
-    PublishedDateUnchanged,
-
-    #[error("unchanged book language")]
-    LanguageUnchanged,
-
-    #[error("unchanged book description")]
-    DescriptionUnchanged,
-
-    #[error("unchanged book identifier")]
-    IdentifierUnchanged,
-
     #[error("reading unit offset must be finite and within [0.0, 1.0]")]
     InvalidReadingUnitOffset,
 

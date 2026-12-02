@@ -21,7 +21,7 @@ use shiro_core::{
             },
             queries::{
                 GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookMetadataQuery,
-                GetBookNavigationQuery, GetBookmarkQuery, GetBooksQuery, GetHighlightQuery,
+                GetBookNavigationQuery, GetBooksQuery, 
                 ListBookmarksQuery, ListHighlightsQuery,
             },
         },
@@ -779,24 +779,6 @@ impl ClientRuntime {
             })
     }
 
-    pub async fn get_bookmark(
-        &self,
-        book_id: String,
-        bookmark_id: String,
-    ) -> Result<BookmarkOutput, CommandErrorPayload> {
-        self.require_ready_library()?
-            .book_query_service()
-            .get_bookmark(GetBookmarkQuery {
-                book_id,
-                bookmark_id,
-            })
-            .await
-            .map_err(|err| {
-                self.error_dispatcher
-                    .dispatch_operation(ErrorCode::from(&err))
-            })
-    }
-
     pub async fn add_bookmark(
         &self,
         book_id: String,
@@ -806,12 +788,12 @@ impl ClientRuntime {
     ) -> Result<BookmarkOutput, CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .add_bookmark(AddBookmarkCommand {
+            .add_bookmark(AddBookmarkCommand::new(
                 book_id,
                 locator,
                 progression,
                 label,
-            })
+            ))
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -895,24 +877,6 @@ impl ClientRuntime {
             })
     }
 
-    pub async fn get_highlight(
-        &self,
-        book_id: String,
-        highlight_id: String,
-    ) -> Result<HighlightOutput, CommandErrorPayload> {
-        self.require_ready_library()?
-            .book_query_service()
-            .get_highlight(GetHighlightQuery {
-                book_id,
-                highlight_id,
-            })
-            .await
-            .map_err(|err| {
-                self.error_dispatcher
-                    .dispatch_operation(ErrorCode::from(&err))
-            })
-    }
-
     pub async fn add_highlight(
         &self,
         book_id: String,
@@ -923,13 +887,13 @@ impl ClientRuntime {
     ) -> Result<HighlightOutput, CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .add_highlight(AddHighlightCommand {
+            .add_highlight(AddHighlightCommand::new(
                 book_id,
                 locator,
                 progression,
                 quote,
                 appearance,
-            })
+            ))
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1046,7 +1010,6 @@ impl ClientRuntime {
             operation_id: op,
             restored_ids,
             failed,
-            skipped_ids: Vec::new(),
         })
     }
 
@@ -1504,13 +1467,13 @@ impl ClientRuntime {
         let output = self
             .require_ready_library()?
             .tag_command_service()
-            .define_tag(DefineTagCommand {
+            .define_tag(DefineTagCommand::new(
                 name,
                 parent_id,
                 color,
                 allows_value,
                 value_regex,
-            })
+            ))
             .await
             .map_err(|err| {
                 self.error_dispatcher

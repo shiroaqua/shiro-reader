@@ -16,9 +16,9 @@ use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 #[cfg(target_os = "android")]
 use crate::IMPORT_OPEN_UI_EVENT_NAME;
 
-#[cfg(target_os = "android")]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const ONGOING_THROTTLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(350);
-#[cfg(target_os = "android")]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const PERMISSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -364,13 +364,31 @@ pub(crate) async fn ensure_permission(app: &AppHandle) -> Result<(), ErrorCode> 
         return Err(ErrorCode::ImportNotificationPermissionRequired);
     };
 
-    let _guard = controller.permission_lock.lock().await;
-    let request_id = controller
-        .next_request_id
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    await_permission_with_timeout(
+        &controller.permission_lock,
+        &controller.pending_permissions,
+        &controller.next_request_id,
+        PERMISSION_TIMEOUT,
+        |request_id| dispatch_request_permission(app, request_id),
+    )
+    .await
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+async fn await_permission_with_timeout<F>(
+    permission_lock: &AsyncMutex<()>,
+    pending_permissions: &Mutex<HashMap<i64, oneshot::Sender<bool>>>,
+    next_request_id: &AtomicI64,
+    timeout: std::time::Duration,
+    request_permission: F,
+) -> Result<(), ErrorCode>
+where
+    F: FnOnce(i64) -> bool,
+{
+    let _guard = permission_lock.lock().await;
+    let request_id = next_request_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
-    controller
-        .pending_permissions
+    pending_permissions
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .insert(request_id, tx);
@@ -388,22 +406,33 @@ pub(crate) async fn ensure_permission(app: &AppHandle) -> Result<(), ErrorCode> 
         }
     }
     let _pending_guard = PendingGuard {
-        map: &controller.pending_permissions,
+        map: pending_permissions,
         request_id,
     };
 
-    if !dispatch_request_permission(app, request_id) {
+    if !request_permission(request_id) {
         return Err(ErrorCode::ImportNotificationPermissionRequired);
     }
 
-    match tokio::time::timeout(PERMISSION_TIMEOUT, rx).await {
+    match tokio::time::timeout(timeout, rx).await {
         Ok(Ok(true)) => Ok(()),
         _ => Err(ErrorCode::ImportNotificationPermissionRequired),
     }
 }
 
 #[cfg(target_os = "android")]
-async fn run_dispatch_loop(mut desired_rx: watch::Receiver<Option<DesiredNotification>>) {
+async fn run_dispatch_loop(desired_rx: watch::Receiver<Option<DesiredNotification>>) {
+    run_dispatch_loop_with(desired_rx, ONGOING_THROTTLE_INTERVAL, dispatch_to_android).await;
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+async fn run_dispatch_loop_with<F>(
+    mut desired_rx: watch::Receiver<Option<DesiredNotification>>,
+    throttle_interval: std::time::Duration,
+    mut dispatch: F,
+) where
+    F: FnMut(DesiredNotification),
+{
     let mut last_ongoing_sent: Option<tokio::time::Instant> = None;
     let mut last_ongoing_dispatched: Option<DesiredNotification> = None;
     let mut last_was_ongoing = false;
@@ -424,7 +453,7 @@ async fn run_dispatch_loop(mut desired_rx: watch::Receiver<Option<DesiredNotific
                     continue;
                 }
                 if last_was_ongoing && let Some(last) = last_ongoing_sent {
-                    let deadline = last + ONGOING_THROTTLE_INTERVAL;
+                    let deadline = last + throttle_interval;
                     let now = tokio::time::Instant::now();
                     if now < deadline {
                         tokio::select! {
@@ -439,11 +468,11 @@ async fn run_dispatch_loop(mut desired_rx: watch::Receiver<Option<DesiredNotific
                     }
                 }
                 last_ongoing_dispatched = Some(desired.clone());
-                dispatch_to_android(desired);
+                dispatch(desired);
                 last_ongoing_sent = Some(tokio::time::Instant::now());
                 last_was_ongoing = true;
             } else {
-                dispatch_to_android(desired);
+                dispatch(desired);
                 last_ongoing_dispatched = None;
                 last_ongoing_sent = None;
                 last_was_ongoing = false;
@@ -927,5 +956,220 @@ mod tests {
             Some(DesiredNotification::Completed { .. })
         ));
         assert!(planner.on_notification_dismissed());
+    }
+
+    #[test]
+    fn all_failed_copy_and_indeterminate_progress_are_localized_accurately() {
+        // 1. Indeterminate progress when total == 0 or all remaining tasks are still Queued.
+        let empty = snapshot_with(false, 0, 0, 0, vec![]);
+        assert_eq!(compute_overall_progress(&empty), (0, true));
+
+        let queued_only = snapshot_with(
+            true,
+            2,
+            0,
+            0,
+            vec![
+                ImportTaskDto {
+                    id: 1,
+                    file_name: "q1.epub".to_owned(),
+                    status: ImportTaskStatusDto::Queued,
+                },
+                ImportTaskDto {
+                    id: 2,
+                    file_name: "q2.epub".to_owned(),
+                    status: ImportTaskStatusDto::Queued,
+                },
+            ],
+        );
+        assert_eq!(compute_overall_progress(&queued_only), (0, true));
+
+        let mut planner = NotificationPlanner::new(AppLocale::En);
+        assert_eq!(
+            planner.on_snapshot(&queued_only),
+            Some(DesiredNotification::Ongoing {
+                title: "Importing books (0/2)".to_owned(),
+                body: "0% complete · Tap to view details".to_owned(),
+                progress: 0,
+                max: 100,
+                indeterminate: true,
+            })
+        );
+
+        // 2. All-failed completion copy in English and Chinese.
+        let all_failed = snapshot_with(true, 0, 0, 2, vec![failed_task(1), failed_task(2)]);
+        assert_eq!(
+            planner.on_snapshot(&all_failed),
+            Some(DesiredNotification::Completed {
+                title: "Import failed".to_owned(),
+                body: "2 failed · Tap to view details".to_owned(),
+            })
+        );
+
+        planner.set_locale(AppLocale::Zh);
+        assert_eq!(
+            planner.on_snapshot(&all_failed),
+            Some(DesiredNotification::Completed {
+                title: "导入未成功".to_owned(),
+                body: "2 本书籍导入失败 · 点击查看详情".to_owned(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_loop_throttles_rapid_ongoing_updates_by_350ms_and_flushes_terminal_immediately()
+    {
+        use std::time::{Duration, Instant};
+
+        let (tx, rx) = watch::channel(None);
+        let events: Arc<Mutex<Vec<(Instant, DesiredNotification)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+
+        let events_clone = Arc::clone(&events);
+        let notify_clone = Arc::clone(&notify);
+        let loop_handle = tokio::spawn(async move {
+            run_dispatch_loop_with(rx, ONGOING_THROTTLE_INTERVAL, move |item| {
+                events_clone.lock().unwrap().push((Instant::now(), item));
+                notify_clone.notify_waiters();
+            })
+            .await;
+        });
+
+        let ongoing = |progress: i32| DesiredNotification::Ongoing {
+            title: "Importing".to_owned(),
+            body: format!("{progress}%"),
+            progress,
+            max: 100,
+            indeterminate: false,
+        };
+
+        // First ongoing notification dispatches immediately without waiting 350ms.
+        let t0 = Instant::now();
+        tx.send(Some(ongoing(10))).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), notify.notified())
+            .await
+            .expect("first ongoing dispatch");
+        assert_eq!(events.lock().unwrap().len(), 1);
+        assert!(events.lock().unwrap()[0].0.duration_since(t0) < Duration::from_millis(150));
+
+        // Burst of 20%, 30%, 40% inside the 350ms throttle window coalesces to 40% after >=350ms.
+        tx.send(Some(ongoing(20))).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        tx.send(Some(ongoing(30))).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        tx.send(Some(ongoing(40))).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while events.lock().unwrap().len() < 2 {
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("coalesced ongoing dispatch");
+
+        {
+            let recorded = events.lock().unwrap();
+            assert_eq!(recorded.len(), 2);
+            assert_eq!(recorded[1].1, ongoing(40));
+            let gap = recorded[1].0.duration_since(recorded[0].0);
+            assert!(
+                gap >= Duration::from_millis(330),
+                "second ongoing must respect 350ms throttle, got {gap:?}"
+            );
+        }
+
+        // Duplicate ongoing payload is ignored; Completed bypasses throttle immediately.
+        tx.send(Some(ongoing(40))).unwrap();
+        let completed = DesiredNotification::Completed {
+            title: "Import complete".to_owned(),
+            body: "1 imported".to_owned(),
+        };
+        let t_complete = Instant::now();
+        tx.send(Some(completed.clone())).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while events.lock().unwrap().len() < 3 {
+                notify.notified().await;
+            }
+        })
+        .await
+        .expect("immediate completed dispatch");
+
+        {
+            let recorded = events.lock().unwrap();
+            assert_eq!(recorded.len(), 3);
+            assert_eq!(recorded[2].1, completed);
+            assert!(
+                recorded[2].0.duration_since(t_complete) < Duration::from_millis(150),
+                "terminal notification must bypass 350ms ongoing throttle"
+            );
+        }
+
+        drop(tx);
+        loop_handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn permission_request_enforces_timeout_rejection_grant_and_cleans_pending_map() {
+        use std::time::Duration;
+
+        let lock = AsyncMutex::new(());
+        let pending: Mutex<HashMap<i64, oneshot::Sender<bool>>> = Mutex::new(HashMap::new());
+        let next_id = AtomicI64::new(1);
+
+        let timeout_err = await_permission_with_timeout(
+            &lock,
+            &pending,
+            &next_id,
+            Duration::from_millis(40),
+            |_req_id| true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(timeout_err, ErrorCode::ImportNotificationPermissionRequired);
+        assert!(pending.lock().unwrap().is_empty());
+
+        let dispatch_err = await_permission_with_timeout(
+            &lock,
+            &pending,
+            &next_id,
+            Duration::from_secs(1),
+            |_req_id| false,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(dispatch_err, ErrorCode::ImportNotificationPermissionRequired);
+        assert!(pending.lock().unwrap().is_empty());
+
+        let denied_err = await_permission_with_timeout(
+            &lock,
+            &pending,
+            &next_id,
+            Duration::from_secs(1),
+            |req_id| {
+                let tx = pending.lock().unwrap().remove(&req_id).unwrap();
+                let _ = tx.send(false);
+                true
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied_err, ErrorCode::ImportNotificationPermissionRequired);
+        assert!(pending.lock().unwrap().is_empty());
+
+        await_permission_with_timeout(
+            &lock,
+            &pending,
+            &next_id,
+            Duration::from_secs(1),
+            |req_id| {
+                let tx = pending.lock().unwrap().remove(&req_id).unwrap();
+                let _ = tx.send(true);
+                true
+            },
+        )
+        .await
+        .expect("granted permission should succeed");
+        assert!(pending.lock().unwrap().is_empty());
     }
 }

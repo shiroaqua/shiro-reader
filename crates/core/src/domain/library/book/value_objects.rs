@@ -59,10 +59,6 @@ impl From<blake3::Hash> for BookHash {
 }
 
 impl BookId {
-    pub fn new() -> Self {
-        Self(Uuid::new_v4())
-    }
-
     pub const fn from_uuid(id: Uuid) -> Self {
         Self(id)
     }
@@ -83,12 +79,6 @@ impl BookId {
 
         let parsed = Uuid::parse_str(raw).map_err(|_| BookDomainError::InvalidId)?;
         Ok(Self(parsed))
-    }
-}
-
-impl Default for BookId {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -842,7 +832,7 @@ fn is_isbn10_mod11_valid(chars: &[u8]) -> bool {
         };
         sum += val * (10 - idx as u32);
     }
-    sum % 11 == 0
+    sum.is_multiple_of(11)
 }
 
 fn is_issn_mod11_valid(chars: &[u8]) -> bool {
@@ -865,7 +855,7 @@ fn is_issn_mod11_valid(chars: &[u8]) -> bool {
         };
         sum += val * (8 - idx as u32);
     }
-    sum % 11 == 0
+    sum.is_multiple_of(11)
 }
 
 fn parse_isbn13(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
@@ -967,7 +957,7 @@ fn parse_ismn10(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
         .enumerate()
         .map(|(i, &b)| u32::from(b - b'0') * if i % 2 == 0 { 1 } else { 3 })
         .sum::<u32>();
-    if sum % 10 != 0 {
+    if !sum.is_multiple_of(10) {
         return Err(BookMetadataDomainError::InvalidIdentifier);
     }
     Ok(BookIdentifier {
@@ -1377,11 +1367,10 @@ fn parse_lccn(raw: &str) -> Result<BookIdentifier, BookMetadataDomainError> {
         {
             return Err(BookMetadataDomainError::InvalidIdentifier);
         }
-        if y.len() == 2 && y.bytes().all(|b| b.is_ascii_digit()) {
-            (y, format!("{s:0>6}"))
-        } else if y.len() == 4
-            && prefix_len <= 2
-            && parse_ascii_int::<u16>(y, 2001..=2100).is_some()
+        if (y.len() == 2 && y.bytes().all(|b| b.is_ascii_digit()))
+            || (y.len() == 4
+                && prefix_len <= 2
+                && parse_ascii_int::<u16>(y, 2001..=2100).is_some())
         {
             (y, format!("{s:0>6}"))
         } else {
@@ -1622,10 +1611,6 @@ pub const MAX_BOOKMARK_LABEL_CHARS: usize = 256;
 pub struct BookmarkId(Uuid);
 
 impl BookmarkId {
-    pub fn new() -> Self {
-        Self(Uuid::new_v4())
-    }
-
     pub const fn from_uuid(id: Uuid) -> Self {
         Self(id)
     }
@@ -1646,12 +1631,6 @@ impl BookmarkId {
         Uuid::parse_str(raw)
             .map(Self)
             .map_err(|_| BookmarkDomainError::InvalidId)
-    }
-}
-
-impl Default for BookmarkId {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

@@ -101,7 +101,7 @@ impl ImportTarget {
     ) -> Result<GetBookOutput, ErrorCode> {
         self.0
             .book_command_service()
-            .add_book(AddBookCommand { title, file_hash })
+            .add_book(AddBookCommand::new(title, file_hash))
             .await
             .map(Into::into)
             .map_err(|err| ErrorCode::from(&err))
@@ -415,7 +415,7 @@ where
 
     let created = library
         .book_command_service()
-        .add_book(AddBookCommand { title, file_hash })
+        .add_book(AddBookCommand::new(title, file_hash))
         .await
         .map_err(|err| ErrorCode::from(&err))?;
 
@@ -568,17 +568,7 @@ mod tests {
     #[tokio::test]
     async fn stage_book_accepts_reordered_epub_and_preserves_slash_in_embedded_title() {
         fn build_reordered_epub_with_slash_title() -> Vec<u8> {
-            fn crc32(data: &[u8]) -> u32 {
-                let mut crc = 0xFFFF_FFFFu32;
-                for &byte in data {
-                    crc ^= u32::from(byte);
-                    for _ in 0..8 {
-                        let mask = (crc & 1).wrapping_neg();
-                        crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-                    }
-                }
-                !crc
-            }
+            use crate::test_support::{ZipMethod, build_zip};
 
             let container = br#"<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -599,66 +589,12 @@ mod tests {
             let ch1 = br#"<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml"><body><p>Large leading chapter payload exceeding sixty-four bytes so mimetype appears well past the initial header slice.</p></body></html>"#;
 
-            let entries: [(&str, &[u8]); 4] = [
-                ("OEBPS/ch1.xhtml", ch1),
-                ("META-INF/container.xml", container),
-                ("OEBPS/package.opf", opf),
-                ("mimetype", b"application/epub+zip"),
-            ];
-
-            let mut out = Vec::new();
-            let mut cd = Vec::new();
-            for &(name, data) in &entries {
-                let offset = out.len() as u32;
-                let crc = crc32(data);
-                let size = data.len() as u32;
-                let name_len = name.len() as u16;
-                out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-                out.extend_from_slice(&20u16.to_le_bytes());
-                out.extend_from_slice(&0u16.to_le_bytes());
-                out.extend_from_slice(&0u16.to_le_bytes());
-                out.extend_from_slice(&0u16.to_le_bytes());
-                out.extend_from_slice(&0u16.to_le_bytes());
-                out.extend_from_slice(&crc.to_le_bytes());
-                out.extend_from_slice(&size.to_le_bytes());
-                out.extend_from_slice(&size.to_le_bytes());
-                out.extend_from_slice(&name_len.to_le_bytes());
-                out.extend_from_slice(&0u16.to_le_bytes());
-                out.extend_from_slice(name.as_bytes());
-                out.extend_from_slice(data);
-
-                cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-                cd.extend_from_slice(&20u16.to_le_bytes());
-                cd.extend_from_slice(&20u16.to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&crc.to_le_bytes());
-                cd.extend_from_slice(&size.to_le_bytes());
-                cd.extend_from_slice(&size.to_le_bytes());
-                cd.extend_from_slice(&name_len.to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&0u16.to_le_bytes());
-                cd.extend_from_slice(&0u32.to_le_bytes());
-                cd.extend_from_slice(&offset.to_le_bytes());
-                cd.extend_from_slice(name.as_bytes());
-            }
-            let cd_offset = out.len() as u32;
-            let cd_size = cd.len() as u32;
-            let count = entries.len() as u16;
-            out.extend_from_slice(&cd);
-            out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&count.to_le_bytes());
-            out.extend_from_slice(&count.to_le_bytes());
-            out.extend_from_slice(&cd_size.to_le_bytes());
-            out.extend_from_slice(&cd_offset.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out
+            build_zip(&[
+                ("OEBPS/ch1.xhtml", ch1, ZipMethod::Stored),
+                ("META-INF/container.xml", container, ZipMethod::Stored),
+                ("OEBPS/package.opf", opf, ZipMethod::Stored),
+                ("mimetype", b"application/epub+zip", ZipMethod::Stored),
+            ])
         }
 
         let dir = tempfile::tempdir().unwrap();

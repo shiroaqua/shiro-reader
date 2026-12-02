@@ -131,6 +131,16 @@ export function inspectElfX86_64Buffer(buf, label, { allowedTypes = [2, 3] } = {
   })
 }
 
+export function assertAllowedDtNeeded(needed, allowedDtNeeded, label) {
+  if (Array.isArray(allowedDtNeeded)) {
+    const allowSet = new Set(allowedDtNeeded)
+    const unexpected = needed.filter((lib) => !allowSet.has(lib))
+    if (unexpected.length > 0) {
+      fail(`${label} has unexpected DT_NEEDED libraries: ${unexpected.join(", ")}`)
+    }
+  }
+}
+
 function inspectElfDtNeeded(filePath, headerInfo, { readelfPath, allowedDtNeeded, requireReadelf }) {
   if (!readelfPath) {
     if (requireReadelf) {
@@ -146,13 +156,7 @@ function inspectElfDtNeeded(filePath, headerInfo, { readelfPath, allowedDtNeeded
     if (match) needed.push(match[1])
   }
 
-  if (Array.isArray(allowedDtNeeded)) {
-    const allowSet = new Set(allowedDtNeeded)
-    const unexpected = needed.filter((lib) => !allowSet.has(lib))
-    if (unexpected.length > 0) {
-      fail(`${filePath} has unexpected DT_NEEDED libraries: ${unexpected.join(", ")}`)
-    }
-  }
+  assertAllowedDtNeeded(needed, allowedDtNeeded, filePath)
 
   return {
     ...headerInfo,

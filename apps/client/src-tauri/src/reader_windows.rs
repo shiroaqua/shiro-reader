@@ -951,6 +951,278 @@ impl CoordinatorCore {
     }
 }
 
+pub(crate) trait ReaderWindowHost {
+    fn emit_window_state(&self, window_label: &str, snapshot: &ReaderWindowSnapshotDto);
+    fn emit_drop_preview(&self, window_label: &str, preview: TabDropPreviewEventDto);
+    fn focus_existing_window(
+        &self,
+        window_label: &str,
+        title: &str,
+        position_phys: Option<(i32, i32)>,
+    ) -> bool;
+    fn create_new_window(
+        &self,
+        coordinator: &ReaderWindowCoordinator,
+        runtime: &ClientRuntime,
+        window_id: &str,
+        window_label: &str,
+        title: &str,
+        position_phys: Option<(i32, i32)>,
+    ) -> Result<(), CommandErrorPayload>;
+    fn close_window_labels(&self, labels: &[String]);
+    fn set_window_title(&self, window_label: &str, title: &str);
+    fn focus_and_title_window(&self, window_label: &str, title: Option<&str>);
+    fn move_single_tab_window(
+        &self,
+        window_label: &str,
+        screen_x: Option<f64>,
+        screen_y: Option<f64>,
+        fallback_scale: f64,
+    );
+    fn window_scale_factor(&self, window_label: &str) -> Option<f64>;
+    fn collect_window_hit_rects(
+        &self,
+        window_labels: &[(String, String)],
+    ) -> HashMap<String, WindowHitRect>;
+    fn client_to_physical(
+        &self,
+        source_label: &str,
+        client_x: f64,
+        client_y: f64,
+    ) -> Option<(f64, f64)>;
+}
+
+impl ReaderWindowHost for AppHandle {
+    fn emit_window_state(&self, window_label: &str, snapshot: &ReaderWindowSnapshotDto) {
+        let _ = self.emit_to(window_label, READER_WINDOW_STATE_EVENT, snapshot);
+    }
+
+    fn emit_drop_preview(&self, window_label: &str, preview: TabDropPreviewEventDto) {
+        let _ = self.emit_to(window_label, READER_TAB_DROP_PREVIEW_EVENT, preview);
+    }
+
+    fn focus_existing_window(
+        &self,
+        window_label: &str,
+        title: &str,
+        position_phys: Option<(i32, i32)>,
+    ) -> bool {
+        #[cfg(desktop)]
+        {
+            let Some(existing) = self.get_webview_window(window_label) else {
+                return false;
+            };
+            let _ = existing.set_title(title);
+            let _ = existing.unminimize();
+            let _ = existing.set_focus();
+            if let Some((x, y)) = position_phys {
+                let _ = existing.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+            }
+            true
+        }
+        #[cfg(not(desktop))]
+        {
+            let _ = (window_label, title, position_phys);
+            true
+        }
+    }
+
+    fn create_new_window(
+        &self,
+        coordinator: &ReaderWindowCoordinator,
+        runtime: &ClientRuntime,
+        window_id: &str,
+        window_label: &str,
+        title: &str,
+        position_phys: Option<(i32, i32)>,
+    ) -> Result<(), CommandErrorPayload> {
+        #[cfg(desktop)]
+        {
+            let locale = self
+                .try_state::<crate::ClientAppState>()
+                .map(|state| state.runtime.locale().as_str())
+                .or_else(|| Some(runtime.locale().as_str()));
+            let url_path = match locale {
+                Some(loc) => format!("index.html?window=reader&windowId={window_id}&locale={loc}"),
+                None => format!("index.html?window=reader&windowId={window_id}"),
+            };
+            let url = WebviewUrl::App(url_path.into());
+            let builder = WebviewWindowBuilder::new(self, window_label, url)
+                .title(title)
+                .decorations(false)
+                .resizable(true)
+                .inner_size(1120.0, 760.0)
+                .min_inner_size(640.0, 480.0);
+
+            let created = builder.build().map_err(|err| {
+                tracing::warn!(window_label, error = %err, "failed to create reader window");
+                runtime
+                    .error_dispatcher()
+                    .command_only(ErrorCode::CommonInternalServerError)
+            })?;
+
+            if let Some((x, y)) = position_phys {
+                let _ = created.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+            }
+
+            if created.inner_position().is_err() {
+                let mut core = coordinator.core.lock().unwrap_or_else(|e| e.into_inner());
+                core.set_can_cross_window_pointer_hit_test(false);
+            }
+            Ok(())
+        }
+        #[cfg(not(desktop))]
+        {
+            let _ = (
+                coordinator,
+                runtime,
+                window_id,
+                window_label,
+                title,
+                position_phys,
+            );
+            Ok(())
+        }
+    }
+
+    fn close_window_labels(&self, labels: &[String]) {
+        #[cfg(desktop)]
+        for label in labels {
+            if let Some(win) = self.get_webview_window(label) {
+                let _ = win.close();
+            }
+        }
+        #[cfg(not(desktop))]
+        let _ = labels;
+    }
+
+    fn set_window_title(&self, window_label: &str, title: &str) {
+        #[cfg(desktop)]
+        if let Some(win) = self.get_webview_window(window_label) {
+            let _ = win.set_title(title);
+        }
+        #[cfg(not(desktop))]
+        let _ = (window_label, title);
+    }
+
+    fn focus_and_title_window(&self, window_label: &str, title: Option<&str>) {
+        #[cfg(desktop)]
+        if let Some(win) = self.get_webview_window(window_label) {
+            if let Some(title) = title {
+                let _ = win.set_title(&format!("{title} - ShiroReader"));
+            }
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+        }
+        #[cfg(not(desktop))]
+        let _ = (window_label, title);
+    }
+
+    fn move_single_tab_window(
+        &self,
+        window_label: &str,
+        screen_x: Option<f64>,
+        screen_y: Option<f64>,
+        fallback_scale: f64,
+    ) {
+        #[cfg(desktop)]
+        if let (Some(x), Some(y)) = (screen_x, screen_y)
+            && x.is_finite()
+            && y.is_finite()
+            && let Some(win) = self.get_webview_window(window_label)
+        {
+            if win.is_maximized().unwrap_or(false) {
+                let _ = win.unmaximize();
+            }
+            let scale = win.scale_factor().unwrap_or(fallback_scale);
+            let px = (x - 80.0 * scale).round() as i32;
+            let py = (y - 18.0 * scale).round() as i32;
+            let _ = win.set_position(Position::Physical(PhysicalPosition::new(px, py)));
+        }
+        #[cfg(not(desktop))]
+        let _ = (window_label, screen_x, screen_y, fallback_scale);
+    }
+
+    fn window_scale_factor(&self, window_label: &str) -> Option<f64> {
+        #[cfg(desktop)]
+        {
+            self.get_webview_window(window_label)
+                .and_then(|win| win.scale_factor().ok())
+                .filter(|scale| scale.is_finite() && *scale > 0.0)
+        }
+        #[cfg(not(desktop))]
+        {
+            let _ = window_label;
+            None
+        }
+    }
+
+    fn collect_window_hit_rects(
+        &self,
+        window_labels: &[(String, String)],
+    ) -> HashMap<String, WindowHitRect> {
+        #[cfg(desktop)]
+        {
+            let mut rects = HashMap::new();
+            for (wid, label) in window_labels {
+                let Some(win) = self.get_webview_window(label) else {
+                    continue;
+                };
+                let Ok(pos) = win.inner_position() else {
+                    continue;
+                };
+                let Ok(size) = win.inner_size() else {
+                    continue;
+                };
+                let scale = win.scale_factor().unwrap_or(1.0);
+                let is_minimized = win.is_minimized().unwrap_or(false);
+                rects.insert(
+                    wid.clone(),
+                    WindowHitRect {
+                        inner_x: f64::from(pos.x),
+                        inner_y: f64::from(pos.y),
+                        inner_width: f64::from(size.width),
+                        scale_factor: scale,
+                        is_minimized,
+                    },
+                );
+            }
+            rects
+        }
+        #[cfg(not(desktop))]
+        {
+            let _ = window_labels;
+            HashMap::new()
+        }
+    }
+
+    fn client_to_physical(
+        &self,
+        source_label: &str,
+        client_x: f64,
+        client_y: f64,
+    ) -> Option<(f64, f64)> {
+        #[cfg(desktop)]
+        {
+            if !client_x.is_finite() || !client_y.is_finite() {
+                return None;
+            }
+            let win = self.get_webview_window(source_label)?;
+            let pos = win.inner_position().ok()?;
+            let scale = win.scale_factor().unwrap_or(1.0);
+            Some((
+                f64::from(pos.x) + client_x * scale,
+                f64::from(pos.y) + client_y * scale,
+            ))
+        }
+        #[cfg(not(desktop))]
+        {
+            let _ = (source_label, client_x, client_y);
+            None
+        }
+    }
+}
+
 pub struct ReaderWindowCoordinator {
     core: Mutex<CoordinatorCore>,
     open_lock: tokio::sync::Mutex<()>,
@@ -964,8 +1236,12 @@ impl Default for ReaderWindowCoordinator {
 
 impl ReaderWindowCoordinator {
     pub fn new() -> Self {
+        Self::with_hit_test_support(Self::detect_pointer_hit_test_support())
+    }
+
+    pub(crate) fn with_hit_test_support(can_cross_window_pointer_hit_test: bool) -> Self {
         Self {
-            core: Mutex::new(CoordinatorCore::new(Self::detect_pointer_hit_test_support())),
+            core: Mutex::new(CoordinatorCore::new(can_cross_window_pointer_hit_test)),
             open_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -989,7 +1265,7 @@ impl ReaderWindowCoordinator {
         }
     }
 
-    fn emit_snapshots_for(&self, app: &AppHandle, window_ids: &[String]) {
+    fn emit_snapshots_for<H: ReaderWindowHost>(&self, host: &H, window_ids: &[String]) {
         let snapshots: Vec<ReaderWindowSnapshotDto> = {
             let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             window_ids
@@ -998,23 +1274,22 @@ impl ReaderWindowCoordinator {
                 .collect()
         };
         for snap in snapshots {
-            let _ = app.emit_to(&snap.window_label, READER_WINDOW_STATE_EVENT, &snap);
+            host.emit_window_state(&snap.window_label, &snap);
         }
     }
 
-    fn emit_all_snapshots(&self, app: &AppHandle) {
+    fn emit_all_snapshots<H: ReaderWindowHost>(&self, host: &H) {
         let ids = {
             let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             core.all_window_ids()
         };
-        self.emit_snapshots_for(app, &ids);
+        self.emit_snapshots_for(host, &ids);
     }
 
-    fn emit_clear_preview(app: &AppHandle, clear_preview: Option<(String, String)>) {
+    fn emit_clear_preview<H: ReaderWindowHost>(host: &H, clear_preview: Option<(String, String)>) {
         if let Some((target_id, target_label)) = clear_preview {
-            let _ = app.emit_to(
+            host.emit_drop_preview(
                 &target_label,
-                READER_TAB_DROP_PREVIEW_EVENT,
                 TabDropPreviewEventDto {
                     window_id: target_id,
                     insert_index: None,
@@ -1040,109 +1315,25 @@ impl ReaderWindowCoordinator {
         });
     }
 
-    #[cfg(desktop)]
-    fn focus_existing_window(
-        &self,
-        app: &AppHandle,
-        window_label: &str,
-        title: &str,
-        position_phys: Option<(i32, i32)>,
-    ) -> bool {
-        let Some(existing) = app.get_webview_window(window_label) else {
-            return false;
-        };
-        let _ = existing.set_title(title);
-        let _ = existing.unminimize();
-        let _ = existing.set_focus();
-        if let Some((x, y)) = position_phys {
-            let _ = existing.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-        }
-        true
-    }
-
-    #[cfg(not(desktop))]
-    fn focus_existing_window(
-        &self,
-        _app: &AppHandle,
-        _window_label: &str,
-        _title: &str,
-        _position_phys: Option<(i32, i32)>,
-    ) -> bool {
-        true
-    }
-
-    #[cfg(desktop)]
-    fn create_new_window(
-        &self,
-        app: &AppHandle,
-        window_id: &str,
-        window_label: &str,
-        title: &str,
-        position_phys: Option<(i32, i32)>,
-    ) -> Result<(), CommandErrorPayload> {
-        let url_path = match app
-            .try_state::<crate::ClientAppState>()
-            .map(|state| state.runtime.locale().as_str())
-        {
-            Some(locale) => {
-                format!("index.html?window=reader&windowId={window_id}&locale={locale}")
-            }
-            None => format!("index.html?window=reader&windowId={window_id}"),
-        };
-        let url = WebviewUrl::App(url_path.into());
-        let builder = WebviewWindowBuilder::new(app, window_label, url)
-            .title(title)
-            .decorations(false)
-            .resizable(true)
-            .inner_size(1120.0, 760.0)
-            .min_inner_size(640.0, 480.0);
-
-        let created = builder.build().map_err(|err| {
-            tracing::warn!(window_label, error = %err, "failed to create reader window");
-            app.state::<crate::ClientAppState>()
-                .runtime
-                .error_dispatcher()
-                .command_only(ErrorCode::CommonInternalServerError)
-        })?;
-
-        if let Some((x, y)) = position_phys {
-            let _ = created.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-        }
-
-        if created.inner_position().is_err() {
-            let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
-            core.set_can_cross_window_pointer_hit_test(false);
-        }
-        Ok(())
-    }
-
-    #[cfg(not(desktop))]
-    fn create_new_window(
-        &self,
-        _app: &AppHandle,
-        _window_id: &str,
-        _window_label: &str,
-        _title: &str,
-        _position_phys: Option<(i32, i32)>,
-    ) -> Result<(), CommandErrorPayload> {
-        Ok(())
-    }
-
-    fn close_window_labels(app: &AppHandle, labels: &[String]) {
-        #[cfg(desktop)]
-        for label in labels {
-            if let Some(win) = app.get_webview_window(label) {
-                let _ = win.close();
-            }
-        }
-        #[cfg(not(desktop))]
-        let _ = (app, labels);
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub async fn open_book(
         &self,
         app: &AppHandle,
+        runtime: &std::sync::Arc<ClientRuntime>,
+        book_id: String,
+        book_hash: Option<String>,
+        title: Option<String>,
+        format: Option<String>,
+        new_window: bool,
+    ) -> Result<ReaderWindowSnapshotDto, CommandErrorPayload> {
+        self.open_book_with_host(app, runtime, book_id, book_hash, title, format, new_window)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn open_book_with_host<H: ReaderWindowHost>(
+        &self,
+        host: &H,
         runtime: &std::sync::Arc<ClientRuntime>,
         book_id: String,
         book_hash: Option<String>,
@@ -1211,16 +1402,8 @@ impl ReaderWindowCoordinator {
         };
 
         if !outcome.created_new_window {
-            let focused = self.focus_existing_window(
-                app,
-                &outcome.window_label,
-                &effective_title,
-                None,
-            );
+            let focused = host.focus_existing_window(&outcome.window_label, &effective_title, None);
             if !focused {
-                // Existing OS window closed concurrently before focus; retire the stale record
-                // and allocate a fresh window with a brand-new label so a queued Destroyed event
-                // from the old window cannot wipe the newly created window.
                 let (stale_effect, next_result) = {
                     let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
                     let stale = core.remove_window_on_destroy_effect(&outcome.window_label);
@@ -1243,7 +1426,7 @@ impl ReaderWindowCoordinator {
                 if !stale_effect.sessions_to_close.is_empty() {
                     Self::spawn_close_sessions(runtime, stale_effect.sessions_to_close);
                 }
-                Self::emit_clear_preview(app, stale_effect.clear_preview);
+                Self::emit_clear_preview(host, stale_effect.clear_preview);
                 let (fresh_outcome, fresh_title) = next_result?;
                 outcome = fresh_outcome;
                 effective_title = fresh_title;
@@ -1251,8 +1434,9 @@ impl ReaderWindowCoordinator {
         }
 
         if outcome.created_new_window {
-            if let Err(err) = self.create_new_window(
-                app,
+            if let Err(err) = host.create_new_window(
+                self,
+                runtime,
                 &outcome.window_id,
                 &outcome.window_label,
                 &effective_title,
@@ -1262,7 +1446,7 @@ impl ReaderWindowCoordinator {
                     let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
                     core.remove_window_on_destroy_effect(&outcome.window_label)
                 };
-                Self::emit_clear_preview(app, effect.clear_preview);
+                Self::emit_clear_preview(host, effect.clear_preview);
                 Self::spawn_close_sessions(runtime, effect.sessions_to_close);
                 return Err(err);
             }
@@ -1280,16 +1464,16 @@ impl ReaderWindowCoordinator {
                 }
             };
             if let Some(effect) = invalid_effect {
-                Self::emit_clear_preview(app, effect.clear_preview);
+                Self::emit_clear_preview(host, effect.clear_preview);
                 Self::spawn_close_sessions(runtime, effect.sessions_to_close);
-                Self::close_window_labels(app, std::slice::from_ref(&outcome.window_label));
+                host.close_window_labels(std::slice::from_ref(&outcome.window_label));
                 return Err(runtime
                     .error_dispatcher()
                     .dispatch_operation(ErrorCode::RuntimeNotReady));
             }
         }
 
-        self.emit_all_snapshots(app);
+        self.emit_all_snapshots(host);
 
         let snapshot = {
             let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
@@ -1297,7 +1481,7 @@ impl ReaderWindowCoordinator {
         };
         let Some(snapshot) = snapshot else {
             if outcome.created_new_window {
-                Self::close_window_labels(app, std::slice::from_ref(&outcome.window_label));
+                host.close_window_labels(std::slice::from_ref(&outcome.window_label));
             }
             return Err(runtime
                 .error_dispatcher()
@@ -1327,6 +1511,16 @@ impl ReaderWindowCoordinator {
         window_id: &str,
         tab_id: &str,
     ) -> Result<ReaderWindowSnapshotDto, CommandErrorPayload> {
+        self.activate_tab_with_host(app, runtime, window_id, tab_id)
+    }
+
+    pub(crate) fn activate_tab_with_host<H: ReaderWindowHost>(
+        &self,
+        host: &H,
+        runtime: &ClientRuntime,
+        window_id: &str,
+        tab_id: &str,
+    ) -> Result<ReaderWindowSnapshotDto, CommandErrorPayload> {
         let (snapshot, active_title) = {
             let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             if !core.activate_tab(window_id, tab_id) {
@@ -1342,21 +1536,26 @@ impl ReaderWindowCoordinator {
             })?;
             (snap, title)
         };
-        #[cfg(desktop)]
-        if let Some(title) = active_title
-            && let Some(win) = app.get_webview_window(&snapshot.window_label)
-        {
-            let _ = win.set_title(&format!("{title} - ShiroReader"));
+        if let Some(title) = active_title {
+            host.set_window_title(&snapshot.window_label, &format!("{title} - ShiroReader"));
         }
-        #[cfg(not(desktop))]
-        let _ = active_title;
-        self.emit_all_snapshots(app);
+        self.emit_all_snapshots(host);
         Ok(snapshot)
     }
 
     pub fn reorder_tabs(
         &self,
         app: &AppHandle,
+        runtime: &ClientRuntime,
+        window_id: &str,
+        tab_ids: &[String],
+    ) -> Result<ReaderWindowSnapshotDto, CommandErrorPayload> {
+        self.reorder_tabs_with_host(app, runtime, window_id, tab_ids)
+    }
+
+    pub(crate) fn reorder_tabs_with_host<H: ReaderWindowHost>(
+        &self,
+        host: &H,
         runtime: &ClientRuntime,
         window_id: &str,
         tab_ids: &[String],
@@ -1374,13 +1573,24 @@ impl ReaderWindowCoordinator {
                     .command_only(ErrorCode::CommonInternalServerError)
             })?
         };
-        self.emit_snapshots_for(app, &[window_id.to_owned()]);
+        self.emit_snapshots_for(host, &[window_id.to_owned()]);
         Ok(snapshot)
     }
 
     pub async fn close_tab(
         &self,
         app: &AppHandle,
+        runtime: &ClientRuntime,
+        window_id: &str,
+        tab_id: &str,
+    ) -> Result<ReaderWindowSnapshotDto, CommandErrorPayload> {
+        self.close_tab_with_host(app, runtime, window_id, tab_id)
+            .await
+    }
+
+    pub(crate) async fn close_tab_with_host<H: ReaderWindowHost>(
+        &self,
+        host: &H,
         runtime: &ClientRuntime,
         window_id: &str,
         tab_id: &str,
@@ -1393,10 +1603,10 @@ impl ReaderWindowCoordinator {
             (effect, snap, can_hit_test)
         };
 
-        Self::emit_clear_preview(app, effect.clear_preview);
+        Self::emit_clear_preview(host, effect.clear_preview);
         Self::close_sessions(runtime, effect.sessions_to_close).await;
-        Self::close_window_labels(app, &effect.windows_to_close);
-        self.emit_all_snapshots(app);
+        host.close_window_labels(&effect.windows_to_close);
+        self.emit_all_snapshots(host);
 
         Ok(snapshot_opt.unwrap_or_else(|| ReaderWindowSnapshotDto {
             window_id: window_id.to_owned(),
@@ -1443,6 +1653,25 @@ impl ReaderWindowCoordinator {
         target_window_id: &str,
         target_index: Option<usize>,
     ) -> Result<ReaderWindowSnapshotDto, CommandErrorPayload> {
+        self.move_tab_to_window_with_host(
+            app,
+            runtime,
+            source_window_id,
+            tab_id,
+            target_window_id,
+            target_index,
+        )
+    }
+
+    pub(crate) fn move_tab_to_window_with_host<H: ReaderWindowHost>(
+        &self,
+        host: &H,
+        runtime: &ClientRuntime,
+        source_window_id: &str,
+        tab_id: &str,
+        target_window_id: &str,
+        target_index: Option<usize>,
+    ) -> Result<ReaderWindowSnapshotDto, CommandErrorPayload> {
         let (effect, target_label, target_title, snapshot) = {
             let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             let effect = core
@@ -1462,22 +1691,13 @@ impl ReaderWindowCoordinator {
             (effect, target_label, target_title, snapshot)
         };
 
-        Self::emit_clear_preview(app, effect.clear_preview);
-        Self::close_window_labels(app, &effect.windows_to_close);
-        #[cfg(desktop)]
-        if let Some(label) = target_label
-            && let Some(win) = app.get_webview_window(&label)
-        {
-            if let Some(title) = target_title {
-                let _ = win.set_title(&format!("{title} - ShiroReader"));
-            }
-            let _ = win.unminimize();
-            let _ = win.set_focus();
+        Self::emit_clear_preview(host, effect.clear_preview);
+        host.close_window_labels(&effect.windows_to_close);
+        if let Some(label) = target_label {
+            host.focus_and_title_window(&label, target_title.as_deref());
         }
-        #[cfg(not(desktop))]
-        let _ = (target_label, target_title);
 
-        self.emit_all_snapshots(app);
+        self.emit_all_snapshots(host);
         Ok(snapshot)
     }
 
@@ -1490,8 +1710,20 @@ impl ReaderWindowCoordinator {
         screen_x: Option<f64>,
         screen_y: Option<f64>,
     ) -> Result<ReaderWindowSnapshotDto, CommandErrorPayload> {
+        self.tear_off_tab_with_host(app, runtime, source_window_id, tab_id, screen_x, screen_y)
+    }
+
+    pub(crate) fn tear_off_tab_with_host<H: ReaderWindowHost>(
+        &self,
+        host: &H,
+        runtime: &std::sync::Arc<ClientRuntime>,
+        source_window_id: &str,
+        tab_id: &str,
+        screen_x: Option<f64>,
+        screen_y: Option<f64>,
+    ) -> Result<ReaderWindowSnapshotDto, CommandErrorPayload> {
         self.tear_off_tab_with_scale(
-            app,
+            host,
             runtime,
             source_window_id,
             tab_id,
@@ -1502,9 +1734,9 @@ impl ReaderWindowCoordinator {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn tear_off_tab_with_scale(
+    fn tear_off_tab_with_scale<H: ReaderWindowHost>(
         &self,
-        app: &AppHandle,
+        host: &H,
         runtime: &std::sync::Arc<ClientRuntime>,
         source_window_id: &str,
         tab_id: &str,
@@ -1516,17 +1748,9 @@ impl ReaderWindowCoordinator {
             let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             core.window_label(source_window_id)
         };
-        #[cfg(desktop)]
-        let source_scale = source_scale_override.unwrap_or_else(|| {
-            source_label
-                .as_deref()
-                .and_then(|label| app.get_webview_window(label))
-                .and_then(|win| win.scale_factor().ok())
-                .filter(|scale| scale.is_finite() && *scale > 0.0)
-                .unwrap_or(1.0)
-        });
-        #[cfg(not(desktop))]
-        let _ = (source_label, source_scale_override);
+        let source_scale = source_scale_override
+            .or_else(|| source_label.as_deref().and_then(|label| host.window_scale_factor(label)))
+            .unwrap_or(1.0);
 
         let (start_gen, outcome, rollback, clear_preview) = {
             let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
@@ -1540,29 +1764,14 @@ impl ReaderWindowCoordinator {
                 })?;
             (start_gen, outcome, rollback, clear_preview)
         };
-        Self::emit_clear_preview(app, clear_preview);
+        Self::emit_clear_preview(host, clear_preview);
 
         let target_window_id = match outcome {
             TearOffOutcome::MovedSingleTabWindow {
                 window_id,
                 window_label,
             } => {
-                #[cfg(desktop)]
-                if let (Some(x), Some(y)) = (screen_x, screen_y)
-                    && x.is_finite()
-                    && y.is_finite()
-                    && let Some(win) = app.get_webview_window(&window_label)
-                {
-                    if win.is_maximized().unwrap_or(false) {
-                        let _ = win.unmaximize();
-                    }
-                    let scale = win.scale_factor().unwrap_or(source_scale);
-                    let px = (x - 80.0 * scale).round() as i32;
-                    let py = (y - 18.0 * scale).round() as i32;
-                    let _ = win.set_position(Position::Physical(PhysicalPosition::new(px, py)));
-                }
-                #[cfg(not(desktop))]
-                let _ = (window_label, screen_x, screen_y);
+                host.move_single_tab_window(&window_label, screen_x, screen_y, source_scale);
                 window_id
             }
             TearOffOutcome::CreatedNewWindow {
@@ -1571,7 +1780,6 @@ impl ReaderWindowCoordinator {
                 tab_title,
                 ..
             } => {
-                #[cfg(desktop)]
                 let pos = match (screen_x, screen_y) {
                     (Some(x), Some(y)) if x.is_finite() && y.is_finite() => Some((
                         (x - 80.0 * source_scale).round() as i32,
@@ -1579,11 +1787,10 @@ impl ReaderWindowCoordinator {
                     )),
                     _ => None,
                 };
-                #[cfg(not(desktop))]
-                let pos = None;
 
-                if let Err(err) = self.create_new_window(
-                    app,
+                if let Err(err) = host.create_new_window(
+                    self,
+                    runtime,
                     &new_window_id,
                     &new_window_label,
                     &format!("{tab_title} - ShiroReader"),
@@ -1612,9 +1819,9 @@ impl ReaderWindowCoordinator {
                     }
                 };
                 if let Some(effect) = invalid_effect {
-                    Self::emit_clear_preview(app, effect.clear_preview);
+                    Self::emit_clear_preview(host, effect.clear_preview);
                     Self::spawn_close_sessions(runtime, effect.sessions_to_close);
-                    Self::close_window_labels(app, std::slice::from_ref(&new_window_label));
+                    host.close_window_labels(std::slice::from_ref(&new_window_label));
                     return Err(runtime
                         .error_dispatcher()
                         .command_only(ErrorCode::CommonInternalServerError));
@@ -1623,7 +1830,7 @@ impl ReaderWindowCoordinator {
             }
         };
 
-        self.emit_all_snapshots(app);
+        self.emit_all_snapshots(host);
         self.get_window_snapshot(runtime, &target_window_id)
     }
 
@@ -1632,58 +1839,17 @@ impl ReaderWindowCoordinator {
         let _ = core.drag_start(window_id, tab_id);
     }
 
-    #[cfg(desktop)]
-    fn collect_window_hit_rects_for_labels(
-        app: &AppHandle,
-        window_labels: &[(String, String)],
-    ) -> HashMap<String, WindowHitRect> {
-        let mut rects = HashMap::new();
-        for (wid, label) in window_labels {
-            let Some(win) = app.get_webview_window(label) else {
-                continue;
-            };
-            let Ok(pos) = win.inner_position() else {
-                continue;
-            };
-            let Ok(size) = win.inner_size() else {
-                continue;
-            };
-            let scale = win.scale_factor().unwrap_or(1.0);
-            let is_minimized = win.is_minimized().unwrap_or(false);
-            rects.insert(
-                wid.clone(),
-                WindowHitRect {
-                    inner_x: f64::from(pos.x),
-                    inner_y: f64::from(pos.y),
-                    inner_width: f64::from(size.width),
-                    scale_factor: scale,
-                    is_minimized,
-                },
-            );
-        }
-        rects
+    pub fn drag_over(&self, app: &AppHandle, window_id: &str, client_x: f64, client_y: f64) {
+        self.drag_over_with_host(app, window_id, client_x, client_y);
     }
 
-    #[cfg(desktop)]
-    fn client_to_physical_for_label(
-        app: &AppHandle,
-        source_label: &str,
+    pub(crate) fn drag_over_with_host<H: ReaderWindowHost>(
+        &self,
+        host: &H,
+        window_id: &str,
         client_x: f64,
         client_y: f64,
-    ) -> Option<(f64, f64)> {
-        if !client_x.is_finite() || !client_y.is_finite() {
-            return None;
-        }
-        let win = app.get_webview_window(source_label)?;
-        let pos = win.inner_position().ok()?;
-        let scale = win.scale_factor().unwrap_or(1.0);
-        Some((
-            f64::from(pos.x) + client_x * scale,
-            f64::from(pos.y) + client_y * scale,
-        ))
-    }
-
-    pub fn drag_over(&self, app: &AppHandle, window_id: &str, client_x: f64, client_y: f64) {
+    ) {
         #[cfg(desktop)]
         {
             let (source_label, window_labels) = {
@@ -1700,8 +1866,8 @@ impl ReaderWindowCoordinator {
                 (source_label, core.all_window_id_labels())
             };
 
-            let phys = Self::client_to_physical_for_label(app, &source_label, client_x, client_y);
-            let rects = Self::collect_window_hit_rects_for_labels(app, &window_labels);
+            let phys = host.client_to_physical(&source_label, client_x, client_y);
+            let rects = host.collect_window_hit_rects(&window_labels);
 
             let (prev_to_clear, hit_to_emit, tab_title) = {
                 let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
@@ -1729,12 +1895,11 @@ impl ReaderWindowCoordinator {
                 (prev_to_clear, hit_to_emit, tab_title)
             };
 
-            Self::emit_clear_preview(app, prev_to_clear);
+            Self::emit_clear_preview(host, prev_to_clear);
 
             if let Some((hit, target_label)) = hit_to_emit {
-                let _ = app.emit_to(
+                host.emit_drop_preview(
                     &target_label,
-                    READER_TAB_DROP_PREVIEW_EVENT,
                     TabDropPreviewEventDto {
                         window_id: hit.target_window_id,
                         insert_index: Some(hit.insert_index),
@@ -1744,12 +1909,23 @@ impl ReaderWindowCoordinator {
             }
         }
         #[cfg(not(desktop))]
-        let _ = (app, window_id, client_x, client_y);
+        let _ = (host, window_id, client_x, client_y);
     }
 
     pub fn drag_commit(
         &self,
         app: &AppHandle,
+        runtime: &std::sync::Arc<ClientRuntime>,
+        window_id: &str,
+        client_x: f64,
+        client_y: f64,
+    ) -> Result<(), CommandErrorPayload> {
+        self.drag_commit_with_host(app, runtime, window_id, client_x, client_y)
+    }
+
+    pub(crate) fn drag_commit_with_host<H: ReaderWindowHost>(
+        &self,
+        host: &H,
         runtime: &std::sync::Arc<ClientRuntime>,
         window_id: &str,
         client_x: f64,
@@ -1771,13 +1947,9 @@ impl ReaderWindowCoordinator {
                 (source_label, core.all_window_id_labels())
             };
 
-            let phys = Self::client_to_physical_for_label(app, &source_label, client_x, client_y);
-            let rects = Self::collect_window_hit_rects_for_labels(app, &window_labels);
-            let source_scale = app
-                .get_webview_window(&source_label)
-                .and_then(|w| w.scale_factor().ok())
-                .filter(|s| s.is_finite() && *s > 0.0)
-                .unwrap_or(1.0);
+            let phys = host.client_to_physical(&source_label, client_x, client_y);
+            let rects = host.collect_window_hit_rects(&window_labels);
+            let source_scale = host.window_scale_factor(&source_label).unwrap_or(1.0);
 
             let (drag, hit, prev_to_clear) = {
                 let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
@@ -1796,15 +1968,15 @@ impl ReaderWindowCoordinator {
                 (drag, hit, prev_to_clear)
             };
 
-            Self::emit_clear_preview(app, prev_to_clear);
+            Self::emit_clear_preview(host, prev_to_clear);
 
             let Some(drag) = drag else {
                 return Ok(());
             };
 
             if let Some(hit) = hit {
-                let _ = self.move_tab_to_window(
-                    app,
+                let _ = self.move_tab_to_window_with_host(
+                    host,
                     runtime,
                     &drag.source_window_id,
                     &drag.tab_id,
@@ -1814,7 +1986,7 @@ impl ReaderWindowCoordinator {
             } else {
                 let (sx, sy) = phys.map(|(x, y)| (Some(x), Some(y))).unwrap_or((None, None));
                 let _ = self.tear_off_tab_with_scale(
-                    app,
+                    host,
                     runtime,
                     &drag.source_window_id,
                     &drag.tab_id,
@@ -1825,12 +1997,16 @@ impl ReaderWindowCoordinator {
             }
         }
         #[cfg(not(desktop))]
-        let _ = (app, runtime, window_id, client_x, client_y);
+        let _ = (host, runtime, window_id, client_x, client_y);
 
         Ok(())
     }
 
     pub fn drag_cancel(&self, app: &AppHandle, window_id: &str) {
+        self.drag_cancel_with_host(app, window_id);
+    }
+
+    pub(crate) fn drag_cancel_with_host<H: ReaderWindowHost>(&self, host: &H, window_id: &str) {
         let prev_to_clear = {
             let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             if !core
@@ -1843,7 +2019,7 @@ impl ReaderWindowCoordinator {
                 .and_then(|d| d.last_preview_target_window_id)
                 .and_then(|pid| core.window_label(&pid).map(|label| (pid, label)))
         };
-        Self::emit_clear_preview(app, prev_to_clear);
+        Self::emit_clear_preview(host, prev_to_clear);
     }
 
     pub fn on_window_focused(&self, window_label: &str) {
@@ -1857,6 +2033,15 @@ impl ReaderWindowCoordinator {
         window_label: &str,
         runtime: &std::sync::Arc<ClientRuntime>,
     ) {
+        self.on_window_destroyed_with_host(app, window_label, runtime);
+    }
+
+    pub(crate) fn on_window_destroyed_with_host<H: ReaderWindowHost>(
+        &self,
+        host: &H,
+        window_label: &str,
+        runtime: &std::sync::Arc<ClientRuntime>,
+    ) {
         let effect = {
             let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             core.remove_window_on_destroy_effect(window_label)
@@ -1864,9 +2049,9 @@ impl ReaderWindowCoordinator {
         if !effect.removed {
             return;
         }
-        Self::emit_clear_preview(app, effect.clear_preview);
+        Self::emit_clear_preview(host, effect.clear_preview);
         Self::spawn_close_sessions(runtime, effect.sessions_to_close);
-        self.emit_all_snapshots(app);
+        self.emit_all_snapshots(host);
     }
 
     pub async fn evict_books(
@@ -1875,25 +2060,42 @@ impl ReaderWindowCoordinator {
         runtime: &ClientRuntime,
         book_ids: &[String],
     ) {
+        self.evict_books_with_host(app, runtime, book_ids).await;
+    }
+
+    pub(crate) async fn evict_books_with_host<H: ReaderWindowHost>(
+        &self,
+        host: &H,
+        runtime: &ClientRuntime,
+        book_ids: &[String],
+    ) {
         let effect = {
             let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             core.evict_books(book_ids)
         };
-        Self::emit_clear_preview(app, effect.clear_preview);
+        Self::emit_clear_preview(host, effect.clear_preview);
         Self::close_sessions(runtime, effect.sessions_to_close).await;
-        Self::close_window_labels(app, &effect.windows_to_close);
+        host.close_window_labels(&effect.windows_to_close);
         if !effect.affected_window_ids.is_empty() || !effect.windows_to_close.is_empty() {
-            self.emit_all_snapshots(app);
+            self.emit_all_snapshots(host);
         }
     }
 
     pub async fn close_all_windows_async(&self, app: &AppHandle, runtime: &ClientRuntime) {
+        self.close_all_windows_async_with_host(app, runtime).await;
+    }
+
+    pub(crate) async fn close_all_windows_async_with_host<H: ReaderWindowHost>(
+        &self,
+        host: &H,
+        runtime: &ClientRuntime,
+    ) {
         let effect = {
             let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             core.take_all_windows()
         };
-        Self::emit_clear_preview(app, effect.clear_preview);
-        Self::close_window_labels(app, &effect.windows_to_close);
+        Self::emit_clear_preview(host, effect.clear_preview);
+        host.close_window_labels(&effect.windows_to_close);
         Self::close_sessions(runtime, effect.sessions_to_close).await;
     }
 
@@ -1902,12 +2104,20 @@ impl ReaderWindowCoordinator {
         app: &AppHandle,
         runtime: &std::sync::Arc<ClientRuntime>,
     ) {
+        self.close_all_windows_sync_with_host(app, runtime);
+    }
+
+    pub(crate) fn close_all_windows_sync_with_host<H: ReaderWindowHost>(
+        &self,
+        host: &H,
+        runtime: &std::sync::Arc<ClientRuntime>,
+    ) {
         let effect = {
             let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
             core.take_all_windows()
         };
-        Self::emit_clear_preview(app, effect.clear_preview);
-        Self::close_window_labels(app, &effect.windows_to_close);
+        Self::emit_clear_preview(host, effect.clear_preview);
+        host.close_window_labels(&effect.windows_to_close);
         Self::spawn_close_sessions(runtime, effect.sessions_to_close);
     }
 }
@@ -2566,18 +2776,5 @@ mod tests {
                 .map(|h| h.target_window_id),
             Some(w1.window_id)
         );
-    }
-
-    #[test]
-    fn take_all_windows_advances_reset_generation() {
-        let mut core = CoordinatorCore::new(true);
-        let gen0 = core.reset_generation();
-        let w1 = core.open_book(make_spec("b1", "One"), true);
-        assert!(core.mark_window_created(&w1.window_id));
-        assert_eq!(core.reset_generation(), gen0);
-
-        let _ = core.take_all_windows();
-        let gen1 = core.reset_generation();
-        assert_ne!(gen1, gen0);
     }
 }

@@ -96,25 +96,12 @@ class TauriTestHost {
       this.handlers.set(command, handler)
     }
 
-    const gen = this.resetGeneration
-    void fakeLibrary
-      .listenImportState((snapshot) => this.emitImportState(snapshot))
-      .then((unlisten) => {
-        if (gen !== this.resetGeneration) {
-          unlisten()
-          return
-        }
-        this.libraryUnlisteners.push(unlisten)
-      })
-    void fakeLibrary
-      .listenImportOpenUi(() => this.emitImportOpenUi())
-      .then((unlisten) => {
-        if (gen !== this.resetGeneration) {
-          unlisten()
-          return
-        }
-        this.libraryUnlisteners.push(unlisten)
-      })
+    const unsubscribe = fakeLibrary.subscribeHostEvents({
+      onImportState: (snapshot) => this.emitImportState(snapshot),
+      onImportOpenUi: () => this.emitImportOpenUi(),
+      onRustError: (event) => this.emitRustError(event),
+    })
+    this.libraryUnlisteners.push(unsubscribe)
   }
 
   async invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {

@@ -9,12 +9,18 @@ import {
 } from "react"
 import { AlertCircle, RotateCcw } from "lucide-react"
 import { READER_ERROR_CODES } from "@shiro/ui-shared/api/reader-bridge"
-import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
+import {
+  CommandError,
+  isCommandErrorPayload,
+} from "@shiro/ui-shared/api/tauri-bridge"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
 import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
 import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
-import { useTranslation } from "@shiro/ui-shared/lib/i18n"
+import {
+  useTranslation,
+  type LocalTranslationKey,
+} from "@shiro/ui-shared/lib/i18n"
 import { cn } from "cn"
 import { useBookAnnotations } from "../annotations/book-annotation-store"
 import { isSameRelocationPosition } from "../annotations/locators"
@@ -23,7 +29,6 @@ import type {
   ActiveHighlightTapPayload,
   BookFormat,
   EngineCapabilities,
-  EphemeralReaderViewState,
   FixedZoomMode,
   FootnotePayload,
   NavigationLocator,
@@ -62,6 +67,66 @@ interface TappedHighlightSession {
   readonly initialHighlight: HighlightItem
 }
 
+export const READER_COMMAND_ERROR_BY_CODE: Readonly<
+  Record<number, LocalTranslationKey>
+> = {
+  2006: "local.reader.error.book_not_found",
+  2105: "local.reader.error.book_file_not_found",
+  3005: "local.reader.error.runtime_not_ready",
+  [READER_ERROR_CODES.SESSION_NOT_FOUND]:
+    "local.reader.error.session_not_found",
+  [READER_ERROR_CODES.ENTRY_NOT_FOUND]: "local.reader.error.entry_not_found",
+  [READER_ERROR_CODES.UNSUPPORTED_FORMAT]:
+    "local.reader.error.unsupported_format",
+  [READER_ERROR_CODES.CORRUPTED_EPUB]: "local.reader.error.corrupted_epub",
+  [READER_ERROR_CODES.ENTRY_TOO_LARGE]: "local.reader.error.entry_too_large",
+  [READER_ERROR_CODES.INVALID_FONT_FILE]:
+    "local.reader.error.invalid_font_file",
+  [READER_ERROR_CODES.FONT_TOO_LARGE]: "local.reader.error.font_too_large",
+  [READER_ERROR_CODES.FONT_NOT_FOUND]: "local.reader.error.font_not_found",
+}
+
+export const READER_COMMAND_ERROR_BY_KEY: Readonly<
+  Record<string, LocalTranslationKey>
+> = {
+  "library.book.not_found": "local.reader.error.book_not_found",
+  "library.book.file.not_found": "local.reader.error.book_file_not_found",
+  "client.runtime.not_ready": "local.reader.error.runtime_not_ready",
+  "client.reader.session_not_found": "local.reader.error.session_not_found",
+  "client.reader.entry_not_found": "local.reader.error.entry_not_found",
+  "client.reader.unsupported_format": "local.reader.error.unsupported_format",
+  "client.reader.corrupted_epub": "local.reader.error.corrupted_epub",
+  "client.reader.entry_too_large": "local.reader.error.entry_too_large",
+  "client.reader.invalid_font_file": "local.reader.error.invalid_font_file",
+  "client.reader.font_too_large": "local.reader.error.font_too_large",
+  "client.reader.font_not_found": "local.reader.error.font_not_found",
+}
+
+export function resolveReaderOpenErrorMessage(
+  err: unknown,
+  t: (key: LocalTranslationKey) => string
+): string {
+  const payload =
+    err instanceof CommandError
+      ? err.payload
+      : isCommandErrorPayload(err)
+        ? err
+        : null
+  if (payload !== null) {
+    const mappedKey =
+      READER_COMMAND_ERROR_BY_CODE[payload.code] ??
+      READER_COMMAND_ERROR_BY_KEY[payload.key]
+    return t(mappedKey ?? "local.reader.error.open_failed")
+  }
+  if (err instanceof UnsupportedFormatError) {
+    return t("local.reader.error.unsupported_format")
+  }
+  if (err instanceof Error && err.message.trim().length > 0) {
+    return err.message
+  }
+  return t("local.reader.error.open_failed")
+}
+
 const DEFAULT_FALLBACK_CAPS: EngineCapabilities = {
   supportsReflowTypography: true,
   supportsPublisherStyleOverride: true,
@@ -70,8 +135,6 @@ const DEFAULT_FALLBACK_CAPS: EngineCapabilities = {
   supportsTextSelection: true,
   supportsToc: true,
   supportsFixedZoom: false,
-  supportsFullTextTranslation: true,
-  supportsBilingualInterleave: true,
 }
 
 export interface ReaderViewportProps {
@@ -84,7 +147,6 @@ export interface ReaderViewportProps {
   readonly manageSessionLifecycleInFrontend?: boolean | undefined
   readonly keepBackendSessionOnUnmount?: boolean | undefined
   readonly initialLocator?: NavigationLocator | undefined
-  readonly initialViewState?: EphemeralReaderViewState | undefined
   readonly compiledStyle: CompiledReaderStyle
   readonly tapZonesEnabled?: boolean | undefined
   readonly safeInsets?: SafeViewportInsets | undefined
@@ -114,7 +176,6 @@ export function ReaderViewport({
   manageSessionLifecycleInFrontend = true,
   keepBackendSessionOnUnmount = true,
   initialLocator,
-  initialViewState,
   compiledStyle,
   tapZonesEnabled = false,
   safeInsets,
@@ -141,7 +202,9 @@ export function ReaderViewport({
   const [relocation, setRelocation] = useState<RelocationSnapshot | null>(null)
   const [selection, setSelection] = useState<SelectionContext | null>(null)
   const [isLoading, setIsLoading] = useState(true)
-  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [openError, setOpenError] = useState<{ readonly error: unknown } | null>(
+    null
+  )
   const [pendingExternalLink, setPendingExternalLink] =
     useState<PendingExternalLink | null>(null)
   const [activeFootnote, setActiveFootnote] = useState<FootnotePayload | null>(
@@ -191,9 +254,7 @@ export function ReaderViewport({
           sectionIndex: activeHighlightTap.sectionIndex,
           locator: matchedTappedHighlight.locator,
           progression: matchedTappedHighlight.progression,
-          textOrigin: "original",
           text: matchedTappedHighlight.quote,
-          anchorBlockOriginalText: null,
           anchor: activeHighlightTap.anchor,
           clearSelection: clearActiveHighlightTap,
         },
@@ -217,14 +278,12 @@ export function ReaderViewport({
   const tapZonesEnabledRef = useRef(tapZonesEnabled)
   const reattachSessionIdRef = useRef(reattachSessionId)
   const initialLocatorRef = useRef(initialLocator)
-  const initialViewStateRef = useRef(initialViewState)
   const titleRef = useRef(title)
   const selectionRef = useRef(selection)
   const activeHighlightTapRef = useRef(activeHighlightTap)
   const latestRelocationRef = useRef<RelocationSnapshot | null>(null)
   const suppressNextTapRef = useRef(false)
   const selectionRegistryRef = useRef(selectionRegistry)
-  const tRef = useRef(t)
   const callbacksRef = useRef({
     onInstanceReady,
     onRelocate,
@@ -243,12 +302,10 @@ export function ReaderViewport({
     tapZonesEnabledRef.current = tapZonesEnabled
     reattachSessionIdRef.current = reattachSessionId
     initialLocatorRef.current = initialLocator
-    initialViewStateRef.current = initialViewState
     titleRef.current = title
     selectionRef.current = selection
     activeHighlightTapRef.current = activeHighlightTap
     selectionRegistryRef.current = selectionRegistry
-    tRef.current = t
     callbacksRef.current = {
       onInstanceReady,
       onRelocate,
@@ -326,7 +383,7 @@ export function ReaderViewport({
     let disposed = false
 
     setIsLoading(true)
-    setErrorMessage(null)
+    setOpenError(null)
     setSelection(null)
     setRelocation(null)
     setActiveFootnote(null)
@@ -349,7 +406,6 @@ export function ReaderViewport({
         reattachSessionId: reattachSessionIdRef.current ?? undefined,
         manageSessionLifecycleInFrontend,
         initialLocator: initialLocatorRef.current,
-        initialViewState: initialViewStateRef.current,
         initialStyle: latestStyleRef.current,
         container,
         outerContainer: rootRef.current ?? container,
@@ -479,12 +535,6 @@ export function ReaderViewport({
             }
             callbacksRef.current.onKeyCommand?.(event, cmd)
           },
-          onFatalError: (err) => {
-            if (disposed) return
-            setErrorMessage(
-              err.message || tRef.current("local.reader.error.open_failed")
-            )
-          },
         },
       })
       .then((opened) => {
@@ -523,11 +573,7 @@ export function ReaderViewport({
           callbacksRef.current.onUnsupportedFormat()
           return
         }
-        const message =
-          err instanceof Error && err.message
-            ? err.message
-            : tRef.current("local.reader.error.open_failed")
-        setErrorMessage(message)
+        setOpenError({ error: err })
         setIsLoading(false)
       })
 
@@ -569,6 +615,11 @@ export function ReaderViewport({
     if (!active) return
     active.applyStyle(compiledStyle)
   }, [compiledStyle])
+
+  const errorMessage = useMemo(
+    () => (openError ? resolveReaderOpenErrorMessage(openError.error, t) : null),
+    [openError, t]
+  )
 
   const pageNumberLabel = useMemo(() => {
     if (!compiledStyle.showPageNumber || isLoading || errorMessage || !relocation) {

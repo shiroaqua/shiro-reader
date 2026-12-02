@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
+import { notifyLocalError } from "@shiro/ui-shared/lib/error-notifications"
 import { CommandError, isCommandErrorPayload } from "./tauri-bridge"
 import type {
   AddBookmarkInput,
@@ -14,7 +15,6 @@ import type {
   BookFormat,
   BookNavigationData,
   NavigationLocator,
-  TranslationDisplayMode,
 } from "@shiro/ui-shared/features/reader/contracts/engine"
 import type {
   ReaderProfile,
@@ -97,8 +97,6 @@ export interface ReaderWindowTabDto {
   readonly sessionId: string | null
   readonly currentLocator: NavigationLocator | null
   readonly fraction: number
-  readonly translationMode: TranslationDisplayMode
-  readonly targetLanguage: string | null
 }
 
 export interface OtherReaderWindowSummary {
@@ -136,8 +134,6 @@ export interface UpdateTabRuntimeStateRequest {
   readonly sessionId?: string | undefined
   readonly currentLocator?: NavigationLocator | undefined
   readonly fraction?: number | undefined
-  readonly translationMode?: TranslationDisplayMode | undefined
-  readonly targetLanguage?: string | null | undefined
 }
 
 export function toArrayBuffer(
@@ -180,6 +176,7 @@ async function invokeReader<T>(
     if (isCommandErrorPayload(error)) {
       throw new CommandError(error)
     }
+    notifyLocalError("local.common.error.unknown")
     throw error
   }
 }
@@ -197,7 +194,6 @@ export interface ReaderBridge {
     bookId: string,
     filter?: SectionFilterParams
   ): Promise<BookmarkItem[]>
-  bookBookmarkGet(bookId: string, bookmarkId: string): Promise<BookmarkItem>
   bookBookmarkAdd(input: AddBookmarkInput): Promise<BookmarkItem>
   bookBookmarkLabelChange(
     bookId: string,
@@ -213,7 +209,6 @@ export interface ReaderBridge {
     bookId: string,
     filter?: SectionFilterParams
   ): Promise<HighlightItem[]>
-  bookHighlightGet(bookId: string, highlightId: string): Promise<HighlightItem>
   bookHighlightAdd(input: AddHighlightInput): Promise<HighlightItem>
   bookHighlightRestyle(
     bookId: string,
@@ -313,8 +308,6 @@ export const tauriReaderBridge: ReaderBridge = {
       href: filter?.href ?? null,
       pageIndex: filter?.pageIndex ?? null,
     }),
-  bookBookmarkGet: (bookId, bookmarkId) =>
-    invokeReader<BookmarkItem>("book_bookmark_get", { bookId, bookmarkId }),
   bookBookmarkAdd: (input) =>
     invokeReader<BookmarkItem>("book_bookmark_add", {
       bookId: input.bookId,
@@ -340,11 +333,6 @@ export const tauriReaderBridge: ReaderBridge = {
       bookId,
       href: filter?.href ?? null,
       pageIndex: filter?.pageIndex ?? null,
-    }),
-  bookHighlightGet: (bookId, highlightId) =>
-    invokeReader<HighlightItem>("book_highlight_get", {
-      bookId,
-      highlightId,
     }),
   bookHighlightAdd: (input) =>
     invokeReader<HighlightItem>("book_highlight_add", {
@@ -430,9 +418,8 @@ export const tauriReaderBridge: ReaderBridge = {
       sessionId: req.sessionId ?? null,
       currentLocator: req.currentLocator ?? null,
       fraction: req.fraction ?? null,
-      translationMode: req.translationMode ?? null,
-      targetLanguage:
-        req.targetLanguage === undefined ? null : req.targetLanguage ?? "",
+      translationMode: null,
+      targetLanguage: null,
     }),
   readerReportTabStripMetrics: (windowId, heightPx, dragWidthPx) =>
     invokeReader<void>("reader_report_tab_strip_metrics", {

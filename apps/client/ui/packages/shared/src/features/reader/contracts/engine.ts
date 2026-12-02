@@ -1,5 +1,4 @@
 import type { UUID } from "@shiro/ui-shared/lib/types"
-import type { SectionAugmenter } from "./augmentation"
 import type { SelectionContext } from "./selection"
 import type { CompiledReaderStyle } from "./settings"
 
@@ -12,7 +11,7 @@ export function normalizeBookFormat(rawType: string): BookFormat | "UNKNOWN" {
   return "UNKNOWN"
 }
 
-/** 驱动设置面板、双语栏与工具栏按需启用/隐藏控件的能力矩阵 */
+/** 驱动设置面板与工具栏按需启用/隐藏控件的能力矩阵 */
 export interface EngineCapabilities {
   readonly supportsReflowTypography: boolean
   readonly supportsPublisherStyleOverride: boolean
@@ -21,17 +20,6 @@ export interface EngineCapabilities {
   readonly supportsTextSelection: boolean
   readonly supportsToc: boolean
   readonly supportsFixedZoom: boolean
-  /** 仅流式可重排 EPUB 为 true；固定版式纯图漫画 EPUB 与所有 PDF 恒为 false */
-  readonly supportsFullTextTranslation: boolean
-  readonly supportsBilingualInterleave: boolean
-}
-
-/** 标签页级轻量瞬态视图模式（随多标签切换与桌面跨窗口拖拽一并保持） */
-export type TranslationDisplayMode = "original" | "bilingual" | "translated_only"
-
-export interface EphemeralReaderViewState {
-  readonly translationMode: TranslationDisplayMode
-  readonly targetLanguage: string | null
 }
 
 /**
@@ -207,7 +195,6 @@ export interface ReaderEngineEvents {
   onFootnote?: ((footnote: FootnotePayload) => void) | undefined
   onCopySelection?: ((ctx: SelectionContext) => Promise<void>) | undefined
   onKeyCommand: (event: KeyboardEvent) => void
-  onFatalError: (error: Error) => void
   onSessionChange?: ((sessionId: string) => void) | undefined
 }
 
@@ -220,11 +207,9 @@ export interface OpenDocumentParams {
   readonly reattachSessionId?: string | undefined
   readonly manageSessionLifecycleInFrontend?: boolean | undefined
   readonly initialLocator: NavigationLocator | undefined
-  readonly initialViewState?: EphemeralReaderViewState | undefined
   readonly initialStyle: CompiledReaderStyle
   readonly container: HTMLElement
   readonly outerContainer?: HTMLElement | undefined
-  readonly augmenters?: readonly SectionAugmenter[] | undefined
   readonly signal?: AbortSignal | undefined
   readonly events: ReaderEngineEvents
 }
@@ -241,7 +226,6 @@ export interface ReaderDocumentInstance {
   readonly getSessionId?: (() => string | null) | undefined
 
   applyStyle(style: CompiledReaderStyle): void
-  setViewState(state: EphemeralReaderViewState): void
   readonly getFixedZoom?: (() => FixedZoomMode) | undefined
   readonly setFixedZoom?: ((zoom: FixedZoomMode) => void) | undefined
 

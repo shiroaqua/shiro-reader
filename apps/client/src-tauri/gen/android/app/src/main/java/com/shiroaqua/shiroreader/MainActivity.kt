@@ -23,12 +23,172 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.net.URISyntaxException
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : TauriActivity() {
+  companion object {
+    private const val MAX_EXTERNAL_URL_LEN = 4096
+
+    internal fun isBidiControl(ch: Char): Boolean {
+      return ch == '\u061C' ||
+        ch == '\u200E' ||
+        ch == '\u200F' ||
+        (ch in '\u202A'..'\u202E') ||
+        (ch in '\u2066'..'\u2069')
+    }
+
+    private fun hexDigitValue(ch: Char): Int {
+      return when (ch) {
+        in '0'..'9' -> ch - '0'
+        in 'a'..'f' -> ch - 'a' + 10
+        in 'A'..'F' -> ch - 'A' + 10
+        else -> -1
+      }
+    }
+
+    private fun decodePercentStrict(input: String): String? {
+      val out = StringBuilder(input.length)
+      var i = 0
+      while (i < input.length) {
+        if (input[i] == '%') {
+          val bytes = ByteArrayOutputStream()
+          while (i < input.length && input[i] == '%') {
+            if (i + 2 >= input.length) {
+              return null
+            }
+            val hi = hexDigitValue(input[i + 1])
+            val lo = hexDigitValue(input[i + 2])
+            if (hi < 0 || lo < 0) {
+              return null
+            }
+            bytes.write((hi shl 4) or lo)
+            i += 3
+          }
+          val decodedChunk = try {
+            Charsets.UTF_8
+              .newDecoder()
+              .onMalformedInput(CodingErrorAction.REPORT)
+              .onUnmappableCharacter(CodingErrorAction.REPORT)
+              .decode(ByteBuffer.wrap(bytes.toByteArray()))
+              .toString()
+          } catch (_: CharacterCodingException) {
+            return null
+          }
+          out.append(decodedChunk)
+        } else {
+          out.append(input[i])
+          i += 1
+        }
+      }
+      val decoded = out.toString()
+      if (decoded.any { it == '\u0000' || it.isISOControl() || isBidiControl(it) }) {
+        return null
+      }
+      return decoded
+    }
+
+    private fun isValidMailtoAddressList(rawRecipients: String): Boolean {
+      val decoded = decodePercentStrict(rawRecipients)?.trim() ?: return false
+      if (decoded.isEmpty()) {
+        return false
+      }
+      val addresses = decoded.split(',')
+      if (addresses.isEmpty()) {
+        return false
+      }
+      return addresses.all { rawAddr ->
+        val addr = rawAddr.trim()
+        val at = addr.indexOf('@')
+        addr.isNotEmpty() &&
+          at > 0 &&
+          at == addr.lastIndexOf('@') &&
+          at < addr.lastIndex &&
+          addr.none {
+            it.isWhitespace() ||
+              it.isISOControl() ||
+              isBidiControl(it) ||
+              it == '/' ||
+              it == '\\' ||
+              it == '"' ||
+              it == '<' ||
+              it == '>' ||
+              it == '`'
+          }
+      }
+    }
+
+    internal fun normalizeExternalUrl(rawUrl: String): String? {
+      val trimmed = rawUrl.trim()
+      if (trimmed.isEmpty() || trimmed.length > MAX_EXTERNAL_URL_LEN) {
+        return null
+      }
+      if (
+        trimmed.any {
+          it.isISOControl() ||
+            it.isWhitespace() ||
+            isBidiControl(it) ||
+            it == '"' ||
+            it == '<' ||
+            it == '>' ||
+            it == '`' ||
+            it == '\\'
+        }
+      ) {
+        return null
+      }
+      if (decodePercentStrict(trimmed) == null) {
+        return null
+      }
+
+      val parsed = try {
+        URI(trimmed)
+      } catch (_: URISyntaxException) {
+        return null
+      }
+      val scheme = parsed.scheme?.lowercase(Locale.US) ?: return null
+      val normalized = scheme + trimmed.substring(scheme.length)
+
+      return when (scheme) {
+        "http", "https" -> {
+          if (parsed.isOpaque || !normalized.startsWith("$scheme://")) {
+            return null
+          }
+          if (parsed.rawUserInfo != null || parsed.rawAuthority?.contains('@') == true) {
+            return null
+          }
+          val host = parsed.host?.trim()
+          if (host.isNullOrEmpty()) {
+            return null
+          }
+          if (parsed.port != -1 && parsed.port !in 1..65535) {
+            return null
+          }
+          normalized
+        }
+        "mailto" -> {
+          if (!parsed.isOpaque) {
+            return null
+          }
+          val rawSsp = parsed.rawSchemeSpecificPart ?: return null
+          val rawRecipients = rawSsp.substringBefore('?').trim()
+          if (rawRecipients.isEmpty() || !isValidMailtoAddressList(rawRecipients)) {
+            return null
+          }
+          normalized
+        }
+        else -> null
+      }
+    }
+  }
   @Volatile
   private var suppressSelectionActionMenu: Boolean = false
 
@@ -131,50 +291,14 @@ class MainActivity : TauriActivity() {
       }
     }
 
-    private fun isBidiControl(ch: Char): Boolean {
-      return ch == '\u061C' ||
-        ch == '\u200E' ||
-        ch == '\u200F' ||
-        (ch in '\u202A'..'\u202E') ||
-        (ch in '\u2066'..'\u2069')
-    }
-
     @JavascriptInterface
     fun openExternalUrl(rawUrl: String): Boolean {
-      val trimmed = rawUrl.trim()
-      if (trimmed.isEmpty() || trimmed.length > 4096) {
-        return false
-      }
-      if (
-        trimmed.any {
-          it.isISOControl() ||
-            it.isWhitespace() ||
-            isBidiControl(it) ||
-            it == '"' ||
-            it == '<' ||
-            it == '>' ||
-            it == '`' ||
-            it == '\\'
-        }
-      ) {
-        return false
-      }
-      val uri = Uri.parse(trimmed)
-      val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
-      if (scheme != "http" && scheme != "https" && scheme != "mailto") {
-        return false
-      }
-      if ((scheme == "http" || scheme == "https") && uri.host.isNullOrBlank()) {
-        return false
-      }
-      if (scheme == "mailto") {
-        val ssp = uri.schemeSpecificPart
-        val recipient = ssp?.substringBefore('?')?.trim().orEmpty()
-        if (ssp.isNullOrBlank() || recipient.isEmpty()) {
-          return false
-        }
-      }
+      val normalized = normalizeExternalUrl(rawUrl) ?: return false
+      val uri = Uri.parse(normalized)
+      val scheme = uri.scheme ?: return false
       val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+        component = null
+        selector = null
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (scheme == "http" || scheme == "https") {
           addCategory(Intent.CATEGORY_BROWSABLE)

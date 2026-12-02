@@ -50,10 +50,7 @@ pub(super) fn inspect_pdf_on_import(
     let Ok(pdfium) = pdfium.lock() else {
         return Err(anyhow::anyhow!("Pdfium lock poisoned"));
     };
-    let doc = match pdfium.load_pdf_from_reader(content, None) {
-        Ok(doc) => doc,
-        Err(err) => return Err(err.into()),
-    };
+    let doc = pdfium.load_pdf_from_reader(content, None)?;
     (|| -> anyhow::Result<Vec<u8>> {
         let page = doc.pages().first()?;
         let render_config = PdfRenderConfig::new()

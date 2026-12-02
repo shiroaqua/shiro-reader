@@ -261,6 +261,7 @@ impl BookMetadata {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn edit(
         &mut self,
         subtitle: Option<BookSubtitle>,
@@ -340,190 +341,6 @@ impl BookMetadata {
             BookMetadataFields::ARCHIVED_AT | BookMetadataFields::UPDATED_AT,
         ))
     }
-
-    fn update_optional_field<T: PartialEq>(
-        &mut self,
-        slot: impl FnOnce(&mut Self) -> &mut Option<T>,
-        value: Option<T>,
-        field: BookMetadataFields,
-        unchanged: BookMetadataDomainError,
-    ) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        if self.status() != BookStatus::Active {
-            return Err(BookMetadataDomainError::AlreadyArchived);
-        }
-        let target = slot(self);
-        if *target == value {
-            return Err(unchanged);
-        }
-        *target = value;
-        self.updated_at = Timestamp::now();
-        Ok(BookMetadataChange::new(
-            self,
-            field | BookMetadataFields::UPDATED_AT,
-        ))
-    }
-
-    pub fn change_subtitle(
-        &mut self,
-        subtitle: BookSubtitle,
-    ) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        self.update_optional_field(
-            |s| &mut s.subtitle,
-            Some(subtitle),
-            BookMetadataFields::SUBTITLE,
-            BookMetadataDomainError::SubtitleUnchanged,
-        )
-    }
-
-    pub fn clear_subtitle(&mut self) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        self.update_optional_field(
-            |s| &mut s.subtitle,
-            None,
-            BookMetadataFields::SUBTITLE,
-            BookMetadataDomainError::SubtitleUnchanged,
-        )
-    }
-
-    pub fn change_authors(
-        &mut self,
-        authors: Vec<BookAuthor>,
-    ) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        if self.status() != BookStatus::Active {
-            return Err(BookMetadataDomainError::AlreadyArchived);
-        }
-        BookAuthor::validate_list(&authors)?;
-        if self.authors == authors {
-            return Err(BookMetadataDomainError::AuthorsUnchanged);
-        }
-        self.authors = authors;
-        self.updated_at = Timestamp::now();
-        Ok(BookMetadataChange::new(
-            self,
-            BookMetadataFields::AUTHORS | BookMetadataFields::UPDATED_AT,
-        ))
-    }
-
-    pub fn clear_authors(&mut self) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        if self.status() != BookStatus::Active {
-            return Err(BookMetadataDomainError::AlreadyArchived);
-        }
-        if self.authors.is_empty() {
-            return Err(BookMetadataDomainError::AuthorsUnchanged);
-        }
-        self.authors.clear();
-        self.updated_at = Timestamp::now();
-        Ok(BookMetadataChange::new(
-            self,
-            BookMetadataFields::AUTHORS | BookMetadataFields::UPDATED_AT,
-        ))
-    }
-
-    pub fn change_publisher(
-        &mut self,
-        publisher: BookPublisher,
-    ) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        self.update_optional_field(
-            |s| &mut s.publisher,
-            Some(publisher),
-            BookMetadataFields::PUBLISHER,
-            BookMetadataDomainError::PublisherUnchanged,
-        )
-    }
-
-    pub fn clear_publisher(&mut self) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        self.update_optional_field(
-            |s| &mut s.publisher,
-            None,
-            BookMetadataFields::PUBLISHER,
-            BookMetadataDomainError::PublisherUnchanged,
-        )
-    }
-
-    pub fn change_published_date(
-        &mut self,
-        published_date: BookPublishedDate,
-    ) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        self.update_optional_field(
-            |s| &mut s.published_date,
-            Some(published_date),
-            BookMetadataFields::PUBLISHED_DATE,
-            BookMetadataDomainError::PublishedDateUnchanged,
-        )
-    }
-
-    pub fn clear_published_date(
-        &mut self,
-    ) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        self.update_optional_field(
-            |s| &mut s.published_date,
-            None,
-            BookMetadataFields::PUBLISHED_DATE,
-            BookMetadataDomainError::PublishedDateUnchanged,
-        )
-    }
-
-    pub fn change_language(
-        &mut self,
-        language: BookLanguage,
-    ) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        self.update_optional_field(
-            |s| &mut s.language,
-            Some(language),
-            BookMetadataFields::LANGUAGE,
-            BookMetadataDomainError::LanguageUnchanged,
-        )
-    }
-
-    pub fn clear_language(&mut self) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        self.update_optional_field(
-            |s| &mut s.language,
-            None,
-            BookMetadataFields::LANGUAGE,
-            BookMetadataDomainError::LanguageUnchanged,
-        )
-    }
-
-    pub fn change_description(
-        &mut self,
-        description: BookDescription,
-    ) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        self.update_optional_field(
-            |s| &mut s.description,
-            Some(description),
-            BookMetadataFields::DESCRIPTION,
-            BookMetadataDomainError::DescriptionUnchanged,
-        )
-    }
-
-    pub fn clear_description(&mut self) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        self.update_optional_field(
-            |s| &mut s.description,
-            None,
-            BookMetadataFields::DESCRIPTION,
-            BookMetadataDomainError::DescriptionUnchanged,
-        )
-    }
-
-    pub fn change_identifier(
-        &mut self,
-        identifier: BookIdentifier,
-    ) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        self.update_optional_field(
-            |s| &mut s.identifier,
-            Some(identifier),
-            BookMetadataFields::IDENTIFIER,
-            BookMetadataDomainError::IdentifierUnchanged,
-        )
-    }
-
-    pub fn clear_identifier(&mut self) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
-        self.update_optional_field(
-            |s| &mut s.identifier,
-            None,
-            BookMetadataFields::IDENTIFIER,
-            BookMetadataDomainError::IdentifierUnchanged,
-        )
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Entity)]
@@ -540,6 +357,7 @@ pub struct Bookmark {
 
 impl Bookmark {
     pub fn new(
+        id: BookmarkId,
         book_id: BookId,
         locator: BookmarkLocator,
         progression: Option<BookProgression>,
@@ -548,7 +366,7 @@ impl Bookmark {
         locator.validate()?;
         let now = Timestamp::now();
         Ok(Self {
-            id: BookmarkId::new(),
+            id,
             book_id,
             locator,
             progression,

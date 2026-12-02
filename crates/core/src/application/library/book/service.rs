@@ -124,6 +124,7 @@ where
         &mut self,
         command: AddBookCommand,
     ) -> Result<AddBookOutput, LibraryApplicationError> {
+        let id = BookId::parse(command.id)?;
         let title = BookTitle::parse(command.title)?;
         let hash = self.bookfile.parse_existing_hash(&command.file_hash)?;
         let file_metadata = self
@@ -131,7 +132,7 @@ where
             .get_book_file_metadata(&hash)
             .ok_or(BookFileApplicationError::Unsupported)?;
         let book_type = file_metadata.book_type();
-        let book = Book::new(BookId::new(), title, BookHash::new(hash));
+        let book = Book::new(id, title, BookHash::new(hash));
         let metadata = BookMetadata::new(
             book.id().clone(),
             file_metadata.subtitle().await,
@@ -310,6 +311,7 @@ where
         &mut self,
         command: AddBookmarkCommand,
     ) -> Result<BookmarkOutput, LibraryApplicationError> {
+        let id = BookmarkId::parse(command.id)?;
         let book_id = BookId::parse(command.book_id)?;
         let locator = command.locator.try_into_domain()?;
         let progression = command.progression.map(BookProgression::new).transpose()?;
@@ -328,14 +330,13 @@ where
         if locator.book_type() != file_meta.book_type() {
             return Err(BookApplicationError::LocatorFormatMismatch.into());
         }
-        if let BookAnchor::Pdf(pdf) = &locator {
-            if file_meta
+        if let BookAnchor::Pdf(pdf) = &locator
+            && file_meta
                 .page_count()
                 .await
                 .is_some_and(|count| pdf.page_index >= count)
-            {
-                return Err(BookApplicationError::InvalidPdfDestination.into());
-            }
+        {
+            return Err(BookApplicationError::InvalidPdfDestination.into());
         }
 
         let existing = tx
@@ -345,7 +346,7 @@ where
             return Err(BookmarkApplicationError::AlreadyExists.into());
         }
 
-        let bookmark = Bookmark::new(book_id, locator, progression, label)?;
+        let bookmark = Bookmark::new(id, book_id, locator, progression, label)?;
         let created = tx.create_bookmark(bookmark).await?;
         tx.commit().await?;
         Ok(created.into())
@@ -420,6 +421,7 @@ where
         &mut self,
         command: AddHighlightCommand,
     ) -> Result<HighlightOutput, LibraryApplicationError> {
+        let id = BookSpanId::parse(command.id)?;
         let book_id = BookId::parse(command.book_id)?;
         let locator = command.locator.try_into_domain()?;
         let progression = command.progression.map(BookProgression::new).transpose()?;
@@ -439,17 +441,16 @@ where
         if locator.book_type() != file_meta.book_type() {
             return Err(BookApplicationError::LocatorFormatMismatch.into());
         }
-        if let BookAnchor::Pdf(pdf) = &locator {
-            if let Some(count) = file_meta.page_count().await
-                && (pdf.page_index >= count
-                    || pdf
-                        .target
-                        .extra_pages()
-                        .iter()
-                        .any(|extra| extra.page_index() >= count))
-            {
-                return Err(BookApplicationError::InvalidPdfSelection.into());
-            }
+        if let BookAnchor::Pdf(pdf) = &locator
+            && let Some(count) = file_meta.page_count().await
+            && (pdf.page_index >= count
+                || pdf
+                    .target
+                    .extra_pages()
+                    .iter()
+                    .any(|extra| extra.page_index() >= count))
+        {
+            return Err(BookApplicationError::InvalidPdfSelection.into());
         }
 
         let existing = tx
@@ -465,7 +466,7 @@ where
             );
         }
 
-        let span = BookSpan::new_highlight(book_id, locator, progression, quote, appearance)?;
+        let span = BookSpan::new_highlight(id, book_id, locator, progression, quote, appearance)?;
         let created = tx.create_span(span).await?;
         tx.commit().await?;
         Ok(HighlightOutput::try_from_span(created).expect("created highlight has appearance"))
@@ -789,7 +790,7 @@ where
             .exec(&mut db)
             .await
             .map_err(map_query_db_err)?;
-        rows.sort_by(|a, b| (a.1.1.0, a.0.0).cmp(&(b.1.1.0, b.0.0)));
+        rows.sort_by_key(|a| (a.1.1.0, a.0.0));
 
         Ok(rows
             .into_iter()
@@ -938,7 +939,7 @@ where
             .exec(&mut db)
             .await
             .map_err(map_query_db_err)?;
-        rows.sort_by(|a, b| (a.1.3.0, a.0.0).cmp(&(b.1.3.0, b.0.0)));
+        rows.sort_by_key(|a| (a.1.3.0, a.0.0));
 
         let mut highlights = Vec::with_capacity(rows.len());
         for (

@@ -1,3 +1,5 @@
+use uuid::Uuid;
+
 use shiro_core::domain::library::{
     book::{
         entity::{Book, BookFields, Bookmark, BookmarkFields},
@@ -36,7 +38,7 @@ use shiro_core::domain::library::{
 fn book_lifecycle_tracks_dirty_fields_and_enforces_state_invariants() {
     let hash = blake3::hash(b"sample-book-bytes");
     let mut book = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Initial Title").unwrap(),
         BookHash::new(hash),
     );
@@ -161,23 +163,29 @@ fn tag_tree_rejects_cycles_and_plans_cascade_and_promote_deletes() {
     let rule = TagValueRule::new(false, None).unwrap();
 
     let root = TagDefinition::new(
+        TagId::from_uuid(Uuid::now_v7()),
         TagName::parse("Root").unwrap(),
         None,
         color.clone(),
         rule.clone(),
-    );
+    )
+    .unwrap();
     let child = TagDefinition::new(
+        TagId::from_uuid(Uuid::now_v7()),
         TagName::parse("Child").unwrap(),
         Some(root.id().clone()),
         color.clone(),
         rule.clone(),
-    );
+    )
+    .unwrap();
     let grandchild = TagDefinition::new(
+        TagId::from_uuid(Uuid::now_v7()),
         TagName::parse("Grandchild").unwrap(),
         Some(child.id().clone()),
         color,
         rule,
-    );
+    )
+    .unwrap();
 
     let root_id = root.id().clone();
     let child_id = child.id().clone();
@@ -849,13 +857,25 @@ fn book_anchor_validates_cfi_variants_pdf_selections_and_conversions() {
 
 #[test]
 fn tag_definition_reconstruct_validates_self_parent_and_preserves_fields() {
-    let tag_id = TagId::new();
-    let parent_id = TagId::new();
+    let tag_id = TagId::from_uuid(Uuid::now_v7());
+    let parent_id = TagId::from_uuid(Uuid::now_v7());
     let name = TagName::parse("Fiction").unwrap();
     let color = TagColor::parse("#112233").unwrap();
     let rule = TagValueRule::new(true, Some("^[a-z]+$".to_owned())).unwrap();
     let created_at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
     let updated_at = jiff::Timestamp::from_second(1_700_000_100).unwrap();
+
+    assert_eq!(
+        TagDefinition::new(
+            tag_id.clone(),
+            name.clone(),
+            Some(tag_id.clone()),
+            color.clone(),
+            rule.clone(),
+        )
+        .unwrap_err(),
+        TagDomainError::InvalidTree
+    );
 
     assert_eq!(
         TagDefinition::reconstruct(
@@ -891,51 +911,46 @@ fn tag_definition_reconstruct_validates_self_parent_and_preserves_fields() {
 }
 
 #[test]
-fn zero_copy_value_objects_and_navigation_preserve_string_buffers() {
-    let raw_title = String::from("Zero Copy Title");
-    let raw_title_ptr = raw_title.as_ptr();
-    let title_out = BookTitle::parse(raw_title).unwrap().into_inner();
-    assert_eq!(title_out.as_ptr(), raw_title_ptr);
+fn value_objects_and_navigation_round_trip_string_values() {
+    let title_out = BookTitle::parse(String::from("Zero Copy Title"))
+        .unwrap()
+        .into_inner();
+    assert_eq!(title_out, "Zero Copy Title");
 
-    let raw_tag_name = String::from("tag.zero.copy");
-    let raw_tag_name_ptr = raw_tag_name.as_ptr();
-    let tag_name_out = TagName::parse(raw_tag_name).unwrap().into_inner();
-    assert_eq!(tag_name_out.as_ptr(), raw_tag_name_ptr);
+    let tag_name_out = TagName::parse(String::from("tag.zero.copy"))
+        .unwrap()
+        .into_inner();
+    assert_eq!(tag_name_out, "tag.zero.copy");
 
-    let raw_tag_color = String::from("#AABBCC");
-    let raw_tag_color_ptr = raw_tag_color.as_ptr();
-    let tag_color_out = TagColor::parse(raw_tag_color).unwrap().into_inner();
-    assert_eq!(tag_color_out.as_ptr(), raw_tag_color_ptr);
+    let tag_color_out = TagColor::parse(String::from("#AABBCC"))
+        .unwrap()
+        .into_inner();
+    assert_eq!(tag_color_out, "#AABBCC");
 
-    let raw_regex = String::from("^[0-9]+$");
-    let raw_regex_ptr = raw_regex.as_ptr();
-    let (allows_value, regex_out) = TagValueRule::new(true, Some(raw_regex)).unwrap().into_inner();
+    let (allows_value, regex_out) =
+        TagValueRule::new(true, Some(String::from("^[0-9]+$")))
+            .unwrap()
+            .into_inner();
     assert!(allows_value);
-    let regex_out = regex_out.unwrap();
-    assert_eq!(regex_out.as_ptr(), raw_regex_ptr);
+    assert_eq!(regex_out.as_deref(), Some("^[0-9]+$"));
 
-    let raw_path = String::from("OEBPS/ch1.xhtml");
-    let raw_path_ptr = raw_path.as_ptr();
-    let path_vo = EpubResourcePath::parse(raw_path).unwrap();
+    let path_vo = EpubResourcePath::parse(String::from("OEBPS/ch1.xhtml")).unwrap();
+    let fragment_vo = EpubFragment::parse(String::from("sec-1")).unwrap();
 
-    let raw_fragment = String::from("sec-1");
-    let raw_fragment_ptr = raw_fragment.as_ptr();
-    let fragment_vo = EpubFragment::parse(raw_fragment).unwrap();
+    let point_cfi_out = EpubPointCfi::parse(String::from("epubcfi(/6/4!/4/2/1:0)"))
+        .unwrap()
+        .into_inner();
+    assert_eq!(point_cfi_out, "epubcfi(/6/4!/4/2/1:0)");
 
-    let raw_point_cfi = String::from("epubcfi(/6/4!/4/2/1:0)");
-    let raw_point_cfi_ptr = raw_point_cfi.as_ptr();
-    let point_cfi_out = EpubPointCfi::parse(raw_point_cfi).unwrap().into_inner();
-    assert_eq!(point_cfi_out.as_ptr(), raw_point_cfi_ptr);
+    let range_cfi_out = EpubRangeCfi::parse(String::from("epubcfi(/6/4!/4/2,/1:0,/1:5)"))
+        .unwrap()
+        .into_inner();
+    assert_eq!(range_cfi_out, "epubcfi(/6/4!/4/2,/1:0,/1:5)");
 
-    let raw_range_cfi = String::from("epubcfi(/6/4!/4/2,/1:0,/1:5)");
-    let raw_range_cfi_ptr = raw_range_cfi.as_ptr();
-    let range_cfi_out = EpubRangeCfi::parse(raw_range_cfi).unwrap().into_inner();
-    assert_eq!(range_cfi_out.as_ptr(), raw_range_cfi_ptr);
-
-    let raw_cfi = String::from("epubcfi(/6/4!/4/2)");
-    let raw_cfi_ptr = raw_cfi.as_ptr();
-    let cfi_out = EpubCfi::parse(raw_cfi).unwrap().into_inner();
-    assert_eq!(cfi_out.as_ptr(), raw_cfi_ptr);
+    let cfi_out = EpubCfi::parse(String::from("epubcfi(/6/4!/4/2)"))
+        .unwrap()
+        .into_inner();
+    assert_eq!(cfi_out, "epubcfi(/6/4!/4/2)");
 
     let nav = BookNavigation::build(
         vec![TocEntryDraft {
@@ -955,22 +970,17 @@ fn zero_copy_value_objects_and_navigation_preserve_string_buffers() {
         }],
     )
     .unwrap();
-    let toc_title_ptr = nav.toc()[0].title().as_ptr();
-    let unit_label_ptr = nav.reading_units()[0].display_label().unwrap().as_ptr();
     let mut nav_inner = nav.into_inner();
     let toc_inner = nav_inner.toc.remove(0).into_inner();
     let unit_inner = nav_inner.reading_units.remove(0).into_inner();
-    let unit_label_out = unit_inner.display_label.unwrap();
-    assert_eq!(toc_inner.title.as_ptr(), toc_title_ptr);
-    assert_eq!(unit_label_out.as_ptr(), unit_label_ptr);
+    assert_eq!(toc_inner.title, "Chapter 1");
+    assert_eq!(unit_inner.display_label.as_deref(), Some("OEBPS/ch1.xhtml"));
     match toc_inner.locator.unwrap() {
         BookAnchor::Epub(epub) => {
-            let href_out = epub.href.into_inner();
-            assert_eq!(href_out.as_ptr(), raw_path_ptr);
+            assert_eq!(epub.href.into_inner(), "OEBPS/ch1.xhtml");
             match epub.target {
                 EpubNavTarget::Fragment(fragment) => {
-                    let fragment_out = fragment.into_inner();
-                    assert_eq!(fragment_out.as_ptr(), raw_fragment_ptr);
+                    assert_eq!(fragment.into_inner(), "sec-1");
                 }
                 other => panic!("unexpected target: {other:?}"),
             }
@@ -981,7 +991,7 @@ fn zero_copy_value_objects_and_navigation_preserve_string_buffers() {
 
 #[cfg(feature = "identity")]
 #[test]
-fn identity_token_hash_and_password_hash_validate_and_preserve_buffers() {
+fn identity_token_hash_and_password_hash_validate_and_round_trip() {
     use shiro_core::domain::identity::{
         session::{SessionDomainError, TokenHash},
         user::{
@@ -1003,18 +1013,17 @@ fn identity_token_hash_and_password_hash_validate_and_preserve_buffers() {
         SessionDomainError::InvalidTokenHash
     );
 
-    let raw_token_hash = "0123456789abcdef".repeat(4);
-    let raw_token_hash_ptr = raw_token_hash.as_ptr();
-    let token_hash_out = TokenHash::parse(raw_token_hash).unwrap().into_inner();
-    assert_eq!(token_hash_out.as_ptr(), raw_token_hash_ptr);
+    let expected_token_hash = "0123456789abcdef".repeat(4);
+    let token_hash_out = TokenHash::parse(expected_token_hash.clone())
+        .unwrap()
+        .into_inner();
+    assert_eq!(token_hash_out, expected_token_hash);
 
-    let raw_phc = String::from(
-        "$argon2id$v=19$m=1024,t=1,p=1$c2FsdHNhbHRzYWx0$YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE",
-    );
-    let raw_phc_ptr = raw_phc.as_ptr();
-    let password_hash = UserPasswordHash::parse(raw_phc).unwrap();
+    let expected_phc =
+        "$argon2id$v=19$m=1024,t=1,p=1$c2FsdHNhbHRzYWx0$YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE";
+    let password_hash = UserPasswordHash::parse(String::from(expected_phc)).unwrap();
 
-    let user_id = UserId::new();
+    let user_id = UserId::from_uuid(Uuid::now_v7());
     let user_name = UserName::parse("Alice").unwrap();
     let created_at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
     let updated_at = jiff::Timestamp::from_second(1_700_000_100).unwrap();
@@ -1030,7 +1039,7 @@ fn identity_token_hash_and_password_hash_validate_and_preserve_buffers() {
     assert_eq!(user.created_at(), created_at);
     assert_eq!(user.updated_at(), updated_at);
     let password_hash_out = user.into_inner().password_hash.into_inner();
-    assert_eq!(password_hash_out.as_ptr(), raw_phc_ptr);
+    assert_eq!(password_hash_out, expected_phc);
 }
 
 #[test]
@@ -1248,7 +1257,7 @@ fn book_identifier_validates_all_international_and_national_schemes_with_round_t
 fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
     use shiro_core::domain::library::book::entity::{BookMetadata, BookMetadataFields};
 
-    let book_id = BookId::new();
+    let book_id = BookId::from_uuid(Uuid::now_v7());
     let mut meta = BookMetadata::empty(book_id.clone());
     assert_eq!(meta.book_id(), &book_id);
     assert_eq!(meta.status(), BookStatus::Active);
@@ -1261,35 +1270,14 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
     assert_eq!(meta.identifier(), None);
     assert_eq!(meta.archived_at(), None);
 
-    // Clearing already-empty fields is rejected as unchanged for every field.
-    assert_eq!(
-        meta.clear_subtitle().unwrap_err(),
-        BookMetadataDomainError::SubtitleUnchanged
+    // Editing with identical empty state returns Ok(None) without bumping updated_at.
+    let initial_updated_at = meta.updated_at();
+    assert!(
+        meta.edit(None, vec![], None, None, None, None, None)
+            .unwrap()
+            .is_none()
     );
-    assert_eq!(
-        meta.clear_authors().unwrap_err(),
-        BookMetadataDomainError::AuthorsUnchanged
-    );
-    assert_eq!(
-        meta.clear_publisher().unwrap_err(),
-        BookMetadataDomainError::PublisherUnchanged
-    );
-    assert_eq!(
-        meta.clear_published_date().unwrap_err(),
-        BookMetadataDomainError::PublishedDateUnchanged
-    );
-    assert_eq!(
-        meta.clear_language().unwrap_err(),
-        BookMetadataDomainError::LanguageUnchanged
-    );
-    assert_eq!(
-        meta.clear_description().unwrap_err(),
-        BookMetadataDomainError::DescriptionUnchanged
-    );
-    assert_eq!(
-        meta.clear_identifier().unwrap_err(),
-        BookMetadataDomainError::IdentifierUnchanged
-    );
+    assert_eq!(meta.updated_at(), initial_updated_at);
 
     // Restoring active metadata fails.
     assert_eq!(
@@ -1297,221 +1285,103 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
         BookMetadataDomainError::NotArchived
     );
 
-    let sub_change = meta
-        .change_subtitle(BookSubtitle::parse("Shadow of the Moon").unwrap())
-        .unwrap();
+    // Duplicate authors are rejected by edit.
     assert_eq!(
-        sub_change.fields(),
-        BookMetadataFields::SUBTITLE | BookMetadataFields::UPDATED_AT
-    );
-
-    let authors_change = meta
-        .change_authors(vec![
-            BookAuthor::parse("Fuyumi Ono").unwrap(),
-            BookAuthor::parse("Akihiro Yamada").unwrap(),
-        ])
-        .unwrap();
-    assert_eq!(
-        authors_change.fields(),
-        BookMetadataFields::AUTHORS | BookMetadataFields::UPDATED_AT
-    );
-    // Reordering authors is recognized as a distinct change.
-    let reorder_change = meta
-        .change_authors(vec![
-            BookAuthor::parse("Akihiro Yamada").unwrap(),
-            BookAuthor::parse("Fuyumi Ono").unwrap(),
-        ])
-        .unwrap();
-    assert_eq!(
-        reorder_change.fields(),
-        BookMetadataFields::AUTHORS | BookMetadataFields::UPDATED_AT
-    );
-
-    let pub_change = meta
-        .change_publisher(BookPublisher::parse("O'Reilly").unwrap())
-        .unwrap();
-    assert_eq!(
-        pub_change.fields(),
-        BookMetadataFields::PUBLISHER | BookMetadataFields::UPDATED_AT
-    );
-
-    let date_change = meta
-        .change_published_date(BookPublishedDate::parse("2025-01-15").unwrap())
-        .unwrap();
-    assert_eq!(
-        date_change.fields(),
-        BookMetadataFields::PUBLISHED_DATE | BookMetadataFields::UPDATED_AT
-    );
-
-    let lang_change = meta
-        .change_language(BookLanguage::parse("en-us").unwrap())
-        .unwrap();
-    assert_eq!(
-        lang_change.fields(),
-        BookMetadataFields::LANGUAGE | BookMetadataFields::UPDATED_AT
-    );
-
-    let desc_change = meta
-        .change_description(BookDescription::parse("Systems handbook").unwrap())
-        .unwrap();
-    assert_eq!(
-        desc_change.fields(),
-        BookMetadataFields::DESCRIPTION | BookMetadataFields::UPDATED_AT
-    );
-
-    let id_change = meta
-        .change_identifier(BookIdentifier::parse("978-0-306-40615-7").unwrap())
-        .unwrap();
-    assert_eq!(
-        id_change.fields(),
-        BookMetadataFields::IDENTIFIER | BookMetadataFields::UPDATED_AT
-    );
-
-    // Unchanged concrete value is rejected for every field.
-    assert_eq!(
-        meta.change_subtitle(BookSubtitle::parse("Shadow of the Moon").unwrap())
-            .unwrap_err(),
-        BookMetadataDomainError::SubtitleUnchanged
-    );
-    assert_eq!(
-        meta.change_authors(vec![
-            BookAuthor::parse("Akihiro Yamada").unwrap(),
-            BookAuthor::parse("Fuyumi Ono").unwrap(),
-        ])
-        .unwrap_err(),
-        BookMetadataDomainError::AuthorsUnchanged
-    );
-    assert_eq!(
-        meta.change_authors(vec![]).unwrap_err(),
-        BookMetadataDomainError::InvalidAuthor
-    );
-    assert_eq!(
-        meta.change_authors(vec![
-            BookAuthor::parse("Dup").unwrap(),
-            BookAuthor::parse("Dup").unwrap(),
-        ])
+        meta.edit(
+            None,
+            vec![
+                BookAuthor::parse("Dup").unwrap(),
+                BookAuthor::parse("Dup").unwrap(),
+            ],
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
         .unwrap_err(),
         BookMetadataDomainError::InvalidAuthor
     );
+
+    // Full edit populates all fields and sets every field bit + UPDATED_AT.
+    let full_change = meta
+        .edit(
+            Some(BookSubtitle::parse("Shadow of the Moon").unwrap()),
+            vec![
+                BookAuthor::parse("Fuyumi Ono").unwrap(),
+                BookAuthor::parse("Akihiro Yamada").unwrap(),
+            ],
+            Some(BookPublisher::parse("O'Reilly").unwrap()),
+            Some(BookPublishedDate::parse("2025-01-15").unwrap()),
+            Some(BookLanguage::parse("en-us").unwrap()),
+            Some(BookDescription::parse("Systems handbook").unwrap()),
+            Some(BookIdentifier::parse("978-0-306-40615-7").unwrap()),
+        )
+        .unwrap()
+        .expect("all fields changed");
     assert_eq!(
-        meta.change_publisher(BookPublisher::parse("O'Reilly").unwrap())
-            .unwrap_err(),
-        BookMetadataDomainError::PublisherUnchanged
-    );
-    assert_eq!(
-        meta.change_published_date(BookPublishedDate::parse("2025-01-15").unwrap())
-            .unwrap_err(),
-        BookMetadataDomainError::PublishedDateUnchanged
-    );
-    assert_eq!(
-        meta.change_language(BookLanguage::parse("en-US").unwrap())
-            .unwrap_err(),
-        BookMetadataDomainError::LanguageUnchanged
-    );
-    assert_eq!(
-        meta.change_description(BookDescription::parse("Systems handbook").unwrap())
-            .unwrap_err(),
-        BookMetadataDomainError::DescriptionUnchanged
-    );
-    assert_eq!(
-        meta.change_identifier(BookIdentifier::parse("978-0-306-40615-7").unwrap())
-            .unwrap_err(),
-        BookMetadataDomainError::IdentifierUnchanged
+        full_change.fields(),
+        BookMetadataFields::SUBTITLE
+            | BookMetadataFields::AUTHORS
+            | BookMetadataFields::PUBLISHER
+            | BookMetadataFields::PUBLISHED_DATE
+            | BookMetadataFields::LANGUAGE
+            | BookMetadataFields::DESCRIPTION
+            | BookMetadataFields::IDENTIFIER
+            | BookMetadataFields::UPDATED_AT
     );
 
-    // Clearing populated fields succeeds, tracks dirty fields, and rejects duplicate clear.
-    let clear_sub = meta.clear_subtitle().unwrap();
-    assert_eq!(
-        clear_sub.fields(),
-        BookMetadataFields::SUBTITLE | BookMetadataFields::UPDATED_AT
-    );
-    assert_eq!(meta.subtitle(), None);
-    assert_eq!(
-        meta.clear_subtitle().unwrap_err(),
-        BookMetadataDomainError::SubtitleUnchanged
-    );
-
-    let clear_authors = meta.clear_authors().unwrap();
-    assert_eq!(
-        clear_authors.fields(),
-        BookMetadataFields::AUTHORS | BookMetadataFields::UPDATED_AT
-    );
-    assert!(meta.authors().is_empty());
-    assert_eq!(
-        meta.clear_authors().unwrap_err(),
-        BookMetadataDomainError::AuthorsUnchanged
+    // Re-submitting identical populated values (including canonicalized BCP-47 language) returns Ok(None).
+    assert!(
+        meta.edit(
+            Some(BookSubtitle::parse("Shadow of the Moon").unwrap()),
+            vec![
+                BookAuthor::parse("Fuyumi Ono").unwrap(),
+                BookAuthor::parse("Akihiro Yamada").unwrap(),
+            ],
+            Some(BookPublisher::parse("O'Reilly").unwrap()),
+            Some(BookPublishedDate::parse("2025-01-15").unwrap()),
+            Some(BookLanguage::parse("en-US").unwrap()),
+            Some(BookDescription::parse("Systems handbook").unwrap()),
+            Some(BookIdentifier::parse("978-0-306-40615-7").unwrap()),
+        )
+        .unwrap()
+        .is_none()
     );
 
-    let clear_pub = meta.clear_publisher().unwrap();
+    // Partial edit sets only the modified/cleared field bits plus UPDATED_AT.
+    let partial_change = meta
+        .edit(
+            Some(BookSubtitle::parse("Part 1").unwrap()),
+            vec![
+                BookAuthor::parse("Fuyumi Ono").unwrap(),
+                BookAuthor::parse("Akihiro Yamada").unwrap(),
+            ],
+            Some(BookPublisher::parse("Shiro Press").unwrap()),
+            Some(BookPublishedDate::parse("2025-01-15").unwrap()),
+            None,
+            Some(BookDescription::parse("Systems handbook").unwrap()),
+            None,
+        )
+        .unwrap()
+        .expect("partial fields changed");
     assert_eq!(
-        clear_pub.fields(),
-        BookMetadataFields::PUBLISHER | BookMetadataFields::UPDATED_AT
+        partial_change.fields(),
+        BookMetadataFields::SUBTITLE
+            | BookMetadataFields::PUBLISHER
+            | BookMetadataFields::LANGUAGE
+            | BookMetadataFields::IDENTIFIER
+            | BookMetadataFields::UPDATED_AT
     );
-    assert_eq!(meta.publisher(), None);
+    assert_eq!(meta.subtitle().map(BookSubtitle::as_str), Some("Part 1"));
     assert_eq!(
-        meta.clear_publisher().unwrap_err(),
-        BookMetadataDomainError::PublisherUnchanged
-    );
-
-    let clear_date = meta.clear_published_date().unwrap();
-    assert_eq!(
-        clear_date.fields(),
-        BookMetadataFields::PUBLISHED_DATE | BookMetadataFields::UPDATED_AT
-    );
-    assert_eq!(meta.published_date(), None);
-    assert_eq!(
-        meta.clear_published_date().unwrap_err(),
-        BookMetadataDomainError::PublishedDateUnchanged
-    );
-
-    let clear_lang = meta.clear_language().unwrap();
-    assert_eq!(
-        clear_lang.fields(),
-        BookMetadataFields::LANGUAGE | BookMetadataFields::UPDATED_AT
+        meta.publisher().map(BookPublisher::as_str),
+        Some("Shiro Press")
     );
     assert_eq!(meta.language(), None);
-    assert_eq!(
-        meta.clear_language().unwrap_err(),
-        BookMetadataDomainError::LanguageUnchanged
-    );
-
-    let clear_desc = meta.clear_description().unwrap();
-    assert_eq!(
-        clear_desc.fields(),
-        BookMetadataFields::DESCRIPTION | BookMetadataFields::UPDATED_AT
-    );
-    assert_eq!(meta.description(), None);
-    assert_eq!(
-        meta.clear_description().unwrap_err(),
-        BookMetadataDomainError::DescriptionUnchanged
-    );
-
-    let clear_id = meta.clear_identifier().unwrap();
-    assert_eq!(
-        clear_id.fields(),
-        BookMetadataFields::IDENTIFIER | BookMetadataFields::UPDATED_AT
-    );
     assert_eq!(meta.identifier(), None);
-    assert_eq!(
-        meta.clear_identifier().unwrap_err(),
-        BookMetadataDomainError::IdentifierUnchanged
-    );
 
-    // Re-populate fields so reconstruct round-trip exercises mixed Some/None and multi-author state.
-    let _ = meta
-        .change_subtitle(BookSubtitle::parse("Part 1").unwrap())
-        .unwrap();
-    let _ = meta
-        .change_authors(vec![
-            BookAuthor::parse("Alice").unwrap(),
-            BookAuthor::parse("Bob").unwrap(),
-        ])
-        .unwrap();
-    let _ = meta
-        .change_publisher(BookPublisher::parse("O'Reilly").unwrap())
-        .unwrap();
-
-    // Archiving tracks ARCHIVED_AT | UPDATED_AT and blocks mutations + clears + duplicate archives.
+    // Archiving tracks ARCHIVED_AT | UPDATED_AT and blocks edit + duplicate archive.
     let archive_change = meta.archive().unwrap();
     assert_eq!(
         archive_change.fields(),
@@ -1523,66 +1393,16 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
         BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
-        meta.change_subtitle(BookSubtitle::parse("Blocked").unwrap())
-            .unwrap_err(),
-        BookMetadataDomainError::AlreadyArchived
-    );
-    assert_eq!(
-        meta.change_authors(vec![BookAuthor::parse("Blocked").unwrap()])
-            .unwrap_err(),
-        BookMetadataDomainError::AlreadyArchived
-    );
-    assert_eq!(
-        meta.clear_subtitle().unwrap_err(),
-        BookMetadataDomainError::AlreadyArchived
-    );
-    assert_eq!(
-        meta.clear_authors().unwrap_err(),
-        BookMetadataDomainError::AlreadyArchived
-    );
-    assert_eq!(
-        meta.change_publisher(BookPublisher::parse("Blocked").unwrap())
-            .unwrap_err(),
-        BookMetadataDomainError::AlreadyArchived
-    );
-    assert_eq!(
-        meta.change_published_date(BookPublishedDate::parse("2025").unwrap())
-            .unwrap_err(),
-        BookMetadataDomainError::AlreadyArchived
-    );
-    assert_eq!(
-        meta.change_language(BookLanguage::parse("en").unwrap())
-            .unwrap_err(),
-        BookMetadataDomainError::AlreadyArchived
-    );
-    assert_eq!(
-        meta.change_description(BookDescription::parse("Blocked").unwrap())
-            .unwrap_err(),
-        BookMetadataDomainError::AlreadyArchived
-    );
-    assert_eq!(
-        meta.change_identifier(BookIdentifier::parse("978-0-306-40615-7").unwrap())
-            .unwrap_err(),
-        BookMetadataDomainError::AlreadyArchived
-    );
-    assert_eq!(
-        meta.clear_publisher().unwrap_err(),
-        BookMetadataDomainError::AlreadyArchived
-    );
-    assert_eq!(
-        meta.clear_published_date().unwrap_err(),
-        BookMetadataDomainError::AlreadyArchived
-    );
-    assert_eq!(
-        meta.clear_language().unwrap_err(),
-        BookMetadataDomainError::AlreadyArchived
-    );
-    assert_eq!(
-        meta.clear_description().unwrap_err(),
-        BookMetadataDomainError::AlreadyArchived
-    );
-    assert_eq!(
-        meta.clear_identifier().unwrap_err(),
+        meta.edit(
+            Some(BookSubtitle::parse("Blocked").unwrap()),
+            vec![],
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap_err(),
         BookMetadataDomainError::AlreadyArchived
     );
 
@@ -1689,7 +1509,7 @@ fn pdf_destination_canonicalizes_negative_zero_coordinates() {
 
 #[test]
 fn bookmark_value_objects_and_lifecycle_enforce_invariants() {
-    let parsed_id = BookmarkId::parse(BookmarkId::new().to_string()).unwrap();
+    let parsed_id = BookmarkId::parse(BookmarkId::from_uuid(Uuid::now_v7()).to_string()).unwrap();
     assert_eq!(BookmarkId::from_uuid(parsed_id.as_uuid()), parsed_id);
     assert_eq!(BookmarkId::parse("").unwrap_err(), BookmarkDomainError::InvalidId);
     assert_eq!(
@@ -1714,7 +1534,8 @@ fn bookmark_value_objects_and_lifecycle_enforce_invariants() {
     )
     .unwrap();
     let mut bookmark = Bookmark::new(
-        BookId::new(),
+        BookmarkId::from_uuid(Uuid::now_v7()),
+        BookId::from_uuid(Uuid::now_v7()),
         locator,
         Some(BookProgression::new(0.25).unwrap()),
         None,
@@ -1860,15 +1681,24 @@ fn book_span_colors_styles_appearances_and_lifecycle_enforce_invariants() {
     .unwrap();
     let quote = SpanQuote::parse("Some highlighted text").unwrap();
 
-    let mut anchor = BookSpan::new_anchor(BookId::new(), locator.clone(), None, quote.clone()).unwrap();
+    let now = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let anchor = BookSpan::reconstruct(
+        BookSpanId::from_uuid(Uuid::now_v7()),
+        BookId::from_uuid(Uuid::now_v7()),
+        locator.clone(),
+        None,
+        quote.clone(),
+        None,
+        now,
+        now,
+    )
+    .unwrap();
     assert!(!anchor.is_highlight());
-    assert_eq!(
-        anchor.clear_appearance().unwrap_err(),
-        BookSpanDomainError::AppearanceUnchanged
-    );
+    assert_eq!(anchor.appearance(), None);
 
     let mut span = BookSpan::new_highlight(
-        BookId::new(),
+        BookSpanId::from_uuid(Uuid::now_v7()),
+        BookId::from_uuid(Uuid::now_v7()),
         locator,
         Some(BookProgression::new(0.4).unwrap()),
         quote,
@@ -1887,11 +1717,285 @@ fn book_span_colors_styles_appearances_and_lifecycle_enforce_invariants() {
         BookSpanFields::APPEARANCE | BookSpanFields::UPDATED_AT
     );
     assert_eq!(span.appearance(), Some(&strike_colored));
+}
 
-    let clear_change = span.clear_appearance().unwrap();
+#[test]
+fn book_title_parse_enforces_whitespace_boundaries_and_restore_preserves_clean_title_bit() {
     assert_eq!(
-        clear_change.fields(),
-        BookSpanFields::APPEARANCE | BookSpanFields::UPDATED_AT
+        BookTitle::parse("").unwrap_err(),
+        BookDomainError::MissingTitle
     );
-    assert!(!span.is_highlight());
+    for invalid in [
+        " ",
+        "   ",
+        "\t",
+        "\n",
+        "\u{3000}",
+        " Leading",
+        "Trailing ",
+        "\tTabbed",
+        "Newline\n",
+        "\u{00A0}Nbsp",
+        "Ideographic\u{3000}",
+    ] {
+        assert_eq!(
+            BookTitle::parse(invalid).unwrap_err(),
+            BookDomainError::InvalidTitleFormat,
+            "expected InvalidTitleFormat for {invalid:?}"
+        );
+    }
+
+    assert_eq!(
+        BookTitle::parse("Inner  Spaces\u{3000}Allowed")
+            .unwrap()
+            .as_str(),
+        "Inner  Spaces\u{3000}Allowed"
+    );
+
+    let mut book = Book::new(
+        BookId::from_uuid(Uuid::now_v7()),
+        BookTitle::parse("Stable Title").unwrap(),
+        BookHash::new(blake3::hash(b"restore-unchanged-title")),
+    );
+    let _ = book.archive().unwrap();
+    let restore_same_title = book
+        .restore(BookTitle::parse("Stable Title").unwrap())
+        .unwrap();
+    assert_eq!(
+        restore_same_title.fields(),
+        BookFields::ARCHIVED_AT | BookFields::UPDATED_AT
+    );
+    assert!(!restore_same_title.fields().contains(BookFields::TITLE));
+    assert_eq!(book.status(), BookStatus::Active);
+}
+
+#[test]
+fn tag_tree_new_rejects_duplicate_ids_missing_parents_and_mutual_cycles() {
+    let color = TagColor::parse("#336699").unwrap();
+    let rule = TagValueRule::new(false, None).unwrap();
+
+    // 1. Duplicate TagId
+    let shared_id = TagId::from_uuid(Uuid::now_v7());
+    let dup_a = TagDefinition::new(
+        shared_id.clone(),
+        TagName::parse("First").unwrap(),
+        None,
+        color.clone(),
+        rule.clone(),
+    )
+    .unwrap();
+    let dup_b = TagDefinition::new(
+        shared_id,
+        TagName::parse("Second").unwrap(),
+        None,
+        color.clone(),
+        rule.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        TagTree::new(vec![dup_a, dup_b]).unwrap_err(),
+        TagDomainError::InvalidTree
+    );
+
+    // 2. Missing parent TagId
+    let orphan = TagDefinition::new(
+        TagId::from_uuid(Uuid::now_v7()),
+        TagName::parse("Orphan").unwrap(),
+        Some(TagId::from_uuid(Uuid::now_v7())),
+        color.clone(),
+        rule.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        TagTree::new(vec![orphan]).unwrap_err(),
+        TagDomainError::InvalidTree
+    );
+
+    // 3. Cycle A -> B -> A (alone and alongside a healthy root)
+    let id_a = TagId::from_uuid(Uuid::now_v7());
+    let id_b = TagId::from_uuid(Uuid::now_v7());
+    let cycle_a = TagDefinition::new(
+        id_a.clone(),
+        TagName::parse("CycleA").unwrap(),
+        Some(id_b.clone()),
+        color.clone(),
+        rule.clone(),
+    )
+    .unwrap();
+    let cycle_b = TagDefinition::new(
+        id_b,
+        TagName::parse("CycleB").unwrap(),
+        Some(id_a),
+        color.clone(),
+        rule.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        TagTree::new(vec![cycle_a.clone(), cycle_b.clone()]).unwrap_err(),
+        TagDomainError::InvalidTree
+    );
+
+    let healthy_root = TagDefinition::new(
+        TagId::from_uuid(Uuid::now_v7()),
+        TagName::parse("Healthy").unwrap(),
+        None,
+        color,
+        rule,
+    )
+    .unwrap();
+    assert_eq!(
+        TagTree::new(vec![healthy_root, cycle_a, cycle_b]).unwrap_err(),
+        TagDomainError::InvalidTree
+    );
+}
+
+#[test]
+fn tag_definition_and_book_tag_mutations_track_dirty_fields_and_invariants() {
+    use shiro_core::domain::library::tag::{
+        entity::{BookTag, BookTagFields, TagDefinitionFields},
+        value_objects::BookTagStatus,
+    };
+
+    let parent_a = TagId::from_uuid(Uuid::now_v7());
+    let parent_b = TagId::from_uuid(Uuid::now_v7());
+    let mut def = TagDefinition::new(
+        TagId::from_uuid(Uuid::now_v7()),
+        TagName::parse("Reading").unwrap(),
+        Some(parent_a.clone()),
+        TagColor::parse("#112233").unwrap(),
+        TagValueRule::new(true, Some("^[0-9]+$".to_owned())).unwrap(),
+    )
+    .unwrap();
+
+    // TagDefinition::rename
+    assert_eq!(
+        def.rename(TagName::parse("Reading").unwrap()).unwrap_err(),
+        TagDomainError::NameUnchanged
+    );
+    let rename_change = def.rename(TagName::parse("Finished").unwrap()).unwrap();
+    assert_eq!(
+        rename_change.fields(),
+        TagDefinitionFields::NAME | TagDefinitionFields::UPDATED_AT
+    );
+    assert_eq!(def.name().as_str(), "Finished");
+
+    // TagDefinition::change_parent
+    assert_eq!(
+        def.change_parent(Some(parent_a)).unwrap_err(),
+        TagDomainError::InvalidMove
+    );
+    let self_id = def.id().clone();
+    assert_eq!(
+        def.change_parent(Some(self_id)).unwrap_err(),
+        TagDomainError::InvalidMove
+    );
+    let reparent_change = def.change_parent(Some(parent_b.clone())).unwrap();
+    assert_eq!(
+        reparent_change.fields(),
+        TagDefinitionFields::PARENT_ID | TagDefinitionFields::UPDATED_AT
+    );
+    assert_eq!(def.parent_id(), Some(&parent_b));
+    let promote_root = def.change_parent(None).unwrap();
+    assert_eq!(
+        promote_root.fields(),
+        TagDefinitionFields::PARENT_ID | TagDefinitionFields::UPDATED_AT
+    );
+    assert_eq!(def.parent_id(), None);
+    assert_eq!(
+        def.change_parent(None).unwrap_err(),
+        TagDomainError::InvalidMove
+    );
+
+    // TagDefinition::recolor
+    assert_eq!(
+        def.recolor(TagColor::parse("#112233").unwrap())
+            .unwrap_err(),
+        TagDomainError::ColorUnchanged
+    );
+    let recolor_change = def.recolor(TagColor::parse("#AABBCC").unwrap()).unwrap();
+    assert_eq!(
+        recolor_change.fields(),
+        TagDefinitionFields::COLOR | TagDefinitionFields::UPDATED_AT
+    );
+    assert_eq!(def.color().as_str(), "#AABBCC");
+
+    // BookTag::{new, archive, restore, rebind}
+    let book_id = BookId::from_uuid(Uuid::now_v7());
+    assert_eq!(
+        BookTag::new(&def, book_id.clone(), None).unwrap_err(),
+        TagDomainError::ValueRequired
+    );
+    assert_eq!(
+        BookTag::new(&def, book_id.clone(), Some("abc".to_owned())).unwrap_err(),
+        TagDomainError::ValueRegexMismatch
+    );
+
+    let mut binding = BookTag::new(&def, book_id.clone(), Some("10".to_owned())).unwrap();
+    assert_eq!(binding.tag_id(), def.id());
+    assert_eq!(binding.book_id(), &book_id);
+    assert_eq!(binding.value(), Some("10"));
+    assert_eq!(binding.status(), BookTagStatus::Active);
+    assert_eq!(
+        binding.restore().unwrap_err(),
+        TagDomainError::NotArchived
+    );
+
+    // Rebinding active tag with identical value produces empty change without touching updated_at.
+    let ts_before = binding.updated_at();
+    let noop_rebind = binding.rebind(&def, Some("10".to_owned())).unwrap();
+    assert!(noop_rebind.is_empty());
+    assert_eq!(binding.updated_at(), ts_before);
+
+    // Rebinding active tag with new valid value marks VALUE | UPDATED_AT.
+    let value_rebind = binding.rebind(&def, Some("25".to_owned())).unwrap();
+    assert_eq!(
+        value_rebind.fields(),
+        BookTagFields::VALUE | BookTagFields::UPDATED_AT
+    );
+    assert_eq!(binding.value(), Some("25"));
+
+    // Archive & duplicate archive error.
+    let archive_change = binding.archive().unwrap();
+    assert_eq!(
+        archive_change.fields(),
+        BookTagFields::ARCHIVED_AT | BookTagFields::UPDATED_AT
+    );
+    assert!(matches!(binding.status(), BookTagStatus::Archived { .. }));
+    assert_eq!(
+        binding.archive().unwrap_err(),
+        TagDomainError::AlreadyArchived
+    );
+
+    // Restore flips back to Active.
+    let restore_change = binding.restore().unwrap();
+    assert_eq!(
+        restore_change.fields(),
+        BookTagFields::ARCHIVED_AT | BookTagFields::UPDATED_AT
+    );
+    assert_eq!(binding.status(), BookTagStatus::Active);
+
+    // Archive again, then rebind with same value -> unarchives with ARCHIVED_AT | UPDATED_AT only.
+    let _ = binding.archive().unwrap();
+    let unarchive_same_val = binding.rebind(&def, Some("25".to_owned())).unwrap();
+    assert_eq!(
+        unarchive_same_val.fields(),
+        BookTagFields::ARCHIVED_AT | BookTagFields::UPDATED_AT
+    );
+    assert_eq!(binding.status(), BookTagStatus::Active);
+
+    // Archive again, then rebind with new value -> VALUE | ARCHIVED_AT | UPDATED_AT.
+    let _ = binding.archive().unwrap();
+    assert_eq!(
+        binding
+            .rebind(&def, Some("not-digits".to_owned()))
+            .unwrap_err(),
+        TagDomainError::ValueRegexMismatch
+    );
+    let unarchive_new_val = binding.rebind(&def, Some("99".to_owned())).unwrap();
+    assert_eq!(
+        unarchive_new_val.fields(),
+        BookTagFields::VALUE | BookTagFields::ARCHIVED_AT | BookTagFields::UPDATED_AT
+    );
+    assert_eq!(binding.value(), Some("99"));
+    assert_eq!(binding.status(), BookTagStatus::Active);
 }

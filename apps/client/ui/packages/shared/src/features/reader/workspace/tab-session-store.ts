@@ -2,7 +2,6 @@ import type { Book } from "@shiro/ui-shared/lib/types"
 import {
   normalizeBookFormat,
   type BookFormat,
-  type EphemeralReaderViewState,
   type NavigationLocator,
   type RelocationSnapshot,
 } from "../contracts/engine"
@@ -15,42 +14,6 @@ export interface NavigationHistoryEntry {
   readonly label?: string | undefined
 }
 
-export class NavigationHistoryStack {
-  private readonly items: NavigationHistoryEntry[] = []
-  private readonly maxItems: number
-
-  constructor(maxItems = MAX_NAVIGATION_HISTORY) {
-    this.maxItems = Math.max(1, maxItems)
-  }
-
-  get size(): number {
-    return this.items.length
-  }
-
-  push(entry: NavigationHistoryEntry): void {
-    this.items.push(entry)
-    if (this.items.length > this.maxItems) {
-      this.items.splice(0, this.items.length - this.maxItems)
-    }
-  }
-
-  pop(): NavigationHistoryEntry | null {
-    return this.items.pop() ?? null
-  }
-
-  peek(): NavigationHistoryEntry | null {
-    return this.items[this.items.length - 1] ?? null
-  }
-
-  clear(): void {
-    this.items.length = 0
-  }
-
-  toArray(): readonly NavigationHistoryEntry[] {
-    return [...this.items]
-  }
-}
-
 export interface ReaderTabSession {
   readonly tabId: string
   readonly bookId: string
@@ -59,7 +22,6 @@ export interface ReaderTabSession {
   readonly format: BookFormat
   readonly sessionId: string | null
   readonly lastRelocation: RelocationSnapshot | null
-  readonly viewState: EphemeralReaderViewState
   readonly history: readonly NavigationHistoryEntry[]
 }
 
@@ -152,40 +114,6 @@ export class InWindowTabStore {
     return removed
   }
 
-  closeOthers(keepTabId: string): void {
-    const kept = this.tabs.find((tab) => tab.tabId === keepTabId)
-    if (!kept) return
-    const removed = this.tabs.filter((tab) => tab.tabId !== keepTabId)
-    if (removed.length === 0) return
-
-    this.tabs = [kept]
-    this.activeTabId = kept.tabId
-    this.commit()
-    for (const tab of removed) {
-      this.onTabClosed?.(tab)
-    }
-  }
-
-  closeRight(tabId: string): void {
-    const index = this.tabs.findIndex((tab) => tab.tabId === tabId)
-    if (index < 0 || index === this.tabs.length - 1) return
-
-    const kept = this.tabs.slice(0, index + 1)
-    const removed = this.tabs.slice(index + 1)
-    const activeStillExists =
-      this.activeTabId !== null &&
-      kept.some((tab) => tab.tabId === this.activeTabId)
-
-    this.tabs = kept
-    if (!activeStillExists) {
-      this.activeTabId = kept[kept.length - 1]?.tabId ?? null
-    }
-    this.commit()
-    for (const tab of removed) {
-      this.onTabClosed?.(tab)
-    }
-  }
-
   closeAll(): void {
     if (this.tabs.length === 0) return
     const removed = this.tabs
@@ -195,23 +123,6 @@ export class InWindowTabStore {
     for (const tab of removed) {
       this.onTabClosed?.(tab)
     }
-  }
-
-  reorder(orderedTabIds: readonly string[]): void {
-    const byId = new Map(this.tabs.map((tab) => [tab.tabId, tab]))
-    const next: ReaderTabSession[] = []
-    for (const id of orderedTabIds) {
-      const found = byId.get(id)
-      if (found) {
-        next.push(found)
-        byId.delete(id)
-      }
-    }
-    for (const remaining of byId.values()) {
-      next.push(remaining)
-    }
-    this.tabs = next
-    this.commit()
   }
 
   evictBookIds(bookIds: readonly string[]): void {
@@ -248,13 +159,6 @@ export class InWindowTabStore {
     }))
   }
 
-  updateViewState(tabId: string, viewState: EphemeralReaderViewState): void {
-    this.patchTab(tabId, (tab) => ({
-      ...tab,
-      viewState,
-    }))
-  }
-
   pushHistory(tabId: string, entry: NavigationHistoryEntry): void {
     this.patchTab(tabId, (tab) => {
       const next = [...tab.history, entry]
@@ -276,12 +180,6 @@ export class InWindowTabStore {
     return popped
   }
 
-  clearHistory(tabId: string): void {
-    this.patchTab(tabId, (tab) =>
-      tab.history.length === 0 ? tab : { ...tab, history: [] }
-    )
-  }
-
   private createTabRecord(book: Book): ReaderTabSession | null {
     const format = normalizeBookFormat(book.book_type)
     if (format === "UNKNOWN") return null
@@ -293,10 +191,6 @@ export class InWindowTabStore {
       format,
       sessionId: null,
       lastRelocation: null,
-      viewState: {
-        translationMode: "original",
-        targetLanguage: null,
-      },
       history: [],
     }
   }

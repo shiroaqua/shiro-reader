@@ -62,8 +62,6 @@ const REFLOW_DEFAULT_CAPS: EngineCapabilities = {
   supportsTextSelection: true,
   supportsToc: true,
   supportsFixedZoom: false,
-  supportsFullTextTranslation: true,
-  supportsBilingualInterleave: true,
 }
 
 const STATE_SYNC_THROTTLE_MS = 250
@@ -706,10 +704,6 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
                 activeTab.currentLocator ??
                 undefined
               }
-              initialViewState={{
-                translationMode: activeTab.translationMode,
-                targetLanguage: activeTab.targetLanguage,
-              }}
               compiledStyle={compiledStyle}
               tapZonesEnabled={effectiveProfile.behavior.tapZonesEnabled}
               onViewportSizeChange={handleViewportSizeChange}

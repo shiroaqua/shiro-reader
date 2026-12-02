@@ -15,7 +15,7 @@ describe("StartupError screens and SettingsDialog", () => {
   describe("DesktopStartupErrorScreen", () => {
     it("displays diagnostics and repairs local directory, retries startup, or exits without offering settings reset", async () => {
       const diag = makeStartupDiagnostic({
-        code: 5102,
+        code: 3007,
         key: "client.local.database_corrupted",
         message: "Corrupted SQLite file",
         path: "/broken/library.db",
@@ -37,7 +37,7 @@ describe("StartupError screens and SettingsDialog", () => {
         withRuntime: true,
       })
 
-      expect(await screen.findByText("Error Code: 5102")).toBeInTheDocument()
+      expect(await screen.findByText("Error Code: 3007")).toBeInTheDocument()
       expect(screen.getByText("Corrupted SQLite file")).toBeInTheDocument()
       expect(screen.getByText("/broken/library.db")).toBeInTheDocument()
       expect(screen.getByText("header mismatch")).toBeInTheDocument()
@@ -114,7 +114,7 @@ describe("StartupError screens and SettingsDialog", () => {
         startupFailedState({
           canPickLibraryDir: false,
           startupError: makeStartupDiagnostic({
-            code: 5109,
+            code: 3002,
             key: "client.config.invalid",
             message: "Malformed settings.json",
           }),
@@ -139,7 +139,7 @@ describe("StartupError screens and SettingsDialog", () => {
         withRuntime: true,
       })
 
-      expect(await screen.findByText("Error Code: 5109")).toBeInTheDocument()
+      expect(await screen.findByText("Error Code: 3002")).toBeInTheDocument()
       expect(
         screen.queryByRole("button", { name: "Choose Another Folder" })
       ).not.toBeInTheDocument()

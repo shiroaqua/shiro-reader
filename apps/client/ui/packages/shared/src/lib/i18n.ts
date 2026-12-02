@@ -49,12 +49,15 @@ export function translateLocal(
     : messages["local.common.error.unknown"]
 }
 
+export type TagNameDictionary = Readonly<Record<string, string>>
+
 export function translateTagName(
   name: string,
-  locale: Locale = getLocale()
+  locale: Locale = getLocale(),
+  dictionary?: TagNameDictionary
 ): string {
   if (!name.includes(".")) return name
-  const messages = locale === "zh" ? zhTagNames : enTagNames
+  const messages = dictionary ?? (locale === "zh" ? zhTagNames : enTagNames)
   return Object.hasOwn(messages, name) ? messages[name]! : name
 }
 

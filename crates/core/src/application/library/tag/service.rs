@@ -48,13 +48,14 @@ impl<R: TagRepository> TagCommandService<R> {
         &mut self,
         command: DefineTagCommand,
     ) -> Result<TagDefinitionOutput, LibraryApplicationError> {
+        let id = TagId::parse(command.id)?;
         let name = TagName::parse(command.name)?;
         let parent_id = command.parent_id.map(TagId::parse).transpose()?;
         let color = TagColor::parse(command.color)?;
         let value_rule = TagValueRule::new(command.allows_value, command.value_regex)?;
         let tag_def = self
             .repository
-            .create(TagDefinition::new(name, parent_id, color, value_rule))
+            .create(TagDefinition::new(id, name, parent_id, color, value_rule)?)
             .await?;
         Ok(tag_def.into())
     }
@@ -101,7 +102,7 @@ impl<R: TagRepository> TagCommandService<R> {
                 let target_parent_id = target.parent_id();
                 loop {
                     let candidate =
-                        TagName::parse(format!("removed.{}", TagId::new().as_uuid().simple()))
+                        TagName::parse(format!("removed.{}", Uuid::now_v7().simple()))
                             .expect("temporary tag name is valid");
                     if &candidate != target_name
                         && !tree.has_sibling_name(target_parent_id, &candidate, Some(&id))
@@ -244,9 +245,7 @@ impl TagQueryService {
     }
 
     pub async fn get_tree(&self) -> Result<Vec<TagTreeNodeOutput>, LibraryApplicationError> {
-        let mut db = self.db.clone();
-        let f = TagDefinitionRecord::fields();
-        let rows: Vec<(
+        type TagDefinitionRow = (
             Uuid,
             String,
             Option<Uuid>,
@@ -254,7 +253,10 @@ impl TagQueryService {
             DbTagValueRule,
             DbTimestamp,
             DbTimestamp,
-        )> = TagDefinitionRecord::all()
+        );
+        let mut db = self.db.clone();
+        let f = TagDefinitionRecord::fields();
+        let rows: Vec<TagDefinitionRow> = TagDefinitionRecord::all()
             .order_by(f.name().asc())
             .order_by(f.id().asc())
             .select((

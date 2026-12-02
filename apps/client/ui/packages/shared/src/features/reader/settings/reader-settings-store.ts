@@ -13,7 +13,6 @@ import type {
 import {
   clearBookPatchField,
   mergeBookPatchField,
-  pruneEmptyPatch,
   resolveEffectiveProfile,
 } from "./cascade"
 import { getDefaultReaderProfile } from "./defaults"
@@ -529,38 +528,6 @@ export async function resetBookReaderOverrides(bookHash: string): Promise<void> 
     }
     throw error
   }
-}
-
-export async function setBookReaderPatch(
-  bookHash: string,
-  patch: ReaderProfilePatch
-): Promise<void> {
-  const normalizedHash = normalizeBookHashKey(bookHash)
-  const pruned = pruneEmptyPatch(patch)
-  if (pruned === null) {
-    await resetBookReaderOverrides(normalizedHash)
-    return
-  }
-
-  const base = getReaderSettingsSnapshot()
-  snapshotState = {
-    ...base,
-    bookOverrides: {
-      ...base.bookOverrides,
-      [normalizedHash]: pruned,
-    },
-  }
-  pendingBookPatches.set(normalizedHash, pruned)
-  const rev = (bookWriteRevision.get(normalizedHash) ?? 0) + 1
-  bookWriteRevision.set(normalizedHash, rev)
-  notifyListeners()
-
-  const existingTimer = bookFlushTimers.get(normalizedHash)
-  if (existingTimer !== undefined) {
-    clearTimeout(existingTimer)
-    bookFlushTimers.delete(normalizedHash)
-  }
-  await commitBookOverride(normalizedHash, pruned, rev)
 }
 
 export async function pickAndImportCustomFont(): Promise<ReaderSettingsSnapshot> {

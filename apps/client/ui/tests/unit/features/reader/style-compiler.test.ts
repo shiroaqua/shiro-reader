@@ -15,11 +15,13 @@ import {
   pickAndImportCustomFont,
   resetBookReaderOverrides,
   setBookReaderOverrideField,
+  shouldUseFontFaceFallback,
   updateGlobalReaderField,
 } from "@shiro/ui-shared/features/reader/settings/reader-settings-store"
 import {
   compileReaderStyle,
   escapeCssString,
+  escapeCssUrl,
 } from "@shiro/ui-shared/features/reader/settings/style-compiler"
 import { APP_THEMES } from "@shiro/ui-shared/lib/theme"
 
@@ -72,7 +74,26 @@ describe("StyleCompiler and reader settings store", () => {
     }
   })
 
-  it("generates shiro-font @font-face rules with strict CSS string escaping and supports FontFace fallback", () => {
+  it("generates shiro-font @font-face rules with strict CSS string/URL escaping and rejects disallowed URL schemes", () => {
+    // Disallowed schemes in escapeCssUrl must fall back to about:blank
+    expect(escapeCssUrl("javascript:alert(1)")).toBe("about:blank")
+    expect(escapeCssUrl("  DATA:font/ttf;base64,AAAA ")).toBe("about:blank")
+    expect(escapeCssUrl("vbscript:msgbox(1)")).toBe("about:blank")
+    expect(escapeCssUrl("file:///etc/passwd")).toBe("about:blank")
+    expect(escapeCssUrl("blob:https://example.org/id")).toBe("about:blank")
+
+    // Allowed schemes escape CSS delimiter & control characters
+    expect(escapeCssUrl('shiro-font://localhost/font/id(1)"\nx')).toBe(
+      'shiro-font://localhost/font/id\\(1\\)\\"%0Ax'
+    )
+    expect(escapeCssUrl("http://shiro-font.localhost/font/abc")).toBe(
+      "http://shiro-font.localhost/font/abc"
+    )
+    expect(escapeCssUrl("https://fonts.example/font.otf")).toBe(
+      "https://fonts.example/font.otf"
+    )
+    expect(escapeCssUrl("/local/font'1.ttf")).toBe("/local/font\\'1.ttf")
+
     const base = getDefaultReaderProfile(false)
     const maliciousName = `Evil"Font\\Name';}</style><script>`
     const customFonts: CustomFontMeta[] = [
@@ -130,10 +151,85 @@ describe("StyleCompiler and reader settings store", () => {
     expect(compiled.usesFontFaceFallback).toBe(false)
   })
 
-  it("protects code/pre/rt under overridePublisherStyles, keeps zero inline padding in scrolled mode, and compiles 3-state columnCount & bilingual rules", () => {
+  it("handles Linux shiro-font FontFace fallback detection, protocol fetch fallback, and load-failure cache eviction", async () => {
+    const uaSpy = vi
+      .spyOn(window.navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15")
+    const platformSpy = vi
+      .spyOn(window.navigator, "platform", "get")
+      .mockReturnValue("Linux x86_64")
+    try {
+      expect(shouldUseFontFaceFallback("shiro-font://localhost/font/")).toBe(true)
+      expect(
+        shouldUseFontFaceFallback("http://shiro-font.localhost/font/")
+      ).toBe(false)
+
+      platformSpy.mockReturnValue("Win32")
+      uaSpy.mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+      expect(shouldUseFontFaceFallback("shiro-font://localhost/font/")).toBe(
+        false
+      )
+    } finally {
+      uaSpy.mockRestore()
+      platformSpy.mockRestore()
+    }
+
+    // 1. IPC readerReadCustomFont rejects -> falls back to fetch(url) and caches resolved ArrayBuffer
+    const bridge = createMockReaderBridge()
+    const ipcReadSpy = vi
+      .spyOn(bridge, "readerReadCustomFont")
+      .mockRejectedValue(new Error("IPC font read unavailable"))
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([0x00, 0x01, 0x00, 0x00]), { status: 200 })
+      )
+      .mockResolvedValueOnce(new Response("Not Found", { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([0x4f, 0x54, 0x54, 0x4f]), { status: 200 })
+      )
+
+    try {
+      const buf1 = await loadSharedCustomFontBuffer(
+        "font-fetch-ok",
+        "http://shiro-font.localhost/font/font-fetch-ok",
+        bridge
+      )
+      const buf1Cached = await loadSharedCustomFontBuffer(
+        "font-fetch-ok",
+        "http://shiro-font.localhost/font/font-fetch-ok",
+        bridge
+      )
+      expect([...new Uint8Array(buf1)]).toEqual([0x00, 0x01, 0x00, 0x00])
+      expect(buf1Cached).toBe(buf1)
+      expect(ipcReadSpy).toHaveBeenCalledTimes(1)
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+      // 2. Both IPC and fetch fail -> entry evicted from cache so subsequent retry succeeds
+      await expect(
+        loadSharedCustomFontBuffer(
+          "font-transient-err",
+          "http://shiro-font.localhost/font/font-transient-err",
+          bridge
+        )
+      ).rejects.toThrow("Font fetch failed with status 404")
+
+      const recovered = await loadSharedCustomFontBuffer(
+        "font-transient-err",
+        "http://shiro-font.localhost/font/font-transient-err",
+        bridge
+      )
+      expect([...new Uint8Array(recovered)]).toEqual([0x4f, 0x54, 0x54, 0x4f])
+      expect(ipcReadSpy).toHaveBeenCalledTimes(3)
+      expect(fetchSpy).toHaveBeenCalledTimes(3)
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it("protects code/pre/rt under overridePublisherStyles, keeps zero inline padding in scrolled mode, and compiles 3-state columnCount", () => {
     const base = getDefaultReaderProfile(false)
 
-    // Override publisher styles + scrolled mode
     const scrolledOverride = compileReaderStyle(
       {
         ...base,
@@ -155,38 +251,6 @@ describe("StyleCompiler and reader settings store", () => {
     )
     expect(scrolledOverride.chapterCss).toContain("math, math *, svg, svg *")
     expect(scrolledOverride.chapterCss).toContain("rt, rt *, rp, rp *")
-    expect(scrolledOverride.chapterCss).toContain(
-      'html[data-shiro-trans-mode="original"] [data-shiro-synthetic="translation"]'
-    )
-    expect(scrolledOverride.chapterCss).toContain(
-      'html[data-shiro-trans-mode="bilingual"] [data-shiro-has-translation="ready"]'
-    )
-    expect(scrolledOverride.chapterCss).toContain("margin-block-end: 0 !important;")
-    expect(scrolledOverride.chapterCss).toContain(
-      'html[data-shiro-trans-mode="bilingual"] [data-shiro-synthetic="translation"]'
-    )
-    expect(scrolledOverride.chapterCss).toContain(
-      'color: var(--shiro-trans-fg-muted) !important;'
-    )
-    expect(scrolledOverride.chapterCss).toContain(
-      'html[data-shiro-trans-mode="translated_only"] [data-shiro-has-translation="ready"]'
-    )
-    expect(scrolledOverride.chapterCss).toContain(
-      'li[data-shiro-synthetic="translation"]'
-    )
-
-    // Dark surface preserves translation colors via :not([data-shiro-synthetic="translation"])
-    const darkCompiled = compileReaderStyle(
-      { ...base, appearance: { surface: "night_dark" } },
-      "default",
-      [],
-      "shiro-font://localhost/font/",
-      false,
-      1280
-    )
-    expect(darkCompiled.chapterCss).toContain(
-      'p:not([data-shiro-synthetic="translation"])'
-    )
 
     // columnCount: 1 | auto | 2 (landscape clamp vs portrait un-clamped) and mobile forcing 1
     const col1 = compileReaderStyle(
@@ -283,30 +347,6 @@ describe("StyleCompiler and reader settings store", () => {
     )
     expect(mobileMargin96.viewportPaddingInlinePx).toBe(48)
     expect(mobileMargin120.viewportPaddingInlinePx).toBe(60)
-
-    // Bilingual mode collapses original block bottom margin to 0 so --shiro-bilingual-inner-gap controls pair gap
-    const prevTransMode = document.documentElement.getAttribute("data-shiro-trans-mode")
-    const bilingualStyle = document.createElement("style")
-    bilingualStyle.textContent = col1.chapterCss
-    const bilingualHost = document.createElement("div")
-    bilingualHost.innerHTML = `<p id="orig-translated" data-shiro-has-translation="ready">Hello</p><p id="orig-streaming" data-shiro-has-translation="streaming">Streaming</p><p id="synth" data-shiro-synthetic="translation">你好</p><p id="orig-plain">Plain</p>`
-    document.documentElement.setAttribute("data-shiro-trans-mode", "bilingual")
-    document.head.appendChild(bilingualStyle)
-    document.body.appendChild(bilingualHost)
-    try {
-      expect(getComputedStyle(bilingualHost.querySelector("#orig-translated")!).marginBlockEnd).toBe("0px")
-      expect(getComputedStyle(bilingualHost.querySelector("#orig-streaming")!).marginBlockEnd).toBe("0px")
-      // 18px * 0.75em = 13.5px
-      expect(getComputedStyle(bilingualHost.querySelector("#orig-plain")!).marginBlockEnd).toBe("13.5px")
-    } finally {
-      bilingualStyle.remove()
-      bilingualHost.remove()
-      if (prevTransMode === null) {
-        document.documentElement.removeAttribute("data-shiro-trans-mode")
-      } else {
-        document.documentElement.setAttribute("data-shiro-trans-mode", prevTransMode)
-      }
-    }
   })
 
   it("ensures overridePublisherStyles beats publisher !important without clobbering code weights, svg/math fonts, or ruby alignment", () => {
@@ -332,7 +372,7 @@ describe("StyleCompiler and reader settings store", () => {
       1280
     )
 
-    expect(compiled.chapterCss).toContain("body:not([data-shiro-synthetic=\"translation\"]),")
+    expect(compiled.chapterCss).toContain("body,\np:not(")
     expect(compiled.chapterCss).not.toContain(":where(body,")
     expect(compiled.chapterCss).not.toContain("font-family: initial !important;")
 
@@ -448,7 +488,6 @@ describe("StyleCompiler and reader settings store", () => {
 
     await vi.advanceTimersByTimeAsync(200)
     await flushPendingReaderSettingsWrites()
-    // Let secondary refreshAuthoritativeSnapshot resolve
     await Promise.resolve()
     await Promise.resolve()
 
@@ -473,7 +512,6 @@ describe("StyleCompiler and reader settings store", () => {
     setReaderBridgeForTest(baseBridge)
     await ensureReaderSettingsLoaded()
 
-    // Uppercase hash normalizes to lowercase and rolls back on IPC failure
     setBookReaderOverrideField("BOOK-HASH-UPPER", "typography", "fontSizePx", 26)
     await vi.advanceTimersByTimeAsync(200)
     await flushPendingReaderSettingsWrites()
@@ -495,7 +533,6 @@ describe("StyleCompiler and reader settings store", () => {
       getReaderSettingsSnapshot().bookOverrides["book-hash-upper"]?.typography?.fontSizePx
     ).toBe(26)
 
-    // Custom font deletion sanitizes pending debounced custom font references & evicts cached buffer
     const fontId = "font-del-1"
     const baseSnap = await baseBridge.readerGetSettings()
     vi.spyOn(baseBridge, "readerPickAndImportFont").mockResolvedValueOnce({
@@ -526,14 +563,12 @@ describe("StyleCompiler and reader settings store", () => {
     )
     expect(readFontSpy).toHaveBeenCalledTimes(1)
 
-    // Queue a debounced global write referencing fontId, then delete fontId before timer fires
     updateGlobalReaderField("typography", "font", { kind: "custom", fontId })
     await deleteCustomFont(fontId)
     expect(getReaderSettingsSnapshot().global.typography.font).toEqual({
       kind: "publisher",
     })
 
-    // Cache must have been evicted so a subsequent load re-queries the bridge
     await loadSharedCustomFontBuffer(
       fontId,
       `shiro-font://localhost/font/${fontId}`,
@@ -599,13 +634,11 @@ describe("StyleCompiler and reader settings store", () => {
     await ensureReaderSettingsLoaded()
     expect(getReaderSettingsSnapshot().customFonts).toHaveLength(1)
 
-    // Start debounced global settings write that resolves AFTER deleteCustomFont completes.
     updateGlobalReaderField("typography", "fontSizePx", 23)
     await vi.advanceTimersByTimeAsync(200)
     await deleteCustomFont(deletedFontId)
     expect(getReaderSettingsSnapshot().customFonts).toHaveLength(0)
 
-    // Stale commitGlobalSettings resolves carrying the deleted font -> must NOT resurrect it.
     resolveStaleGlobal({
       ...withFontSnap,
       global: {
@@ -618,7 +651,6 @@ describe("StyleCompiler and reader settings store", () => {
     expect(getSettingsSpy).toHaveBeenCalledTimes(2)
     expect(getReaderSettingsSnapshot().customFonts).toHaveLength(0)
 
-    // In-flight resetBookReaderOverrides holds null sentinel so peer push events do not flash stale override.
     setBookReaderOverrideField("race-book", "typography", "fontSizePx", 25)
     await vi.advanceTimersByTimeAsync(200)
     await flushPendingReaderSettingsWrites()
@@ -647,7 +679,7 @@ describe("StyleCompiler and reader settings store", () => {
     expect(getReaderSettingsSnapshot().bookOverrides["race-book"]).toBeUndefined()
   })
 
-  it("unifies reflowable EPUB backgrounds across html/body/descendants, emits --theme-bg-color, and spares fixed-layout EPUBs", () => {
+  it("unifies reflowable EPUB backgrounds across html/body/descendants, preserves code/mark/pure-vector SVGs on dark surfaces, and spares fixed-layout EPUBs", () => {
     const base = getDefaultReaderProfile(true)
 
     const lightCompiled = compileReaderStyle(
@@ -670,6 +702,7 @@ describe("StyleCompiler and reader settings store", () => {
       {
         ...base,
         appearance: { surface: "night_dark" },
+        typography: { ...base.typography, overridePublisherStyles: true },
         behavior: { ...base.behavior, flow: "scrolled", seamlessScroll: false },
       },
       "default",
@@ -679,6 +712,10 @@ describe("StyleCompiler and reader settings store", () => {
       390
     )
     expect(darkCompiled.chapterCss).toContain("--theme-bg-color: #1c1d21;")
+    expect(darkCompiled.chapterCss).toContain("pre, code, kbd, samp, mark")
+    expect(darkCompiled.chapterCss).toContain("table, table *")
+    expect(darkCompiled.chapterCss).toContain("svg:has(image)")
+    expect(darkCompiled.chapterCss).toContain("svg:not(:has(image))")
 
     const fxlCompiled = compileReaderStyle(
       {
@@ -703,7 +740,6 @@ describe("StyleCompiler and reader settings store", () => {
       p span { background: rgb(123, 190, 238); }
       blockquote { background: #F9F0C9 url('Old-paper2.jpg'); }
       hr { background-color: rgb(153, 153, 153); }
-      [data-shiro-synthetic="translation"] { background-color: rgb(240, 240, 240); }
     `
     const styleEl = document.createElement("style")
     styleEl.textContent = lightCompiled.chapterCss
@@ -715,7 +751,6 @@ describe("StyleCompiler and reader settings store", () => {
       <p><span id="book-span">note</span></p>
       <blockquote><p>quote</p></blockquote>
       <hr />
-      <p data-shiro-synthetic="translation">译文</p>
     `
     document.head.appendChild(publisherStyleEl)
     document.head.appendChild(styleEl)
@@ -728,9 +763,6 @@ describe("StyleCompiler and reader settings store", () => {
       const spanStyle = getComputedStyle(container.querySelector("#book-span")!)
       const quoteStyle = getComputedStyle(container.querySelector("blockquote")!)
       const hrStyle = getComputedStyle(container.querySelector("hr")!)
-      const synthStyle = getComputedStyle(
-        container.querySelector('[data-shiro-synthetic="translation"]')!
-      )
 
       expect(rootStyle.backgroundColor).toBe("rgb(255, 244, 254)")
       expect(rootStyle.backgroundImage).toBe("none")
@@ -741,40 +773,10 @@ describe("StyleCompiler and reader settings store", () => {
       }
 
       expect(hrStyle.backgroundColor).toBe("rgb(153, 153, 153)")
-      expect(synthStyle.backgroundColor).toBe("rgb(240, 240, 240)")
     } finally {
       publisherStyleEl.remove()
       styleEl.remove()
       container.remove()
     }
-  })
-
-  it("protects code/mark backgrounds and tables, preserves dark inline text & pure-vector black SVGs, and keeps table cell visibility in translated_only", () => {
-    const base = getDefaultReaderProfile(false)
-    const darkOverride = compileReaderStyle(
-      {
-        ...base,
-        appearance: { surface: "night_dark" },
-        typography: { ...base.typography, overridePublisherStyles: true },
-      },
-      "default",
-      [],
-      "shiro-font://localhost/font/",
-      false,
-      1280
-    )
-
-    expect(darkOverride.chapterCss).toContain("pre, code, kbd, samp, mark")
-    expect(darkOverride.chapterCss).toContain("table, table *")
-    expect(darkOverride.chapterCss).toContain('em:not([data-shiro-synthetic="translation"])')
-    expect(darkOverride.chapterCss).toContain('strong:not([data-shiro-synthetic="translation"])')
-    expect(darkOverride.chapterCss).toContain('svg:has(image)')
-    expect(darkOverride.chapterCss).toContain('svg:not(:has(image))')
-    expect(darkOverride.chapterCss).toContain(
-      'html[data-shiro-trans-mode="translated_only"] [data-shiro-has-translation="ready"]:not(td, th, caption)'
-    )
-    expect(darkOverride.chapterCss).toContain(
-      ':is(td, th, caption)[data-shiro-has-translation="ready"] > [data-shiro-synthetic="translation"]'
-    )
   })
 })

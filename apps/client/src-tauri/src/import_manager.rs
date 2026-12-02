@@ -1252,33 +1252,39 @@ async fn run_import_worker(
         file_size,
     } = staged;
 
-    // Single-flight deduplication per content hash within this client process.
-    // Acquire/join BEFORE probing so sibling tasks join the in-flight leader instead of hitting
-    // the leader's own concurrent import lock or issuing redundant file probes.
-    loop {
-        if cancel.is_cancelled() {
-            return Err(ErrorCode::ImportCancelled);
-        }
-
-        match flight_map.acquire_or_join(&file_hash, file_size) {
-            FlightRole::Leader(leader_guard) => {
-                let probe_res = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => Err(ErrorCode::ImportCancelled),
-                    res = target.probe_file(&file_hash) => res,
-                };
-                match probe_res {
-                    Ok(FileProbeStatus::Exists) => {
-                        leader_guard.finish(Ok(()));
-                        break;
-                    }
-                    Ok(FileProbeStatus::Missing) => {}
-                    Err(code) => {
-                        leader_guard.finish(Err(code));
-                        return Err(code);
-                    }
-                }
-
+    if let NextFlightAction::Lead(leader_guard) = await_or_acquire_flight(
+        &flight_map,
+        &file_hash,
+        file_size,
+        &cancel,
+        |stage_total| {
+            let _ = worker_tx.send(WorkerUpdate::Stage {
+                task_id,
+                stage: ImportActiveStage::Finalizing,
+                total_bytes: Some(stage_total),
+            });
+        },
+        |bytes, total| {
+            let _ = worker_tx.send(WorkerUpdate::Progress {
+                task_id,
+                stage: ImportActiveStage::Finalizing,
+                bytes_processed: bytes,
+                total_bytes: Some(total),
+            });
+        },
+    )
+    .await?
+    {
+        let probe_res = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(ErrorCode::ImportCancelled),
+            res = target.probe_file(&file_hash) => res,
+        };
+        match probe_res {
+            Ok(FileProbeStatus::Exists) => {
+                leader_guard.finish(Ok(()));
+            }
+            Ok(FileProbeStatus::Missing) => {
                 let _ = worker_tx.send(WorkerUpdate::Stage {
                     task_id,
                     stage: ImportActiveStage::Finalizing,
@@ -1321,14 +1327,54 @@ async fn run_import_worker(
                 };
                 leader_guard.finish(store_res);
                 store_res?;
-                break;
+            }
+            Err(code) => {
+                leader_guard.finish(Err(code));
+                return Err(code);
+            }
+        }
+    }
+
+    if cancel.is_cancelled() {
+        return Err(ErrorCode::ImportCancelled);
+    }
+
+    target.add_book(title, file_hash).await
+}
+
+enum NextFlightAction {
+    Lead(FlightLeaderGuard),
+    CompletedByLeader,
+}
+
+/// Coordinates single-flight content-hash storage across concurrent tasks in this process.
+///
+/// Acquire/join happens BEFORE probing so sibling tasks join the in-flight leader instead of
+/// hitting concurrent storage locks. Deterministic errors propagate immediately to followers;
+/// transient errors or leader cancellation allow followers to re-acquire leadership and finish.
+async fn await_or_acquire_flight<OnFollowerStage, OnFollowerProgress>(
+    flight_map: &Arc<ClientHashFlightMap>,
+    file_hash: &str,
+    file_size: u64,
+    cancel: &CancellationToken,
+    mut on_follower_stage: OnFollowerStage,
+    mut on_follower_progress: OnFollowerProgress,
+) -> Result<NextFlightAction, ErrorCode>
+where
+    OnFollowerStage: FnMut(u64),
+    OnFollowerProgress: FnMut(u64, u64),
+{
+    loop {
+        if cancel.is_cancelled() {
+            return Err(ErrorCode::ImportCancelled);
+        }
+
+        match flight_map.acquire_or_join(file_hash, file_size) {
+            FlightRole::Leader(leader_guard) => {
+                return Ok(NextFlightAction::Lead(leader_guard));
             }
             FlightRole::Follower(mut rx) => {
-                let _ = worker_tx.send(WorkerUpdate::Stage {
-                    task_id,
-                    stage: ImportActiveStage::Finalizing,
-                    total_bytes: Some(file_size),
-                });
+                on_follower_stage(file_size);
                 let outcome = loop {
                     let state = rx.borrow_and_update().clone();
                     match state {
@@ -1336,12 +1382,7 @@ async fn run_import_worker(
                             bytes_written,
                             total_bytes,
                         } => {
-                            let _ = worker_tx.send(WorkerUpdate::Progress {
-                                task_id,
-                                stage: ImportActiveStage::Finalizing,
-                                bytes_processed: bytes_written,
-                                total_bytes: Some(total_bytes),
-                            });
+                            on_follower_progress(bytes_written, total_bytes);
                         }
                         FlightState::Finished(res) => break Some(res),
                     }
@@ -1355,7 +1396,7 @@ async fn run_import_worker(
                     }
                 };
                 match outcome {
-                    Some(Ok(())) => break,
+                    Some(Ok(())) => return Ok(NextFlightAction::CompletedByLeader),
                     Some(Err(code)) if is_deterministic_import_error(code) => {
                         return Err(code);
                     }
@@ -1364,12 +1405,6 @@ async fn run_import_worker(
             }
         }
     }
-
-    if cancel.is_cancelled() {
-        return Err(ErrorCode::ImportCancelled);
-    }
-
-    target.add_book(title, file_hash).await
 }
 
 pub struct ImportManager {
@@ -1665,5 +1700,183 @@ mod tests {
 
         let nested_file_and_dir = expand_import_paths(vec![sub_book, parent]);
         assert_eq!(nested_file_and_dir.items.len(), 2);
+    }
+
+    #[test]
+    fn compute_progress_percent_maps_stage_ranges_and_clamps_boundaries() {
+        // Unknown or zero total_bytes returns stage start.
+        assert_eq!(compute_progress_percent(ImportActiveStage::Staging, 0, None), 0);
+        assert_eq!(
+            compute_progress_percent(ImportActiveStage::Staging, 512, Some(0)),
+            0
+        );
+        assert_eq!(
+            compute_progress_percent(ImportActiveStage::Finalizing, 0, None),
+            80
+        );
+        assert_eq!(
+            compute_progress_percent(ImportActiveStage::Finalizing, 512, Some(0)),
+            80
+        );
+
+        // Staging interpolates linearly over 0..=80 and clamps overflow.
+        assert_eq!(
+            compute_progress_percent(ImportActiveStage::Staging, 0, Some(1000)),
+            0
+        );
+        assert_eq!(
+            compute_progress_percent(ImportActiveStage::Staging, 500, Some(1000)),
+            40
+        );
+        assert_eq!(
+            compute_progress_percent(ImportActiveStage::Staging, 1000, Some(1000)),
+            80
+        );
+        assert_eq!(
+            compute_progress_percent(ImportActiveStage::Staging, 2500, Some(1000)),
+            80
+        );
+
+        // Finalizing interpolates over 80..=95 without u64 multiplication overflow on large sizes.
+        let four_gib = 4 * 1024 * 1024 * 1024u64;
+        assert_eq!(
+            compute_progress_percent(ImportActiveStage::Finalizing, 0, Some(four_gib)),
+            80
+        );
+        assert_eq!(
+            compute_progress_percent(ImportActiveStage::Finalizing, four_gib / 2, Some(four_gib)),
+            87
+        );
+        assert_eq!(
+            compute_progress_percent(ImportActiveStage::Finalizing, four_gib, Some(four_gib)),
+            95
+        );
+        assert_eq!(
+            compute_progress_percent(ImportActiveStage::Finalizing, u64::MAX, Some(four_gib)),
+            95
+        );
+    }
+
+    #[tokio::test]
+    async fn single_flight_aborts_follower_on_deterministic_leader_failure_and_recovers_on_transient()
+    {
+        use tokio::sync::Notify;
+
+        let cancel = CancellationToken::new();
+
+        // 1. Deterministic leader failure propagates directly to follower without follower takeover.
+        for det_code in [
+            ErrorCode::BookFileUnsupported,
+            ErrorCode::BookFileInvalidHashFormat,
+            ErrorCode::BookFileHashMismatch,
+            ErrorCode::BookFileSizeMismatch,
+        ] {
+            let map = Arc::new(ClientHashFlightMap::new());
+            let NextFlightAction::Lead(leader_guard) =
+                await_or_acquire_flight(&map, "hash-det", 1024, &cancel, |_| {}, |_, _| {})
+                    .await
+                    .expect("initial leader")
+            else {
+                panic!("expected initial Leader");
+            };
+
+            let follower_joined = Arc::new(Notify::new());
+            let follower_task = {
+                let map = Arc::clone(&map);
+                let joined = Arc::clone(&follower_joined);
+                let cancel = cancel.clone();
+                tokio::spawn(async move {
+                    await_or_acquire_flight(
+                        &map,
+                        "hash-det",
+                        1024,
+                        &cancel,
+                        |_| joined.notify_one(),
+                        |_, _| {},
+                    )
+                    .await
+                })
+            };
+
+            follower_joined.notified().await;
+            leader_guard.finish(Err(det_code));
+
+            let follower_res = follower_task.await.unwrap();
+            assert!(
+                matches!(follower_res, Err(code) if code == det_code),
+                "follower must fail immediately with {det_code:?}"
+            );
+        }
+
+        // 2. Transient leader failure (and unexpected leader drop) lets follower take over as new leader.
+        let map = Arc::new(ClientHashFlightMap::new());
+        let NextFlightAction::Lead(transient_leader) =
+            await_or_acquire_flight(&map, "hash-transient", 2048, &cancel, |_| {}, |_, _| {})
+                .await
+                .expect("transient leader")
+        else {
+            panic!("expected Leader");
+        };
+
+        let follower_joined = Arc::new(Notify::new());
+        let observed_progress = Arc::new(Mutex::new(Vec::new()));
+        let follower_task = {
+            let map = Arc::clone(&map);
+            let joined = Arc::clone(&follower_joined);
+            let progress = Arc::clone(&observed_progress);
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                await_or_acquire_flight(
+                    &map,
+                    "hash-transient",
+                    2048,
+                    &cancel,
+                    |_| joined.notify_one(),
+                    |written, total| progress.lock().unwrap().push((written, total)),
+                )
+                .await
+            })
+        };
+
+        follower_joined.notified().await;
+        transient_leader.update_progress(1024, 2048);
+        tokio::task::yield_now().await;
+        transient_leader.finish(Err(ErrorCode::CommonInternalServerError));
+
+        let promoted = follower_task
+            .await
+            .unwrap()
+            .expect("follower should take over after transient leader failure");
+        let NextFlightAction::Lead(promoted_guard) = promoted else {
+            panic!("expected follower to be promoted to Leader after transient failure");
+        };
+        assert!(
+            observed_progress.lock().unwrap().contains(&(1024, 2048)),
+            "follower must observe leader progress before takeover"
+        );
+
+        // A third waiter joining the promoted leader receives CompletedByLeader once it finishes.
+        let third_joined = Arc::new(Notify::new());
+        let third_task = {
+            let map = Arc::clone(&map);
+            let joined = Arc::clone(&third_joined);
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                await_or_acquire_flight(
+                    &map,
+                    "hash-transient",
+                    2048,
+                    &cancel,
+                    |_| joined.notify_one(),
+                    |_, _| {},
+                )
+                .await
+            })
+        };
+        third_joined.notified().await;
+        promoted_guard.finish(Ok(()));
+
+        let third_res = third_task.await.unwrap().expect("third waiter succeeds");
+        assert!(matches!(third_res, NextFlightAction::CompletedByLeader));
     }
 }

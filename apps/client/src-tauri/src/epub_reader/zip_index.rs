@@ -321,10 +321,12 @@ fn find_eocd(tail: &[u8], tail_start: u64) -> Option<(usize, &[u8])> {
     None
 }
 
+type ParsedCentralDirectory = (HashMap<Box<str>, ZipEntryMeta>, HashMap<Box<str>, Box<str>>);
+
 fn parse_central_directory(
     cd: &[u8],
     total_entries: usize,
-) -> Result<(HashMap<Box<str>, ZipEntryMeta>, HashMap<Box<str>, Box<str>>), ErrorCode> {
+) -> Result<ParsedCentralDirectory, ErrorCode> {
     let mut entries = HashMap::with_capacity(total_entries.min(1024));
     let mut lowercase_paths = HashMap::with_capacity(total_entries.min(1024));
     let mut cursor = 0usize;

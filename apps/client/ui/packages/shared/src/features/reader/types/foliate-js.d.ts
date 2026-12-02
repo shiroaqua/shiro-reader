@@ -62,7 +62,6 @@ declare module "foliate-js/epub.js" {
     resources?: EpubResources | undefined
     loadText?: ((name: string) => Promise<string | null>) | undefined
     loadBlob?: ((name: string) => Promise<Blob | null>) | undefined
-    getCover?: (() => Promise<Blob | null>) | undefined
     metadata?:
       | {
           title?: string | Record<string, string> | undefined

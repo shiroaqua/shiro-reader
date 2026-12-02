@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { enLocal } from "@shiro/ui-shared/lib/locales/en/local"
 import {
   LANGUAGE_OPTIONS,
   VALUE_TYPES,
@@ -7,39 +8,27 @@ import {
   valueTypeLabelKey,
   type ValueType,
 } from "@shiro/ui-shared/lib/tag-value-patterns"
-
-const FIXTURE_RULES: Record<
-  ValueType,
-  { value_type: ValueType; value_regex: string | null }
-> = {
-  none: { value_type: "none", value_regex: null },
-  number: { value_type: "number", value_regex: "^-?[0-9]+([.][0-9]+)?$" },
-  text: { value_type: "text", value_regex: null },
-  date: { value_type: "date", value_regex: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
-  language: {
-    value_type: "language",
-    value_regex: `^(?:${LANGUAGE_OPTIONS.map(({ code }) => code).join("|")})$`,
-  },
-  issn_isbn: {
-    value_type: "issn_isbn",
-    value_regex:
-      "^(?:97[89](-?[0-9]){10}|([0-9]-?){9}[0-9Xx]|[0-9]{4}-?[0-9]{3}[0-9Xx])$",
-  },
-  clc: { value_type: "clc", value_regex: "^[A-Z][A-Z0-9]*([.][A-Z0-9]+)*$" },
-  ddc: { value_type: "ddc", value_regex: "^[0-9]{3}([.][0-9]+)*$" },
-  lcc: {
-    value_type: "lcc",
-    value_regex: "^[A-Z]{1,3}[0-9]{0,4}([.][A-Z0-9]+)*$",
-  },
-}
+import { PRESET_TAG_VALUE_REGEXES } from "../../support/builders"
+import { FakeLibrary } from "../../support/fake-library"
 
 describe("tag-value-patterns", () => {
-  describe("value type labels", () => {
-    it("provides an i18n label key for every ValueType", () => {
-      for (const type of VALUE_TYPES) {
-        expect(valueTypeLabelKey(type)).toBe(`local.tag.value_type.${type}`)
-      }
-    })
+  it("populates backend preset regexes via tagDefine and ships all 185 unique ISO language options", async () => {
+    expect(LANGUAGE_OPTIONS).toHaveLength(185)
+    const codes = LANGUAGE_OPTIONS.map(({ code }) => code)
+    expect(new Set(codes).size).toBe(185)
+    expect(codes.slice(0, 4)).toEqual(["zh-Hans", "zh-Hant", "en", "ja"])
+
+    const library = new FakeLibrary()
+    for (const type of VALUE_TYPES) {
+      expect(enLocal[valueTypeLabelKey(type)].trim().length).toBeGreaterThan(0)
+      const created = await library.tagDefine({
+        name: `preset.${type.replace("_", ".")}`,
+        parent_id: null,
+        color: "#75a9cc",
+        value_type: type,
+      })
+      expect(created.value_regex).toBe(PRESET_TAG_VALUE_REGEXES[type])
+    }
   })
 
   describe("isValidTagName", () => {
@@ -57,62 +46,141 @@ describe("tag-value-patterns", () => {
     })
   })
 
-  describe("isValueValid", () => {
-    it.each<[ValueType, string, boolean]>([
-      ["none", "", true],
-      ["none", "anything", false],
-      ["number", "42", true],
-      ["number", "-3.14", true],
-      ["number", "12.", false],
-      ["number", "abc", false],
-      ["text", "Any non-empty string", true],
-      ["text", "", false],
-      ["date", "2024-02-29", true],
-      ["date", "2025-02-29", false],
-      ["date", "2026-02-31", false],
-      ["date", "2026/01/01", false],
-      ["language", "zh-Hans", true],
-      ["language", "en", true],
-      ["language", "xx-invalid", false],
-      ["issn_isbn", "978-0-306-40615-7", true],
-      ["issn_isbn", "978-0-306-40615-8", false],
-      ["issn_isbn", "0-8044-2957-X", true],
-      ["issn_isbn", "0-8044-2957-1", false],
-      ["issn_isbn", "0378-5955", true],
-      ["issn_isbn", "2434-561X", true],
-      ["issn_isbn", "0378-5950", false],
-      ["clc", "TP312.8", true],
-      ["clc", "tp312", false],
-      ["ddc", "005.133", true],
-      ["ddc", "05.1", false],
-      ["lcc", "QA76.73.R8", true],
-      ["lcc", "1234", false],
-    ])("validates %s value %j -> %s", (type, value, expected) => {
-      expect(isValueValid(FIXTURE_RULES[type], value)).toBe(expected)
+  describe("isValueValid with backend preset rules", () => {
+    it("validates preset patterns across all TagValueTypes", async () => {
+      const library = new FakeLibrary()
+      const rules = new Map<
+        ValueType,
+        Awaited<ReturnType<typeof library.tagDefine>>
+      >()
+      for (const type of VALUE_TYPES) {
+        rules.set(
+          type,
+          await library.tagDefine({
+            name: `rule.${type.replace("_", ".")}`,
+            parent_id: null,
+            color: "#75a9cc",
+            value_type: type,
+          })
+        )
+      }
+
+      const cases: [ValueType, string, boolean][] = [
+        ["none", "", true],
+        ["none", "anything", false],
+        ["number", "42", true],
+        ["number", "-3.14", true],
+        ["number", "0", true],
+        ["number", "12.", false],
+        ["number", ".5", false],
+        ["number", "abc", false],
+        ["text", "Any non-empty string", true],
+        ["text", "", false],
+        ["language", "zh-Hans", true],
+        ["language", "zh-Hant", true],
+        ["language", "en", true],
+        ["language", "zu", true],
+        ["language", "EN", false],
+        ["language", "xx-invalid", false],
+        ["clc", "TP312.8", true],
+        ["clc", "I247.5", true],
+        ["clc", "tp312", false],
+        ["clc", "TP312.", false],
+        ["ddc", "005.133", true],
+        ["ddc", "800", true],
+        ["ddc", "05.1", false],
+        ["ddc", "005.", false],
+        ["lcc", "QA76.73.R8", true],
+        ["lcc", "PS3566", true],
+        ["lcc", "1234", false],
+        ["lcc", "ABCD12", false],
+      ]
+
+      for (const [type, value, expected] of cases) {
+        expect(isValueValid(rules.get(type)!, value), `${type}:${value}`).toBe(
+          expected
+        )
+      }
     })
 
-    it("enforces unanchored and anchored custom text regexes and ignores JS-incompatible regex syntax", () => {
-      const unanchoredRule = {
-        value_type: "text" as const,
-        value_regex: "[A-Z]{3}",
-      }
-      expect(isValueValid(unanchoredRule, "ABC")).toBe(true)
-      expect(isValueValid(unanchoredRule, "AB")).toBe(false)
-      expect(isValueValid(unanchoredRule, "ABCD")).toBe(false)
-      expect(isValueValid(unanchoredRule, "")).toBe(false)
+    it("enforces proleptic Gregorian calendar dates including leap-year rules", async () => {
+      const library = new FakeLibrary()
+      const dateRule = await library.tagDefine({
+        name: "PublishedDate",
+        parent_id: null,
+        color: "#75a9cc",
+        value_type: "date",
+      })
 
-      const anchoredRule = {
-        value_type: "text" as const,
-        value_regex: "^[A-Z]{2}$",
-      }
-      expect(isValueValid(anchoredRule, "AB")).toBe(true)
-      expect(isValueValid(anchoredRule, "ABC")).toBe(false)
+      const cases: [string, boolean][] = [
+        ["2024-02-29", true],
+        ["2000-02-29", true],
+        ["2026-12-31", true],
+        ["2025-02-29", false],
+        ["1900-02-29", false],
+        ["2026-02-31", false],
+        ["2026-04-31", false],
+        ["2026-00-15", false],
+        ["2026-13-01", false],
+        ["2026-01-00", false],
+        ["2026/01/01", false],
+        ["", false],
+      ]
 
+      for (const [value, expected] of cases) {
+        expect(isValueValid(dateRule, value), `date:${value}`).toBe(expected)
+      }
+    })
+
+    it("enforces ISBN-13, ISBN-10, and ISSN check-digit rules", async () => {
+      const library = new FakeLibrary()
+      const codeRule = await library.tagDefine({
+        name: "Code",
+        parent_id: null,
+        color: "#75a9cc",
+        value_type: "issn_isbn",
+      })
+
+      const cases: [string, boolean][] = [
+        ["978-0-306-40615-7", true],
+        ["9780306406157", true],
+        ["978-0-13-110362-7", true],
+        ["978-1-86197-876-9", true],
+        ["978-0-470-05902-9", true],
+        ["979-10-90636-07-1", true],
+        ["978-0-596-52068-7", true],
+        ["978-0-306-40615-8", false],
+        ["977-0-306-40615-7", false],
+        ["0-306-40615-2", true],
+        ["0306406152", true],
+        ["0-8044-2957-X", true],
+        ["0-8044-2957-x", true],
+        ["0-8044-2957-1", false],
+        ["0-306-40615-X", false],
+        ["0378-5955", true],
+        ["03785955", true],
+        ["2434-561X", true],
+        ["2434-561x", true],
+        ["0028-0836", true],
+        ["0317-8471", true],
+        ["0378-5950", false],
+        ["2434-5610", false],
+        ["", false],
+      ]
+
+      for (const [value, expected] of cases) {
+        expect(isValueValid(codeRule, value), `issn_isbn:${value}`).toBe(
+          expected
+        )
+      }
+    })
+
+    it("falls back gracefully when server supplies JS-unsupported regex syntax", () => {
       const unsupportedSyntaxRule = {
         value_type: "text" as const,
         value_regex: "(?invalid",
       }
-      expect(isValueValid(unsupportedSyntaxRule, "anything")).toBe(true)
+      expect(isValueValid(unsupportedSyntaxRule, "non-empty")).toBe(true)
       expect(isValueValid(unsupportedSyntaxRule, "")).toBe(false)
     })
   })

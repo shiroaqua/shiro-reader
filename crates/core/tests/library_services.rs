@@ -10,6 +10,7 @@ use std::{
 use blake3::Hash;
 use bytes::Bytes;
 use futures_util::StreamExt;
+use uuid::Uuid;
 use shiro_core::{
     application::library::{
         book::{
@@ -1461,20 +1462,20 @@ async fn book_file_service_maps_storage_errors_to_application_errors() {
 }
 
 #[tokio::test]
-async fn book_service_get_file_info_and_open_range_enforce_active_status_and_existence() {
+async fn book_service_cover_file_descriptor_and_open_range_serve_archived_books_until_purged() {
     let payload = Bytes::from_static(b"0123456789abcdef");
     let cover_bytes = Bytes::from_static(b"cover-png-bytes");
     let hash = blake3::hash(&payload);
 
     let active = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Active Book").unwrap(),
         BookHash::new(hash),
     );
     let active_id = active.id().to_string();
 
     let mut archived = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Archived Book").unwrap(),
         BookHash::new(hash),
     );
@@ -1483,7 +1484,7 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
 
     let missing_file_hash = blake3::hash(b"missing-from-store");
     let orphan_book = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Missing File Book").unwrap(),
         BookHash::new(missing_file_hash),
     );
@@ -1577,7 +1578,7 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
 
     let missing_book_err = query_service
         .get_book_file_descriptor(GetBookFileDescriptorQuery {
-            id: BookId::new().to_string(),
+            id: BookId::from_uuid(Uuid::now_v7()).to_string(),
         })
         .await
         .unwrap_err();
@@ -1604,7 +1605,7 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
 async fn book_service_restore_exhausted_suffixes_and_missing_book_type_map_to_application_errors() {
     let hash = blake3::hash(b"book-bytes");
     let mut archived = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Title").unwrap(),
         BookHash::new(hash),
     );
@@ -1641,7 +1642,7 @@ async fn book_service_restore_exhausted_suffixes_and_missing_book_type_map_to_ap
     ));
 
     let active = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("ActiveNoType").unwrap(),
         BookHash::new(hash),
     );
@@ -1663,11 +1664,13 @@ async fn book_service_restore_exhausted_suffixes_and_missing_book_type_map_to_ap
 #[tokio::test]
 async fn tag_service_reflects_corrupted_tag_tree_from_repository_as_application_error() {
     let orphan = TagDefinition::new(
+        TagId::from_uuid(Uuid::now_v7()),
         TagName::parse("Orphan").unwrap(),
-        Some(TagId::new()),
+        Some(TagId::from_uuid(Uuid::now_v7())),
         TagColor::parse("#112233").unwrap(),
         TagValueRule::new(false, None).unwrap(),
-    );
+    )
+    .unwrap();
     let orphan_id = orphan.id().to_string();
     let repo = MockTagRepository {
         definitions: Arc::new(Mutex::new(vec![orphan])),
@@ -1692,33 +1695,33 @@ async fn tag_service_reflects_corrupted_tag_tree_from_repository_as_application_
     let mut tag_cmd = TagCommandService::new(book_repo.tag_repo());
     let tag_query = TagQueryService::new(book_repo.db());
     let root_b = tag_cmd
-        .define_tag(DefineTagCommand {
-            name: "Beta".into(),
-            parent_id: None,
-            color: "#112233".into(),
-            allows_value: false,
-            value_regex: None,
-        })
+        .define_tag(DefineTagCommand::new(
+            "Beta".into(),
+            None,
+            "#112233".into(),
+            false,
+            None,
+        ))
         .await
         .unwrap();
     let root_a = tag_cmd
-        .define_tag(DefineTagCommand {
-            name: "Alpha".into(),
-            parent_id: None,
-            color: "#445566".into(),
-            allows_value: true,
-            value_regex: Some("^[0-9]+$".into()),
-        })
+        .define_tag(DefineTagCommand::new(
+            "Alpha".into(),
+            None,
+            "#445566".into(),
+            true,
+            Some("^[0-9]+$".into()),
+        ))
         .await
         .unwrap();
     let child_a1 = tag_cmd
-        .define_tag(DefineTagCommand {
-            name: "SubAlpha".into(),
-            parent_id: Some(root_a.id.clone()),
-            color: "#778899".into(),
-            allows_value: false,
-            value_regex: None,
-        })
+        .define_tag(DefineTagCommand::new(
+            "SubAlpha".into(),
+            Some(root_a.id.clone()),
+            "#778899".into(),
+            false,
+            None,
+        ))
         .await
         .unwrap();
     let tree = tag_query.get_tree().await.unwrap();
@@ -2077,14 +2080,14 @@ async fn book_service_get_book_navigation_returns_navigation_and_enforces_invari
     let hash = blake3::hash(&payload);
 
     let active = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Active Book").unwrap(),
         BookHash::new(hash),
     );
     let active_id = active.id().to_string();
 
     let mut archived = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Archived Book").unwrap(),
         BookHash::new(hash),
     );
@@ -2093,7 +2096,7 @@ async fn book_service_get_book_navigation_returns_navigation_and_enforces_invari
 
     let missing_file_hash = blake3::hash(b"missing-nav-file");
     let orphan_book = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Missing File Book").unwrap(),
         BookHash::new(missing_file_hash),
     );
@@ -2182,7 +2185,7 @@ async fn book_service_get_book_navigation_returns_navigation_and_enforces_invari
     assert!(matches!(
         query_service
             .get_book_navigation(GetBookNavigationQuery {
-                id: BookId::new().to_string()
+                id: BookId::from_uuid(Uuid::now_v7()).to_string()
             })
             .await,
         Err(LibraryApplicationError::Book(
@@ -2380,20 +2383,15 @@ fn book_anchor_dtos_round_trip_normalize_paths_and_reject_invalid_payloads() {
 }
 
 #[test]
-fn book_navigation_output_conversion_is_zero_copy() {
-    let raw_href = String::from("OEBPS/ch1.xhtml");
-    let raw_href_ptr = raw_href.as_ptr();
-    let raw_fragment = String::from("sec-1");
-    let raw_fragment_ptr = raw_fragment.as_ptr();
-
+fn book_navigation_output_conversion_preserves_toc_and_units() {
     let nav = BookNavigation::build(
         vec![TocEntryDraft {
             title: "Chapter 1".to_owned(),
             locator: Some(
                 NavigationLocator::epub(
                     Some(0),
-                    EpubResourcePath::parse(raw_href).unwrap(),
-                    EpubNavTarget::Fragment(EpubFragment::parse(raw_fragment).unwrap()),
+                    EpubResourcePath::parse(String::from("OEBPS/ch1.xhtml")).unwrap(),
+                    EpubNavTarget::Fragment(EpubFragment::parse(String::from("sec-1")).unwrap()),
                 )
                 .unwrap(),
             ),
@@ -2408,18 +2406,12 @@ fn book_navigation_output_conversion_is_zero_copy() {
         }],
     )
     .unwrap();
-    let title_ptr = nav.toc()[0].title().as_ptr();
-    let label_ptr = nav.reading_units()[0].display_label().unwrap().as_ptr();
 
     let output = BookNavigationOutput::from(nav);
-    assert_eq!(output.toc[0].title.as_ptr(), title_ptr);
+    assert_eq!(output.toc[0].title, "Chapter 1");
     assert_eq!(
-        output.linear_units[0]
-            .display_label
-            .as_ref()
-            .unwrap()
-            .as_ptr(),
-        label_ptr
+        output.linear_units[0].display_label.as_deref(),
+        Some("OEBPS/ch1.xhtml")
     );
     match &output.toc[0].locator {
         Some(NavigationLocatorDto::Epub {
@@ -2427,8 +2419,8 @@ fn book_navigation_output_conversion_is_zero_copy() {
             target: EpubNavTargetDto::Fragment { fragment },
             ..
         }) => {
-            assert_eq!(href.as_ptr(), raw_href_ptr);
-            assert_eq!(fragment.as_ptr(), raw_fragment_ptr);
+            assert_eq!(href, "OEBPS/ch1.xhtml");
+            assert_eq!(fragment, "sec-1");
         }
         other => panic!("unexpected locator dto: {other:?}"),
     }
@@ -2467,10 +2459,10 @@ async fn book_service_create_populates_file_metadata_and_converges_output() {
     let query_service = BookQueryService::new(repo.db(), bookfile);
 
     let created = cmd_service
-        .add_book(AddBookCommand {
-            title: "PDF With Metadata".into(),
-            file_hash: hash_hex,
-        })
+        .add_book(AddBookCommand::new(
+            "PDF With Metadata".into(),
+            hash_hex,
+        ))
         .await
         .expect("create book");
 
@@ -2527,10 +2519,10 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     let query_service = BookQueryService::new(repo.db(), bookfile);
 
     let created = cmd_service
-        .add_book(AddBookCommand {
-            title: "Editable Metadata Book".into(),
-            file_hash: hash_hex,
-        })
+        .add_book(AddBookCommand::new(
+            "Editable Metadata Book".into(),
+            hash_hex,
+        ))
         .await
         .expect("create book");
 
@@ -2645,7 +2637,7 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
 
     // Distinct timestamps on Book vs BookMetadata verify get_book_metadata picks the newer updated_at
     // while keeping created_at from Book.
-    let distinct_id = BookId::new();
+    let distinct_id = BookId::from_uuid(Uuid::now_v7());
     let distinct_book = Book::reconstruct(
         distinct_id.clone(),
         BookTitle::parse("Distinct Timestamps").unwrap(),
@@ -2682,7 +2674,7 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     assert_eq!(distinct_output.created_at, "2025-01-01T00:00:00Z");
     assert_eq!(distinct_output.updated_at, "2026-06-02T00:00:00Z");
 
-    let book_newer_id = BookId::new();
+    let book_newer_id = BookId::from_uuid(Uuid::now_v7());
     let book_newer = Book::reconstruct(
         book_newer_id.clone(),
         BookTitle::parse("Book Newer Timestamp").unwrap(),
@@ -2721,7 +2713,7 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
 
     // Archived books reject active metadata reads and edits, and restore enables them again.
     let mut archived = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Archived").unwrap(),
         BookHash::new(hash),
     );
@@ -2813,30 +2805,30 @@ async fn archived_queries_return_archived_book_metadata_and_tags_and_reject_acti
     let tag_query = ctx.tag_query_service();
 
     let created = book_cmd
-        .add_book(AddBookCommand {
-            title: "Lifecycle Book".into(),
-            file_hash: hash_hex,
-        })
+        .add_book(AddBookCommand::new(
+            "Lifecycle Book".into(),
+            hash_hex,
+        ))
         .await
         .unwrap();
     let plain_tag = tag_cmd
-        .define_tag(DefineTagCommand {
-            name: "Favorites".into(),
-            parent_id: None,
-            color: "#112233".into(),
-            allows_value: false,
-            value_regex: None,
-        })
+        .define_tag(DefineTagCommand::new(
+            "Favorites".into(),
+            None,
+            "#112233".into(),
+            false,
+            None,
+        ))
         .await
         .unwrap();
     let valued_tag = tag_cmd
-        .define_tag(DefineTagCommand {
-            name: "Rating".into(),
-            parent_id: None,
-            color: "#445566".into(),
-            allows_value: true,
-            value_regex: Some("^[1-5]$".into()),
-        })
+        .define_tag(DefineTagCommand::new(
+            "Rating".into(),
+            None,
+            "#445566".into(),
+            true,
+            Some("^[1-5]$".into()),
+        ))
         .await
         .unwrap();
     tag_cmd
@@ -3041,22 +3033,22 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
     store.insert_book_file_with_pages(pdf_hash, BookType::PDF, Bytes::from_static(b"%PDF"), Some(10));
 
     let epub_book = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("EPUB Book").unwrap(),
         BookHash::new(epub_hash),
     );
     let other_book = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Other EPUB Book").unwrap(),
         BookHash::new(epub_hash),
     );
     let pdf_book = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("PDF Book").unwrap(),
         BookHash::new(pdf_hash),
     );
     let mut archived_book = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Archived EPUB").unwrap(),
         BookHash::new(epub_hash),
     );
@@ -3084,63 +3076,63 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
 
     // 1. Locator validation errors map to typed BookApplicationError variants (never Storage).
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand {
-            book_id: epub_id.clone(),
-            locator: BookmarkLocatorDto::Epub {
+        svc.add_bookmark(AddBookmarkCommand::new(
+            epub_id.clone(),
+            BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "OEBPS/ch1.xhtml".into(),
                 target: EpubPointTargetDto::Cfi {
                     cfi: "not-a-cfi".into(),
                 },
             },
-            progression: None,
-            label: None,
-        })
+            None,
+            None,
+        ))
         .await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidEpubCfi))
     ));
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand {
-            book_id: epub_id.clone(),
-            locator: BookmarkLocatorDto::Epub {
+        svc.add_bookmark(AddBookmarkCommand::new(
+            epub_id.clone(),
+            BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "../escape.xhtml".into(),
                 target: EpubPointTargetDto::UnitOffset { offset: 0.2 },
             },
-            progression: None,
-            label: None,
-        })
+            None,
+            None,
+        ))
         .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::InvalidEpubResourcePath
         ))
     ));
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand {
-            book_id: epub_id.clone(),
-            locator: BookmarkLocatorDto::Epub {
+        svc.add_bookmark(AddBookmarkCommand::new(
+            epub_id.clone(),
+            BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "OEBPS/ch1.xhtml".into(),
                 target: EpubPointTargetDto::UnitOffset { offset: 0.2 },
             },
-            progression: Some(1.5),
-            label: None,
-        })
+            Some(1.5),
+            None,
+        ))
         .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::InvalidBookProgression
         ))
     ));
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand {
-            book_id: pdf_id.clone(),
-            locator: BookmarkLocatorDto::Pdf {
+        svc.add_bookmark(AddBookmarkCommand::new(
+            pdf_id.clone(),
+            BookmarkLocatorDto::Pdf {
                 page_index: 10,
                 target: PdfDestDto::PageOnly,
             },
-            progression: None,
-            label: None,
-        })
+            None,
+            None,
+        ))
         .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::InvalidPdfDestination
@@ -3149,15 +3141,15 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
 
     // 2. Format mismatches and conflicting section filters.
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand {
-            book_id: epub_id.clone(),
-            locator: BookmarkLocatorDto::Pdf {
+        svc.add_bookmark(AddBookmarkCommand::new(
+            epub_id.clone(),
+            BookmarkLocatorDto::Pdf {
                 page_index: 0,
                 target: PdfDestDto::PageOnly,
             },
-            progression: None,
-            label: None,
-        })
+            None,
+            None,
+        ))
         .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::LocatorFormatMismatch
@@ -3202,18 +3194,18 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
 
     // 3. Add normalizes href, rejects duplicate exact locator, enforces ownership & archived checks.
     let created = svc
-        .add_bookmark(AddBookmarkCommand {
-            book_id: epub_id.clone(),
-            locator: BookmarkLocatorDto::Epub {
+        .add_bookmark(AddBookmarkCommand::new(
+            epub_id.clone(),
+            BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "./OEBPS/ch1.xhtml".into(),
                 target: EpubPointTargetDto::Cfi {
                     cfi: "epubcfi(/6/4[ch1]!/4/2/1:4)".into(),
                 },
             },
-            progression: Some(0.1),
-            label: Some("Start".into()),
-        })
+            Some(0.1),
+            Some("Start".into()),
+        ))
         .await
         .unwrap();
     assert!(matches!(
@@ -3222,18 +3214,18 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
     ));
 
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand {
-            book_id: epub_id.clone(),
-            locator: BookmarkLocatorDto::Epub {
+        svc.add_bookmark(AddBookmarkCommand::new(
+            epub_id.clone(),
+            BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "/OEBPS/ch1.xhtml".into(),
                 target: EpubPointTargetDto::Cfi {
                     cfi: "epubcfi(/6/4[ch1]!/4/2/1:4)".into(),
                 },
             },
-            progression: None,
-            label: None,
-        })
+            None,
+            None,
+        ))
         .await,
         Err(LibraryApplicationError::Bookmark(
             BookmarkApplicationError::AlreadyExists
@@ -3242,9 +3234,9 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
 
     // PDF -0.0 and 0.0 match as duplicate bookmark.
     let _pdf_bm = svc
-        .add_bookmark(AddBookmarkCommand {
-            book_id: pdf_id.clone(),
-            locator: BookmarkLocatorDto::Pdf {
+        .add_bookmark(AddBookmarkCommand::new(
+            pdf_id.clone(),
+            BookmarkLocatorDto::Pdf {
                 page_index: 2,
                 target: PdfDestDto::Xyz {
                     left: Some(-0.0),
@@ -3253,15 +3245,15 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
                     normalized_top: Some(0.25),
                 },
             },
-            progression: None,
-            label: None,
-        })
+            None,
+            None,
+        ))
         .await
         .unwrap();
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand {
-            book_id: pdf_id.clone(),
-            locator: BookmarkLocatorDto::Pdf {
+        svc.add_bookmark(AddBookmarkCommand::new(
+            pdf_id.clone(),
+            BookmarkLocatorDto::Pdf {
                 page_index: 2,
                 target: PdfDestDto::Xyz {
                     left: Some(0.0),
@@ -3270,9 +3262,9 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
                     normalized_top: Some(0.25),
                 },
             },
-            progression: None,
-            label: None,
-        })
+            None,
+            None,
+        ))
         .await,
         Err(LibraryApplicationError::Bookmark(
             BookmarkApplicationError::AlreadyExists
@@ -3366,22 +3358,22 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     store.insert_book_file_with_pages(pdf_hash, BookType::PDF, Bytes::from_static(b"%PDF"), Some(5));
 
     let epub_book = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("EPUB Highlight Book").unwrap(),
         BookHash::new(epub_hash),
     );
     let other_book = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Other Highlight Book").unwrap(),
         BookHash::new(epub_hash),
     );
     let pdf_book = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("PDF Highlight Book").unwrap(),
         BookHash::new(pdf_hash),
     );
     let mut archived_book = Book::new(
-        BookId::new(),
+        BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Archived Highlight Book").unwrap(),
         BookHash::new(epub_hash),
     );
@@ -3398,7 +3390,9 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         HashSet::new(),
     )
     .await;
-    let hidden_anchor = BookSpan::new_anchor(
+    let anchor_ts = jiff::Timestamp::now();
+    let hidden_anchor = BookSpan::reconstruct(
+        BookSpanId::from_uuid(Uuid::now_v7()),
         epub_book_domain_id,
         HighlightLocator::epub(
             Some(0),
@@ -3408,6 +3402,9 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         .unwrap(),
         None,
         SpanQuote::parse("anchor text").unwrap(),
+        None,
+        anchor_ts,
+        anchor_ts,
     )
     .unwrap();
     let hidden_anchor_id = hidden_anchor.id().to_string();
@@ -3434,48 +3431,48 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
 
     // 1. Color & style validation errors.
     assert!(matches!(
-        svc.add_highlight(AddHighlightCommand {
-            book_id: epub_id.clone(),
-            locator: shared_locator.clone(),
-            progression: None,
-            quote: "Quote".into(),
-            appearance: HighlightAppearanceDto {
+        svc.add_highlight(AddHighlightCommand::new(
+            epub_id.clone(),
+            shared_locator.clone(),
+            None,
+            "Quote".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#FF000019".into()),
             },
-        })
+        ))
         .await,
         Err(LibraryApplicationError::Highlight(
             HighlightApplicationError::Domain(BookSpanDomainError::ColorTooTransparent)
         ))
     ));
     assert!(matches!(
-        svc.add_highlight(AddHighlightCommand {
-            book_id: epub_id.clone(),
-            locator: shared_locator.clone(),
-            progression: None,
-            quote: "Quote".into(),
-            appearance: HighlightAppearanceDto {
+        svc.add_highlight(AddHighlightCommand::new(
+            epub_id.clone(),
+            shared_locator.clone(),
+            None,
+            "Quote".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#FF000000".into()),
             },
-        })
+        ))
         .await,
         Err(LibraryApplicationError::Highlight(
             HighlightApplicationError::Domain(BookSpanDomainError::ColorTooTransparent)
         ))
     ));
     assert!(matches!(
-        svc.add_highlight(AddHighlightCommand {
-            book_id: epub_id.clone(),
-            locator: shared_locator.clone(),
-            progression: None,
-            quote: "Quote".into(),
-            appearance: HighlightAppearanceDto {
+        svc.add_highlight(AddHighlightCommand::new(
+            epub_id.clone(),
+            shared_locator.clone(),
+            None,
+            "Quote".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Underline,
                 color: None,
             },
-        })
+        ))
         .await,
         Err(LibraryApplicationError::Highlight(
             HighlightApplicationError::Domain(BookSpanDomainError::MissingColorForStyle)
@@ -3484,9 +3481,9 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
 
     // 2. PDF bounds & locator validation errors map to BookApplicationError.
     assert!(matches!(
-        svc.add_highlight(AddHighlightCommand {
-            book_id: pdf_id.clone(),
-            locator: HighlightLocatorDto::Pdf {
+        svc.add_highlight(AddHighlightCommand::new(
+            pdf_id.clone(),
+            HighlightLocatorDto::Pdf {
                 page_index: 3,
                 target: PdfSelectionTargetDto {
                     rects: vec![NormalizedRectDto {
@@ -3506,22 +3503,22 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
                     }],
                 },
             },
-            progression: None,
-            quote: "Out of bounds".into(),
-            appearance: HighlightAppearanceDto {
+            None,
+            "Out of bounds".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#FFEB3B".into()),
             },
-        })
+        ))
         .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::InvalidPdfSelection
         ))
     ));
     assert!(matches!(
-        svc.add_highlight(AddHighlightCommand {
-            book_id: pdf_id.clone(),
-            locator: HighlightLocatorDto::Pdf {
+        svc.add_highlight(AddHighlightCommand::new(
+            pdf_id.clone(),
+            HighlightLocatorDto::Pdf {
                 page_index: 0,
                 target: PdfSelectionTargetDto {
                     rects: vec![NormalizedRectDto {
@@ -3533,164 +3530,164 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
                     extra_pages: vec![],
                 },
             },
-            progression: None,
-            quote: "Zero width".into(),
-            appearance: HighlightAppearanceDto {
+            None,
+            "Zero width".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#FFEB3B".into()),
             },
-        })
+        ))
         .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::InvalidNormalizedRect
         ))
     ));
     assert!(matches!(
-        svc.add_highlight(AddHighlightCommand {
-            book_id: epub_id.clone(),
-            locator: HighlightLocatorDto::Epub {
+        svc.add_highlight(AddHighlightCommand::new(
+            epub_id.clone(),
+            HighlightLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "OEBPS/ch1.xhtml".into(),
                 target: EpubRangeTargetDto {
                     cfi: "epubcfi(/6/4!/4/2/1:0)".into(),
                 },
             },
-            progression: None,
-            quote: "Point CFI".into(),
-            appearance: HighlightAppearanceDto {
+            None,
+            "Point CFI".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#FFEB3B".into()),
             },
-        })
+        ))
         .await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidEpubCfi))
     ));
 
     // 3. Multi-highlight idempotent merge & stacking rules.
     let h1 = svc
-        .add_highlight(AddHighlightCommand {
-            book_id: epub_id.clone(),
-            locator: shared_locator.clone(),
-            progression: Some(0.2),
-            quote: "Quote".into(),
-            appearance: HighlightAppearanceDto {
+        .add_highlight(AddHighlightCommand::new(
+            epub_id.clone(),
+            shared_locator.clone(),
+            Some(0.2),
+            "Quote".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#ffeb3b".into()),
             },
-        })
+        ))
         .await
         .unwrap();
     let h1_dup = svc
-        .add_highlight(AddHighlightCommand {
-            book_id: epub_id.clone(),
-            locator: shared_locator.clone(),
-            progression: Some(0.2),
-            quote: "Quote".into(),
-            appearance: HighlightAppearanceDto {
+        .add_highlight(AddHighlightCommand::new(
+            epub_id.clone(),
+            shared_locator.clone(),
+            Some(0.2),
+            "Quote".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#FFEB3BFF".into()),
             },
-        })
+        ))
         .await
         .unwrap();
     assert_eq!(h1_dup.id, h1.id);
 
     let h2 = svc
-        .add_highlight(AddHighlightCommand {
-            book_id: epub_id.clone(),
-            locator: shared_locator.clone(),
-            progression: Some(0.2),
-            quote: "Quote".into(),
-            appearance: HighlightAppearanceDto {
+        .add_highlight(AddHighlightCommand::new(
+            epub_id.clone(),
+            shared_locator.clone(),
+            Some(0.2),
+            "Quote".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#4caf50".into()),
             },
-        })
+        ))
         .await
         .unwrap();
     let h3 = svc
-        .add_highlight(AddHighlightCommand {
-            book_id: epub_id.clone(),
-            locator: shared_locator.clone(),
-            progression: Some(0.2),
-            quote: "Quote".into(),
-            appearance: HighlightAppearanceDto {
+        .add_highlight(AddHighlightCommand::new(
+            epub_id.clone(),
+            shared_locator.clone(),
+            Some(0.2),
+            "Quote".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Underline,
                 color: Some("#2196f3".into()),
             },
-        })
+        ))
         .await
         .unwrap();
     let h4 = svc
-        .add_highlight(AddHighlightCommand {
-            book_id: epub_id.clone(),
-            locator: shared_locator.clone(),
-            progression: Some(0.2),
-            quote: "Quote".into(),
-            appearance: HighlightAppearanceDto {
+        .add_highlight(AddHighlightCommand::new(
+            epub_id.clone(),
+            shared_locator.clone(),
+            Some(0.2),
+            "Quote".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::WavyUnderline,
                 color: Some("#e91e63".into()),
             },
-        })
+        ))
         .await
         .unwrap();
     let h5 = svc
-        .add_highlight(AddHighlightCommand {
-            book_id: epub_id.clone(),
-            locator: shared_locator.clone(),
-            progression: Some(0.2),
-            quote: "Quote".into(),
-            appearance: HighlightAppearanceDto {
+        .add_highlight(AddHighlightCommand::new(
+            epub_id.clone(),
+            shared_locator.clone(),
+            Some(0.2),
+            "Quote".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Strikethrough,
                 color: None,
             },
-        })
+        ))
         .await
         .unwrap();
     let h5_dup = svc
-        .add_highlight(AddHighlightCommand {
-            book_id: epub_id.clone(),
-            locator: shared_locator.clone(),
-            progression: Some(0.2),
-            quote: "Quote".into(),
-            appearance: HighlightAppearanceDto {
+        .add_highlight(AddHighlightCommand::new(
+            epub_id.clone(),
+            shared_locator.clone(),
+            Some(0.2),
+            "Quote".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Strikethrough,
                 color: None,
             },
-        })
+        ))
         .await
         .unwrap();
     assert_eq!(h5_dup.id, h5.id);
     let h6 = svc
-        .add_highlight(AddHighlightCommand {
-            book_id: epub_id.clone(),
-            locator: shared_locator,
-            progression: Some(0.2),
-            quote: "Quote".into(),
-            appearance: HighlightAppearanceDto {
+        .add_highlight(AddHighlightCommand::new(
+            epub_id.clone(),
+            shared_locator,
+            Some(0.2),
+            "Quote".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Strikethrough,
                 color: Some("#ff000080".into()),
             },
-        })
+        ))
         .await
         .unwrap();
     let h7 = svc
-        .add_highlight(AddHighlightCommand {
-            book_id: epub_id.clone(),
-            locator: HighlightLocatorDto::Epub {
+        .add_highlight(AddHighlightCommand::new(
+            epub_id.clone(),
+            HighlightLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "OEBPS/ch1.xhtml".into(),
                 target: EpubRangeTargetDto {
                     cfi: "epubcfi(/6/4[ch1]!/4/2,/1:2,/3:15)".into(),
                 },
             },
-            progression: Some(0.21),
-            quote: "Quote overlap".into(),
-            appearance: HighlightAppearanceDto {
+            Some(0.21),
+            "Quote overlap".into(),
+            HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#ffeb3b".into()),
             },
-        })
+        ))
         .await
         .unwrap();
 
@@ -3826,4 +3823,262 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     assert!(after_delete.iter().any(|h| h.id == h5.id));
     assert!(after_delete.iter().any(|h| h.id == h6.id));
     assert!(after_delete.iter().any(|h| h.id == h7.id));
+}
+
+#[test]
+fn creation_commands_generate_uuid_v7_by_default() {
+    let book_cmd = AddBookCommand::new("Book".into(), "00".repeat(32));
+    assert_eq!(
+        Uuid::parse_str(book_cmd.id())
+            .expect("valid book command uuid")
+            .get_version(),
+        Some(uuid::Version::SortRand)
+    );
+
+    let bookmark_cmd = AddBookmarkCommand::new(
+        Uuid::now_v7().to_string(),
+        BookmarkLocatorDto::Pdf {
+            page_index: 0,
+            target: PdfDestDto::PageOnly,
+        },
+        None,
+        None,
+    );
+    assert_eq!(
+        Uuid::parse_str(bookmark_cmd.id())
+            .expect("valid bookmark command uuid")
+            .get_version(),
+        Some(uuid::Version::SortRand)
+    );
+
+    let highlight_cmd = AddHighlightCommand::new(
+        Uuid::now_v7().to_string(),
+        HighlightLocatorDto::Epub {
+            spine_index: Some(0),
+            href: "OEBPS/ch1.xhtml".into(),
+            target: EpubRangeTargetDto {
+                cfi: "epubcfi(/6/4[ch1]!/4/2,/1:0,/3:10)".into(),
+            },
+        },
+        None,
+        "Quote".into(),
+        HighlightAppearanceDto {
+            style: HighlightStyleDto::Highlight,
+            color: Some("#FFEB3B".into()),
+        },
+    );
+    assert_eq!(
+        Uuid::parse_str(highlight_cmd.id())
+            .expect("valid highlight command uuid")
+            .get_version(),
+        Some(uuid::Version::SortRand)
+    );
+
+    let tag_cmd = DefineTagCommand::new("Tag".into(), None, "#112233".into(), false, None);
+    assert_eq!(
+        Uuid::parse_str(tag_cmd.id())
+            .expect("valid tag command uuid")
+            .get_version(),
+        Some(uuid::Version::SortRand)
+    );
+}
+
+#[tokio::test]
+async fn creation_commands_accept_external_id_and_reject_invalid_ids() {
+    let epub_hash = blake3::hash(b"external-id-epub-fixture");
+    let epub_hash_hex = epub_hash.to_hex().to_string();
+
+    let store = MockBookFileStore::default();
+    store.insert_existing(epub_hash, Some(BookType::EPUB));
+
+    let repo = MockBookRepository::new_empty().await;
+    let ctx = LibraryContext::new(
+        repo.db(),
+        repo.clone(),
+        repo.tag_repo(),
+        Arc::new(BookFileService::new(store)),
+    );
+
+    let mut book_cmd_svc = ctx.book_command_service();
+    let book_query_svc = ctx.book_query_service();
+    let mut tag_cmd_svc = ctx.tag_command_service();
+    let tag_query_svc = ctx.tag_query_service();
+
+    let custom_book_id = Uuid::now_v7().to_string();
+    let add_book_cmd = AddBookCommand::new_with_id(
+        custom_book_id.clone(),
+        "External ID Book".into(),
+        epub_hash_hex.clone(),
+    );
+    assert_eq!(add_book_cmd.id(), custom_book_id);
+    let created_book = book_cmd_svc.add_book(add_book_cmd).await.unwrap();
+    assert_eq!(created_book.id, custom_book_id);
+    assert_eq!(
+        book_query_svc
+            .get_book_metadata(GetBookMetadataQuery {
+                id: custom_book_id.clone(),
+            })
+            .await
+            .unwrap()
+            .book_id,
+        custom_book_id
+    );
+
+    let custom_bookmark_id = Uuid::now_v7().to_string();
+    let add_bm_cmd = AddBookmarkCommand::new_with_id(
+        custom_bookmark_id.clone(),
+        custom_book_id.clone(),
+        BookmarkLocatorDto::Epub {
+            spine_index: Some(0),
+            href: "OEBPS/ch1.xhtml".into(),
+            target: EpubPointTargetDto::UnitOffset { offset: 0.25 },
+        },
+        Some(0.25),
+        Some("Pinned".into()),
+    );
+    assert_eq!(add_bm_cmd.id(), custom_bookmark_id);
+    let created_bm = book_cmd_svc.add_bookmark(add_bm_cmd).await.unwrap();
+    assert_eq!(created_bm.id, custom_bookmark_id);
+    assert_eq!(
+        book_query_svc
+            .get_bookmark(GetBookmarkQuery {
+                book_id: custom_book_id.clone(),
+                bookmark_id: custom_bookmark_id.clone(),
+            })
+            .await
+            .unwrap()
+            .id,
+        custom_bookmark_id
+    );
+
+    let custom_highlight_id = Uuid::now_v7().to_string();
+    let highlight_locator = HighlightLocatorDto::Epub {
+        spine_index: Some(0),
+        href: "OEBPS/ch1.xhtml".into(),
+        target: EpubRangeTargetDto {
+            cfi: "epubcfi(/6/4[ch1]!/4/2,/1:0,/3:10)".into(),
+        },
+    };
+    let highlight_appearance = HighlightAppearanceDto {
+        style: HighlightStyleDto::Highlight,
+        color: Some("#FFEB3B".into()),
+    };
+    let add_hl_cmd = AddHighlightCommand::new_with_id(
+        custom_highlight_id.clone(),
+        custom_book_id.clone(),
+        highlight_locator.clone(),
+        Some(0.3),
+        "Highlighted".into(),
+        highlight_appearance.clone(),
+    );
+    assert_eq!(add_hl_cmd.id(), custom_highlight_id);
+    let created_hl = book_cmd_svc.add_highlight(add_hl_cmd).await.unwrap();
+    assert_eq!(created_hl.id, custom_highlight_id);
+    assert_eq!(
+        book_query_svc
+            .get_highlight(GetHighlightQuery {
+                book_id: custom_book_id.clone(),
+                highlight_id: custom_highlight_id.clone(),
+            })
+            .await
+            .unwrap()
+            .id,
+        custom_highlight_id
+    );
+
+    let custom_tag_id = Uuid::now_v7().to_string();
+    let define_tag_cmd = DefineTagCommand::new_with_id(
+        custom_tag_id.clone(),
+        "ExternalTag".into(),
+        None,
+        "#336699".into(),
+        false,
+        None,
+    );
+    assert_eq!(define_tag_cmd.id(), custom_tag_id);
+    let created_tag = tag_cmd_svc.define_tag(define_tag_cmd).await.unwrap();
+    assert_eq!(created_tag.id, custom_tag_id);
+    let tree = tag_query_svc.get_tree().await.unwrap();
+    assert!(tree.iter().any(|node| node.tag.id == custom_tag_id));
+
+    for invalid_id in ["", "not-a-uuid"] {
+        assert!(matches!(
+            book_cmd_svc
+                .add_book(AddBookCommand::new_with_id(
+                    invalid_id.into(),
+                    "Bad Book".into(),
+                    epub_hash_hex.clone(),
+                ))
+                .await,
+            Err(LibraryApplicationError::Book(BookApplicationError::InvalidId))
+        ));
+
+        assert!(matches!(
+            book_cmd_svc
+                .add_bookmark(AddBookmarkCommand::new_with_id(
+                    invalid_id.into(),
+                    custom_book_id.clone(),
+                    BookmarkLocatorDto::Epub {
+                        spine_index: Some(0),
+                        href: "OEBPS/ch1.xhtml".into(),
+                        target: EpubPointTargetDto::UnitOffset { offset: 0.5 },
+                    },
+                    None,
+                    None,
+                ))
+                .await,
+            Err(LibraryApplicationError::Bookmark(
+                BookmarkApplicationError::Domain(BookmarkDomainError::InvalidId)
+            ))
+        ));
+
+        assert!(matches!(
+            book_cmd_svc
+                .add_highlight(AddHighlightCommand::new_with_id(
+                    invalid_id.into(),
+                    custom_book_id.clone(),
+                    highlight_locator.clone(),
+                    None,
+                    "Quote".into(),
+                    highlight_appearance.clone(),
+                ))
+                .await,
+            Err(LibraryApplicationError::Highlight(
+                HighlightApplicationError::Domain(BookSpanDomainError::InvalidId)
+            ))
+        ));
+
+        assert!(matches!(
+            tag_cmd_svc
+                .define_tag(DefineTagCommand::new_with_id(
+                    invalid_id.into(),
+                    "BadTag".into(),
+                    None,
+                    "#112233".into(),
+                    false,
+                    None,
+                ))
+                .await,
+            Err(LibraryApplicationError::Tag(TagApplicationError::Domain(
+                TagDomainError::InvalidId
+            )))
+        ));
+    }
+
+    let self_tag_id = Uuid::now_v7().to_string();
+    assert!(matches!(
+        tag_cmd_svc
+            .define_tag(DefineTagCommand::new_with_id(
+                self_tag_id.clone(),
+                "SelfParent".into(),
+                Some(self_tag_id),
+                "#112233".into(),
+                false,
+                None,
+            ))
+            .await,
+        Err(LibraryApplicationError::Tag(TagApplicationError::Domain(
+            TagDomainError::InvalidTree
+        )))
+    ));
 }

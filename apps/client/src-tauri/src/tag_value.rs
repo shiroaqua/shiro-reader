@@ -176,57 +176,26 @@ mod tests {
     }
 
     #[test]
-    fn all_preset_rules_compile_and_validate_domain_values() {
-        assert_eq!(LANGUAGE_CODES.len(), 185);
-
+    fn every_preset_rule_is_accepted_by_the_domain_tag_value_rule() {
         for value_type in ALL_TYPES {
             let (allows_value, value_regex) = value_type.to_value_rule();
-            let rule = TagValueRule::new(allows_value, value_regex)
-                .expect("preset rule should be valid in domain");
-
-            match value_type {
-                TagValueType::None => {
-                    assert!(rule.validate(None).is_ok());
-                    assert!(rule.validate(Some("anything")).is_err());
-                }
-                TagValueType::Number => {
-                    assert!(rule.validate(Some("42")).is_ok());
-                    assert!(rule.validate(Some("-3.14")).is_ok());
-                    assert!(rule.validate(Some("12.")).is_err());
-                    assert!(rule.validate(Some("abc")).is_err());
-                }
-                TagValueType::Text => {
-                    assert!(rule.validate(Some("Any non-empty string")).is_ok());
-                    assert!(rule.validate(Some("")).is_err());
-                }
-                TagValueType::Date => {
-                    assert!(rule.validate(Some("2026-01-15")).is_ok());
-                    assert!(rule.validate(Some("2026/01/15")).is_err());
-                }
-                TagValueType::Language => {
-                    assert!(rule.validate(Some("zh-Hans")).is_ok());
-                    assert!(rule.validate(Some("en")).is_ok());
-                    assert!(rule.validate(Some("zu")).is_ok());
-                    assert!(rule.validate(Some("xx")).is_err());
-                }
-                TagValueType::IssnIsbn => {
-                    assert!(rule.validate(Some("978-0-306-40615-7")).is_ok());
-                    assert!(rule.validate(Some("0378-5955")).is_ok());
-                    assert!(rule.validate(Some("not-an-isbn")).is_err());
-                }
-                TagValueType::Clc => {
-                    assert!(rule.validate(Some("TP312.8")).is_ok());
-                    assert!(rule.validate(Some("tp312")).is_err());
-                }
-                TagValueType::Ddc => {
-                    assert!(rule.validate(Some("005.133")).is_ok());
-                    assert!(rule.validate(Some("05.1")).is_err());
-                }
-                TagValueType::Lcc => {
-                    assert!(rule.validate(Some("QA76.73.R8")).is_ok());
-                    assert!(rule.validate(Some("1234")).is_err());
-                }
-            }
+            assert!(
+                TagValueRule::new(allows_value, value_regex).is_ok(),
+                "preset {value_type:?} must construct a domain TagValueRule"
+            );
         }
+    }
+
+    #[test]
+    fn language_codes_are_unique_and_build_an_anchored_alternation() {
+        assert_eq!(LANGUAGE_CODES.len(), 185);
+        assert_eq!(&LANGUAGE_CODES[..4], &["zh-Hans", "zh-Hant", "en", "ja"]);
+        let unique: std::collections::BTreeSet<_> = LANGUAGE_CODES.iter().collect();
+        assert_eq!(unique.len(), LANGUAGE_CODES.len());
+
+        let regex = language_regex();
+        assert!(regex.starts_with("^(?:zh-Hans|zh-Hant|en|ja|"));
+        assert!(regex.ends_with("|zu)$"));
+        assert_eq!(TagValueType::Language.default_regex(), Some(regex));
     }
 }

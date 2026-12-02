@@ -66,7 +66,7 @@ function copyDirectoryTreeSafe(srcDir, destDir) {
   }
 }
 
-function swapDirectoryAtomic(nextDir, targetDir) {
+export function swapDirectoryAtomic(nextDir, targetDir) {
   const backupDir = `${targetDir}.old-${process.pid}`
   fs.rmSync(backupDir, { recursive: true, force: true })
   const hadOld = fs.existsSync(targetDir)
@@ -87,16 +87,27 @@ function swapDirectoryAtomic(nextDir, targetDir) {
 
 export async function inspectArchiveSafety(archivePath) {
   const entries = []
+  // Errors thrown inside onReadEntry escape tar's stream as uncaught exceptions instead of
+  // rejecting tar.t(), so record the first violation and rethrow after listing completes.
+  let violation = null
   await tar.t({
     file: archivePath,
     onReadEntry(entry) {
-      assertSafeEntryPath(entry.path)
-      if (entry.type !== "File" && entry.type !== "Directory") {
-        fail(`disallowed tar entry type '${entry.type}' for ${entry.path}`)
+      if (violation) return
+      try {
+        assertSafeEntryPath(entry.path)
+        if (entry.type !== "File" && entry.type !== "Directory") {
+          fail(`disallowed tar entry type '${entry.type}' for ${entry.path}`)
+        }
+        entries.push(entry.path)
+      } catch (err) {
+        violation = err
       }
-      entries.push(entry.path)
     },
   })
+  if (violation) {
+    throw violation
+  }
   return entries
 }
 

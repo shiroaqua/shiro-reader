@@ -155,3 +155,51 @@ async fn migrate(db: &mut Db, files: &[&str]) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn validate_existing_sqlite_path_accepts_zero_byte_and_rejects_truncated_or_directory() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Missing file is accepted.
+        let missing = dir.path().join("missing.db");
+        validate_existing_sqlite_path(&missing).unwrap();
+
+        // 0-byte pre-existing file is accepted and can be migrated by connect_library.
+        let zero_byte = dir.path().join("empty.db");
+        fs::write(&zero_byte, b"").unwrap();
+        validate_existing_sqlite_path(&zero_byte).unwrap();
+        let db = connect_library(&zero_byte).await.unwrap();
+        drop(db);
+        validate_existing_sqlite_path(&zero_byte).unwrap();
+
+        // <16-byte truncated headers (1 byte and 15 bytes) are rejected.
+        let truncated_short = dir.path().join("truncated_short.db");
+        fs::write(&truncated_short, b"S").unwrap();
+        let err_short = validate_existing_sqlite_path(&truncated_short)
+            .unwrap_err()
+            .to_string();
+        assert!(err_short.contains("corrupted or not a valid SQLite 3 database"));
+
+        let truncated_15 = dir.path().join("truncated_15.db");
+        fs::write(&truncated_15, &SQLITE_HEADER_MAGIC[..15]).unwrap();
+        let err_15 = connect_library(&truncated_15)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err_15.contains("corrupted or not a valid SQLite 3 database"));
+
+        // Directory colliding with the database path is rejected without overwriting it.
+        let dir_collision = dir.path().join("library.db");
+        fs::create_dir(&dir_collision).unwrap();
+        let err_dir = connect_library(&dir_collision)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err_dir.contains("database path is not a regular file"));
+        assert!(dir_collision.is_dir());
+    }
+}

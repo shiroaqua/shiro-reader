@@ -113,3 +113,36 @@ impl ErrorDispatcher {
         self.sink.emit_error(event);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::RecordingSink;
+
+    #[test]
+    fn error_dispatcher_enforces_capacity_64_ring_eviction_and_clears_buffer() {
+        let sink = Arc::new(RecordingSink::default());
+        let dispatcher = ErrorDispatcher::new(AppLocale::En, sink.clone());
+
+        for idx in 0..70 {
+            dispatcher.dispatch(
+                ErrorCode::BookNotFound,
+                format!("op-{idx}"),
+                Some(format!("item-{idx}")),
+            );
+        }
+
+        // command_only must neither push into the ring buffer nor emit to ErrorSink.
+        let cmd_only = dispatcher.command_only(ErrorCode::ReaderSessionNotFound);
+        assert_eq!(cmd_only.code, ErrorCode::ReaderSessionNotFound.code());
+        assert_eq!(sink.error_count(), 70);
+
+        let buffered = dispatcher.buffered_snapshot();
+        assert_eq!(buffered.len(), DEFAULT_ERROR_BUFFER_CAPACITY);
+        assert_eq!(buffered.first().unwrap().operation_id, "op-6");
+        assert_eq!(buffered.last().unwrap().operation_id, "op-69");
+
+        dispatcher.clear_buffer();
+        assert!(dispatcher.buffered_snapshot().is_empty());
+    }
+}

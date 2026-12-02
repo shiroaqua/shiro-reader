@@ -6,6 +6,8 @@ import type {
   StartupDiagnostic,
 } from "@shiro/ui-shared/api/tauri-bridge"
 import type { RustErrorEvent } from "@shiro/ui-shared/lib/error-notifications"
+import type { Locale } from "@shiro/ui-shared/lib/i18n"
+import { LANGUAGE_OPTIONS } from "@shiro/ui-shared/lib/tag-value-patterns"
 import type {
   ArchivedBook,
   Book,
@@ -13,6 +15,7 @@ import type {
   BookTag,
   Tag,
   TagTreeNode,
+  TagValueType,
 } from "@shiro/ui-shared/lib/types"
 
 let idCounter = 0
@@ -26,6 +29,230 @@ export function resetBuilderIds() {
   idCounter = 0
 }
 
+export const LANGUAGE_VALUE_REGEX = `^(?:${LANGUAGE_OPTIONS.map(({ code }) => code).join("|")})$`
+
+export const PRESET_TAG_VALUE_REGEXES: Readonly<
+  Record<TagValueType, string | null>
+> = {
+  none: null,
+  number: "^-?[0-9]+([.][0-9]+)?$",
+  text: null,
+  date: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+  language: LANGUAGE_VALUE_REGEX,
+  issn_isbn:
+    "^(?:97[89](-?[0-9]){10}|([0-9]-?){9}[0-9Xx]|[0-9]{4}-?[0-9]{3}[0-9Xx])$",
+  clc: "^[A-Z][A-Z0-9]*([.][A-Z0-9]+)*$",
+  ddc: "^[0-9]{3}([.][0-9]+)*$",
+  lcc: "^[A-Z]{1,3}[0-9]{0,4}([.][A-Z0-9]+)*$",
+}
+
+export function presetTagValueRegex(valueType: TagValueType): string | null {
+  return PRESET_TAG_VALUE_REGEXES[valueType]
+}
+
+export interface CatalogErrorSpec {
+  readonly code: number
+  readonly zh: string
+  readonly en: string
+}
+
+const ERROR_CATALOG_DEFAULTS: Readonly<Record<string, CatalogErrorSpec>> = {
+  "library.book.invalid_id": {
+    code: 2001,
+    zh: "书籍 ID 无效。",
+    en: "Invalid book ID.",
+  },
+  "library.book.missing_title": {
+    code: 2002,
+    zh: "请输入书籍标题。",
+    en: "Please enter a book title.",
+  },
+  "library.book.invalid_title_format": {
+    code: 2003,
+    zh: "书籍标题格式无效。",
+    en: "Invalid book title format.",
+  },
+  "library.book.not_found": {
+    code: 2006,
+    zh: "书籍不存在。",
+    en: "Book not found.",
+  },
+  "library.book.title_conflict": {
+    code: 2007,
+    zh: "已存在同名书籍。",
+    en: "A book with this title already exists.",
+  },
+  "library.book.title_unchanged": {
+    code: 2008,
+    zh: "书籍标题未发生变化。",
+    en: "The book title has not changed.",
+  },
+  "library.book.already_archived": {
+    code: 2009,
+    zh: "书籍已在回收站中。",
+    en: "The book is already in the recycle bin.",
+  },
+  "library.book.not_archived": {
+    code: 2010,
+    zh: "书籍不在回收站中，无法恢复。",
+    en: "The book is not in the recycle bin and cannot be restored.",
+  },
+  "library.book.invalid_publisher": {
+    code: 2011,
+    zh: "出版商格式无效。",
+    en: "Invalid book publisher format.",
+  },
+  "library.book.invalid_published_date": {
+    code: 2012,
+    zh: "出版日期格式无效。",
+    en: "Invalid book published date format.",
+  },
+  "library.book.invalid_language": {
+    code: 2013,
+    zh: "语言标签格式无效。",
+    en: "Invalid book language tag format.",
+  },
+  "library.book.invalid_description": {
+    code: 2014,
+    zh: "书籍简介格式无效。",
+    en: "Invalid book description format.",
+  },
+  "library.book.invalid_identifier": {
+    code: 2015,
+    zh: "图书编号格式无效或校验失败。",
+    en: "Invalid book identifier.",
+  },
+  "library.book.invalid_subtitle": {
+    code: 2021,
+    zh: "副标题格式无效。",
+    en: "Invalid book subtitle format.",
+  },
+  "library.book.invalid_author": {
+    code: 2022,
+    zh: "作者格式无效。",
+    en: "Invalid book author format.",
+  },
+  "library.book.file.unsupported": {
+    code: 2106,
+    zh: "不支持此书籍文件格式。",
+    en: "This book file format is not supported.",
+  },
+  "library.tag.missing_name": {
+    code: 2202,
+    zh: "请输入标签名称。",
+    en: "Please enter a tag name.",
+  },
+  "library.tag.invalid_name_format": {
+    code: 2203,
+    zh: "标签名称只能包含文字、数字和点号。",
+    en: "Tag names can only contain letters, numbers, and periods.",
+  },
+  "library.tag.name_unchanged": {
+    code: 2204,
+    zh: "标签名称未发生变化。",
+    en: "The tag name has not changed.",
+  },
+  "library.tag.invalid_color": {
+    code: 2205,
+    zh: "标签颜色格式无效，请使用 #RRGGBB。",
+    en: "Invalid tag color. Use the #RRGGBB format.",
+  },
+  "library.tag.color_unchanged": {
+    code: 2206,
+    zh: "标签颜色未发生变化。",
+    en: "The tag color has not changed.",
+  },
+  "library.tag.value_required": {
+    code: 2209,
+    zh: "请填写标签值。",
+    en: "Please enter a tag value.",
+  },
+  "library.tag.value_not_allowed": {
+    code: 2210,
+    zh: "此标签不允许填写值。",
+    en: "This tag does not allow a value.",
+  },
+  "library.tag.value_regex_mismatch": {
+    code: 2211,
+    zh: "标签值不符合指定格式。",
+    en: "The tag value does not match the required pattern.",
+  },
+  "library.tag.not_found": {
+    code: 2214,
+    zh: "标签不存在。",
+    en: "Tag not found.",
+  },
+  "library.tag.parent_not_found": {
+    code: 2215,
+    zh: "父标签不存在，请刷新后重试。",
+    en: "Parent tag not found. Please refresh and try again.",
+  },
+  "library.tag.invalid_move": {
+    code: 2216,
+    zh: "不能将标签移动到自身或其子标签下。",
+    en: "A tag cannot be moved under itself or one of its descendants.",
+  },
+  "library.tag.sibling_name_conflict": {
+    code: 2218,
+    zh: "同级标签不能使用相同名称。",
+    en: "Tags at the same level must have different names.",
+  },
+  "client.config.invalid": {
+    code: 3002,
+    zh: "客户端配置文件损坏或格式无效，请检查或重新完成设置。",
+    en: "The client configuration file is corrupted or invalid.",
+  },
+  "client.config.save_failed": {
+    code: 3003,
+    zh: "保存客户端设置失败，请检查配置目录写入权限。",
+    en: "Failed to save client settings. Check directory write permissions.",
+  },
+  "client.runtime.not_ready": {
+    code: 3005,
+    zh: "书库尚未就绪，请先处理启动错误。",
+    en: "The library runtime is not ready. Resolve the startup error first.",
+  },
+  "client.local.root_invalid": {
+    code: 3006,
+    zh: "本地书库目录无效、无法访问或缺少写入权限。",
+    en: "The local library directory is invalid, inaccessible, or not writable.",
+  },
+  "client.local.database_corrupted": {
+    code: 3007,
+    zh: "本地书库数据库损坏或格式无效，已阻止静默新建空书库，请修复或更换目录。",
+    en: "The local library database is corrupted or invalid. No empty library was created; repair or select another directory.",
+  },
+  "client.local.startup_failed": {
+    code: 3008,
+    zh: "本地书库初始化失败，请查看详情后重试或更换书库目录。",
+    en: "Failed to initialize the local library. Review the details, retry, or choose another directory.",
+  },
+  "common.internal_server_error": {
+    code: 9002,
+    zh: "内部处理失败，请稍后重试。",
+    en: "Internal error. Please try again later.",
+  },
+  "common.unknown_error": {
+    code: 9999,
+    zh: "发生未知错误，请重试。",
+    en: "An unknown error occurred. Please try again.",
+  },
+}
+
+export function resolveCatalogError(
+  key: string,
+  fallbackKey = "library.book.not_found"
+): CatalogErrorSpec {
+  return (
+    ERROR_CATALOG_DEFAULTS[key] ??
+    ERROR_CATALOG_DEFAULTS[fallbackKey] ?? {
+      code: 2006,
+      zh: "书籍不存在。",
+      en: "Book not found.",
+    }
+  )
+}
+
 export function makeBook(overrides: Partial<Book> = {}): Book {
   const id = overrides.id ?? nextId("book")
   const timestamp = overrides.updated_at ?? "2026-01-15T10:00:00.000Z"
@@ -33,7 +260,7 @@ export function makeBook(overrides: Partial<Book> = {}): Book {
     id,
     title: `Book ${id}`,
     file_hash: `hash-${id}`,
-    book_type: "epub",
+    book_type: "EPUB",
     created_at: overrides.created_at ?? timestamp,
     updated_at: timestamp,
     ...overrides,
@@ -77,13 +304,17 @@ export function makeArchivedBook(
 export function makeTag(overrides: Partial<Tag> = {}): Tag {
   const id = overrides.id ?? nextId("tag")
   const timestamp = overrides.updated_at ?? "2026-01-15T10:00:00.000Z"
+  const valueType = overrides.value_type ?? "none"
   return {
     id,
     name: `tag_${id}`,
     parent_id: null,
     color: "#75a9cc",
-    value_type: "none",
-    value_regex: null,
+    value_type: valueType,
+    value_regex:
+      overrides.value_regex !== undefined
+        ? overrides.value_regex
+        : presetTagValueRegex(valueType),
     created_at: overrides.created_at ?? timestamp,
     updated_at: timestamp,
     ...overrides,
@@ -112,11 +343,13 @@ export function makeBookTag(
 export function makeCommandErrorPayload(
   overrides: Partial<CommandErrorPayload> = {}
 ): CommandErrorPayload {
+  const key = overrides.key ?? "library.book.not_found"
+  const spec = resolveCatalogError(key)
   return {
     operationId: nextId("op"),
     errorId: nextId("err"),
-    code: 4000,
-    key: "library.book.not_found",
+    code: spec.code,
+    key,
     itemId: null,
     ...overrides,
   }
@@ -125,13 +358,16 @@ export function makeCommandErrorPayload(
 export function makeRustErrorEvent(
   overrides: Partial<RustErrorEvent> = {}
 ): RustErrorEvent {
+  const key = overrides.key ?? "common.internal_server_error"
+  const locale: Locale = overrides.locale ?? "en"
+  const spec = resolveCatalogError(key, "common.internal_server_error")
   return {
     operationId: nextId("op"),
     errorId: nextId("err"),
-    code: 5000,
-    key: "client.runtime.error",
-    locale: "en",
-    message: "Simulated Rust error",
+    code: spec.code,
+    key,
+    locale,
+    message: spec[locale],
     itemId: null,
     ...overrides,
   }
@@ -140,11 +376,13 @@ export function makeRustErrorEvent(
 export function makeStartupDiagnostic(
   overrides: Partial<StartupDiagnostic> = {}
 ): StartupDiagnostic {
+  const key = overrides.key ?? "client.local.database_corrupted"
+  const spec = resolveCatalogError(key, "client.local.database_corrupted")
   return {
     errorId: nextId("diag"),
-    code: 5100,
-    key: "client.local.db_corrupted",
-    message: "Database file is corrupted",
+    code: spec.code,
+    key,
+    message: spec.en,
     detail: "SQLITE_CORRUPT: malformed header",
     path: "/tmp/library/library.db",
     ...overrides,

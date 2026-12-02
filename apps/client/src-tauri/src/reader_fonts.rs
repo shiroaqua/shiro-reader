@@ -320,85 +320,17 @@ pub fn delete_custom_font(store: &ReaderConfigStore, font_id: &str) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reader_config::{
-        ReaderFontChoiceDto, ReaderProfilePatchDto, ReaderTypographyPatchDto,
+    use crate::{
+        reader_config::{ReaderFontChoiceDto, ReaderProfilePatchDto, ReaderTypographyPatchDto},
+        test_support::{OTF_MAGIC, SfntNameRecord, TTF_MAGIC, minimal_sfnt, sfnt_with_names},
     };
-
-    fn build_minimal_sfnt(sfnt_magic: [u8; 4], family_name: &str) -> Vec<u8> {
-        let mut head = vec![0u8; 54];
-        head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes()); // major/minor
-        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes()); // magicNumber
-        head[18..20].copy_from_slice(&1000u16.to_be_bytes()); // unitsPerEm
-        head[50..52].copy_from_slice(&0i16.to_be_bytes()); // indexToLocFormat = short
-
-        let mut hhea = vec![0u8; 36];
-        hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
-        hhea[4..6].copy_from_slice(&800i16.to_be_bytes());
-        hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes());
-        hhea[34..36].copy_from_slice(&1u16.to_be_bytes());
-
-        let mut maxp = Vec::new();
-        maxp.extend_from_slice(&0x0000_5000u32.to_be_bytes()); // version 0.5
-        maxp.extend_from_slice(&1u16.to_be_bytes()); // numGlyphs = 1
-
-        let utf16_be: Vec<u8> = family_name
-            .encode_utf16()
-            .flat_map(|unit| unit.to_be_bytes())
-            .collect();
-        let mut name_table = Vec::new();
-        name_table.extend_from_slice(&0u16.to_be_bytes()); // format 0
-        name_table.extend_from_slice(&1u16.to_be_bytes()); // count = 1
-        name_table.extend_from_slice(&18u16.to_be_bytes()); // stringOffset = 6 + 12
-        name_table.extend_from_slice(&3u16.to_be_bytes()); // platformID = Windows
-        name_table.extend_from_slice(&1u16.to_be_bytes()); // encodingID = Unicode BMP
-        name_table.extend_from_slice(&0x0409u16.to_be_bytes()); // languageID = en-US
-        name_table.extend_from_slice(&1u16.to_be_bytes()); // nameID = FAMILY
-        name_table.extend_from_slice(&(utf16_be.len() as u16).to_be_bytes());
-        name_table.extend_from_slice(&0u16.to_be_bytes()); // offset
-        name_table.extend_from_slice(&utf16_be);
-
-        let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
-            (*b"head", head),
-            (*b"hhea", hhea),
-            (*b"maxp", maxp),
-            (*b"name", name_table),
-        ];
-        tables.sort_by_key(|(tag, _)| *tag);
-
-        let num_tables = tables.len() as u16;
-        let header_len = 12 + tables.len() * 16;
-        let mut out = Vec::new();
-        out.extend_from_slice(&sfnt_magic);
-        out.extend_from_slice(&num_tables.to_be_bytes());
-        out.extend_from_slice(&0u16.to_be_bytes()); // searchRange
-        out.extend_from_slice(&0u16.to_be_bytes()); // entrySelector
-        out.extend_from_slice(&0u16.to_be_bytes()); // rangeShift
-
-        let mut current_offset = header_len;
-        let mut directory = Vec::with_capacity(tables.len() * 16);
-        let mut body = Vec::new();
-        for (tag, data) in tables {
-            directory.extend_from_slice(&tag);
-            directory.extend_from_slice(&0u32.to_be_bytes()); // checksum
-            directory.extend_from_slice(&(current_offset as u32).to_be_bytes());
-            directory.extend_from_slice(&(data.len() as u32).to_be_bytes());
-            body.extend_from_slice(&data);
-            while body.len() % 4 != 0 {
-                body.push(0);
-            }
-            current_offset = header_len + body.len();
-        }
-        out.extend_from_slice(&directory);
-        out.extend_from_slice(&body);
-        out
-    }
 
     #[test]
     fn imports_valid_ttf_and_otf_deduplicates_and_rejects_collections_or_woff2() {
         let dir = tempfile::tempdir().unwrap();
         let store = ReaderConfigStore::load_or_default(dir.path(), false);
 
-        let ttf_bytes = build_minimal_sfnt([0x00, 0x01, 0x00, 0x00], "Shiro Serif Test");
+        let ttf_bytes = minimal_sfnt(TTF_MAGIC, "Shiro Serif Test");
         let meta = import_custom_font_bytes(&store, "ignored-name.ttf", &ttf_bytes).unwrap();
         assert_eq!(meta.format, CustomFontFormat::Ttf);
         assert_eq!(meta.family_name, "Shiro Serif Test");
@@ -410,7 +342,7 @@ mod tests {
         assert_eq!(meta_dup.font_id, meta.font_id);
         assert_eq!(store.snapshot("u".into(), true).custom_fonts.len(), 1);
 
-        let otf_bytes = build_minimal_sfnt(*b"OTTO", "Shiro OTF Test");
+        let otf_bytes = minimal_sfnt(OTF_MAGIC, "Shiro OTF Test");
         let otf_meta = import_custom_font_bytes(&store, "display.otf", &otf_bytes).unwrap();
         assert_eq!(otf_meta.format, CustomFontFormat::Otf);
         assert_eq!(otf_meta.family_name, "Shiro OTF Test");
@@ -466,7 +398,7 @@ mod tests {
         assert_eq!(err_stream, ErrorCode::ReaderFontTooLarge);
 
         // Import valid font, bind in global + book override, read back, then delete.
-        let ttf_bytes = build_minimal_sfnt([0x00, 0x01, 0x00, 0x00], "Fallback Test Font");
+        let ttf_bytes = minimal_sfnt(TTF_MAGIC, "Fallback Test Font");
         let meta = import_custom_font_from_reader(
             &store,
             "valid.ttf",
@@ -554,5 +486,93 @@ mod tests {
         assert!(first.iter().all(|item| !item.family.trim().is_empty()));
         let second = list_system_fonts(true).await;
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn extract_family_name_covers_typographic_locale_stem_and_default_fallbacks() {
+        // 1. TYPOGRAPHIC_FAMILY (16) takes precedence over legacy FAMILY (1).
+        let typographic_preferred = sfnt_with_names(
+            TTF_MAGIC,
+            &[
+                SfntNameRecord {
+                    name_id: name_id::FAMILY,
+                    language_id: 0x0409,
+                    value: "Legacy Family",
+                },
+                SfntNameRecord {
+                    name_id: name_id::TYPOGRAPHIC_FAMILY,
+                    language_id: 0x0409,
+                    value: "  Preferred Typographic  ",
+                },
+            ],
+        );
+        assert_eq!(
+            validate_and_parse_single_font(&typographic_preferred, "fallback.ttf")
+                .unwrap()
+                .1,
+            "Preferred Typographic"
+        );
+
+        // 2. Non-en-US Unicode record is used when en-US is absent, while en-US wins when present.
+        let zh_only = sfnt_with_names(
+            TTF_MAGIC,
+            &[SfntNameRecord {
+                name_id: name_id::FAMILY,
+                language_id: 0x0804, // zh-CN
+                value: "思源宋体",
+            }],
+        );
+        assert_eq!(
+            validate_and_parse_single_font(&zh_only, "fallback.ttf")
+                .unwrap()
+                .1,
+            "思源宋体"
+        );
+
+        let zh_and_en = sfnt_with_names(
+            TTF_MAGIC,
+            &[
+                SfntNameRecord {
+                    name_id: name_id::FAMILY,
+                    language_id: 0x0804,
+                    value: "思源宋体",
+                },
+                SfntNameRecord {
+                    name_id: name_id::FAMILY,
+                    language_id: 0x0409,
+                    value: "Source Han Serif",
+                },
+            ],
+        );
+        assert_eq!(
+            validate_and_parse_single_font(&zh_and_en, "fallback.ttf")
+                .unwrap()
+                .1,
+            "Source Han Serif"
+        );
+
+        // 3. Blank / missing family records fall back to trimmed file stem, then "Custom Font".
+        let blank_names = sfnt_with_names(
+            OTF_MAGIC,
+            &[SfntNameRecord {
+                name_id: name_id::FAMILY,
+                language_id: 0x0409,
+                value: "   ",
+            }],
+        );
+        assert_eq!(
+            validate_and_parse_single_font(&blank_names, "/fonts/  MyBookFont-Regular.otf ")
+                .unwrap()
+                .1,
+            "MyBookFont-Regular"
+        );
+        assert_eq!(
+            validate_and_parse_single_font(&blank_names, "   ").unwrap().1,
+            "Custom Font"
+        );
+        assert_eq!(
+            validate_and_parse_single_font(&blank_names, "").unwrap().1,
+            "Custom Font"
+        );
     }
 }

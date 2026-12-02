@@ -13,12 +13,10 @@ import { readerBridge, type ReaderBridge } from "@shiro/ui-shared/api/reader-bri
 import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
 import { bookAnnotationStore } from "../../annotations/book-annotation-store"
 import { isSameRelocationPosition } from "../../annotations/locators"
-import type { SectionAugmenter } from "../../contracts/augmentation"
 import type {
   BookNavigationData,
   BookmarkLocator,
   EngineCapabilities,
-  EphemeralReaderViewState,
   FixedZoomMode,
   NavigateLocatorOptions,
   NavigationLocator,
@@ -39,7 +37,6 @@ import type {
 } from "../../contracts/settings"
 import { loadSharedCustomFontBuffer } from "../../settings/reader-settings-store"
 import { escapeCssString } from "../../settings/style-compiler"
-import { AugmentationPipeline } from "./augmentation-pipeline"
 import {
   CanonicalCfiResolver,
   canonicalCfiResolver,
@@ -61,7 +58,6 @@ import {
   isOverlayerLike,
   measureTargetVerticalBounds,
 } from "./overlayer-renderer"
-import { RelayoutCoordinator } from "./relayout-coordinator"
 import {
   SectionLifecycleBridge,
   attachBookSanitizer,
@@ -100,8 +96,6 @@ export interface FoliateEpubEngineDeps {
   readonly createContinuousRenderer?:
     | ((options: ContinuousScrollRendererOptions) => ContinuousScrollRenderer)
     | undefined
-  readonly augmenters?: readonly SectionAugmenter[] | undefined
-  readonly relayoutThrottleMs?: number | undefined
   readonly now?: (() => number) | undefined
 }
 
@@ -169,27 +163,9 @@ function isSectionPrePaginated(properties: readonly string[] | undefined): boole
   )
 }
 
-function extractImageRefsFromDocument(doc: Document): string[] {
-  const refs: string[] = []
-  for (const el of Array.from(doc.querySelectorAll("img, image"))) {
-    const tag = el.localName?.toLowerCase() ?? ""
-    if (tag === "img") {
-      const src = el.getAttribute("src")?.trim()
-      if (src) refs.push(src)
-    } else if (tag === "image") {
-      const href =
-        el.getAttribute("href")?.trim() ||
-        el.getAttribute("xlink:href")?.trim() ||
-        el.getAttributeNS("http://www.w3.org/1999/xlink", "href")?.trim()
-      if (href) refs.push(href)
-    }
-  }
-  return refs
-}
-
 function patchFoliateBookCompat(
   book: EPUB,
-  loader: Pick<EpubIpcLoader, "loadBlob" | "loadText">
+  loader: Pick<EpubIpcLoader, "loadText">
 ): ReadonlySet<number> {
   normalizeTocEntryLabels(book.toc)
 
@@ -249,102 +225,6 @@ function patchFoliateBookCompat(
       ...book.rendition,
       layout: "pre-paginated",
     }
-  }
-
-  const loadCoverBlobSafely = async (
-    href: string,
-    declaredMime?: string | undefined
-  ): Promise<Blob | null> => {
-    const rawBlob =
-      typeof book.loadBlob === "function"
-        ? await book.loadBlob(href).catch(() => null)
-        : await loader.loadBlob(href).catch(() => null)
-    if (!rawBlob || rawBlob.size === 0) {
-      return null
-    }
-    const mime =
-      rawBlob.type && rawBlob.type !== "application/octet-stream"
-        ? rawBlob.type
-        : declaredMime ?? inferEpubEntryMime(href)
-    return new Blob([rawBlob], { type: mime })
-  }
-
-  book.getCover = async () => {
-    const declaredCover = book.resources?.cover
-    if (declaredCover?.href) {
-      const blob = await loadCoverBlobSafely(
-        declaredCover.href,
-        declaredCover.mediaType
-      )
-      if (blob) return blob
-    }
-
-    const manifestImages = (book.resources?.manifest ?? []).filter((item) =>
-      item.mediaType.toLowerCase().startsWith("image/")
-    )
-    const exactCoverImages: typeof manifestImages = []
-    const partialCoverImages: typeof manifestImages = []
-    for (const item of manifestImages) {
-      const decoded = (() => {
-        try {
-          return decodeURIComponent(item.href)
-        } catch {
-          return item.href
-        }
-      })()
-      const fileName = decoded.split("/").pop() ?? decoded
-      const stem = fileName.replace(/\.[^.]+$/, "")
-      if (stem.toLowerCase() === "cover") {
-        exactCoverImages.push(item)
-      } else if (
-        fileName.toLowerCase().includes("cover") ||
-        item.id.toLowerCase().includes("cover")
-      ) {
-        partialCoverImages.push(item)
-      }
-    }
-    for (const item of [...exactCoverImages, ...partialCoverImages]) {
-      const blob = await loadCoverBlobSafely(item.href, item.mediaType)
-      if (blob) return blob
-    }
-
-    const candidateIndices: number[] = []
-    for (let idx = 0; idx < book.sections.length; idx++) {
-      if (candidateIndices.length >= 3) break
-      const sec = book.sections[idx]
-      const secId = typeof sec?.id === "string" ? sec.id.toLowerCase() : ""
-      if (secId.includes("cover") || secId.includes("titlepage")) {
-        candidateIndices.push(idx)
-      }
-    }
-    if (book.sections.length > 0 && !candidateIndices.includes(0) && candidateIndices.length < 3) {
-      candidateIndices.push(0)
-    }
-    for (const idx of candidateIndices) {
-      const section = book.sections[idx]
-      if (!section || typeof section.createDocument !== "function") continue
-      try {
-        const doc = await section.createDocument()
-        for (const ref of extractImageRefsFromDocument(doc)) {
-          const resolvedHref = section.resolveHref?.(ref) ?? ref
-          const cleanHref = resolvedHref.split(/[?#]/)[0] ?? resolvedHref
-          const matchedItem = manifestImages.find(
-            (item) =>
-              item.href === cleanHref ||
-              item.href.toLowerCase() === cleanHref.toLowerCase()
-          )
-          const blob = await loadCoverBlobSafely(
-            matchedItem?.href ?? cleanHref,
-            matchedItem?.mediaType
-          )
-          if (blob) return blob
-        }
-      } catch {
-        // Continue trying remaining candidate cover sections.
-      }
-    }
-
-    return null
   }
 
   return prePaginatedIndices
@@ -435,8 +315,6 @@ function buildCapabilities(isFixedLayout: boolean): EngineCapabilities {
     supportsTextSelection: true,
     supportsToc: true,
     supportsFixedZoom: isFixedLayout,
-    supportsFullTextTranslation: !isFixedLayout,
-    supportsBilingualInterleave: !isFixedLayout,
   }
 }
 
@@ -770,7 +648,7 @@ function findFirstLinearIndex(sections: readonly EpubSection[]): number {
 }
 
 const PRESERVED_BACKGROUND_SELECTOR =
-  "img, picture, video, canvas, svg, svg *, hr, pre, code, kbd, samp, mark, [data-shiro-synthetic], [data-shiro-synthetic] *"
+  "img, picture, video, canvas, svg, svg *, hr, pre, code, kbd, samp, mark"
 
 function clearElementInlineBackground(el: Element | null | undefined): void {
   if (!el) return
@@ -872,8 +750,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
   private readonly createContinuousRenderer: (
     options: ContinuousScrollRendererOptions
   ) => ContinuousScrollRenderer
-  private readonly augmenters: readonly SectionAugmenter[]
-  private readonly relayoutThrottleMs: number | undefined
   private readonly now: (() => number) | undefined
 
   constructor(deps: FoliateEpubEngineDeps = {}) {
@@ -884,8 +760,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
     this.createContinuousRenderer =
       deps.createContinuousRenderer ??
       ((options) => new ContinuousScrollRenderer(options))
-    this.augmenters = deps.augmenters ?? []
-    this.relayoutThrottleMs = deps.relayoutThrottleMs
     this.now = deps.now
   }
 
@@ -907,8 +781,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
     let view: FoliateView | null = null
     let sectionBridge: SectionLifecycleBridge | null = null
     let selectionObserver: SelectionObserver | null = null
-    let augmentationPipeline: AugmentationPipeline | null = null
-    let relayoutCoordinator: RelayoutCoordinator | null = null
     let continuousRenderer: ContinuousScrollRenderer | null = null
     let unsubscribeAnnotations: (() => void) | null = null
     const overlayRegistry = new SectionHighlightOverlayRegistry(this.resolver)
@@ -946,8 +818,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
       overlayRegistry.clear()
       selectionObserver?.dispose()
       sectionBridge?.dispose()
-      augmentationPipeline?.dispose()
-      relayoutCoordinator?.dispose()
       try {
         continuousRenderer?.destroy()
       } catch {
@@ -1061,11 +931,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
       const docPendingFonts = new WeakMap<Document, Set<string>>()
       let currentStyle: CompiledReaderStyle = params.initialStyle
       let lastAppliedChapterCss: string | null = null
-      let lastRelocateSnapshot: {
-        readonly sectionIndex: number
-        readonly cfi: string | null
-        readonly range: Range | undefined
-      } | null = null
       let lastEmittedRelocation: RelocationSnapshot | null = null
       let lastRendererFraction: {
         readonly index: number
@@ -1162,7 +1027,8 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
           }
           doc.fonts.add(fontFace)
           applied.set(face.fontId, { fontFace, rawFamily: face.family })
-          relayout.scheduleRelayout()
+          ;(continuousRenderer ?? activeView.renderer)?.render?.()
+          overlayRegistry.redrawFallbackOverlayers()
         } catch {
           // Non-fatal: keep reading with fallback system/publisher font.
         } finally {
@@ -1182,66 +1048,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         } catch {
           return range
         }
-      }
-
-      const relayout = new RelayoutCoordinator({
-        getRenderer: () => continuousRenderer ?? activeView.renderer,
-        resolver: this.resolver,
-        throttleMs: this.relayoutThrottleMs,
-        hasActiveSelection: () => {
-          if (selectionObserver?.getCurrentSelection() !== null) {
-            return true
-          }
-          for (const doc of mountedDocs.values()) {
-            const sel = doc.defaultView?.getSelection?.()
-            if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
-              return true
-            }
-          }
-          return false
-        },
-        captureAnchor: () => {
-          if (!lastRelocateSnapshot) return null
-          const doc = mountedDocs.get(lastRelocateSnapshot.sectionIndex)
-          if (doc && lastRelocateSnapshot.range) {
-            const cfi = this.resolver.rangeToCanonicalCfi(
-              doc,
-              resolveSectionBaseCfi(activeBook, lastRelocateSnapshot.sectionIndex),
-              createCollapsedStartRange(doc, lastRelocateSnapshot.range)
-            )
-            if (cfi) {
-              return {
-                sectionIndex: lastRelocateSnapshot.sectionIndex,
-                anchorCfi: cfi,
-              }
-            }
-          }
-          if (lastRelocateSnapshot.cfi) {
-            return {
-              sectionIndex: lastRelocateSnapshot.sectionIndex,
-              anchorCfi: lastRelocateSnapshot.cfi,
-            }
-          }
-          return null
-        },
-      })
-      relayoutCoordinator = relayout
-
-      const pipeline = new AugmentationPipeline({
-        requestRelayout: () => relayout.scheduleRelayout(),
-        getViewportContainer: () => params.container,
-      })
-      for (const augmenter of this.augmenters) {
-        pipeline.registerAugmenter(augmenter)
-      }
-      if (params.augmenters) {
-        for (const augmenter of params.augmenters) {
-          pipeline.registerAugmenter(augmenter)
-        }
-      }
-      augmentationPipeline = pipeline
-      if (params.initialViewState) {
-        pipeline.updateViewState(params.initialViewState)
       }
 
       const resolveSectionHref = (idx: number): string => {
@@ -1271,9 +1077,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         getSafeInsets: readDocumentSafeInsets,
         getProgression: () => lastEmittedRelocation?.fraction ?? null,
         onSelectionChange: (sel) => {
-          if (sel === null) {
-            relayout.notifySelectionCleared()
-          }
           params.events.onSelectionChange(sel)
         },
       })
@@ -1463,20 +1266,9 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         }
         mountedDocs.set(index, doc)
         abortSectionSelectionListener(index)
-        const sectionSelectionController = new AbortController()
-        sectionSelectionControllers.set(index, sectionSelectionController)
-        doc.addEventListener(
-          "selectionchange",
-          () => {
-            if (destroyed || mountedDocs.get(index) !== doc) return
-            const sel = doc.defaultView?.getSelection?.()
-            if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-              relayout.notifySelectionCleared()
-            }
-          },
-          { signal: sectionSelectionController.signal }
-        )
         if (isFixedLayout) {
+          const sectionSelectionController = new AbortController()
+          sectionSelectionControllers.set(index, sectionSelectionController)
           doc.addEventListener(
             "wheel",
             (event: WheelEvent) => {
@@ -1496,9 +1288,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
           doc,
           resolveSectionBaseCfi(activeBook, index)
         )
-        if (!isSectionFixed) {
-          pipeline.mountSection(index, doc)
-        }
 
         const sectionHref = resolveSectionHref(index)
         overlayRegistry.mountSection(index, sectionHref, doc)
@@ -1547,7 +1336,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         abortSectionSelectionListener(index)
         observer.detachSection(index)
         bridge.unmountSection(index)
-        pipeline.unmountSection(index)
       }
 
       const detachAllMountedSections = (): void => {
@@ -1604,21 +1392,11 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
             : { kind: "start" },
         }
 
-        lastRelocateSnapshot = {
-          sectionIndex,
-          cfi: canonicalCfi,
-          range: range ?? undefined,
-        }
-
         const activeTocIndex = computeActiveTocIndex(
           navigation,
           sectionIndex,
           unitOffset
         )
-
-        if (doc) {
-          pipeline.handleRelocate(sectionIndex, doc, range ?? undefined)
-        }
 
         const emittedSnapshot: RelocationSnapshot = {
           locator,
@@ -1712,13 +1490,13 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
             await goToSection({
               index: sectionIndex,
               anchor: (doc: Document) => {
-                const visualTarget = this.resolver.resolveVisualAnchor(
+                const targetRange = this.resolver.canonicalCfiToRange(
                   doc,
                   targetCfi
                 )
                 if (
                   options?.align === "center" &&
-                  visualTarget &&
+                  targetRange &&
                   !(continuousRenderer && targetRenderer === continuousRenderer) &&
                   activeView.renderer?.scrolled === true &&
                   detectHighlightWritingMode(doc) === undefined
@@ -1734,7 +1512,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
                     viewportSize > 0
                   ) {
                     const verticalBounds =
-                      measureTargetVerticalBounds(visualTarget)
+                      measureTargetVerticalBounds(targetRange)
                     if (verticalBounds) {
                       const marginPx =
                         Number.parseFloat(
@@ -1752,7 +1530,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
                     }
                   }
                 }
-                return visualTarget
+                return targetRange
               },
             })
             return true
@@ -1771,13 +1549,9 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
             resolved.index >= 0 &&
             resolved.index < sectionCount
           ) {
-            const resolvedAnchor = resolved.anchor
             await goToSection({
               index: resolved.index,
-              anchor: resolvedAnchor
-                ? (doc: Document) =>
-                    this.resolver.resolveVisualTarget(doc, resolvedAnchor(doc))
-                : undefined,
+              anchor: resolved.anchor,
             })
             return true
           }
@@ -1843,17 +1617,10 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
                 resolved.index >= 0 &&
                 resolved.index < activeBook.sections.length
               ) {
-                const resolvedAnchor = resolved.anchor
                 void renderer
                   .goTo({
                     index: resolved.index,
-                    anchor: resolvedAnchor
-                      ? (targetDoc: Document) =>
-                          this.resolver.resolveVisualTarget(
-                            targetDoc,
-                            resolvedAnchor(targetDoc)
-                          )
-                      : undefined,
+                    anchor: resolved.anchor,
                   })
                   .catch(() => {})
               }
@@ -2053,14 +1820,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
             const navigateViewLink = (forceProgrammatic: boolean) => {
               if (destroyed) return
               params.events.onInternalLink?.(detail.href, lastEmittedRelocation)
-              // In translated_only mode, host fragment targets are display:none and raw
-              // foliate-js navigation silently aborts on empty rects; wrap with visual handoff.
-              const shouldVisualHandoff =
-                pipeline.getViewState().translationMode === "translated_only"
-              if (
-                (shouldVisualHandoff || forceProgrammatic) &&
-                activeView.renderer?.goTo
-              ) {
+              if (forceProgrammatic && activeView.renderer?.goTo) {
                 const resolved = activeBook.resolveHref?.(detail.href) ?? null
                 if (
                   resolved &&
@@ -2069,19 +1829,10 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
                   resolved.index < activeBook.sections.length
                 ) {
                   event.preventDefault()
-                  const resolvedAnchor = resolved.anchor
                   void activeView.renderer
                     .goTo({
                       index: resolved.index,
-                      anchor: resolvedAnchor
-                        ? (targetDoc: Document) =>
-                            shouldVisualHandoff
-                              ? this.resolver.resolveVisualTarget(
-                                  targetDoc,
-                                  resolvedAnchor(targetDoc)
-                                )
-                              : resolvedAnchor(targetDoc)
-                        : undefined,
+                      anchor: resolved.anchor,
                     })
                     .catch(() => {})
                 }
@@ -2268,13 +2019,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         getSessionId: () =>
           activeLoader.isDisposed ? null : activeLoader.sessionId,
         applyStyle: applyStyleInternal,
-        setViewState: (state: EphemeralReaderViewState) => {
-          if (destroyed) return
-          pipeline.updateViewState(state)
-          if (mountedDocs.size > 0) {
-            relayout.scheduleRelayout()
-          }
-        },
         ...(isFixedLayout
           ? {
               getFixedZoom: () => currentFixedZoom,
@@ -2339,8 +2083,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
           overlayRegistry.clear()
           observer.dispose()
           bridge.dispose()
-          pipeline.dispose()
-          relayout.dispose()
           mountedDocs.clear()
           try {
             continuousRenderer?.destroy()

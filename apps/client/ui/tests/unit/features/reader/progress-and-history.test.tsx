@@ -5,14 +5,24 @@ import { ProgressScrubber } from "@shiro/ui-shared/features/reader/components/pr
 import type { NavigationLocator } from "@shiro/ui-shared/features/reader/contracts/engine"
 import {
   InWindowTabStore,
-  NavigationHistoryStack,
+  MAX_NAVIGATION_HISTORY,
 } from "@shiro/ui-shared/features/reader/workspace/tab-session-store"
 
-describe("ProgressScrubber and NavigationHistoryStack", () => {
-  it("caps NavigationHistoryStack at 16 entries and pops in LIFO order", () => {
-    const stack = new NavigationHistoryStack(16)
+describe("ProgressScrubber and InWindowTabStore history", () => {
+  it("caps InWindowTabStore history at MAX_NAVIGATION_HISTORY and pops in LIFO order", () => {
+    const store = new InWindowTabStore()
+    const { tab } = store.openOrActivate({
+      id: "book-hist",
+      title: "History Book",
+      file_hash: "hash-hist",
+      book_type: "EPUB",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    })
+    const tabId = tab!.tabId
+
     for (let i = 0; i < 20; i++) {
-      stack.push({
+      store.pushHistory(tabId, {
         locator: {
           kind: "epub",
           spine_index: i,
@@ -22,11 +32,13 @@ describe("ProgressScrubber and NavigationHistoryStack", () => {
         fraction: i / 20,
       })
     }
-    expect(stack.size).toBe(16)
-    const top = stack.peek()
-    expect(top?.locator.kind === "epub" ? top.locator.spine_index : null).toBe(19)
-    expect(stack.pop()?.fraction).toBeCloseTo(19 / 20)
-    expect(stack.size).toBe(15)
+
+    const history = store.getSnapshot().tabs[0]!.history
+    expect(history).toHaveLength(MAX_NAVIGATION_HISTORY)
+    expect(store.popHistory(tabId)?.fraction).toBeCloseTo(19 / 20)
+    expect(store.getSnapshot().tabs[0]!.history).toHaveLength(
+      MAX_NAVIGATION_HISTORY - 1
+    )
   })
 
   it("previews slider changes while dragging, commits only on release, and restores exact locator via Back pill", () => {

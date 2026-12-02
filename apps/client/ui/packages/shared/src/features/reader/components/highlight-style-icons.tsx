@@ -111,23 +111,3 @@ export function HighlightStyleIcon({
       )
   }
 }
-
-export function HighlightColorSwatchDot({
-  color,
-  className,
-}: {
-  readonly color?: string | null | undefined
-  readonly className?: string | undefined
-}) {
-  const hex = toOpaqueHexColor(color)
-  return (
-    <span
-      aria-hidden="true"
-      style={{ backgroundColor: hex }}
-      className={cn(
-        "inline-block size-3.5 shrink-0 rounded-full ring-1 ring-black/15 dark:ring-white/25",
-        className
-      )}
-    />
-  )
-}

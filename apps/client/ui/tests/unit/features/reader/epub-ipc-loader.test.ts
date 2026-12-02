@@ -309,10 +309,21 @@ describe("ReaderEngineRegistry & UnsupportedPdfEngine", () => {
     )
   })
 
-  it("decodes UTF-16 BOM, declared GBK/Shift_JIS XML/HTML charsets, and raw invalid UTF-8 fallback", () => {
+  it("decodes UTF-8/UTF-16LE/UTF-16BE BOMs, declared XML/meta charsets (GBK & Shift_JIS), and undeclared CJK fallback", () => {
+    // UTF-8 BOM (0xEF 0xBB 0xBF) stripped cleanly
+    const utf8Body = new TextEncoder().encode("<p>Hello UTF-8 BOM</p>")
+    const utf8Bom = new Uint8Array(3 + utf8Body.length)
+    utf8Bom.set([0xef, 0xbb, 0xbf], 0)
+    utf8Bom.set(utf8Body, 3)
+    expect(decodeEpubText(utf8Bom.buffer)).toBe("<p>Hello UTF-8 BOM</p>")
+
     // UTF-16LE BOM + "Hi"
     const utf16Le = new Uint8Array([0xff, 0xfe, 0x48, 0x00, 0x69, 0x00])
     expect(decodeEpubText(utf16Le.buffer)).toBe("Hi")
+
+    // UTF-16BE BOM + "Hi"
+    const utf16Be = new Uint8Array([0xfe, 0xff, 0x00, 0x48, 0x00, 0x69])
+    expect(decodeEpubText(utf16Be.buffer)).toBe("Hi")
 
     // XML declaration encoding="gbk" with GBK bytes for "中文" (0xD6 0xD0 0xCE 0xC4)
     const xmlPrefix = new TextEncoder().encode('<?xml version="1.0" encoding="gbk"?><p>')
@@ -322,6 +333,32 @@ describe("ReaderEngineRegistry & UnsupportedPdfEngine", () => {
     gbkXml.set([0xd6, 0xd0, 0xce, 0xc4], xmlPrefix.length)
     gbkXml.set(xmlSuffix, xmlPrefix.length + 4)
     expect(decodeEpubText(gbkXml.buffer)).toContain("中文")
+
+    // HTML5 <meta charset="Shift_JIS"> with Shift_JIS bytes for "日本語" (0x93 0xFA 0x96 0x7B 0x8C 0xEA)
+    const sjisMetaPrefix = new TextEncoder().encode(
+      '<html><head><meta charset="Shift_JIS"></head><body>'
+    )
+    const sjisMetaSuffix = new TextEncoder().encode("</body></html>")
+    const sjisWord = [0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea]
+    const sjisHtml = new Uint8Array(
+      sjisMetaPrefix.length + sjisWord.length + sjisMetaSuffix.length
+    )
+    sjisHtml.set(sjisMetaPrefix, 0)
+    sjisHtml.set(sjisWord, sjisMetaPrefix.length)
+    sjisHtml.set(sjisMetaSuffix, sjisMetaPrefix.length + sjisWord.length)
+    expect(decodeEpubText(sjisHtml.buffer)).toContain("日本語")
+
+    // HTML4 http-equiv Content-Type charset=Shift_JIS
+    const httpEquivPrefix = new TextEncoder().encode(
+      '<html><head><meta http-equiv="Content-Type" content="text/html; charset=Shift_JIS"></head><body>'
+    )
+    const sjisHttpEquiv = new Uint8Array(
+      httpEquivPrefix.length + sjisWord.length + sjisMetaSuffix.length
+    )
+    sjisHttpEquiv.set(httpEquivPrefix, 0)
+    sjisHttpEquiv.set(sjisWord, httpEquivPrefix.length)
+    sjisHttpEquiv.set(sjisMetaSuffix, httpEquivPrefix.length + sjisWord.length)
+    expect(decodeEpubText(sjisHttpEquiv.buffer)).toContain("日本語")
 
     // Undeclared raw GB18030 bytes falling back from strict UTF-8
     const rawPrefix = new TextEncoder().encode("<p>")

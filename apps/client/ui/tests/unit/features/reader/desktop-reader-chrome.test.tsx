@@ -1,12 +1,23 @@
 import { StrictMode } from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import {
+  renderDesktopEntrypoint,
+  resolveInitialLocale,
+  resolveReaderWindowId,
+} from "@shiro/desktop-ui/main"
 import { DesktopReaderApp } from "@shiro/desktop-ui/reader/DesktopReaderApp"
 import { DesktopReaderChrome } from "@shiro/desktop-ui/reader/DesktopReaderChrome"
-import { setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
+import {
+  setReaderBridgeForTest,
+  tauriReaderBridge,
+  type ReaderWindowSnapshot,
+  type TabDropPreviewEvent,
+} from "@shiro/ui-shared/api/reader-bridge"
 import type { RelocationSnapshot } from "@shiro/ui-shared/features/reader/contracts/engine"
 import { resetReaderSettingsStoreForTest } from "@shiro/ui-shared/features/reader/settings/reader-settings-store"
 import { resetErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
+import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
 import { readyLocalState } from "../../../support/builders"
 import { createMockReaderBridge } from "../../../support/fake-reader"
 import { tauriTestHost } from "../../../support/mock-tauri"
@@ -353,5 +364,292 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
       listenSpy.mockRestore()
       document.documentElement.lang = prevLang
     }
+  })
+
+  it("parses ?window=reader&windowId=... and ?locale=... in desktop main.tsx and mounts DesktopReaderApp", async () => {
+    expect(resolveReaderWindowId("?window=reader&windowId=win-42")).toBe("win-42")
+    expect(resolveReaderWindowId("?window=reader&windowId=%20win-7%20")).toBe(
+      "win-7"
+    )
+    expect(resolveReaderWindowId("?window=reader&windowId=   ")).toBeNull()
+    expect(resolveReaderWindowId("?window=main&windowId=win-42")).toBeNull()
+    expect(resolveReaderWindowId("")).toBeNull()
+    expect(resolveReaderWindowId(undefined)).toBeNull()
+
+    expect(resolveInitialLocale("?locale=zh")).toBe("zh")
+    expect(resolveInitialLocale("?locale=en")).toBe("en")
+    expect(resolveInitialLocale("?locale=ja")).toBeNull()
+    expect(resolveInitialLocale(undefined)).toBeNull()
+
+    expect(renderDesktopEntrypoint(null)).toBeNull()
+
+    tauriTestHost.onInvoke("get_bootstrap_state", () =>
+      readyLocalState({ locale: "zh" })
+    )
+    const bridge = createMockReaderBridge()
+    setReaderBridgeForTest(bridge)
+    const win = await bridge.readerOpenBook({
+      bookId: "b-entrypoint",
+      bookHash: "f".repeat(64),
+      title: "Entrypoint Reader Book",
+      format: "EPUB",
+      newWindow: true,
+    })
+
+    const prevHref = window.location.href
+    const prevLang = document.documentElement.lang
+    const host = document.createElement("div")
+    document.body.appendChild(host)
+    let root: ReturnType<typeof renderDesktopEntrypoint> = null
+
+    try {
+      window.history.replaceState(
+        null,
+        "",
+        `/?window=reader&windowId=${win.windowId}&locale=zh`
+      )
+      act(() => {
+        root = renderDesktopEntrypoint(host)
+      })
+      expect(root).not.toBeNull()
+
+      const vp = await screen.findByTestId("mock-desktop-viewport")
+      expect(vp).toHaveTextContent("Entrypoint Reader Book")
+      expect(
+        screen.getByRole("button", { name: "关闭窗口" })
+      ).toBeInTheDocument()
+    } finally {
+      act(() => {
+        root?.unmount()
+      })
+      host.remove()
+      window.history.replaceState(null, "", prevHref)
+      setAppLocaleOverride(null)
+      document.documentElement.lang = prevLang
+    }
+  })
+
+  it("updates tabs, document.title, and drop slot live on shiro://reader-window-state and shiro://reader-tab-drop-preview", async () => {
+    const bridge = createMockReaderBridge()
+    vi.spyOn(bridge, "listenReaderWindowState").mockImplementation((handler) =>
+      tauriReaderBridge.listenReaderWindowState(handler)
+    )
+    vi.spyOn(bridge, "listenReaderTabDropPreview").mockImplementation((handler) =>
+      tauriReaderBridge.listenReaderTabDropPreview(handler)
+    )
+    setReaderBridgeForTest(bridge)
+
+    const win = await bridge.readerOpenBook({
+      bookId: "b-live-1",
+      bookHash: "1".repeat(64),
+      title: "Live Alpha",
+      format: "EPUB",
+      newWindow: true,
+    })
+
+    const prevTitle = document.title
+    try {
+      render(<DesktopReaderChrome windowId={win.windowId} />)
+      await screen.findByTestId("mock-desktop-viewport")
+      expect(document.title).toBe("Live Alpha - ShiroReader")
+      expect(
+        screen.queryByTestId("reader-tab-drop-slot")
+      ).not.toBeInTheDocument()
+
+      // Events targeting a different windowId must be ignored
+      const foreignSnapshot: ReaderWindowSnapshot = {
+        windowId: "other-window",
+        windowLabel: "reader-other",
+        tabs: [
+          {
+            tabId: "foreign-tab",
+            bookId: "b-foreign",
+            bookHash: "9".repeat(64),
+            title: "Foreign Book",
+            format: "EPUB",
+            sessionId: null,
+            currentLocator: null,
+            fraction: 0,
+          },
+        ],
+        activeTabId: "foreign-tab",
+        otherWindows: [],
+        canCrossWindowPointerHitTest: true,
+      }
+      const foreignPreview: TabDropPreviewEvent = {
+        windowId: "other-window",
+        insertIndex: 0,
+        draggingTabTitle: "Foreign Tab",
+      }
+      act(() => {
+        tauriTestHost.emitEvent("shiro://reader-window-state", foreignSnapshot)
+        tauriTestHost.emitEvent(
+          "shiro://reader-tab-drop-preview",
+          foreignPreview
+        )
+      })
+      expect(
+        screen.queryByRole("tab", { name: /Foreign Book/i })
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByTestId("reader-tab-drop-slot")
+      ).not.toBeInTheDocument()
+
+      // Matching shiro://reader-window-state updates rendered tabs and document.title
+      const nextSnapshot: ReaderWindowSnapshot = {
+        windowId: win.windowId,
+        windowLabel: win.windowLabel,
+        tabs: [
+          ...win.tabs,
+          {
+            tabId: "live-tab-2",
+            bookId: "b-live-2",
+            bookHash: "2".repeat(64),
+            title: "Live Beta",
+            format: "EPUB",
+            sessionId: "sess-beta",
+            currentLocator: null,
+            fraction: 0.4,
+          },
+        ],
+        activeTabId: "live-tab-2",
+        otherWindows: [],
+        canCrossWindowPointerHitTest: true,
+      }
+      act(() => {
+        tauriTestHost.emitEvent("shiro://reader-window-state", nextSnapshot)
+      })
+      expect(
+        await screen.findByRole("tab", { name: /Live Beta/i })
+      ).toHaveAttribute("aria-selected", "true")
+      expect(document.title).toBe("Live Beta - ShiroReader")
+
+      // Matching shiro://reader-tab-drop-preview renders and clears drop indicator slot
+      act(() => {
+        tauriTestHost.emitEvent("shiro://reader-tab-drop-preview", {
+          windowId: win.windowId,
+          insertIndex: 2,
+          draggingTabTitle: "Dragged Book",
+        } satisfies TabDropPreviewEvent)
+      })
+      expect(
+        await screen.findByTestId("reader-tab-drop-slot")
+      ).toBeInTheDocument()
+
+      act(() => {
+        tauriTestHost.emitEvent("shiro://reader-tab-drop-preview", {
+          windowId: win.windowId,
+          insertIndex: null,
+          draggingTabTitle: null,
+        } satisfies TabDropPreviewEvent)
+      })
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId("reader-tab-drop-slot")
+        ).not.toBeInTheDocument()
+      })
+    } finally {
+      document.title = prevTitle
+    }
+  })
+
+  it("executes tab strip context menu Close tabs to the right, Close other tabs, and Move to new window", async () => {
+    const bridge = createMockReaderBridge()
+    const closeTabSpy = vi.spyOn(bridge, "readerCloseTab")
+    const tearOffSpy = vi.spyOn(bridge, "readerTearOffTab")
+    setReaderBridgeForTest(bridge)
+
+    const win1 = await bridge.readerOpenBook({
+      bookId: "ctx-1",
+      bookHash: "1".repeat(64),
+      title: "Tab One",
+      format: "EPUB",
+      newWindow: true,
+    })
+    await bridge.readerOpenBook({
+      bookId: "ctx-2",
+      bookHash: "2".repeat(64),
+      title: "Tab Two",
+      format: "EPUB",
+      newWindow: false,
+    })
+    const initialSnap = await bridge.readerOpenBook({
+      bookId: "ctx-3",
+      bookHash: "3".repeat(64),
+      title: "Tab Three",
+      format: "EPUB",
+      newWindow: false,
+    })
+    const [tab1, , tab3] = initialSnap.tabs
+
+    render(<DesktopReaderChrome windowId={win1.windowId} />)
+    await screen.findByRole("tab", { name: /Tab Three/i })
+
+    // 1. Right-click Tab Two -> Close tabs to the right closes only Tab Three
+    fireEvent.contextMenu(screen.getByRole("tab", { name: /Tab Two/i }))
+    fireEvent.click(
+      await screen.findByText(/Close tabs to the right|关闭右侧标签页/i)
+    )
+    await waitFor(() => {
+      expect(closeTabSpy).toHaveBeenCalledTimes(1)
+      expect(closeTabSpy).toHaveBeenCalledWith(win1.windowId, tab3!.tabId)
+      expect(
+        screen.queryByRole("tab", { name: /Tab Three/i })
+      ).not.toBeInTheDocument()
+    })
+    expect(screen.getByRole("tab", { name: /Tab One/i })).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: /Tab Two/i })).toBeInTheDocument()
+
+    // Re-add a third tab so 3 tabs exist (Tab One, Tab Two, Tab Four), then Close other tabs on Tab Two
+    const withFourth = await bridge.readerOpenBook({
+      bookId: "ctx-4",
+      bookHash: "4".repeat(64),
+      title: "Tab Four",
+      format: "EPUB",
+      newWindow: false,
+    })
+    const tab4 = withFourth.tabs[2]!
+    await screen.findByRole("tab", { name: /Tab Four/i })
+
+    closeTabSpy.mockClear()
+    fireEvent.contextMenu(screen.getByRole("tab", { name: /Tab Two/i }))
+    fireEvent.click(
+      await screen.findByText(/Close other tabs|关闭其他标签页/i)
+    )
+    await waitFor(() => {
+      expect(closeTabSpy).toHaveBeenCalledTimes(2)
+      expect(closeTabSpy).toHaveBeenCalledWith(win1.windowId, tab1!.tabId)
+      expect(closeTabSpy).toHaveBeenCalledWith(win1.windowId, tab4.tabId)
+      expect(
+        screen.queryByRole("tab", { name: /Tab One/i })
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole("tab", { name: /Tab Four/i })
+      ).not.toBeInTheDocument()
+    })
+    expect(screen.getByRole("tab", { name: /Tab Two/i })).toBeInTheDocument()
+
+    // 3. Add one more tab (Tab Five) into win1 -> Move to new window tears off Tab Five
+    const withFifth = await bridge.readerOpenBook({
+      bookId: "ctx-5",
+      bookHash: "5".repeat(64),
+      title: "Tab Five",
+      format: "EPUB",
+      newWindow: false,
+    })
+    const tab5 = withFifth.tabs[1]!
+    await screen.findByRole("tab", { name: /Tab Five/i })
+
+    fireEvent.contextMenu(screen.getByRole("tab", { name: /Tab Five/i }))
+    fireEvent.click(
+      await screen.findByText(/Move to new window|移至新窗口/i)
+    )
+    await waitFor(() => {
+      expect(tearOffSpy).toHaveBeenCalledWith(win1.windowId, tab5.tabId)
+      expect(
+        screen.queryByRole("tab", { name: /Tab Five/i })
+      ).not.toBeInTheDocument()
+    })
+    expect(screen.getByRole("tab", { name: /Tab Two/i })).toBeInTheDocument()
   })
 })
