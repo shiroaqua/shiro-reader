@@ -7,10 +7,22 @@ import {
 import { normalizeEpubHrefKey } from "../../annotations/locators"
 import type { HighlightAppearance, HighlightItem } from "../../contracts/annotations"
 import type { CanonicalCfiResolver } from "./canonical-cfi"
+import { isElementDisplayNone, isElementNode } from "./xhtml-dom"
 
 export { Overlayer }
 
 const SVG_NS = "http://www.w3.org/2000/svg"
+const EXCLUDED_SUBTREE_TAGS = new Set([
+  "head",
+  "script",
+  "style",
+  "title",
+  "noscript",
+  "template",
+])
+const RUBY_ANNOTATION_TAGS = new Set(["rt", "rp"])
+const LINE_CROSS_AXIS_TOLERANCE_PX = 2
+const LINE_INLINE_GAP_TOLERANCE_PX = 1.5
 
 export interface HighlightDrawSpec {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -19,9 +31,10 @@ export interface HighlightDrawSpec {
 }
 
 /**
- * Translucent fill (`fill-opacity: 0.34`) for `highlight` so underlying text
- * remains crisp on light and dark surfaces, while underline/wavy/strikethrough
- * use 100% opaque `#RRGGBB` strokes.
+ * Group-level translucent fill (`opacity: 0.34`) for `highlight` so all rects
+ * in a single highlight composite uniformly before blending with underlying
+ * text (avoiding double-darkening where adjacent or padded rects touch), while
+ * underline/wavy/strikethrough use 100% opaque `#RRGGBB` strokes.
  */
 function drawTranslucentHighlight(
   rects: readonly OverlayerRect[],
@@ -34,10 +47,20 @@ function drawTranslucentHighlight(
   const padding = options.padding ?? 0
   const g = document.createElementNS(SVG_NS, "g")
   g.setAttribute("fill", color)
-  g.setAttribute("fill-opacity", String(HIGHLIGHT_FILL_OPACITY))
+  g.setAttribute("opacity", String(HIGHLIGHT_FILL_OPACITY))
   g.style.mixBlendMode = "normal"
 
   for (const { left, top, height, width } of rects) {
+    if (
+      !Number.isFinite(left) ||
+      !Number.isFinite(top) ||
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      width <= 0 ||
+      height <= 0
+    ) {
+      continue
+    }
     const el = document.createElementNS(SVG_NS, "rect")
     el.setAttribute("x", String(left - padding))
     el.setAttribute("y", String(top - padding))
@@ -47,6 +70,312 @@ function drawTranslucentHighlight(
     g.append(el)
   }
   return g
+}
+
+interface MutableRectBox {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+function isTextOrCdataNode(node: Node | null): node is Text {
+  return node !== null && (node.nodeType === 3 || node.nodeType === 4)
+}
+
+function isNodeSelfOrAncestor(candidate: Node, target: Node): boolean {
+  return (
+    candidate === target ||
+    (typeof candidate.contains === "function" && candidate.contains(target))
+  )
+}
+
+function isNodeInExcludedAncestor(
+  doc: Document,
+  node: Node,
+  rangeRoot: Node
+): boolean {
+  let current: Node | null = node
+  while (current !== null && current !== doc) {
+    if (isElementNode(current)) {
+      const tag =
+        current.localName?.toLowerCase() ?? current.nodeName.toLowerCase()
+      if (EXCLUDED_SUBTREE_TAGS.has(tag)) {
+        return true
+      }
+      if (
+        RUBY_ANNOTATION_TAGS.has(tag) &&
+        !isNodeSelfOrAncestor(current, rangeRoot)
+      ) {
+        return true
+      }
+      if (isElementDisplayNone(doc, current)) {
+        return true
+      }
+    }
+    current = current.parentNode
+  }
+  return false
+}
+
+function toDomRect(box: {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}): DOMRect {
+  const width = Math.max(0, box.right - box.left)
+  const height = Math.max(0, box.bottom - box.top)
+  return {
+    left: box.left,
+    top: box.top,
+    right: box.right,
+    bottom: box.bottom,
+    width,
+    height,
+    x: box.left,
+    y: box.top,
+    toJSON: () => ({}),
+  }
+}
+
+function toDomRectList(rects: readonly DOMRect[]): DOMRectList {
+  const list = [...rects] as DOMRect[] & {
+    item(index: number): DOMRect | null
+  }
+  list.item = (index: number) => list[index] ?? null
+  return list as unknown as DOMRectList
+}
+
+function shouldMergeBoxesOnSameLine(
+  a: MutableRectBox,
+  b: MutableRectBox,
+  isVertical: boolean
+): boolean {
+  if (isVertical) {
+    return (
+      Math.abs(a.left - b.left) <= LINE_CROSS_AXIS_TOLERANCE_PX &&
+      Math.abs(a.right - b.right) <= LINE_CROSS_AXIS_TOLERANCE_PX &&
+      Math.max(a.top, b.top) <=
+        Math.min(a.bottom, b.bottom) + LINE_INLINE_GAP_TOLERANCE_PX
+    )
+  }
+  return (
+    Math.abs(a.top - b.top) <= LINE_CROSS_AXIS_TOLERANCE_PX &&
+    Math.abs(a.bottom - b.bottom) <= LINE_CROSS_AXIS_TOLERANCE_PX &&
+    Math.max(a.left, b.left) <=
+      Math.min(a.right, b.right) + LINE_INLINE_GAP_TOLERANCE_PX
+  )
+}
+
+export function mergeHighlightLineRects(
+  rawRects: readonly DOMRectReadOnly[],
+  writingMode?: string
+): DOMRect[] {
+  const boxes: MutableRectBox[] = []
+  for (const rect of rawRects) {
+    if (
+      !Number.isFinite(rect.left) ||
+      !Number.isFinite(rect.top) ||
+      !Number.isFinite(rect.width) ||
+      !Number.isFinite(rect.height) ||
+      rect.width <= 0 ||
+      rect.height <= 0
+    ) {
+      continue
+    }
+    const right = Number.isFinite(rect.right)
+      ? rect.right
+      : rect.left + rect.width
+    const bottom = Number.isFinite(rect.bottom)
+      ? rect.bottom
+      : rect.top + rect.height
+    boxes.push({
+      left: rect.left,
+      top: rect.top,
+      right,
+      bottom,
+    })
+  }
+
+  if (boxes.length === 0) return []
+
+  const isVertical =
+    writingMode === "vertical-rl" || writingMode === "vertical-lr"
+
+  const merged: MutableRectBox[] = []
+  for (const candidate of boxes) {
+    let combined: MutableRectBox = { ...candidate }
+    for (let i = merged.length - 1; i >= 0; i--) {
+      const existing = merged[i]!
+      if (shouldMergeBoxesOnSameLine(combined, existing, isVertical)) {
+        combined = {
+          left: Math.min(combined.left, existing.left),
+          top: Math.min(combined.top, existing.top),
+          right: Math.max(combined.right, existing.right),
+          bottom: Math.max(combined.bottom, existing.bottom),
+        }
+        merged.splice(i, 1)
+      }
+    }
+    merged.push(combined)
+  }
+
+  return merged.map((box) => toDomRect(box))
+}
+
+/**
+ * Collects client rects across text/CDATA nodes inside `range` rather than
+ * calling `range.getClientRects()` directly on element boundaries or letting
+ * `foliate-js`'s `#splitRangeByParagraph` filter to `<p>` tags only.
+ *
+ * This avoids two bugs on multi-block EPUB selections:
+ * 1. Non-`<p>` blocks (e.g. `<aside>`, `<li>`, `<blockquote>`, headings) are
+ *    preserved alongside `<p>` blocks.
+ * 2. Fully selected inline wrappers (e.g. `<p><span class="calibre10">...</span></p>`)
+ *    do not emit duplicate element + text rects.
+ */
+export function collectHighlightRangeRects(
+  doc: Document,
+  range: Range,
+  writingMode?: string
+): DOMRect[] {
+  if (range.collapsed) return []
+
+  const startContainer = range.startContainer
+  const endContainer = range.endContainer
+  const root = range.commonAncestorContainer
+  if (!startContainer || !endContainer || !root) return []
+  if (!doc.contains(startContainer) || !doc.contains(endContainer)) {
+    return []
+  }
+
+  if (startContainer === endContainer && isTextOrCdataNode(startContainer)) {
+    if (isNodeInExcludedAncestor(doc, startContainer, root)) {
+      return []
+    }
+    const rawRects = Array.from(range.getClientRects?.() ?? [])
+    return mergeHighlightLineRects(rawRects, writingMode)
+  }
+
+  if (isNodeInExcludedAncestor(doc, root, root)) {
+    return []
+  }
+
+  const rawRects: DOMRectReadOnly[] = []
+  const walker = doc.createTreeWalker(
+    root,
+    NodeFilter.SHOW_ELEMENT |
+      NodeFilter.SHOW_TEXT |
+      NodeFilter.SHOW_CDATA_SECTION,
+    {
+      acceptNode(node: Node): number {
+        if (isElementNode(node)) {
+          const tag =
+            node.localName?.toLowerCase() ?? node.nodeName.toLowerCase()
+          if (EXCLUDED_SUBTREE_TAGS.has(tag)) {
+            return NodeFilter.FILTER_REJECT
+          }
+          if (
+            RUBY_ANNOTATION_TAGS.has(tag) &&
+            !isNodeSelfOrAncestor(node, root)
+          ) {
+            return NodeFilter.FILTER_REJECT
+          }
+          if (isElementDisplayNone(doc, node)) {
+            return NodeFilter.FILTER_REJECT
+          }
+          return NodeFilter.FILTER_SKIP
+        }
+        return NodeFilter.FILTER_ACCEPT
+      },
+    }
+  )
+
+  for (
+    let node = walker.nextNode();
+    node !== null;
+    node = walker.nextNode()
+  ) {
+    if (!isTextOrCdataNode(node)) continue
+    if (typeof range.comparePoint === "function") {
+      try {
+        if (range.comparePoint(node, 0) > 0) {
+          break
+        }
+      } catch {
+        // Ignore detached node comparisons.
+      }
+    }
+    if (!range.intersectsNode(node)) continue
+
+    const len = node.nodeValue?.length ?? 0
+    if (len === 0) continue
+
+    const startOffset =
+      node === startContainer
+        ? Math.min(Math.max(0, range.startOffset), len)
+        : 0
+    const endOffset =
+      node === endContainer ? Math.min(Math.max(0, range.endOffset), len) : len
+    if (endOffset <= startOffset) continue
+
+    const subRange = doc.createRange()
+    subRange.setStart(node, startOffset)
+    subRange.setEnd(node, endOffset)
+    for (const rect of Array.from(subRange.getClientRects())) {
+      rawRects.push(rect)
+    }
+  }
+
+  return mergeHighlightLineRects(rawRects, writingMode)
+}
+
+function computeBoundingRectFromList(
+  rects: readonly DOMRect[],
+  fallbackRange: Range
+): DOMRect {
+  if (rects.length === 0) {
+    try {
+      return fallbackRange.getBoundingClientRect()
+    } catch {
+      return toDomRect({ left: 0, top: 0, right: 0, bottom: 0 })
+    }
+  }
+  let left = Infinity
+  let top = Infinity
+  let right = -Infinity
+  let bottom = -Infinity
+  for (const rect of rects) {
+    if (rect.left < left) left = rect.left
+    if (rect.top < top) top = rect.top
+    if (rect.right > right) right = rect.right
+    if (rect.bottom > bottom) bottom = rect.bottom
+  }
+  return toDomRect({ left, top, right, bottom })
+}
+
+/**
+ * Wraps a DOM `Range` for `foliate-js`'s `Overlayer` so `#splitRangeByParagraph`
+ * sees a leaf `Text` sentinel as `commonAncestorContainer` (no `querySelectorAll`)
+ * and delegates rect computation to `collectHighlightRangeRects` on both `add`
+ * and `redraw` (including resize/reflow redraws initiated inside `foliate-js`).
+ */
+function createOverlayRangeTarget(
+  doc: Document,
+  range: Range,
+  leafAncestorSentinel: Text
+): Range {
+  const readRects = (): DOMRect[] =>
+    collectHighlightRangeRects(doc, range, detectHighlightWritingMode(doc))
+
+  const target = {
+    commonAncestorContainer: leafAncestorSentinel,
+    getClientRects: (): DOMRectList => toDomRectList(readRects()),
+    getBoundingClientRect: (): DOMRect =>
+      computeBoundingRectFromList(readRects(), range),
+  }
+  return target as unknown as Range
 }
 
 export function measureTargetVerticalBounds(
@@ -185,6 +514,7 @@ interface MountedSectionOverlay {
   readonly index: number
   readonly hrefKey: string
   readonly doc: Document
+  readonly leafAncestorSentinel: Text
   overlayer: OverlayerLike | null
   ownsOverlayerElement: boolean
   readonly renderedKeys: Set<string>
@@ -208,6 +538,7 @@ export class SectionHighlightOverlayRegistry {
       index,
       hrefKey: normalizeEpubHrefKey(rawHref),
       doc,
+      leafAncestorSentinel: doc.createTextNode(""),
       overlayer: null,
       ownsOverlayerElement: false,
       renderedKeys: new Set(),
@@ -342,12 +673,17 @@ export class SectionHighlightOverlayRegistry {
       )
       if (!range) continue
 
+      const rangeTarget = createOverlayRangeTarget(
+        entry.doc,
+        range,
+        entry.leafAncestorSentinel
+      )
       const { draw, options } = resolveHighlightDrawSpec(
         item.appearance,
         writingMode
       )
       try {
-        overlayer.add(item.id, range, draw, options)
+        overlayer.add(item.id, rangeTarget, draw, options)
         entry.renderedKeys.add(item.id)
       } catch {
         // Ignore transient range measurement errors during layout transitions.

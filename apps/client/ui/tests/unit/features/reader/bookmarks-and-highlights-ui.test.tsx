@@ -42,6 +42,7 @@ import {
 import { ReaderNavigationPanel } from "@shiro/ui-shared/features/reader/components/reader-navigation-panel"
 import { ReaderViewport } from "@shiro/ui-shared/features/reader/components/reader-viewport"
 import { SelectionToolbar } from "@shiro/ui-shared/features/reader/components/selection-toolbar"
+import type { HighlightItem } from "@shiro/ui-shared/features/reader/contracts/annotations"
 import type {
   ActiveHighlightTapPayload,
   BookNavigationData,
@@ -59,6 +60,8 @@ import { ContinuousScrollRenderer } from "@shiro/ui-shared/features/reader/engin
 import { FoliateEpubEngine } from "@shiro/ui-shared/features/reader/engine/epub/foliate-epub-engine"
 import {
   Overlayer,
+  SectionHighlightOverlayRegistry,
+  collectHighlightRangeRects,
   resolveHighlightDrawSpec,
 } from "@shiro/ui-shared/features/reader/engine/epub/overlayer-renderer"
 import { getDefaultReaderProfile } from "@shiro/ui-shared/features/reader/settings/defaults"
@@ -639,14 +642,16 @@ describe("Bookmarks & Highlights UI", () => {
       expect(overlayer.element.children.length).toBe(2)
     })
 
-    // Verify highlight uses translucent fill-opacity and underline stays 100% opaque
+    // Verify highlight uses group-level translucent opacity and underline stays 100% opaque
     const svgGroups = Array.from(overlayer.element.children)
     expect(svgGroups[0]).toHaveAttribute("fill", DEFAULT_HIGHLIGHT_COLOR)
     expect(svgGroups[0]).toHaveAttribute(
-      "fill-opacity",
+      "opacity",
       String(HIGHLIGHT_FILL_OPACITY)
     )
+    expect(svgGroups[0]).not.toHaveAttribute("fill-opacity")
     expect(svgGroups[1]).toHaveAttribute("fill", "#5896D2")
+    expect(svgGroups[1]).not.toHaveAttribute("opacity")
     expect(svgGroups[1]).not.toHaveAttribute("fill-opacity")
 
     // Tapping overlapping region initially hits h2 (newer updated_at)
@@ -2158,5 +2163,249 @@ describe("Bookmarks & Highlights UI", () => {
       bookAnnotationStore.removeHighlight(bookId, hl.id, bridge)
     ).resolves.toBeUndefined()
     expect(bookAnnotationStore.getSnapshot(bookId).highlights).toHaveLength(0)
+  })
+
+  it("renders non-<p> blocks (<aside>/<li>) without dropping them and avoids double-opacity on middle <p><span> wrappers", () => {
+    const doc = new DOMParser().parseFromString(
+      `<?xml version="1.0" encoding="utf-8"?>
+       <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+         <body>
+           <div id="wrap" class="calibre3">
+             <p id="p1" class="calibre7"><span id="s1" class="calibre10">First paragraph text.</span></p>
+             <p id="p2" class="calibre7"><span id="s2" class="calibre10">Middle paragraph text.</span></p>
+             <aside epub:type="footnote" id="footnote-2-38">
+               <ol class="duokan-footnote-content">
+                 <li id="li1" class="duokan-footnote-item">Footnote explanation text.</li>
+               </ol>
+             </aside>
+             <p id="p3" class="calibre7"><span id="s3" class="calibre10">Third paragraph<sup class="calibre13"><a epub:type="noteref" href="#footnote-2-38"> <img src="../images/image_000.png" alt="fn" /></a></sup> tail text.</span></p>
+           </div>
+         </body>
+       </html>`,
+      "application/xhtml+xml"
+    )
+
+    const s1Text = doc.getElementById("s1")!.firstChild as Text
+    const s2Span = doc.getElementById("s2")!
+    const s2Text = s2Span.firstChild as Text
+    const liText = doc.getElementById("li1")!.firstChild as Text
+    const s3Span = doc.getElementById("s3")!
+    const s3LeadText = s3Span.firstChild as Text
+    const s3TailText = s3Span.lastChild as Text
+
+    const rectByNode = new Map<Node, DOMRect>([
+      [s1Text, makeRect(40, 20, 200, 22)],
+      [s2Text, makeRect(40, 60, 200, 22)],
+      [liText, makeRect(40, 100, 200, 22)],
+      [s3LeadText, makeRect(40, 140, 120, 22)],
+      [s3TailText, makeRect(160, 140, 80, 22)],
+    ])
+
+    const origCreateRange = doc.createRange.bind(doc)
+    doc.createRange = () => {
+      const r = origCreateRange()
+      r.getClientRects = () => {
+        const out: DOMRect[] = []
+        // Simulate browser CSSOM View duplicate rect when an element wrapper
+        // like <span class="calibre10"> is fully contained inside the range.
+        if (
+          r.startContainer !== r.endContainer ||
+          r.startContainer.nodeType === 1
+        ) {
+          for (const span of [
+            doc.getElementById("s1"),
+            s2Span,
+            s3Span,
+          ]) {
+            if (span && r.intersectsNode(span)) {
+              const firstText = span.firstChild
+              const spanRect = firstText ? rectByNode.get(firstText) : undefined
+              if (spanRect) {
+                out.push(spanRect)
+              }
+            }
+          }
+        }
+        for (const [node, rect] of rectByNode.entries()) {
+          if (r.intersectsNode(node)) {
+            const len = node.nodeValue?.length ?? 0
+            const start = node === r.startContainer ? r.startOffset : 0
+            const end = node === r.endContainer ? r.endOffset : len
+            if (end > start) {
+              out.push(rect)
+            }
+          }
+        }
+        return out as unknown as DOMRectList
+      }
+      r.getBoundingClientRect = () => makeRect(40, 20, 200, 142)
+      return r
+    }
+
+    const selectionRange = doc.createRange()
+    selectionRange.setStart(s1Text, 0)
+    selectionRange.setEnd(s3TailText, s3TailText.nodeValue?.length ?? 0)
+    const cfi = canonicalCfiResolver.rangeToCanonicalCfi(
+      doc,
+      "epubcfi(/6/2[ch1]!)",
+      selectionRange
+    )
+    expect(cfi).not.toBeNull()
+
+    const item: HighlightItem = {
+      id: "hl-multiblock-1",
+      book_id: "book-multiblock",
+      locator: {
+        kind: "epub",
+        spine_index: 0,
+        href: "EPUB/xhtml/Chapter_1",
+        target: { cfi: cfi! },
+      },
+      progression: 0.1,
+      quote: "First ... tail text.",
+      appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }
+
+    const overlayer = new Overlayer(doc)
+    const registry = new SectionHighlightOverlayRegistry(canonicalCfiResolver)
+    registry.mountSection(0, "EPUB/xhtml/Chapter_1", doc)
+    registry.attachOverlayer(0, overlayer, false, [item])
+
+    const svgGroups = Array.from(overlayer.element.children)
+    expect(svgGroups).toHaveLength(1)
+    const group = svgGroups[0]!
+    expect(group).toHaveAttribute("fill", DEFAULT_HIGHLIGHT_COLOR)
+    expect(group).toHaveAttribute("opacity", String(HIGHLIGHT_FILL_OPACITY))
+    expect(group).not.toHaveAttribute("fill-opacity")
+
+    const rects = Array.from(group.children)
+    // Exactly 1 rect per block/line: p1 (y=20), p2 (y=60, deduplicated), aside/li (y=100), p3 (y=140, merged)
+    expect(rects).toHaveLength(4)
+    expect(rects.map((el) => Number(el.getAttribute("y")))).toEqual([
+      19, 59, 99, 139,
+    ])
+
+    // Overlayer redraw() (e.g. triggered by foliate-paginator resize) preserves all 4 rects.
+    overlayer.redraw()
+    const redrawnGroup = overlayer.element.children[0]!
+    expect(Array.from(redrawnGroup.children)).toHaveLength(4)
+
+    // Hit-testing on the <aside><li> coordinates succeeds.
+    const hit = registry.hitTest(0, { x: 100, y: 110 })
+    expect(hit).not.toBeNull()
+    expect(hit?.highlightId).toBe(item.id)
+    expect(Array.from(hit!.range.getClientRects())).toHaveLength(4)
+  })
+
+  it("collectHighlightRangeRects merges same-line inline runs, preserves column gaps, skips display:none and ruby annotations, and supports vertical-rl", () => {
+    const doc = new DOMParser().parseFromString(
+      `<?xml version="1.0" encoding="utf-8"?>
+       <html xmlns="http://www.w3.org/1999/xhtml">
+         <body>
+           <div id="root">
+             <p id="p-inline"><span id="a">Left</span><em id="b">Mid</em><span id="col2">Col2</span></p>
+             <p id="p-hidden" style="display: none"><span id="hidden-text">Hidden</span></p>
+             <p id="p-ruby"><ruby><rb id="rb">漢</rb><rt id="rt">かん</rt><rp id="rp">(</rp></ruby><span id="after-ruby">字</span></p>
+           </div>
+         </body>
+       </html>`,
+      "application/xhtml+xml"
+    )
+
+    const aText = doc.getElementById("a")!.firstChild as Text
+    const bText = doc.getElementById("b")!.firstChild as Text
+    const col2Text = doc.getElementById("col2")!.firstChild as Text
+    const hiddenText = doc.getElementById("hidden-text")!.firstChild as Text
+    const rbText = doc.getElementById("rb")!.firstChild as Text
+    const rtText = doc.getElementById("rt")!.firstChild as Text
+    const rpText = doc.getElementById("rp")!.firstChild as Text
+    const afterRubyText = doc.getElementById("after-ruby")!.firstChild as Text
+
+    const rectByNode = new Map<Node, DOMRect>([
+      [aText, makeRect(20, 10, 40, 20)],
+      [bText, makeRect(60, 10, 50, 20)],
+      [col2Text, makeRect(300, 10, 60, 20)],
+      [hiddenText, makeRect(20, 40, 80, 20)],
+      [rbText, makeRect(20, 70, 20, 20)],
+      [rtText, makeRect(20, 58, 20, 10)],
+      [rpText, makeRect(40, 58, 4, 10)],
+      [afterRubyText, makeRect(40, 70, 20, 20)],
+    ])
+
+    const origCreateRange = doc.createRange.bind(doc)
+    doc.createRange = () => {
+      const r = origCreateRange()
+      r.getClientRects = () => {
+        const out: DOMRect[] = []
+        for (const [node, rect] of rectByNode.entries()) {
+          if (r.intersectsNode(node)) {
+            const len = node.nodeValue?.length ?? 0
+            const start = node === r.startContainer ? r.startOffset : 0
+            const end = node === r.endContainer ? r.endOffset : len
+            if (end > start) {
+              out.push(rect)
+            }
+          }
+        }
+        return out as unknown as DOMRectList
+      }
+      return r
+    }
+
+    const fullRange = doc.createRange()
+    fullRange.setStart(aText, 0)
+    fullRange.setEnd(afterRubyText, 1)
+
+    const horizontalRects = collectHighlightRangeRects(doc, fullRange)
+    // Expect:
+    // 1. aText + bText merged into (20, 10, 90, 20)
+    // 2. col2Text kept separate across gap (300, 10, 60, 20)
+    // 3. hiddenText skipped (display: none)
+    // 4. rtText & rpText skipped (<rt>/<rp>), rbText + afterRubyText merged into (20, 70, 40, 20)
+    expect(
+      horizontalRects.map((r) => ({
+        left: r.left,
+        top: r.top,
+        width: r.width,
+        height: r.height,
+      }))
+    ).toEqual([
+      { left: 20, top: 10, width: 90, height: 20 },
+      { left: 300, top: 10, width: 60, height: 20 },
+      { left: 20, top: 70, width: 40, height: 20 },
+    ])
+
+    // Selection wholly inside <rt> is still collectible.
+    const rtRange = doc.createRange()
+    rtRange.setStart(rtText, 0)
+    rtRange.setEnd(rtText, 2)
+    expect(collectHighlightRangeRects(doc, rtRange)).toHaveLength(1)
+
+    // Vertical writing mode merges touching inline boxes vertically (shared left/right).
+    rectByNode.set(aText, makeRect(200, 20, 22, 40))
+    rectByNode.set(bText, makeRect(200, 60, 22, 50))
+    rectByNode.set(col2Text, makeRect(160, 20, 22, 60))
+    const verticalRange = doc.createRange()
+    verticalRange.setStart(aText, 0)
+    verticalRange.setEnd(col2Text, 4)
+
+    const verticalRects = collectHighlightRangeRects(
+      doc,
+      verticalRange,
+      "vertical-rl"
+    )
+    expect(
+      verticalRects.map((r) => ({
+        left: r.left,
+        top: r.top,
+        width: r.width,
+        height: r.height,
+      }))
+    ).toEqual([
+      { left: 200, top: 20, width: 22, height: 90 },
+      { left: 160, top: 20, width: 22, height: 60 },
+    ])
   })
 })
