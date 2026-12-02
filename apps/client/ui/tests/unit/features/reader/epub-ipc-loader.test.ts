@@ -3,7 +3,7 @@ import {
   READER_ERROR_CODES,
   type ReaderBridge,
 } from "@shiro/ui-shared/api/reader-bridge"
-import { createMockReaderBridge } from "@shiro/ui-shared/api/reader-mock"
+import { createMockReaderBridge } from "../../../support/fake-reader"
 import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
 import type { OpenDocumentParams } from "@shiro/ui-shared/features/reader/contracts/engine"
 import {

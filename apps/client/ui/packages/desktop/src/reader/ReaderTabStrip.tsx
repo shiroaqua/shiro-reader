@@ -17,7 +17,6 @@ import type {
   ReaderWindowTabDto,
   TabDropPreviewEvent,
 } from "@shiro/ui-shared/api/reader-bridge"
-import { isTauriRuntime } from "@shiro/ui-shared/api/tauri-bridge"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import {
   ContextMenu,
@@ -61,7 +60,7 @@ export interface ReaderTabStripProps {
   readonly surfaceCssVars?: Readonly<Record<string, string>> | undefined
   readonly isDarkSurface?: boolean | undefined
   readonly onContextMenuOpenChange?: ((open: boolean) => void) | undefined
-  readonly onCloseWindowFallback?: (() => void) | undefined
+  readonly onCloseWindow?: (() => void) | undefined
 }
 
 export function ReaderTabStrip({
@@ -95,14 +94,13 @@ export function ReaderTabStrip({
   surfaceCssVars,
   isDarkSurface,
   onContextMenuOpenChange,
-  onCloseWindowFallback,
+  onCloseWindow,
 }: ReaderTabStripProps) {
   const { t } = useTranslation()
   const stripRef = useRef<HTMLDivElement | null>(null)
   const controlsRef = useRef<HTMLDivElement | null>(null)
   const tabsScrollRef = useRef<HTMLDivElement | null>(null)
   const [isMaximized, setIsMaximized] = useState(false)
-  const inTauri = isTauriRuntime()
 
   const {
     dragPhase,
@@ -154,7 +152,6 @@ export function ReaderTabStrip({
   }, [onReportMetrics])
 
   useEffect(() => {
-    if (!inTauri) return
     let active = true
     let unlisten: (() => void) | undefined
     const win = getCurrentWindow()
@@ -164,7 +161,7 @@ export function ReaderTabStrip({
         const max = await win.isMaximized()
         if (active) setIsMaximized(max)
       } catch {
-        // Ignore in mocked/headless environments.
+        // Ignore if window state cannot be queried.
       }
     }
 
@@ -183,10 +180,9 @@ export function ReaderTabStrip({
       active = false
       unlisten?.()
     }
-  }, [inTauri])
+  }, [])
 
   const handleToggleMaximize = () => {
-    if (!inTauri) return
     void getCurrentWindow()
       .toggleMaximize()
       .then(async () => {
@@ -197,15 +193,14 @@ export function ReaderTabStrip({
   }
 
   const handleMinimize = () => {
-    if (!inTauri) return
     void getCurrentWindow().minimize().catch(() => {})
   }
 
   const handleCloseWindow = () => {
-    if (inTauri) {
-      void getCurrentWindow().close().catch(() => {})
+    if (onCloseWindow) {
+      onCloseWindow()
     } else {
-      onCloseWindowFallback?.()
+      void getCurrentWindow().close().catch(() => {})
     }
   }
 
@@ -466,36 +461,32 @@ export function ReaderTabStrip({
 
         <Separator orientation="vertical" className="mx-0.5 h-4" />
 
-        {inTauri && (
-          <>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={t("local.reader.window.minimize")}
-              onClick={handleMinimize}
-            >
-              <Minus aria-hidden="true" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label={
-                isMaximized
-                  ? t("local.reader.window.restore")
-                  : t("local.reader.window.maximize")
-              }
-              onClick={handleToggleMaximize}
-            >
-              {isMaximized ? (
-                <Minimize2 aria-hidden="true" />
-              ) : (
-                <Maximize2 aria-hidden="true" />
-              )}
-            </Button>
-          </>
-        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={t("local.reader.window.minimize")}
+          onClick={handleMinimize}
+        >
+          <Minus aria-hidden="true" />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label={
+            isMaximized
+              ? t("local.reader.window.restore")
+              : t("local.reader.window.maximize")
+          }
+          onClick={handleToggleMaximize}
+        >
+          {isMaximized ? (
+            <Minimize2 aria-hidden="true" />
+          ) : (
+            <Maximize2 aria-hidden="true" />
+          )}
+        </Button>
         <Button
           type="button"
           variant="ghost"

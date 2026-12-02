@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it } from "vitest"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import { triggerLongPressHaptic } from "@shiro/ui-shared/lib/haptics"
 import { tauriTestHost } from "../../support/mock-tauri"
@@ -37,43 +37,5 @@ describe("triggerLongPressHaptic", () => {
     await Promise.resolve()
 
     expect(getErrorNotifications()).toHaveLength(0)
-  })
-
-  it("falls back to navigator.vibrate outside Tauri and ignores failures", () => {
-    tauriTestHost.setTauriRuntime(false)
-    const originalDescriptor = Object.getOwnPropertyDescriptor(
-      navigator,
-      "vibrate"
-    )
-
-    try {
-      const vibrateMock = vi.fn(() => true)
-      Object.defineProperty(navigator, "vibrate", {
-        value: vibrateMock,
-        configurable: true,
-      })
-
-      triggerLongPressHaptic()
-      expect(vibrateMock).toHaveBeenCalledWith(10)
-
-      const throwingMock = vi.fn(() => {
-        throw new Error("blocked")
-      })
-      Object.defineProperty(navigator, "vibrate", {
-        value: throwingMock,
-        configurable: true,
-      })
-
-      expect(() => triggerLongPressHaptic()).not.toThrow()
-
-      Reflect.deleteProperty(navigator, "vibrate")
-      expect(() => triggerLongPressHaptic()).not.toThrow()
-    } finally {
-      if (originalDescriptor) {
-        Object.defineProperty(navigator, "vibrate", originalDescriptor)
-      } else {
-        Reflect.deleteProperty(navigator, "vibrate")
-      }
-    }
   })
 })

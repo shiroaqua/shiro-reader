@@ -32,7 +32,7 @@ import { mobileReaderStore } from "../reader/mobile-reader-store"
 
 export function MobileDashboardScreen() {
   const { t } = useTranslation()
-  const { isTauri, bootstrap } = useAppRuntime()
+  const { bootstrap } = useAppRuntime()
   const [activeMenu, setActiveMenu] = useState<string>("bookshelf")
   const [headerOverlay, setHeaderOverlay] = useState<HTMLDivElement | null>(
     null
@@ -139,13 +139,11 @@ export function MobileDashboardScreen() {
                 )}
               </Button>
             )}
-            {isTauri && (
-              <MobileAccountMenu
-                title={t("local.dashboard.local_library")}
-                pendingRestart={bootstrap?.pendingRestart}
-                onOpenSettings={() => setSettingsOpen(true)}
-              />
-            )}
+            <MobileAccountMenu
+              title={t("local.dashboard.local_library")}
+              pendingRestart={bootstrap?.pendingRestart}
+              onOpenSettings={() => setSettingsOpen(true)}
+            />
           </div>
         )}
       </header>
@@ -176,9 +174,7 @@ export function MobileDashboardScreen() {
         )}
       </div>
       <MobileNav menus={menus} label={t("local.dashboard.navigation")} />
-      {isTauri && (
-        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
-      )}
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
     </div>
   )
 }

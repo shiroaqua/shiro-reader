@@ -1,7 +1,6 @@
 import "@testing-library/jest-dom/vitest"
 import { cleanup } from "@testing-library/react"
 import { afterEach, vi } from "vitest"
-import { resetLibraryBridge } from "@shiro/ui-shared/api/library"
 import { resetReaderBridge } from "@shiro/ui-shared/api/reader-bridge"
 import { setCoverUrlBase } from "@shiro/ui-shared/api/tauri-bridge"
 import { resetBookImportState } from "@shiro/ui-shared/features/books/book-import-store"
@@ -19,7 +18,6 @@ vi.mock("@tauri-apps/api/core", async () => {
   return {
     invoke: (command: string, args?: Record<string, unknown>) =>
       host.invoke(command, args),
-    isTauri: () => host.isTauriRuntime(),
   }
 })
 
@@ -58,18 +56,23 @@ vi.mock("@tauri-apps/api/webview", async () => {
   }
 })
 
-vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({
-    minimize: vi.fn().mockResolvedValue(undefined),
-    toggleMaximize: vi.fn().mockResolvedValue(undefined),
-    close: vi.fn().mockResolvedValue(undefined),
-    isMaximized: vi.fn().mockResolvedValue(false),
-    isFullscreen: vi.fn().mockResolvedValue(false),
-    setFullscreen: vi.fn().mockResolvedValue(undefined),
-    startDragging: vi.fn().mockResolvedValue(undefined),
-    onResized: vi.fn().mockResolvedValue(() => {}),
-  }),
-}))
+vi.mock("@tauri-apps/api/window", async () => {
+  const { tauriTestHost: host } = await import("./support/mock-tauri")
+  return {
+    getCurrentWindow: () => ({
+      minimize: vi.fn().mockResolvedValue(undefined),
+      toggleMaximize: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockImplementation(async () => {
+        host.windowCloseCalls += 1
+      }),
+      isMaximized: vi.fn().mockResolvedValue(false),
+      isFullscreen: vi.fn().mockResolvedValue(false),
+      setFullscreen: vi.fn().mockResolvedValue(undefined),
+      startDragging: vi.fn().mockResolvedValue(undefined),
+      onResized: vi.fn().mockResolvedValue(() => {}),
+    }),
+  }
+})
 
 installMediaMocks()
 
@@ -109,7 +112,6 @@ afterEach(() => {
   resetBookImportState()
   setAppLocaleOverride(null)
   setCoverUrlBase("shiro-cover://localhost/book/")
-  resetLibraryBridge()
   resetReaderBridge()
   resetReaderSettingsStoreForTest()
   resetBookAnnotationStoreForTest()

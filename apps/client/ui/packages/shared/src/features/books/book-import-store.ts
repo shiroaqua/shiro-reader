@@ -1,7 +1,9 @@
 import { useEffect, useRef, useSyncExternalStore } from "react"
 import type { QueryClient } from "@tanstack/react-query"
-import { libraryBridge } from "@shiro/ui-shared/api/library"
-import type { ImportPanelSnapshot } from "@shiro/ui-shared/api/tauri-bridge"
+import {
+  tauriBridge,
+  type ImportPanelSnapshot,
+} from "@shiro/ui-shared/api/tauri-bridge"
 import { booksQueryKey } from "@shiro/ui-shared/lib/query-keys"
 
 const INVALIDATE_THROTTLE_MS = 150
@@ -64,7 +66,7 @@ export function applyImportSnapshot(next: ImportPanelSnapshot) {
     optionsOpen: next.visible ? state.optionsOpen : false,
   })
   if (shouldCloseMobile) {
-    void libraryBridge.importSetMobileUiOpen(false).catch(() => {})
+    void tauriBridge.importSetMobileUiOpen(false).catch(() => {})
   }
 }
 
@@ -102,19 +104,19 @@ export function openMobileImportPanel() {
   if (!state.mobileOpen) {
     updateView({ mobileOpen: true })
   }
-  void libraryBridge.importSetMobileUiOpen(true).catch(() => {})
+  void tauriBridge.importSetMobileUiOpen(true).catch(() => {})
 }
 
 export function closeMobileImportPanel() {
   if (!state.mobileOpen && !state.optionsOpen) {
-    void libraryBridge.importSetMobileUiOpen(false).catch(() => {})
+    void tauriBridge.importSetMobileUiOpen(false).catch(() => {})
     return
   }
   updateView({
     mobileOpen: false,
     optionsOpen: false,
   })
-  void libraryBridge.importSetMobileUiOpen(false).catch(() => {})
+  void tauriBridge.importSetMobileUiOpen(false).catch(() => {})
 }
 
 export function toggleImportOptions() {
@@ -125,7 +127,7 @@ export async function pickAndEnqueueBooks(): Promise<void> {
   if (state.pickerOpening) return
   updateView({ pickerOpening: true })
   try {
-    const next = await libraryBridge.importPickAndEnqueue()
+    const next = await tauriBridge.importPickAndEnqueue()
     applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
@@ -137,7 +139,7 @@ export async function pickAndEnqueueBooks(): Promise<void> {
 export async function enqueueImportPaths(paths: string[]): Promise<void> {
   if (paths.length === 0) return
   try {
-    const next = await libraryBridge.importEnqueuePaths(paths)
+    const next = await tauriBridge.importEnqueuePaths(paths)
     applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
@@ -146,7 +148,7 @@ export async function enqueueImportPaths(paths: string[]): Promise<void> {
 
 export async function retryImportTask(taskId: number): Promise<void> {
   try {
-    const next = await libraryBridge.importRetryTask(taskId)
+    const next = await tauriBridge.importRetryTask(taskId)
     applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
@@ -155,7 +157,7 @@ export async function retryImportTask(taskId: number): Promise<void> {
 
 export async function cancelImportTask(taskId: number): Promise<void> {
   try {
-    const next = await libraryBridge.importCancelTask(taskId)
+    const next = await tauriBridge.importCancelTask(taskId)
     applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
@@ -164,7 +166,7 @@ export async function cancelImportTask(taskId: number): Promise<void> {
 
 export async function cancelAllImports(): Promise<void> {
   try {
-    const next = await libraryBridge.importCancelAll()
+    const next = await tauriBridge.importCancelAll()
     applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
@@ -173,7 +175,7 @@ export async function cancelAllImports(): Promise<void> {
 
 export async function dismissImportTask(taskId: number): Promise<void> {
   try {
-    const next = await libraryBridge.importDismissTask(taskId)
+    const next = await tauriBridge.importDismissTask(taskId)
     applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
@@ -182,7 +184,7 @@ export async function dismissImportTask(taskId: number): Promise<void> {
 
 export async function dismissImportErrors(): Promise<void> {
   try {
-    const next = await libraryBridge.importDismissErrors()
+    const next = await tauriBridge.importDismissErrors()
     applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
@@ -192,7 +194,7 @@ export async function dismissImportErrors(): Promise<void> {
 export async function setImportConcurrency(concurrency: number): Promise<void> {
   const clamped = Math.min(16, Math.max(1, Math.floor(concurrency)))
   try {
-    const next = await libraryBridge.importSetConcurrency(clamped)
+    const next = await tauriBridge.importSetConcurrency(clamped)
     applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
@@ -200,7 +202,7 @@ export async function setImportConcurrency(concurrency: number): Promise<void> {
 }
 
 /**
- * Subscribes to `libraryBridge.listenImportState` (covering both Tauri and mock preview),
+ * Subscribes to `tauriBridge.listenImportState`,
  * hydrates initial state, and invalidates bookshelf queries with 150ms throttling whenever
  * the monotonic `completedCounter` advances (flushing immediately once `remaining === 0`).
  */
@@ -218,7 +220,7 @@ export function useImportQueueSync(
     if (!enabled) {
       if (wasEnabled) {
         if (state.mobileOpen) {
-          void libraryBridge.importSetMobileUiOpen(false).catch(() => {})
+          void tauriBridge.importSetMobileUiOpen(false).catch(() => {})
         }
         resetBookImportState()
       }
@@ -268,14 +270,14 @@ export function useImportQueueSync(
 
     const init = async () => {
       try {
-        const stop = await libraryBridge.listenImportState(handleSnapshot)
+        const stop = await tauriBridge.listenImportState(handleSnapshot)
         if (!active) {
           stop()
           return
         }
         unlisten = stop
         if (enableMobileOpenUi) {
-          const stopOpenUi = await libraryBridge.listenImportOpenUi(() => {
+          const stopOpenUi = await tauriBridge.listenImportOpenUi(() => {
             if (!active) return
             openMobileImportPanel()
           })
@@ -285,11 +287,11 @@ export function useImportQueueSync(
           }
           unlistenOpenUi = stopOpenUi
         }
-        const initial = await libraryBridge.importGetState()
+        const initial = await tauriBridge.importGetState()
         if (!active) return
         handleSnapshot(initial)
         if (enableMobileOpenUi) {
-          const pending = await libraryBridge.importConsumePendingOpenUi()
+          const pending = await tauriBridge.importConsumePendingOpenUi()
           if (active && pending) {
             openMobileImportPanel()
           }

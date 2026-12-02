@@ -4,7 +4,7 @@ import {
   resetReaderBridge,
   setReaderBridgeForTest,
 } from "@shiro/ui-shared/api/reader-bridge"
-import { createMockReaderBridge } from "@shiro/ui-shared/api/reader-mock"
+import { createMockReaderBridge } from "../../../support/fake-reader"
 import {
   ExternalLinkConfirmDialog,
   isSafeExternalUrl,

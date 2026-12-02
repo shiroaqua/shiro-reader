@@ -247,7 +247,6 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.import.drop.title": "Drop e-books to import",
   "local.import.drop.hint": "Drop PDF, EPUB files or folders here",
   "local.tag.name_format": "Use only letters, numbers and periods in the tag name.",
-  "local.runtime.native_required": "Open ShiroReader in the installed app.",
   "local.reader.selection.copy": "Copy",
   "local.reader.selection.copied": "Copied",
   "local.reader.selection.toolbar_label": "Selection actions",

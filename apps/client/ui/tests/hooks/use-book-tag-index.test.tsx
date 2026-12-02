@@ -2,10 +2,10 @@ import type { ReactNode } from "react"
 import { QueryClientProvider } from "@tanstack/react-query"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import { setPreviewLibrary } from "@shiro/ui-shared/api/library"
 import { useBookTagIndex } from "@shiro/ui-shared/features/books/use-book-tag-index"
 import { makeBook, makeBookTag, makeTagNode } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
+import { tauriTestHost } from "../support/mock-tauri"
 import { createTestQueryClient } from "../support/render"
 
 function createWrapper() {
@@ -29,7 +29,7 @@ describe("useBookTagIndex", () => {
 
     const tagsSpy = vi.spyOn(fakeLibrary, "tagsList")
     const bindingsSpy = vi.spyOn(fakeLibrary, "bookTagsList")
-    setPreviewLibrary(fakeLibrary)
+    tauriTestHost.attachLibrary(fakeLibrary)
 
     const { wrapper } = createWrapper()
     const { result, rerender } = renderHook(
@@ -78,7 +78,7 @@ describe("useBookTagIndex", () => {
         })
       })
     })
-    setPreviewLibrary(fakeLibrary)
+    tauriTestHost.attachLibrary(fakeLibrary)
 
     const { wrapper } = createWrapper()
     const { result } = renderHook(() => useBookTagIndex(true), { wrapper })
@@ -123,7 +123,7 @@ describe("useBookTagIndex", () => {
     const tagsSpy = vi
       .spyOn(fakeLibrary, "tagsList")
       .mockRejectedValueOnce(new Error("Temporary tag error"))
-    setPreviewLibrary(fakeLibrary)
+    tauriTestHost.attachLibrary(fakeLibrary)
 
     const { wrapper } = createWrapper()
     const { result } = renderHook(() => useBookTagIndex(true), { wrapper })

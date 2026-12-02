@@ -1,6 +1,5 @@
 import { createPortal } from "react-dom"
 import { useQueryClient } from "@tanstack/react-query"
-import { isTauriRuntime } from "@shiro/ui-shared/api/tauri-bridge"
 import { ApiErrorAlerts } from "@shiro/ui-shared/components/api-error-alerts"
 import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import { useImportQueueSync } from "@shiro/ui-shared/features/books/book-import-store"
@@ -9,12 +8,10 @@ import { ImportPanel } from "./components/import-panel"
 export function DesktopOverlayDock() {
   const queryClient = useQueryClient()
   const runtime = useOptionalAppRuntime()
-  const isTauri = runtime ? runtime.isTauri : isTauriRuntime()
   const bootstrap = runtime?.bootstrap ?? null
 
   const canSyncImports =
-    !isTauri ||
-    (bootstrap?.canImportBooks === true && bootstrap.phase === "ready")
+    bootstrap?.canImportBooks === true && bootstrap.phase === "ready"
 
   useImportQueueSync(queryClient, canSyncImports)
 

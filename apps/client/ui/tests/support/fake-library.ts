@@ -1,4 +1,3 @@
-import type { LibraryBridge } from "@shiro/ui-shared/api/library"
 import {
   CommandError,
   type ImportPanelSnapshot,
@@ -25,7 +24,7 @@ import {
 type ImportListener = (snapshot: ImportPanelSnapshot) => void
 type ImportOpenUiListener = () => void
 
-export class FakeLibrary implements LibraryBridge {
+export class FakeLibrary {
   private books = new Map<string, Book>()
   private metadata = new Map<string, BookMetadata>()
   private trash = new Map<string, TrashedBook>()

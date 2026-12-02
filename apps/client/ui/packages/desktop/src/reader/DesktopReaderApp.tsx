@@ -6,7 +6,6 @@ import { DesktopReaderChrome } from "./DesktopReaderChrome"
 
 export interface DesktopReaderAppProps {
   readonly windowId: string
-  readonly onCloseWindowFallback?: (() => void) | undefined
 }
 
 function isReaderDomainRustError(event: RustErrorEvent): boolean {
@@ -19,10 +18,7 @@ function isReaderDomainRustError(event: RustErrorEvent): boolean {
   )
 }
 
-export function DesktopReaderApp({
-  windowId,
-  onCloseWindowFallback,
-}: DesktopReaderAppProps) {
+export function DesktopReaderApp({ windowId }: DesktopReaderAppProps) {
   const { locale } = useTranslation()
 
   useEffect(() => {
@@ -35,10 +31,7 @@ export function DesktopReaderApp({
       listenGlobalErrors={true}
       errorFilter={isReaderDomainRustError}
     >
-      <DesktopReaderChrome
-        windowId={windowId}
-        onCloseWindowFallback={onCloseWindowFallback}
-      />
+      <DesktopReaderChrome windowId={windowId} />
     </AppRuntimeProvider>
   )
 }

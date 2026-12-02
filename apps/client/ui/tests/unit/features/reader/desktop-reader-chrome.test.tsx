@@ -4,11 +4,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { DesktopReaderApp } from "@shiro/desktop-ui/reader/DesktopReaderApp"
 import { DesktopReaderChrome } from "@shiro/desktop-ui/reader/DesktopReaderChrome"
 import { setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
-import { createMockReaderBridge } from "@shiro/ui-shared/api/reader-mock"
 import type { RelocationSnapshot } from "@shiro/ui-shared/features/reader/contracts/engine"
 import { resetReaderSettingsStoreForTest } from "@shiro/ui-shared/features/reader/settings/reader-settings-store"
 import { resetErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import { readyLocalState } from "../../../support/builders"
+import { createMockReaderBridge } from "../../../support/fake-reader"
 import { tauriTestHost } from "../../../support/mock-tauri"
 import { renderWithProviders } from "../../../support/render"
 
@@ -38,15 +38,14 @@ vi.mock("@shiro/ui-shared/features/reader/components/reader-viewport", () => ({
   },
 }))
 
-describe("DesktopReaderChrome Zen mode & mock preview lifecycle", () => {
+describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
   beforeEach(() => {
     latestViewportProps = null
     resetErrorNotifications()
     resetReaderSettingsStoreForTest()
   })
 
-  it("auto-hides Zen top bar after tab context menu closes while cursor is outside and cleans mock window on X close", async () => {
-    tauriTestHost.setTauriRuntime(false)
+  it("auto-hides Zen top bar after tab context menu closes while cursor is outside and closes Tauri window on X close", async () => {
     const bridge = createMockReaderBridge()
     setReaderBridgeForTest(bridge)
 
@@ -57,22 +56,15 @@ describe("DesktopReaderChrome Zen mode & mock preview lifecycle", () => {
       format: "EPUB",
       newWindow: true,
     })
-    const closeTabSpy = vi.spyOn(bridge, "readerCloseTab")
-    const onCloseFallback = vi.fn()
 
     render(
       <StrictMode>
-        <DesktopReaderChrome
-          windowId={win.windowId}
-          embedded={true}
-          onCloseWindowFallback={onCloseFallback}
-        />
+        <DesktopReaderChrome windowId={win.windowId} />
       </StrictMode>
     )
 
     await screen.findByTestId("mock-desktop-viewport")
-    // Embedded preview must not render a duplicate floating error dock
-    expect(document.querySelector("[data-floating-dock]")).toBeNull()
+    expect(document.querySelector("[data-floating-dock]")).not.toBeNull()
 
     // Enter Zen Mode via F11 -> header hides
     fireEvent.keyDown(window, { key: "F11" })
@@ -98,20 +90,18 @@ describe("DesktopReaderChrome Zen mode & mock preview lifecycle", () => {
       expect(document.querySelector('[role="tablist"]')).toBeNull()
     })
 
-    // Exit Zen Mode via F11 and click Close Window (X) -> closes mock tabs before fallback
+    // Exit Zen Mode via F11 and click Close Window (X) -> closes native window
     fireEvent.keyDown(window, { key: "F11" })
     const closeWinBtn = await screen.findByRole("button", {
       name: /Close window|关闭窗口/i,
     })
     fireEvent.click(closeWinBtn)
     await waitFor(() => {
-      expect(closeTabSpy).toHaveBeenCalledWith(win.windowId, win.tabs[0]!.tabId)
-      expect(onCloseFallback).toHaveBeenCalledTimes(1)
+      expect(tauriTestHost.windowCloseCalls).toBe(1)
     })
   })
 
   it("filters DesktopReaderApp alerts to 31xx reader errors with replayBuffered=false and flushes pending tab sync before cross-window move", async () => {
-    tauriTestHost.setTauriRuntime(true)
     tauriTestHost.onInvoke("get_bootstrap_state", () =>
       readyLocalState({
         bufferedErrors: [
@@ -233,7 +223,6 @@ describe("DesktopReaderChrome Zen mode & mock preview lifecycle", () => {
   })
 
   it("resets Zen hover when entering via top-bar button, hides after Portal menu closes without mouseLeave, and blocks Escape while ExternalLinkConfirmDialog is open", async () => {
-    tauriTestHost.setTauriRuntime(false)
     const bridge = createMockReaderBridge()
     setReaderBridgeForTest(bridge)
 
@@ -245,12 +234,7 @@ describe("DesktopReaderChrome Zen mode & mock preview lifecycle", () => {
       newWindow: true,
     })
 
-    render(
-      <DesktopReaderChrome
-        windowId={win.windowId}
-        embedded={true}
-      />
-    )
+    render(<DesktopReaderChrome windowId={win.windowId} />)
     await screen.findByTestId("mock-desktop-viewport")
 
     // Hover header then click top-bar Zen button -> header must hide cleanly
@@ -290,7 +274,6 @@ describe("DesktopReaderChrome Zen mode & mock preview lifecycle", () => {
   })
 
   it("updates DesktopReaderApp locale immediately when receiving shiro://runtime-state", async () => {
-    tauriTestHost.setTauriRuntime(true)
     tauriTestHost.onInvoke("get_bootstrap_state", () =>
       readyLocalState({ locale: "en" })
     )
@@ -338,7 +321,6 @@ describe("DesktopReaderChrome Zen mode & mock preview lifecycle", () => {
   })
 
   it("still applies bootstrap locale in DesktopReaderApp when event listener registration fails", async () => {
-    tauriTestHost.setTauriRuntime(true)
     tauriTestHost.onInvoke("get_bootstrap_state", () =>
       readyLocalState({ locale: "zh" })
     )

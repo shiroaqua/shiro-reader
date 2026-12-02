@@ -3,7 +3,6 @@ import {
   readerBridge,
   type ReaderBridge,
 } from "@shiro/ui-shared/api/reader-bridge"
-import { isTauriRuntime } from "@shiro/ui-shared/api/tauri-bridge"
 import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
 import type {
   ReaderProfile,
@@ -39,7 +38,6 @@ function getFontBufferMap(
 }
 
 export function shouldUseFontFaceFallback(fontUrlBase: string): boolean {
-  if (!isTauriRuntime()) return false
   if (!fontUrlBase.trim().toLowerCase().startsWith("shiro-font://")) {
     return false
   }

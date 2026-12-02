@@ -47,6 +47,10 @@ export function renderWithProviders(
     ...renderOptions
   } = options
 
+  if (withRuntime && !tauriTestHost.hasInvokeHandler("get_bootstrap_state")) {
+    tauriTestHost.onInvoke("get_bootstrap_state", () => readyLocalState())
+  }
+
   setAppLocaleOverride(locale)
   const user = userEvent.setup(userEventOptions)
 
@@ -72,8 +76,6 @@ export function renderWithProviders(
 }
 
 export interface AppRenderOptions {
-  preview?: boolean
-  isTauri?: boolean
   bootstrap?: BootstrapState | (() => Promise<BootstrapState>)
   library?: FakeLibrary
   locale?: Locale
@@ -83,10 +85,9 @@ export interface AppRenderOptions {
 
 function renderTargetApp(
   element: ReactElement,
-  options: Omit<AppRenderOptions, "preview"> = {}
+  options: AppRenderOptions = {}
 ) {
   const {
-    isTauri = true,
     bootstrap = readyLocalState(),
     library,
     locale = "en",
@@ -94,7 +95,6 @@ function renderTargetApp(
     userEventOptions,
   } = options
 
-  tauriTestHost.setTauriRuntime(isTauri)
   tauriTestHost.onInvoke("get_bootstrap_state", () =>
     typeof bootstrap === "function" ? bootstrap() : bootstrap
   )
@@ -117,11 +117,9 @@ function renderTargetApp(
 }
 
 export function renderDesktopApp(options: AppRenderOptions = {}) {
-  const { preview = false, ...rest } = options
-  return renderTargetApp(<DesktopApp preview={preview} />, rest)
+  return renderTargetApp(<DesktopApp />, options)
 }
 
 export function renderMobileApp(options: AppRenderOptions = {}) {
-  const { preview = false, ...rest } = options
-  return renderTargetApp(<MobileApp preview={preview} />, rest)
+  return renderTargetApp(<MobileApp />, options)
 }

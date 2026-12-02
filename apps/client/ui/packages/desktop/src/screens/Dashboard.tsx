@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { Suspense, lazy, useCallback, useState } from "react"
+import { useCallback, useState } from "react"
 import {
   ChartNoAxesCombined,
   ChevronsUpDown,
@@ -42,44 +42,32 @@ import { SettingsDialog } from "@shiro/ui-shared/features/settings/settings-dial
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import type { Book } from "@shiro/ui-shared/lib/types"
 
-const LazyDesktopReaderChrome = lazy(() =>
-  import("../reader/DesktopReaderChrome").then((mod) => ({
-    default: mod.DesktopReaderChrome,
-  }))
-)
-
 export function DesktopDashboardScreen() {
   const { t } = useTranslation()
-  const { isTauri, bootstrap } = useAppRuntime()
+  const { bootstrap } = useAppRuntime()
   const [activeMenu, setActiveMenu] = useState<string>("bookshelf")
   const [headerOverlay, setHeaderOverlay] = useState<HTMLDivElement | null>(
     null
   )
   const [bookSearch, setBookSearch] = useState("")
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [previewReaderWindowId, setPreviewReaderWindowId] = useState<
-    string | null
-  >(null)
 
   const openDesktopBook = useCallback(
     async (book: Book, newWindow: boolean) => {
       if (!assertBookSupportedInReader(book)) return
       try {
-        const snapshot = await readerBridge.readerOpenBook({
+        await readerBridge.readerOpenBook({
           bookId: book.id,
           bookHash: book.file_hash,
           title: book.title,
           format: "EPUB",
           newWindow,
         })
-        if (!isTauri) {
-          setPreviewReaderWindowId(snapshot.windowId)
-        }
       } catch {
         // Error notification handled by bridge / global error stream.
       }
     },
-    [isTauri]
+    []
   )
 
   const menus: DashboardMenu[] = [
@@ -144,13 +132,11 @@ export function DesktopDashboardScreen() {
         </SidebarContent>
 
         <SidebarFooter className="pb-2">
-          {isTauri && (
-            <UserProfileMenu
-              title={t("local.dashboard.local_library")}
-              pendingRestart={bootstrap?.pendingRestart}
-              onOpenSettings={() => setSettingsOpen(true)}
-            />
-          )}
+          <UserProfileMenu
+            title={t("local.dashboard.local_library")}
+            pendingRestart={bootstrap?.pendingRestart}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
         </SidebarFooter>
       </Sidebar>
       <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
@@ -190,29 +176,10 @@ export function DesktopDashboardScreen() {
           {activeMenu === "trash" && <TrashList />}
         </div>
       </main>
-      {isTauri && (
-        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
-      )}
-      {!isTauri && previewReaderWindowId && (
-        <div className="fixed inset-0 z-50 bg-background">
-          <Suspense fallback={null}>
-            <LazyDesktopReaderChrome
-              key={previewReaderWindowId}
-              windowId={previewReaderWindowId}
-              embedded={true}
-              onCloseWindowFallback={() => setPreviewReaderWindowId(null)}
-              onSwitchPreviewWindow={(nextWindowId) =>
-                setPreviewReaderWindowId(nextWindowId)
-              }
-            />
-          </Suspense>
-        </div>
-      )}
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
       <DesktopDropImportOverlay
         enabled={
-          isTauri &&
-          bootstrap?.canImportBooks === true &&
-          activeMenu === "bookshelf"
+          bootstrap?.canImportBooks === true && activeMenu === "bookshelf"
         }
       />
     </SidebarProvider>

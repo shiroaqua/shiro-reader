@@ -20,55 +20,6 @@ import { tauriTestHost } from "../support/mock-tauri"
 import { renderDesktopApp, renderMobileApp } from "../support/render"
 
 describe("App runtime routing and event synchronization", () => {
-  describe("non-Tauri browser guards", () => {
-    it("shows native-required notice when desktop runs outside Tauri without preview", () => {
-      renderDesktopApp({ isTauri: false })
-
-      expect(
-        screen.getByText("Open ShiroReader in the installed app.")
-      ).toBeInTheDocument()
-    })
-
-    it("renders DesktopDashboardScreen directly in preview mode", async () => {
-      const library = new FakeLibrary().seedBooks([
-        makeBook({ id: "b1", title: "Preview Book" }),
-      ])
-
-      renderDesktopApp({ isTauri: false, preview: true, library })
-
-      expect(
-        await screen.findByRole("heading", { name: "Bookshelf" })
-      ).toBeInTheDocument()
-      expect(await screen.findByText("Preview Book")).toBeInTheDocument()
-    })
-
-    it("shows native-required notice when mobile runs outside Tauri without preview", () => {
-      renderMobileApp({ isTauri: false })
-
-      expect(
-        screen.getByText("Open ShiroReader in the installed app.")
-      ).toBeInTheDocument()
-    })
-
-    it("renders MobileDashboardScreen directly in preview mode", async () => {
-      const library = new FakeLibrary().seedBooks([
-        makeBook({ id: "m-preview", title: "Mobile Preview Book" }),
-      ])
-
-      renderMobileApp({ isTauri: false, preview: true, library })
-
-      expect(
-        await screen.findByRole("heading", { name: "Bookshelf" })
-      ).toBeInTheDocument()
-      expect(
-        await screen.findByText("Mobile Preview Book")
-      ).toBeInTheDocument()
-      expect(
-        screen.getByRole("navigation", { name: "Main navigation" })
-      ).toBeInTheDocument()
-    })
-  })
-
   describe("desktop bootstrap startup phase routing", () => {
     it.each<[StartupPhase, () => BootstrapState, string]>([
       ["startup_failed", () => startupFailedState(), "Library Startup Failed"],

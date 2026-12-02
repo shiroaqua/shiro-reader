@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { BookOpen } from "lucide-react"
-import { libraryBridge } from "@shiro/ui-shared/api/library"
+import { getBookCoverProtocolUrl } from "@shiro/ui-shared/api/tauri-bridge"
 import { cn } from "cn"
 
 export function BookCover({
@@ -35,7 +35,7 @@ export function BookCover({
     return () => observer.disconnect()
   }, [visible])
 
-  const coverUrl = visible ? libraryBridge.coverUrl(bookId) : undefined
+  const coverUrl = visible ? getBookCoverProtocolUrl(bookId) : undefined
 
   return (
     <div

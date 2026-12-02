@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
-import { createMockReaderBridge } from "@shiro/ui-shared/api/reader-mock"
+import { createMockReaderBridge } from "../../../support/fake-reader"
 import { FontPickerModal } from "@shiro/ui-shared/features/reader/components/settings-panel/FontPickerModal"
 import { ReaderSettingsPanel } from "@shiro/ui-shared/features/reader/components/settings-panel/ReaderSettingsPanel"
 import type { EngineCapabilities } from "@shiro/ui-shared/features/reader/contracts/engine"

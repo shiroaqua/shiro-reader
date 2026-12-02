@@ -494,12 +494,6 @@ export const tauriReaderBridge: ReaderBridge = {
 
 export let readerBridge: ReaderBridge = tauriReaderBridge
 
-export function setPreviewReaderBridge(bridge: ReaderBridge): void {
-  if (import.meta.env.DEV) {
-    readerBridge = bridge
-  }
-}
-
 export function setReaderBridgeForTest(bridge: ReaderBridge): void {
   readerBridge = bridge
 }

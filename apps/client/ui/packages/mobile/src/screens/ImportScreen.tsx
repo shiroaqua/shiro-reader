@@ -1,5 +1,4 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
-import { isTauriRuntime } from "@shiro/ui-shared/api/tauri-bridge"
 import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import {
   closeMobileImportPanel,
@@ -19,13 +18,12 @@ function isWithinErrorAlerts(target: EventTarget | null): boolean {
 export function MobileImportScreen() {
   const { t } = useTranslation()
   const runtime = useOptionalAppRuntime()
-  const isTauri = runtime ? runtime.isTauri : isTauriRuntime()
   const bootstrap = runtime?.bootstrap ?? null
   const { importQueue, mobileOpen, optionsOpen } = useBookImportState()
 
   const shouldRender =
-    (!isTauri ||
-      (bootstrap?.canImportBooks === true && bootstrap.phase === "ready")) &&
+    bootstrap?.canImportBooks === true &&
+    bootstrap.phase === "ready" &&
     mobileOpen &&
     importQueue.visible
 

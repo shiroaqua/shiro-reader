@@ -10,7 +10,7 @@ import {
   readerBridge,
   setReaderBridgeForTest,
 } from "@shiro/ui-shared/api/reader-bridge"
-import { createMockReaderBridge } from "@shiro/ui-shared/api/reader-mock"
+import { createMockReaderBridge } from "../../../support/fake-reader"
 import type {
   NavigationLocator,
   OpenDocumentParams,
@@ -371,7 +371,6 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
   it("clears mobile reader tabs when runtime leaves ready phase", async () => {
     setupMockReaderEngine()
 
-    tauriTestHost.setTauriRuntime(true)
     tauriTestHost.attachLibrary(new FakeLibrary())
     tauriTestHost.onInvoke("get_bootstrap_state", () =>
       readyLocalState({ canPickLibraryDir: false })

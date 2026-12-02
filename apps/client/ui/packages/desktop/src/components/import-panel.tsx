@@ -1,4 +1,3 @@
-import { isTauriRuntime } from "@shiro/ui-shared/api/tauri-bridge"
 import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import {
   setImportPanelExpanded,
@@ -11,13 +10,12 @@ import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 export function ImportPanel() {
   const { t } = useTranslation()
   const runtime = useOptionalAppRuntime()
-  const isTauri = runtime ? runtime.isTauri : isTauriRuntime()
   const bootstrap = runtime?.bootstrap ?? null
   const { importQueue, expanded, optionsOpen } = useBookImportState()
 
   const shouldRender =
-    (!isTauri ||
-      (bootstrap?.canImportBooks === true && bootstrap.phase === "ready")) &&
+    bootstrap?.canImportBooks === true &&
+    bootstrap.phase === "ready" &&
     importQueue.visible
 
   if (!shouldRender) return null

@@ -3,7 +3,6 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { DesktopDropImportOverlay } from "@shiro/desktop-ui/components/desktop-drop-import-overlay"
 import { ImportPanel } from "@shiro/desktop-ui/components/import-panel"
-import { setPreviewLibrary } from "@shiro/ui-shared/api/library"
 import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
 import { TrashList } from "@shiro/ui-shared/features/books/trash-list"
@@ -523,16 +522,18 @@ describe("Bookshelf, Trash, and Import integration", () => {
     })
 
     it("caps rendered task items at 100 and shows overflow summary for massive queues", async () => {
-      tauriTestHost.setTauriRuntime(false)
       const tasks = Array.from({ length: 125 }, (_, i) =>
         makeImportTask({ id: i + 1, fileName: `book-${i + 1}.epub` })
       )
       const fake = new FakeLibrary().setImportSnapshot(
         makeImportSnapshot({ revision: 1, visible: true, tasks })
       )
-      setPreviewLibrary(fake)
+      tauriTestHost.attachLibrary(fake)
 
-      renderWithProviders(<ImportPanel />)
+      renderWithProviders(<ImportPanel />, { withRuntime: true })
+      await waitFor(() => {
+        expect(tauriTestHost.invokeCalls("get_bootstrap_state")).toHaveLength(1)
+      })
       act(() => {
         fake.emitImportSnapshot(
           makeImportSnapshot({ revision: 2, visible: true, tasks })
@@ -549,14 +550,15 @@ describe("Bookshelf, Trash, and Import integration", () => {
         )
       })
 
-      expect(document.querySelectorAll("[data-import-task]")).toHaveLength(100)
+      await waitFor(() => {
+        expect(document.querySelectorAll("[data-import-task]")).toHaveLength(100)
+      })
       expect(
         screen.getByText("25 more queued for import…")
       ).toBeInTheDocument()
     })
 
     it("prevents concurrency input async snap-back and rejects malformed integer suffixes", async () => {
-      tauriTestHost.setTauriRuntime(false)
       let resolveFirst!: (snap: ReturnType<typeof makeImportSnapshot>) => void
       let resolveSecond!: (snap: ReturnType<typeof makeImportSnapshot>) => void
       const fake = new FakeLibrary()
@@ -574,9 +576,14 @@ describe("Bookshelf, Trash, and Import integration", () => {
             resolveSecond = resolve
           })
         })
-      setPreviewLibrary(fake)
+      tauriTestHost.attachLibrary(fake)
 
-      const { user } = renderWithProviders(<ImportPanel />)
+      const { user } = renderWithProviders(<ImportPanel />, {
+        withRuntime: true,
+      })
+      await waitFor(() => {
+        expect(tauriTestHost.invokeCalls("get_bootstrap_state")).toHaveLength(1)
+      })
       const { applyImportSnapshot } = await import(
         "@shiro/ui-shared/features/books/book-import-store"
       )
@@ -592,7 +599,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
       })
 
       await user.click(
-        screen.getByRole("button", { name: "Import concurrency settings" })
+        await screen.findByRole("button", { name: "Import concurrency settings" })
       )
       const concurrencyInput = screen.getByLabelText(
         /Concurrent imports/i
@@ -710,7 +717,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
       ])
     })
 
-    it("supports dev:mock preview mode import flow and shows desktop empty-bookshelf quick import button", async () => {
+    it("shows desktop empty-bookshelf quick import button and enqueues picked books", async () => {
       const library = new FakeLibrary()
       let rev = 0
       library.setPickHandler(async () => {
@@ -718,12 +725,11 @@ describe("Bookshelf, Trash, and Import integration", () => {
         return makeImportSnapshot({
           revision: rev,
           visible: true,
-          tasks: [makeImportTask({ id: 1, fileName: "Preview book 1.epub" })],
+          tasks: [makeImportTask({ id: 1, fileName: "Picked book 1.epub" })],
         })
       })
-      setPreviewLibrary(library)
 
-      const { user } = renderDesktopApp({ isTauri: false, preview: true })
+      const { user } = renderDesktopApp({ library })
 
       expect(
         await screen.findByText("Bookshelf has no books yet.")
@@ -736,7 +742,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
 
       await user.click(importButtons[0]!)
       expect(
-        await screen.findByText("Preview book 1.epub")
+        await screen.findByText("Picked book 1.epub")
       ).toBeInTheDocument()
     })
 

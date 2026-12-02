@@ -36,19 +36,15 @@ describe("useBackHandler and useAndroidBackButton", () => {
   })
 
   describe("useAndroidBackButton", () => {
-    it("does not register on non-android platforms or when disabled", () => {
+    it("does not register on non-android platforms", () => {
       tauriTestHost.setPlatform("linux")
-      renderHook(() => useAndroidBackButton(true))
-      expect(tauriTestHost.backListenerCount()).toBe(0)
-
-      tauriTestHost.setPlatform("android")
-      renderHook(() => useAndroidBackButton(false))
+      renderHook(() => useAndroidBackButton())
       expect(tauriTestHost.backListenerCount()).toBe(0)
     })
 
     it("consumes handled back presses and exits app when stack is empty", async () => {
       tauriTestHost.setPlatform("android")
-      renderHook(() => useAndroidBackButton(true))
+      renderHook(() => useAndroidBackButton())
 
       await waitFor(() => {
         expect(tauriTestHost.backListenerCount()).toBe(1)
@@ -67,7 +63,7 @@ describe("useBackHandler and useAndroidBackButton", () => {
       tauriTestHost.setPlatform("android")
       tauriTestHost.setDeferBackRegistration(true)
 
-      const { unmount } = renderHook(() => useAndroidBackButton(true))
+      const { unmount } = renderHook(() => useAndroidBackButton())
       unmount()
 
       tauriTestHost.flushBackRegistrations()

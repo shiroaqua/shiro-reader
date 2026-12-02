@@ -7,9 +7,7 @@
   "scripts": {
     "dev": "pnpm run dev:desktop",
     "dev:desktop": "pnpm --filter @shiro/desktop-ui dev",
-    "dev:desktop:mock": "pnpm --filter @shiro/desktop-ui dev:mock",
     "dev:mobile": "pnpm --filter @shiro/mobile-ui dev",
-    "dev:mobile:mock": "pnpm --filter @shiro/mobile-ui dev:mock",
     "build": "pnpm --filter @shiro/desktop-ui build && pnpm --filter @shiro/mobile-ui build",
     "build:desktop": "pnpm --filter @shiro/desktop-ui build",
     "build:mobile": "pnpm --filter @shiro/mobile-ui build",

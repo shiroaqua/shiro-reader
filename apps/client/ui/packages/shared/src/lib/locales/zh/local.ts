@@ -238,7 +238,6 @@ export const zhLocal = {
   "local.import.drop.title": "松开以导入电子书",
   "local.import.drop.hint": "支持拖入 PDF、EPUB 文件或文件夹",
   "local.tag.name_format": "标签名称只能包含字母、数字和句点。",
-  "local.runtime.native_required": "请在已安装的 ShiroReader 应用中打开。",
   "local.reader.selection.copy": "复制",
   "local.reader.selection.copied": "已复制",
   "local.reader.selection.toolbar_label": "选区操作工具栏",

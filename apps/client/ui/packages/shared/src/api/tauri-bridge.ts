@@ -1,4 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core"
+import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { notifyLocalError, type RustErrorEvent } from "@shiro/ui-shared/lib/error-notifications"
 import type { Locale } from "@shiro/ui-shared/lib/i18n"
@@ -119,10 +119,6 @@ export interface ImportPanelSnapshot {
 }
 
 let activeCoverUrlBase = "shiro-cover://localhost/book/"
-
-export function isTauriRuntime(): boolean {
-  return isTauri()
-}
 
 export function setCoverUrlBase(urlBase: string) {
   if (urlBase.trim().length > 0) {

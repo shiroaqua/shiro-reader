@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest"
-import { setPreviewLibrary } from "@shiro/ui-shared/api/library"
 import {
   TagManageCommitError,
   addPendingCreates,
@@ -16,6 +15,7 @@ import {
 } from "@shiro/ui-shared/features/tags/tag-manage-model"
 import { makeTag, makeTagNode } from "../../support/builders"
 import { FakeLibrary } from "../../support/fake-library"
+import { tauriTestHost } from "../../support/mock-tauri"
 
 function draft(
   draftId: string,
@@ -286,7 +286,7 @@ describe("tag-manage-model", () => {
       vi.spyOn(fakeLibrary, "tagRecolor").mockImplementation(async (id, c) => {
         callOrder.push(`recolor:${id}=${c}`)
       })
-      setPreviewLibrary(fakeLibrary)
+      tauriTestHost.attachLibrary(fakeLibrary)
 
       await commitTagChanges({
         earlyDeletes: [["old", "CASCADE"]],
@@ -318,7 +318,7 @@ describe("tag-manage-model", () => {
       vi.spyOn(fakeLibrary, "tagRename").mockRejectedValueOnce(
         new Error("Rename conflict")
       )
-      setPreviewLibrary(fakeLibrary)
+      tauriTestHost.attachLibrary(fakeLibrary)
 
       let caught: unknown
       try {

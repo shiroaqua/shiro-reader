@@ -5,9 +5,8 @@ import { platform } from "@tauri-apps/plugin-os"
 import { dispatchBack } from "@shiro/ui-shared/lib/back-navigation"
 
 /** Routes the Android back button/gesture through the UI back stack. */
-export function useAndroidBackButton(enabled: boolean) {
+export function useAndroidBackButton() {
   useEffect(() => {
-    if (!enabled) return
     let disposed = false
     let listener: PluginListener | null = null
 
@@ -28,5 +27,5 @@ export function useAndroidBackButton(enabled: boolean) {
       disposed = true
       void listener?.unregister()
     }
-  }, [enabled])
+  }, [])
 }

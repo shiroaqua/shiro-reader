@@ -13,7 +13,6 @@ import {
   type ReaderWindowSnapshot,
   type TabDropPreviewEvent,
 } from "@shiro/ui-shared/api/reader-bridge"
-import { isTauriRuntime } from "@shiro/ui-shared/api/tauri-bridge"
 import { ApiErrorAlerts } from "@shiro/ui-shared/components/api-error-alerts"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
@@ -71,17 +70,9 @@ const STATE_SYNC_THROTTLE_MS = 250
 
 export interface DesktopReaderChromeProps {
   readonly windowId: string
-  readonly embedded?: boolean | undefined
-  readonly onCloseWindowFallback?: (() => void) | undefined
-  readonly onSwitchPreviewWindow?: ((windowId: string) => void) | undefined
 }
 
-export function DesktopReaderChrome({
-  windowId,
-  embedded = false,
-  onCloseWindowFallback,
-  onSwitchPreviewWindow,
-}: DesktopReaderChromeProps) {
+export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
   const { t } = useTranslation()
   const runtime = useOptionalAppRuntime()
   const appTheme = runtime?.bootstrap?.theme ?? DEFAULT_APP_THEME
@@ -325,9 +316,7 @@ export function DesktopReaderChrome({
       setTocOpen(false)
       setSettingsOpen(false)
     }
-    if (isTauriRuntime()) {
-      void getCurrentWindow().setFullscreen(next).catch(() => {})
-    }
+    void getCurrentWindow().setFullscreen(next).catch(() => {})
   }, [])
 
   const handleTabContextMenuOpenChange = useCallback((open: boolean) => {
@@ -346,24 +335,13 @@ export function DesktopReaderChrome({
     }
   }, [])
 
-  const handleCloseWindowFallback = useCallback(() => {
-    const currentTabs = snapshotRef.current?.tabs ?? []
-    for (const tab of currentTabs) {
+  const handleCloseWindow = useCallback(() => {
+    for (const tab of snapshotRef.current?.tabs ?? []) {
       trackedTabIdsRef.current.delete(tab.tabId)
       highlightColorMemory.clearTab(tab.tabId)
     }
-    if (!isTauriRuntime() && currentTabs.length > 0) {
-      void (async () => {
-        for (const tab of currentTabs) {
-          pendingStateSyncMapRef.current.delete(tab.tabId)
-          await readerBridge.readerCloseTab(windowId, tab.tabId).catch(() => {})
-        }
-        onCloseWindowFallback?.()
-      })()
-      return
-    }
-    onCloseWindowFallback?.()
-  }, [onCloseWindowFallback, windowId])
+    void getCurrentWindow().close().catch(() => {})
+  }, [])
 
   useEffect(() => {
     if (typeof window === "undefined") return
@@ -495,22 +473,17 @@ export function DesktopReaderChrome({
     void instance.goToLocator(last.locator).catch(() => {})
   }
 
-  const closeTabAndMaybeFallback = useCallback(
+  const handleCloseTab = useCallback(
     (tabId: string) => {
       pendingStateSyncMapRef.current.delete(tabId)
       trackedTabIdsRef.current.delete(tabId)
       highlightColorMemory.clearTab(tabId)
       void readerBridge
         .readerCloseTab(windowId, tabId)
-        .then((next) => {
-          applyWindowSnapshot(next)
-          if (next.tabs.length === 0) {
-            onCloseWindowFallback?.()
-          }
-        })
+        .then(applyWindowSnapshot)
         .catch(() => {})
     },
-    [applyWindowSnapshot, onCloseWindowFallback, windowId]
+    [applyWindowSnapshot, windowId]
   )
 
   const showTopChrome = !zenMode || zenTopHover
@@ -582,7 +555,7 @@ export function DesktopReaderChrome({
                 .then(applyWindowSnapshot)
                 .catch(() => {})
             }}
-            onCloseTab={closeTabAndMaybeFallback}
+            onCloseTab={handleCloseTab}
             onCloseOtherTabs={(tabId) => {
               void handleCloseOtherTabs(tabId)
             }}
@@ -590,7 +563,6 @@ export function DesktopReaderChrome({
               void handleCloseRightTabs(tabId)
             }}
             onMoveTabToWindow={(tabId, targetWindowId) => {
-              const wasLastTab = (snapshotRef.current?.tabs.length ?? 0) <= 1
               void (async () => {
                 await flushPendingTabSync(tabId)
                 await readerBridge.readerMoveTabToWindow(
@@ -598,25 +570,12 @@ export function DesktopReaderChrome({
                   tabId,
                   targetWindowId
                 )
-                if (!isTauriRuntime() && wasLastTab) {
-                  if (onSwitchPreviewWindow) {
-                    onSwitchPreviewWindow(targetWindowId)
-                  } else {
-                    onCloseWindowFallback?.()
-                  }
-                }
               })().catch(() => {})
             }}
             onTearOffTab={(tabId) => {
               void (async () => {
                 await flushPendingTabSync(tabId)
-                const nextWin = await readerBridge.readerTearOffTab(
-                  windowId,
-                  tabId
-                )
-                if (!isTauriRuntime() && nextWin.windowId !== windowId) {
-                  onSwitchPreviewWindow?.(nextWin.windowId)
-                }
+                await readerBridge.readerTearOffTab(windowId, tabId)
               })().catch(() => {})
             }}
             onDragStart={(wid, tabId) => {
@@ -645,7 +604,7 @@ export function DesktopReaderChrome({
             }}
             onToggleSettings={() => setSettingsOpen((v) => !v)}
             onToggleZen={toggleZenMode}
-            onCloseWindowFallback={handleCloseWindowFallback}
+            onCloseWindow={handleCloseWindow}
           />
         </div>
       )}
@@ -669,13 +628,7 @@ export function DesktopReaderChrome({
             variant="ghost"
             size="icon-xs"
             aria-label={t("local.reader.window.close")}
-            onClick={() => {
-              if (isTauriRuntime()) {
-                void getCurrentWindow().close().catch(() => {})
-              } else {
-                onCloseWindowFallback?.()
-              }
-            }}
+            onClick={handleCloseWindow}
           >
             <X aria-hidden="true" />
           </Button>
@@ -781,9 +734,7 @@ export function DesktopReaderChrome({
               onInternalLink={(_href, before) =>
                 pushTabHistory(activeTab.tabId, before)
               }
-              onUnsupportedFormat={() =>
-                closeTabAndMaybeFallback(activeTab.tabId)
-              }
+              onUnsupportedFormat={() => handleCloseTab(activeTab.tabId)}
               onKeyCommand={(_event, cmd) => {
                 if (cmd === "toggle_zen") {
                   toggleZenMode()
@@ -875,14 +826,12 @@ export function DesktopReaderChrome({
         isDarkSurface={compiledStyle.isDarkSurface}
       />
 
-      {!embedded && (
-        <div
-          data-floating-dock=""
-          className="pointer-events-none fixed right-4 bottom-16 z-[100] flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2"
-        >
-          <ApiErrorAlerts />
-        </div>
-      )}
+      <div
+        data-floating-dock=""
+        className="pointer-events-none fixed right-4 bottom-16 z-[100] flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2"
+      >
+        <ApiErrorAlerts />
+      </div>
     </div>
   )
 }

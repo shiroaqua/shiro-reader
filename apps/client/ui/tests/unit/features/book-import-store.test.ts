@@ -1,6 +1,5 @@
 import { act, renderHook } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import { setPreviewLibrary } from "@shiro/ui-shared/api/library"
 import {
   applyImportSnapshot,
   cancelAllImports,
@@ -25,6 +24,7 @@ import {
   makeRustErrorEvent,
 } from "../../support/builders"
 import { FakeLibrary } from "../../support/fake-library"
+import { tauriTestHost } from "../../support/mock-tauri"
 import { createTestQueryClient } from "../../support/render"
 
 describe("book-import-store", () => {
@@ -78,7 +78,7 @@ describe("book-import-store", () => {
     const queryClient = createTestQueryClient()
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
     const fakeLibrary = new FakeLibrary()
-    setPreviewLibrary(fakeLibrary)
+    tauriTestHost.attachLibrary(fakeLibrary)
 
     renderHook(() => useImportQueueSync(queryClient, true))
     await act(async () => {
@@ -166,7 +166,7 @@ describe("book-import-store", () => {
         })
     )
     const pickSpy = vi.spyOn(fakeLibrary, "importPickAndEnqueue")
-    setPreviewLibrary(fakeLibrary)
+    tauriTestHost.attachLibrary(fakeLibrary)
 
     const { result } = renderHook(() => useBookImportState())
 
@@ -236,7 +236,7 @@ describe("book-import-store", () => {
   it("resets import state when useImportQueueSync transitions from enabled to disabled", async () => {
     const queryClient = createTestQueryClient()
     const fakeLibrary = new FakeLibrary()
-    setPreviewLibrary(fakeLibrary)
+    tauriTestHost.attachLibrary(fakeLibrary)
 
     const { result, rerender } = renderHook(
       ({ enabled }: { enabled: boolean }) => {
@@ -279,7 +279,7 @@ describe("book-import-store", () => {
         tasks: [],
       })
     )
-    setPreviewLibrary(fakeLibrary)
+    tauriTestHost.attachLibrary(fakeLibrary)
 
     renderHook(() => useImportQueueSync(queryClient, true))
     await act(async () => {
@@ -296,7 +296,7 @@ describe("book-import-store", () => {
     const queryClient = createTestQueryClient()
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
     const fakeLibrary = new FakeLibrary()
-    setPreviewLibrary(fakeLibrary)
+    tauriTestHost.attachLibrary(fakeLibrary)
 
     const { unmount } = renderHook(() => useImportQueueSync(queryClient, true))
     await act(async () => {
@@ -323,7 +323,7 @@ describe("book-import-store", () => {
 
   it("keeps mobileOpen closed on snapshot updates and auto-closes when snapshot hides", async () => {
     const fakeLibrary = new FakeLibrary()
-    setPreviewLibrary(fakeLibrary)
+    tauriTestHost.attachLibrary(fakeLibrary)
 
     const { result } = renderHook(() => useBookImportState())
     expect(result.current.mobileOpen).toBe(false)
@@ -374,7 +374,7 @@ describe("book-import-store", () => {
   it("notifies backend mobile UI closed when useImportQueueSync disables while mobileOpen is true", async () => {
     const queryClient = createTestQueryClient()
     const fakeLibrary = new FakeLibrary()
-    setPreviewLibrary(fakeLibrary)
+    tauriTestHost.attachLibrary(fakeLibrary)
 
     const { result, rerender } = renderHook(
       ({ enabled }: { enabled: boolean }) => {
@@ -409,8 +409,8 @@ describe("book-import-store", () => {
     const queryClient = createTestQueryClient()
     const fakeLibrary = new FakeLibrary().setPendingOpenUi(true)
     const consumeSpy = vi.spyOn(fakeLibrary, "importConsumePendingOpenUi")
-    const listenOpenSpy = vi.spyOn(fakeLibrary, "listenImportOpenUi")
-    setPreviewLibrary(fakeLibrary)
+    const listenSpy = vi.spyOn(tauriTestHost, "listen")
+    tauriTestHost.attachLibrary(fakeLibrary)
 
     const { result, unmount } = renderHook(() => {
       useImportQueueSync(queryClient, true)
@@ -421,7 +421,9 @@ describe("book-import-store", () => {
       await Promise.resolve()
     })
 
-    expect(listenOpenSpy).not.toHaveBeenCalled()
+    expect(
+      listenSpy.mock.calls.filter(([event]) => event === "shiro://import-open-ui")
+    ).toHaveLength(0)
     expect(consumeSpy).not.toHaveBeenCalled()
     expect(result.current.mobileOpen).toBe(false)
 
@@ -440,7 +442,9 @@ describe("book-import-store", () => {
       await Promise.resolve()
     })
 
-    expect(listenOpenSpy).toHaveBeenCalledTimes(1)
+    expect(
+      listenSpy.mock.calls.filter(([event]) => event === "shiro://import-open-ui")
+    ).toHaveLength(1)
     expect(consumeSpy).toHaveBeenCalledTimes(1)
     expect(mobileResult.current.mobileOpen).toBe(true)
     expect(fakeLibrary.mobileUiOpenHistory).toEqual([true])

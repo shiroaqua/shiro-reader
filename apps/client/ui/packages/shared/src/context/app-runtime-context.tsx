@@ -10,7 +10,6 @@ import {
 } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
-  isTauriRuntime,
   listenRuntimeState,
   listenRustErrors,
   setCoverUrlBase,
@@ -29,7 +28,6 @@ import { setAppLocaleOverride, type Locale } from "@shiro/ui-shared/lib/i18n"
 import { applyAppTheme, type AppTheme } from "@shiro/ui-shared/lib/theme"
 
 interface AppRuntimeContextValue {
-  isTauri: boolean
   isLoading: boolean
   bootstrap: BootstrapState | null
   updateSettings: (request: UpdateSettingsRequest) => Promise<BootstrapState>
@@ -57,10 +55,9 @@ export function AppRuntimeProvider({
   listenGlobalErrors?: boolean | undefined
   errorFilter?: ((event: RustErrorEvent) => boolean) | undefined
 }) {
-  const isTauri = isTauriRuntime()
   const queryClient = useQueryClient()
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null)
-  const [isLoading, setIsLoading] = useState(isTauri)
+  const [isLoading, setIsLoading] = useState(true)
   const [bootAttempt, setBootAttempt] = useState(0)
   const lastPhaseRef = useRef<BootstrapState["phase"] | null>(null)
   const errorFilterRef = useRef(errorFilter)
@@ -97,7 +94,6 @@ export function AppRuntimeProvider({
   )
 
   useEffect(() => {
-    if (!isTauri) return
     let active = true
     let unlistenError: (() => void) | undefined
     let unlistenState: (() => void) | undefined
@@ -151,7 +147,7 @@ export function AppRuntimeProvider({
       unlistenError?.()
       unlistenState?.()
     }
-  }, [isTauri, applyBootstrap, bootAttempt, replayBuffered, listenGlobalErrors])
+  }, [applyBootstrap, bootAttempt, replayBuffered, listenGlobalErrors])
 
   const updateSettings = useCallback(
     async (request: UpdateSettingsRequest) => {
@@ -216,7 +212,6 @@ export function AppRuntimeProvider({
   return (
     <AppRuntimeContext.Provider
       value={{
-        isTauri,
         isLoading,
         bootstrap,
         updateSettings,

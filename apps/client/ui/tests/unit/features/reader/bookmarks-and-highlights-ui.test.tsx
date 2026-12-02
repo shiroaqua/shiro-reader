@@ -15,7 +15,7 @@ import {
   resetMobileReaderStoreForTest,
 } from "@shiro/mobile-ui/reader/mobile-reader-store"
 import { setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
-import { createMockReaderBridge } from "@shiro/ui-shared/api/reader-mock"
+import { createMockReaderBridge } from "../../../support/fake-reader"
 import {
   bookAnnotationStore,
   resetBookAnnotationStoreForTest,
@@ -57,7 +57,6 @@ import { getDefaultReaderProfile } from "@shiro/ui-shared/features/reader/settin
 import { compileReaderStyle } from "@shiro/ui-shared/features/reader/settings/style-compiler"
 import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
 import { makeBook } from "../../../support/builders"
-import { tauriTestHost } from "../../../support/mock-tauri"
 import { renderWithProviders } from "../../../support/render"
 
 const BASE_CAPS: EngineCapabilities = {
@@ -1147,7 +1146,7 @@ describe("Bookmarks & Highlights UI", () => {
 
     render(
       <StrictMode>
-        <DesktopReaderChrome windowId={win.windowId} embedded={true} />
+        <DesktopReaderChrome windowId={win.windowId} />
       </StrictMode>
     )
     await waitFor(() => {
@@ -1771,7 +1770,6 @@ describe("Bookmarks & Highlights UI", () => {
     unmount()
 
     // 2. Desktop tab close & window close reset only closed tabs
-    tauriTestHost.setTauriRuntime(false)
     vi.spyOn(readerEngineRegistry, "open").mockImplementation(
       async (_format, params) => ({
         format: "EPUB",
@@ -1827,7 +1825,7 @@ describe("Bookmarks & Highlights UI", () => {
 
     const desk = render(
       <StrictMode>
-        <DesktopReaderChrome windowId={win.windowId} embedded={true} />
+        <DesktopReaderChrome windowId={win.windowId} />
       </StrictMode>
     )
     const tab1CloseBtn = await screen.findByRole("button", {

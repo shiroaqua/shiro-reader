@@ -3,7 +3,6 @@ import {
   HIGHLIGHT_ERROR_CODES,
   LOCATOR_ERROR_CODES,
   READER_ERROR_CODES,
-  setPreviewReaderBridge,
   type BookmarkItem,
   type HighlightAppearance,
   type HighlightItem,
@@ -13,8 +12,8 @@ import {
   type ReaderWindowTabDto,
   type SectionFilterParams,
   type TabDropPreviewEvent,
-} from "./reader-bridge"
-import { CommandError } from "./tauri-bridge"
+} from "@shiro/ui-shared/api/reader-bridge"
+import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
 import type {
   BookNavigationData,
   BookmarkLocator,
@@ -1331,11 +1330,7 @@ export function createMockReaderBridge(
     async readerDragOver() {},
     async readerDragCommit() {},
     async readerDragCancel() {},
-    async readerOpenExternalUrl(url) {
-      if (typeof window !== "undefined" && typeof window.open === "function") {
-        window.open(url, "_blank", "noopener,noreferrer")
-      }
-    },
+    async readerOpenExternalUrl() {},
 
     async listenReaderWindowState(handler) {
       windowStateListeners.add(handler)
@@ -1351,8 +1346,4 @@ export function createMockReaderBridge(
       }
     },
   }
-}
-
-export function enableReaderPreview(options?: MockReaderBridgeOptions): void {
-  setPreviewReaderBridge(createMockReaderBridge(options))
 }

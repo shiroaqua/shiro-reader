@@ -50,7 +50,7 @@ export function DesktopDropImportOverlay({ enabled }: { enabled: boolean }) {
         }
       })
       .catch(() => {
-        // Ignore in non-Tauri environments.
+        // Ignore if drag-drop listener setup fails during unmount or restricted webview state.
       })
 
     return () => {

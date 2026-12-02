@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
-import { createMockReaderBridge } from "@shiro/ui-shared/api/reader-mock"
+import { createMockReaderBridge } from "../../../support/fake-reader"
 import type { CustomFontMeta } from "@shiro/ui-shared/features/reader/contracts/settings"
 import {
   getDefaultReaderProfile,

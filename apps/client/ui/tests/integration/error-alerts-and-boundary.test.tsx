@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { act, fireEvent, screen } from "@testing-library/react"
+import { act, fireEvent, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { ApiErrorAlerts } from "@shiro/ui-shared/components/api-error-alerts"
 import { ErrorBoundary } from "@shiro/ui-shared/components/error-boundary"
@@ -20,6 +20,7 @@ import {
   makeImportTask,
   makeRustErrorEvent,
 } from "../support/builders"
+import { FakeLibrary } from "../support/fake-library"
 import { tauriTestHost } from "../support/mock-tauri"
 import { renderWithProviders } from "../support/render"
 
@@ -80,9 +81,15 @@ describe("ApiErrorAlerts, OverlayHosts, and ErrorBoundary", () => {
 
   describe("DesktopOverlayDock and Dialog exemption", () => {
     it("stacks ApiErrorAlerts strictly above ImportPanel inside the unified dock and prevents outside-press closing Dialog", async () => {
-      tauriTestHost.setTauriRuntime(false)
+      tauriTestHost.attachLibrary(new FakeLibrary())
 
-      const { user } = renderWithProviders(<DialogWithDockHarness />)
+      const { user } = renderWithProviders(<DialogWithDockHarness />, {
+        withRuntime: true,
+      })
+
+      await waitFor(() => {
+        expect(tauriTestHost.invokeCalls("import_get_state")).toHaveLength(1)
+      })
 
       act(() => {
         notifyRustError(
@@ -111,6 +118,7 @@ describe("ApiErrorAlerts, OverlayHosts, and ErrorBoundary", () => {
         )
       })
 
+      expect(await screen.findByText("dock-book.epub")).toBeInTheDocument()
       const dock = document.querySelector("[data-floating-dock]")
       expect(dock).not.toBeNull()
       const alertsEl = dock!.querySelector("[data-error-alerts]")
@@ -142,10 +150,14 @@ describe("ApiErrorAlerts, OverlayHosts, and ErrorBoundary", () => {
   })
 
   describe("MobileOverlayHost", () => {
-    it("renders ApiErrorAlerts and MobileImportScreen when opened, and never mounts desktop ImportPanel", () => {
-      tauriTestHost.setTauriRuntime(false)
+    it("renders ApiErrorAlerts and MobileImportScreen when opened, and never mounts desktop ImportPanel", async () => {
+      tauriTestHost.attachLibrary(new FakeLibrary())
 
-      renderWithProviders(<MobileOverlayHost />)
+      renderWithProviders(<MobileOverlayHost />, { withRuntime: true })
+
+      await waitFor(() => {
+        expect(tauriTestHost.invokeCalls("import_get_state")).toHaveLength(1)
+      })
 
       act(() => {
         notifyRustError(
@@ -178,7 +190,9 @@ describe("ApiErrorAlerts, OverlayHosts, and ErrorBoundary", () => {
         openMobileImportPanel()
       })
 
-      const mobileDialog = screen.getByRole("dialog", { name: "Import Queue" })
+      const mobileDialog = await screen.findByRole("dialog", {
+        name: "Import Queue",
+      })
       expect(mobileDialog).toHaveAttribute("data-import-panel", "")
       expect(screen.getByText("mobile-host.epub")).toBeInTheDocument()
       expect(screen.getByText("Mobile overlay warning")).toBeInTheDocument()

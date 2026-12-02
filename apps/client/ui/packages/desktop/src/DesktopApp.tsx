@@ -22,18 +22,8 @@ function DesktopLoadingScreen() {
   )
 }
 
-function DesktopContent({ preview }: { preview: boolean }) {
-  const { isTauri, isLoading, bootstrap } = useAppRuntime()
-  const { t } = useTranslation()
-
-  if (!isTauri) {
-    if (preview) return <DesktopDashboardScreen />
-    return (
-      <main className="grid min-h-dvh place-items-center p-4 text-center">
-        <p>{t("local.runtime.native_required")}</p>
-      </main>
-    )
-  }
+function DesktopContent() {
+  const { isLoading, bootstrap } = useAppRuntime()
 
   if (isLoading) {
     return <DesktopLoadingScreen />
@@ -48,7 +38,7 @@ function DesktopContent({ preview }: { preview: boolean }) {
   }
 }
 
-function DesktopAppShell({ preview }: { preview: boolean }) {
+function DesktopAppShell() {
   const { locale } = useTranslation()
 
   useEffect(() => {
@@ -58,16 +48,16 @@ function DesktopAppShell({ preview }: { preview: boolean }) {
 
   return (
     <>
-      <DesktopContent preview={preview} />
+      <DesktopContent />
       <DesktopOverlayDock />
     </>
   )
 }
 
-export function DesktopApp({ preview = false }: { preview?: boolean }) {
+export function DesktopApp() {
   return (
     <AppRuntimeProvider>
-      <DesktopAppShell preview={preview} />
+      <DesktopAppShell />
     </AppRuntimeProvider>
   )
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { createMockReaderBridge } from "@shiro/ui-shared/api/reader-mock"
+import { createMockReaderBridge } from "../../../support/fake-reader"
 import type {
   BookNavigationData,
   NavigationLocator,

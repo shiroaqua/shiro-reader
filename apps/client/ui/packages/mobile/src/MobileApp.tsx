@@ -23,18 +23,8 @@ function MobileLoadingScreen() {
   )
 }
 
-function MobileContent({ preview }: { preview: boolean }) {
-  const { isTauri, isLoading, bootstrap } = useAppRuntime()
-  const { t } = useTranslation()
-
-  if (!isTauri) {
-    if (preview) return <MobileDashboardScreen />
-    return (
-      <main className="grid min-h-dvh place-items-center p-4 text-center">
-        <p>{t("local.runtime.native_required")}</p>
-      </main>
-    )
-  }
+function MobileContent() {
+  const { isLoading, bootstrap } = useAppRuntime()
 
   if (isLoading) {
     return <MobileLoadingScreen />
@@ -49,10 +39,9 @@ function MobileContent({ preview }: { preview: boolean }) {
   }
 }
 
-function MobileAppShell({ preview }: { preview: boolean }) {
-  const { isTauri } = useAppRuntime()
+function MobileAppShell() {
   const { locale } = useTranslation()
-  useAndroidBackButton(isTauri)
+  useAndroidBackButton()
 
   useEffect(() => {
     document.documentElement.lang = locale === "zh" ? "zh-CN" : "en"
@@ -61,16 +50,16 @@ function MobileAppShell({ preview }: { preview: boolean }) {
 
   return (
     <>
-      <MobileContent preview={preview} />
+      <MobileContent />
       <MobileOverlayHost />
     </>
   )
 }
 
-export function MobileApp({ preview = false }: { preview?: boolean }) {
+export function MobileApp() {
   return (
     <AppRuntimeProvider>
-      <MobileAppShell preview={preview} />
+      <MobileAppShell />
     </AppRuntimeProvider>
   )
 }
