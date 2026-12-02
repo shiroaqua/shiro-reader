@@ -1,4 +1,3 @@
-mod android_import_notification;
 mod commands;
 pub mod config;
 pub mod cover;
@@ -48,9 +47,6 @@ pub const RUNTIME_STATE_EVENT_NAME: &str = "shiro://runtime-state";
 
 /// Tauri event name carrying concurrent import queue snapshots.
 pub const IMPORT_STATE_EVENT_NAME: &str = "shiro://import-state";
-
-/// Tauri event name emitted when the user taps the Android import notification.
-pub const IMPORT_OPEN_UI_EVENT_NAME: &str = "shiro://import-open-ui";
 
 /// Tauri event name carrying local reader settings and custom font manifest updates.
 pub const READER_SETTINGS_EVENT_NAME: &str = "shiro://reader-settings";
@@ -118,7 +114,6 @@ impl ErrorSink for TauriErrorSink {
 
     fn emit_import_state(&self, snapshot: &ImportPanelSnapshotDto) {
         let _ = self.app.emit(IMPORT_STATE_EVENT_NAME, snapshot);
-        android_import_notification::on_import_snapshot(snapshot);
     }
 }
 
@@ -248,11 +243,6 @@ pub fn run() {
 
             let initial_locale = runtime.bootstrap_state().locale;
             sync_window_title(handle, initial_locale);
-            android_import_notification::init(
-                handle.clone(),
-                Arc::downgrade(&runtime),
-                initial_locale,
-            );
             app.manage(ClientAppState::new(runtime));
             Ok(())
         })
@@ -329,8 +319,7 @@ pub fn run() {
             commands::import_dismiss_task,
             commands::import_dismiss_errors,
             commands::import_set_concurrency,
-            commands::import_consume_pending_open_ui,
-            commands::import_set_mobile_ui_open,
+            commands::import_clear_completed,
         ])
         .on_window_event(|window, event| {
             #[cfg(desktop)]
@@ -364,7 +353,6 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
-            android_import_notification::clear_immediately();
             let state = app_handle.state::<ClientAppState>();
             state
                 .reader_windows

@@ -18,7 +18,6 @@ import type {
 export const RUST_ERROR_EVENT = "shiro://error"
 export const RUST_RUNTIME_STATE_EVENT = "shiro://runtime-state"
 export const RUST_IMPORT_STATE_EVENT = "shiro://import-state"
-export const RUST_IMPORT_OPEN_UI_EVENT = "shiro://import-open-ui"
 
 export type StartupPhase = "ready" | "startup_failed"
 
@@ -192,12 +191,6 @@ export function listenImportState(
   })
 }
 
-export function listenImportOpenUi(handler: () => void): Promise<UnlistenFn> {
-  return listen<void>(RUST_IMPORT_OPEN_UI_EVENT, () => {
-    handler()
-  })
-}
-
 export const tauriBridge = {
   // Lifecycle, settings & platform
   getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
@@ -261,7 +254,6 @@ export const tauriBridge = {
 
   // Concurrent local book import queue
   listenImportState,
-  listenImportOpenUi,
   importGetState: () => invokeTauri<ImportPanelSnapshot>("import_get_state"),
   importPickAndEnqueue: () =>
     invokeTauri<ImportPanelSnapshot>("import_pick_and_enqueue"),
@@ -276,10 +268,8 @@ export const tauriBridge = {
     invokeTauri<ImportPanelSnapshot>("import_dismiss_task", { taskId }),
   importDismissErrors: () =>
     invokeTauri<ImportPanelSnapshot>("import_dismiss_errors"),
+  importClearCompleted: () =>
+    invokeTauri<ImportPanelSnapshot>("import_clear_completed"),
   importSetConcurrency: (concurrency: number) =>
     invokeTauri<ImportPanelSnapshot>("import_set_concurrency", { concurrency }),
-  importConsumePendingOpenUi: () =>
-    invokeTauri<boolean>("import_consume_pending_open_ui"),
-  importSetMobileUiOpen: (open: boolean) =>
-    invokeTauri<void>("import_set_mobile_ui_open", { open }),
 }

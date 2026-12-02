@@ -1071,7 +1071,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
       tauriTestHost.setPlatform("android")
       const library = new FakeLibrary()
 
-      renderMobileApp({
+      const { user } = renderMobileApp({
         bootstrap: readyLocalState({
           canPickLibraryDir: false,
           canImportBooks: false,
@@ -1092,6 +1092,10 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(document.querySelector("[data-import-panel]")).toBeNull()
       expect(tauriTestHost.dragDropListenerCount()).toBe(0)
 
+      await user.click(screen.getByRole("button", { name: "More" }))
+      expect(await screen.findByText("Settings")).toBeInTheDocument()
+      expect(screen.queryByText("Tasks")).not.toBeInTheDocument()
+
       act(() => {
         applyImportSnapshot(
           makeImportSnapshot({
@@ -1105,10 +1109,57 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(document.querySelector("[data-import-panel]")).toBeNull()
     })
 
-    it("on Android opens full-screen import UI ONLY via notification tap and closes via button or Back gesture", async () => {
+    it("on Android opens empty full-screen import UI via More -> Tasks and closes via button or Back", async () => {
       tauriTestHost.reset()
       tauriTestHost.setPlatform("android")
       const library = new FakeLibrary()
+
+      const { user } = renderMobileApp({
+        bootstrap: readyLocalState({
+          canPickLibraryDir: false,
+          canImportBooks: true,
+        }),
+        library,
+      })
+
+      expect(
+        await screen.findByText("Bookshelf has no books yet.")
+      ).toBeInTheDocument()
+
+      await user.click(screen.getByRole("button", { name: "More" }))
+      await user.click(await screen.findByText("Tasks"))
+
+      const dialog = await screen.findByRole("dialog", { name: "Import Queue" })
+      expect(dialog).toBeInTheDocument()
+      expect(within(dialog).getByText("No import tasks")).toBeInTheDocument()
+      expect(
+        within(dialog).queryByRole("button", { name: "Import book" })
+      ).not.toBeInTheDocument()
+
+      await user.click(
+        within(dialog).getByRole("button", { name: "Close import screen" })
+      )
+      expect(document.querySelector("[data-import-panel]")).toBeNull()
+
+      await user.click(screen.getByRole("button", { name: "More" }))
+      await user.click(await screen.findByText("Tasks"))
+      expect(
+        await screen.findByRole("dialog", { name: "Import Queue" })
+      ).toBeInTheDocument()
+
+      act(() => {
+        tauriTestHost.triggerAndroidBack()
+      })
+      expect(document.querySelector("[data-import-panel]")).toBeNull()
+      expect(tauriTestHost.exitCalls).toHaveLength(0)
+    })
+
+    it("on Android keeps import UI closed during pick, opens via More -> Tasks with badges, and supports dismiss and clear completed", async () => {
+      tauriTestHost.reset()
+      tauriTestHost.setPlatform("android")
+      const library = new FakeLibrary()
+      const dismissSpy = vi.spyOn(library, "importDismissTask")
+      const clearCompletedSpy = vi.spyOn(library, "importClearCompleted")
       let rev = 0
       library.setPickHandler(async () => {
         rev += 1
@@ -1116,11 +1167,11 @@ describe("Bookshelf, Trash, and Import integration", () => {
           revision: rev,
           visible: true,
           stats: {
-            total: 2,
+            total: 3,
             remaining: 1,
             active: 1,
             succeeded: 1,
-            failed: 0,
+            failed: 1,
           },
           tasks: [
             makeImportTask({
@@ -1143,6 +1194,14 @@ describe("Bookshelf, Trash, and Import integration", () => {
                 totalBytes: 1000,
                 speedBytesPerSec: 1024,
                 etaSeconds: 1,
+              },
+            }),
+            makeImportTask({
+              id: 3,
+              fileName: "Broken Android.pdf",
+              status: {
+                state: "failed",
+                error: makeRustErrorEvent({ message: "Bad PDF" }),
               },
             }),
           ],
@@ -1175,69 +1234,85 @@ describe("Bookshelf, Trash, and Import integration", () => {
         screen.queryByRole("button", { name: "Expand import panel" })
       ).not.toBeInTheDocument()
 
-      act(() => {
-        tauriTestHost.emitImportOpenUi()
-      })
+      await user.click(screen.getByRole("button", { name: "More" }))
+      const tasksMenuItem = (await screen.findByText("Tasks")).closest(
+        '[role="menuitem"]'
+      ) as HTMLElement
       expect(
-        screen.getByRole("dialog", { name: "Import Queue" })
-      ).toBeInTheDocument()
+        tasksMenuItem.querySelector("[data-import-menu-remaining]")
+      ).toHaveTextContent("1")
+      expect(
+        tasksMenuItem.querySelector("[data-import-menu-failed]")
+      ).toHaveTextContent("1")
+
+      await user.click(tasksMenuItem)
+      const dialog = await screen.findByRole("dialog", { name: "Import Queue" })
+      expect(dialog).toBeInTheDocument()
       expect(screen.getByText("Done Android.epub")).toBeInTheDocument()
       expect(screen.getByText("Active Android.epub")).toBeInTheDocument()
-      expect(library.mobileUiOpenHistory).toEqual([true])
+      expect(screen.getByText("Broken Android.pdf")).toBeInTheDocument()
+
+      const doneCard = screen
+        .getByText("Done Android.epub")
+        .closest<HTMLElement>("[data-import-task]")!
+      await user.click(
+        within(doneCard).getByRole("button", { name: "Dismiss" })
+      )
+      expect(dismissSpy).toHaveBeenCalledWith(1)
+      await waitFor(() => {
+        expect(screen.queryByText("Done Android.epub")).not.toBeInTheDocument()
+      })
+
+      rev = 10
+      act(() => {
+        const completedSnap = makeImportSnapshot({
+          revision: rev,
+          visible: true,
+          completedCounter: 2,
+          stats: {
+            total: 2,
+            remaining: 0,
+            active: 0,
+            succeeded: 2,
+            failed: 0,
+          },
+          tasks: [
+            makeImportTask({
+              id: 1,
+              fileName: "Done Android.epub",
+              status: {
+                state: "succeeded",
+                bookId: "b-1",
+                title: "Done Android",
+              },
+            }),
+            makeImportTask({
+              id: 2,
+              fileName: "Active Android.epub",
+              status: {
+                state: "succeeded",
+                bookId: "b-2",
+                title: "Active Android",
+              },
+            }),
+          ],
+        })
+        library.setImportSnapshot(completedSnap)
+        tauriTestHost.emitImportState(completedSnap)
+      })
+      expect(screen.getByText("2/2 processed")).toBeInTheDocument()
 
       await user.click(
-        screen.getByRole("button", { name: "Close import screen" })
+        within(dialog).getByRole("button", { name: "Clear completed" })
       )
-      expect(document.querySelector("[data-import-panel]")).toBeNull()
-      expect(library.mobileUiOpenHistory).toEqual([true, false])
-
-      rev += 1
-      act(() => {
-        tauriTestHost.emitImportState(
-          makeImportSnapshot({
-            revision: rev,
-            visible: true,
-            completedCounter: 2,
-            stats: {
-              total: 2,
-              remaining: 0,
-              active: 0,
-              succeeded: 2,
-              failed: 0,
-            },
-            tasks: [
-              makeImportTask({
-                id: 1,
-                fileName: "Done Android.epub",
-                status: {
-                  state: "succeeded",
-                  bookId: "b-1",
-                  title: "Done Android",
-                },
-              }),
-              makeImportTask({
-                id: 2,
-                fileName: "Active Android.epub",
-                status: {
-                  state: "succeeded",
-                  bookId: "b-2",
-                  title: "Active Android",
-                },
-              }),
-            ],
-          })
-        )
-        tauriTestHost.emitImportOpenUi()
-      })
-      expect(document.querySelector("[data-import-panel]")).not.toBeNull()
-      expect(screen.getByText("2/2 processed")).toBeInTheDocument()
+      expect(clearCompletedSpy).toHaveBeenCalledTimes(1)
+      expect(await within(dialog).findByText("No import tasks")).toBeInTheDocument()
 
       act(() => {
         tauriTestHost.triggerAndroidBack()
       })
       expect(document.querySelector("[data-import-panel]")).toBeNull()
       expect(tauriTestHost.exitCalls).toHaveLength(0)
-      expect(library.mobileUiOpenHistory).toEqual([true, false, true, false])
     })
 
     it("keeps underlying Settings dialog open while MobileImportScreen focuses inputs and closes via Back or Escape regardless of focus target", async () => {
@@ -1285,7 +1360,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
       act(() => {
         library.setImportSnapshot(overDialogSnap)
         tauriTestHost.emitImportState(overDialogSnap)
-        tauriTestHost.emitImportOpenUi()
+        openMobileImportPanel()
       })
 
       expect(
@@ -1310,12 +1385,11 @@ describe("Bookshelf, Trash, and Import integration", () => {
       })
       expect(document.querySelector("[data-import-panel]")).toBeNull()
       expect(screen.getByText("Color Theme")).toBeInTheDocument()
-      expect(library.mobileUiOpenHistory).toEqual([true, false])
 
       // Re-open while focus remains inside underlying Settings dialog -> Escape still closes ONLY MobileImportScreen!
       act(() => {
         langButton.focus()
-        tauriTestHost.emitImportOpenUi()
+        openMobileImportPanel()
       })
       expect(
         screen.getByRole("dialog", { name: "Import Queue" })

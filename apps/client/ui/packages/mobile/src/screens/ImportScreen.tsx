@@ -24,8 +24,7 @@ export function MobileImportScreen() {
   const shouldRender =
     bootstrap?.canImportBooks === true &&
     bootstrap.phase === "ready" &&
-    mobileOpen &&
-    importQueue.visible
+    mobileOpen
 
   useBackHandler(shouldRender, BACK_PRIORITY.importOverlay, () => {
     closeMobileImportPanel()

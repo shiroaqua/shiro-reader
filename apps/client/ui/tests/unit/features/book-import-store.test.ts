@@ -4,6 +4,7 @@ import {
   applyImportSnapshot,
   cancelAllImports,
   cancelImportTask,
+  clearCompletedImports,
   closeMobileImportPanel,
   dismissImportErrors,
   dismissImportTask,
@@ -216,6 +217,7 @@ describe("book-import-store", () => {
     expect(result.current.expanded).toBe(false)
     expect(result.current.optionsOpen).toBe(false)
 
+    const clearCompletedSpy = vi.spyOn(fakeLibrary, "importClearCompleted")
     await act(async () => {
       await setImportConcurrency(12)
       await retryImportTask(1)
@@ -223,7 +225,9 @@ describe("book-import-store", () => {
       await cancelAllImports()
       await dismissImportTask(1)
       await dismissImportErrors()
+      await clearCompletedImports()
     })
+    expect(clearCompletedSpy).toHaveBeenCalledTimes(1)
     expect(result.current.importQueue.concurrency).toBe(12)
 
     act(() => {
@@ -321,7 +325,7 @@ describe("book-import-store", () => {
     expect(invalidateSpy).toHaveBeenLastCalledWith({ queryKey: booksQueryKey })
   })
 
-  it("keeps mobileOpen closed on snapshot updates and auto-closes when snapshot hides", async () => {
+  it("keeps mobileOpen closed on snapshot updates and keeps it open when queue becomes empty", async () => {
     const fakeLibrary = new FakeLibrary()
     tauriTestHost.attachLibrary(fakeLibrary)
 
@@ -340,25 +344,22 @@ describe("book-import-store", () => {
     })
     expect(result.current.mobileOpen).toBe(false)
 
-    // Opening via notification tap sets mobileOpen and notifies backend.
+    // Opening via Tasks menu sets mobileOpen.
     act(() => {
       openMobileImportPanel()
     })
     expect(result.current.mobileOpen).toBe(true)
-    expect(fakeLibrary.mobileUiOpenHistory).toEqual([true])
 
-    // Explicit close resets mobileOpen + optionsOpen and notifies backend.
+    // Explicit close resets mobileOpen + optionsOpen.
     act(() => {
       toggleImportOptions()
       closeMobileImportPanel()
     })
     expect(result.current.mobileOpen).toBe(false)
     expect(result.current.optionsOpen).toBe(false)
-    expect(fakeLibrary.mobileUiOpenHistory).toEqual([true, false])
 
-    // If opened again and backend clears/hides the queue, mobileOpen closes automatically.
+    // Opening while queue is hidden/empty stays open even across empty snapshots.
     act(() => {
-      openMobileImportPanel()
       applyImportSnapshot(
         makeImportSnapshot({
           revision: 2,
@@ -366,12 +367,21 @@ describe("book-import-store", () => {
           tasks: [],
         })
       )
+      openMobileImportPanel()
+      toggleImportOptions()
+      applyImportSnapshot(
+        makeImportSnapshot({
+          revision: 3,
+          visible: false,
+          tasks: [],
+        })
+      )
     })
-    expect(result.current.mobileOpen).toBe(false)
-    expect(fakeLibrary.mobileUiOpenHistory).toEqual([true, false, true, false])
+    expect(result.current.mobileOpen).toBe(true)
+    expect(result.current.optionsOpen).toBe(true)
   })
 
-  it("notifies backend mobile UI closed when useImportQueueSync disables while mobileOpen is true", async () => {
+  it("resets mobileOpen when useImportQueueSync disables while mobileOpen is true", async () => {
     const queryClient = createTestQueryClient()
     const fakeLibrary = new FakeLibrary()
     tauriTestHost.attachLibrary(fakeLibrary)
@@ -398,55 +408,8 @@ describe("book-import-store", () => {
       openMobileImportPanel()
     })
     expect(result.current.mobileOpen).toBe(true)
-    expect(fakeLibrary.mobileUiOpenHistory).toEqual([true])
 
     rerender({ enabled: false })
     expect(result.current.mobileOpen).toBe(false)
-    expect(fakeLibrary.mobileUiOpenHistory).toEqual([true, false])
-  })
-
-  it("subscribes to import-open-ui and consumes pending open-ui ONLY when enableMobileOpenUi is true", async () => {
-    const queryClient = createTestQueryClient()
-    const fakeLibrary = new FakeLibrary().setPendingOpenUi(true)
-    const consumeSpy = vi.spyOn(fakeLibrary, "importConsumePendingOpenUi")
-    const listenSpy = vi.spyOn(tauriTestHost, "listen")
-    tauriTestHost.attachLibrary(fakeLibrary)
-
-    const { result, unmount } = renderHook(() => {
-      useImportQueueSync(queryClient, true)
-      return useBookImportState()
-    })
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-
-    expect(
-      listenSpy.mock.calls.filter(([event]) => event === "shiro://import-open-ui")
-    ).toHaveLength(0)
-    expect(consumeSpy).not.toHaveBeenCalled()
-    expect(result.current.mobileOpen).toBe(false)
-
-    act(() => {
-      fakeLibrary.emitImportOpenUi()
-    })
-    expect(result.current.mobileOpen).toBe(false)
-    unmount()
-
-    const { result: mobileResult } = renderHook(() => {
-      useImportQueueSync(queryClient, true, { enableMobileOpenUi: true })
-      return useBookImportState()
-    })
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-
-    expect(
-      listenSpy.mock.calls.filter(([event]) => event === "shiro://import-open-ui")
-    ).toHaveLength(1)
-    expect(consumeSpy).toHaveBeenCalledTimes(1)
-    expect(mobileResult.current.mobileOpen).toBe(true)
-    expect(fakeLibrary.mobileUiOpenHistory).toEqual([true])
   })
 })

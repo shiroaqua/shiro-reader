@@ -6,6 +6,7 @@ import {
   Clock,
   EllipsisVertical,
   LibraryBig,
+  ListTodo,
   NotebookPen,
   Search,
   Settings,
@@ -22,6 +23,10 @@ import {
 import { Separator } from "@shiro/ui-shared/components/ui/separator"
 import { useAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
+import {
+  openMobileImportPanel,
+  useBookImportState,
+} from "@shiro/ui-shared/features/books/book-import-store"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
 import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-list"
 import { SettingsDialog } from "@shiro/ui-shared/features/settings/settings-dialog"
@@ -33,6 +38,7 @@ import { mobileReaderStore } from "../reader/mobile-reader-store"
 export function MobileDashboardScreen() {
   const { t } = useTranslation()
   const { bootstrap } = useAppRuntime()
+  const { importQueue } = useBookImportState()
   const [activeMenu, setActiveMenu] = useState<string>("bookshelf")
   const [headerOverlay, setHeaderOverlay] = useState<HTMLDivElement | null>(
     null
@@ -142,6 +148,10 @@ export function MobileDashboardScreen() {
             <MobileAccountMenu
               title={t("local.dashboard.local_library")}
               pendingRestart={bootstrap?.pendingRestart}
+              canImportBooks={bootstrap?.canImportBooks === true}
+              importRemaining={importQueue.stats.remaining}
+              importFailed={importQueue.stats.failed}
+              onOpenTasks={openMobileImportPanel}
               onOpenSettings={() => setSettingsOpen(true)}
             />
           </div>
@@ -190,13 +200,29 @@ type MobileMenu = {
 function MobileAccountMenu({
   title,
   pendingRestart,
+  canImportBooks,
+  importRemaining,
+  importFailed,
+  onOpenTasks,
   onOpenSettings,
 }: {
   title: string
   pendingRestart?: boolean | undefined
+  canImportBooks: boolean
+  importRemaining: number
+  importFailed: number
+  onOpenTasks: () => void
   onOpenSettings: () => void
 }) {
   const { t } = useTranslation()
+
+  const triggerDotClass = pendingRestart
+    ? "bg-amber-500"
+    : importFailed > 0
+      ? "bg-destructive"
+      : importRemaining > 0
+        ? "bg-primary"
+        : null
 
   return (
     <DropdownMenu>
@@ -211,10 +237,10 @@ function MobileAccountMenu({
         }
       >
         <EllipsisVertical aria-hidden="true" />
-        {pendingRestart && (
+        {triggerDotClass && (
           <span
             aria-hidden="true"
-            className="absolute top-2 right-2 size-2 rounded-full bg-amber-500"
+            className={`absolute top-2 right-2 size-2 rounded-full ${triggerDotClass}`}
           />
         )}
       </DropdownMenuTrigger>
@@ -229,6 +255,28 @@ function MobileAccountMenu({
         </div>
         <Separator className="my-1" />
         <DropdownMenuGroup>
+          {canImportBooks && (
+            <DropdownMenuItem onClick={onOpenTasks}>
+              <ListTodo />
+              <span className="flex-1">{t("local.dashboard.tasks")}</span>
+              {importRemaining > 0 && (
+                <span
+                  data-import-menu-remaining=""
+                  className="rounded-full bg-primary px-1.5 py-0.5 text-[11px] font-medium leading-none text-primary-foreground tabular-nums"
+                >
+                  {importRemaining}
+                </span>
+              )}
+              {importFailed > 0 && (
+                <span
+                  data-import-menu-failed=""
+                  className="rounded-full bg-destructive px-1.5 py-0.5 text-[11px] font-medium leading-none text-destructive-foreground tabular-nums"
+                >
+                  {importFailed}
+                </span>
+              )}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onClick={onOpenSettings}>
             <Settings />
             <span>{t("local.dashboard.settings")}</span>

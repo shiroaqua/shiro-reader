@@ -1,10 +1,11 @@
 import { useId, useState } from "react"
-import { Ban, ChevronDown, Settings, Trash2, X } from "lucide-react"
+import { Ban, ChevronDown, Inbox, ListX, Settings, Trash2, X } from "lucide-react"
 import type { ImportPanelSnapshot } from "@shiro/ui-shared/api/tauri-bridge"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Input } from "@shiro/ui-shared/components/ui/input"
 import {
   cancelAllImports,
+  clearCompletedImports,
   dismissImportErrors,
   setImportConcurrency,
   toggleImportOptions,
@@ -42,6 +43,12 @@ export function ImportPanelBody({
     0,
     importQueue.stats.total - importQueue.stats.remaining
   )
+  const hasTasks = importQueue.stats.total > 0
+  const hasSucceededTasks = importQueue.tasks.some(
+    (task) => task.status.state === "succeeded"
+  )
+  const canClearCompleted =
+    importQueue.stats.remaining === 0 && hasSucceededTasks
   const visibleTasks = importQueue.tasks.slice(0, MAX_RENDERED_TASKS)
   const hiddenCount = Math.max(0, importQueue.tasks.length - MAX_RENDERED_TASKS)
   const concurrencyValue =
@@ -78,28 +85,32 @@ export function ImportPanelBody({
             <h2 className="truncate text-sm font-semibold">
               {t("local.import.panel.title")}
             </h2>
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {t("local.import.panel.progress_summary")
-                .replace("{done}", String(processed))
-                .replace("{total}", String(importQueue.stats.total))}
-            </span>
-          </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[11px] text-muted-foreground tabular-nums">
-            <span>
-              {t("local.import.panel.stat_succeeded").replace(
-                "{count}",
-                String(importQueue.stats.succeeded)
-              )}
-            </span>
-            {importQueue.stats.failed > 0 && (
-              <span className="font-medium text-destructive">
-                {t("local.import.panel.stat_failed").replace(
-                  "{count}",
-                  String(importQueue.stats.failed)
-                )}
+            {hasTasks && (
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {t("local.import.panel.progress_summary")
+                  .replace("{done}", String(processed))
+                  .replace("{total}", String(importQueue.stats.total))}
               </span>
             )}
           </div>
+          {hasTasks && (
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[11px] text-muted-foreground tabular-nums">
+              <span>
+                {t("local.import.panel.stat_succeeded").replace(
+                  "{count}",
+                  String(importQueue.stats.succeeded)
+                )}
+              </span>
+              {importQueue.stats.failed > 0 && (
+                <span className="font-medium text-destructive">
+                  {t("local.import.panel.stat_failed").replace(
+                    "{count}",
+                    String(importQueue.stats.failed)
+                  )}
+                </span>
+              )}
+            </div>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           <Button
@@ -126,6 +137,18 @@ export function ImportPanelBody({
               onClick={() => void dismissImportErrors()}
             >
               <Trash2 />
+            </Button>
+          )}
+          {canClearCompleted && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("local.import.panel.clear_completed")}
+              title={t("local.import.panel.clear_completed")}
+              onClick={() => void clearCompletedImports()}
+            >
+              <ListX />
             </Button>
           )}
           {importQueue.stats.remaining > 0 && (
@@ -201,16 +224,25 @@ export function ImportPanelBody({
             : "flex max-h-72 flex-col gap-2 overflow-y-auto p-2.5"
         }
       >
-        {visibleTasks.map((task) => (
-          <ImportTaskItem key={task.id} task={task} />
-        ))}
-        {hiddenCount > 0 && (
-          <p className="py-1 text-center text-[11px] text-muted-foreground tabular-nums">
-            {t("local.import.panel.more_queued").replace(
-              "{count}",
-              String(hiddenCount)
+        {visibleTasks.length === 0 ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 py-8 text-center text-muted-foreground">
+            <Inbox aria-hidden="true" className="size-10 opacity-40" />
+            <p className="text-sm">{t("local.import.panel.empty")}</p>
+          </div>
+        ) : (
+          <>
+            {visibleTasks.map((task) => (
+              <ImportTaskItem key={task.id} task={task} />
+            ))}
+            {hiddenCount > 0 && (
+              <p className="py-1 text-center text-[11px] text-muted-foreground tabular-nums">
+                {t("local.import.panel.more_queued").replace(
+                  "{count}",
+                  String(hiddenCount)
+                )}
+              </p>
             )}
-          </p>
+          </>
         )}
       </div>
     </section>

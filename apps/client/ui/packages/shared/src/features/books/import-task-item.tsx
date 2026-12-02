@@ -95,6 +95,18 @@ export const ImportTaskItem = memo(function ImportTaskItem({
               <X />
             </Button>
           )}
+          {status.state === "succeeded" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("local.import.task.dismiss")}
+              title={t("local.import.task.dismiss")}
+              onClick={() => void dismissImportTask(task.id)}
+            >
+              <X />
+            </Button>
+          )}
           {status.state === "failed" && (
             <>
               <Button

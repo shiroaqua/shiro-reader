@@ -29,7 +29,6 @@ import {
 } from "./builders"
 
 type ImportListener = (snapshot: ImportPanelSnapshot) => void
-type ImportOpenUiListener = () => void
 type RustErrorListener = (event: RustErrorEvent) => void
 
 export type BookFormat = "EPUB" | "PDF"
@@ -45,12 +44,9 @@ export class FakeLibrary {
   private tags = new Map<string, Tag>()
   private bindings = new Map<string, Map<string, BookTag>>()
   private importListeners = new Set<ImportListener>()
-  private importOpenUiListeners = new Set<ImportOpenUiListener>()
   private errorListeners = new Set<RustErrorListener>()
   private emittedErrorIds = new Set<string>()
   private locale: Locale = "en"
-  private pendingOpenUi = false
-  mobileUiOpenHistory: boolean[] = []
   private importSnapshot: ImportPanelSnapshot = makeImportSnapshot({
     revision: 0,
     visible: false,
@@ -147,18 +143,6 @@ export class FakeLibrary {
     return this
   }
 
-  setPendingOpenUi(pending: boolean): this {
-    this.pendingOpenUi = pending
-    return this
-  }
-
-  emitImportOpenUi(): this {
-    for (const listener of [...this.importOpenUiListeners]) {
-      listener()
-    }
-    return this
-  }
-
   setPickHandler(handler: () => Promise<ImportPanelSnapshot>): this {
     this.pickHandler = handler
     return this
@@ -192,15 +176,12 @@ export class FakeLibrary {
 
   subscribeHostEvents(handlers: {
     onImportState: ImportListener
-    onImportOpenUi: ImportOpenUiListener
     onRustError: RustErrorListener
   }): () => void {
     this.importListeners.add(handlers.onImportState)
-    this.importOpenUiListeners.add(handlers.onImportOpenUi)
     this.errorListeners.add(handlers.onRustError)
     return () => {
       this.importListeners.delete(handlers.onImportState)
-      this.importOpenUiListeners.delete(handlers.onImportOpenUi)
       this.errorListeners.delete(handlers.onRustError)
     }
   }
@@ -486,23 +467,6 @@ export class FakeLibrary {
     }
   }
 
-  listenImportOpenUi = async (handler: () => void): Promise<() => void> => {
-    this.importOpenUiListeners.add(handler)
-    return () => {
-      this.importOpenUiListeners.delete(handler)
-    }
-  }
-
-  importConsumePendingOpenUi = async (): Promise<boolean> => {
-    const pending = this.pendingOpenUi
-    this.pendingOpenUi = false
-    return pending
-  }
-
-  importSetMobileUiOpen = async (open: boolean): Promise<void> => {
-    this.mobileUiOpenHistory.push(open)
-  }
-
   importGetState = async (): Promise<ImportPanelSnapshot> => this.importSnapshot
 
   importPickAndEnqueue = async (): Promise<ImportPanelSnapshot> => {
@@ -580,8 +544,8 @@ export class FakeLibrary {
   importDismissTask = async (taskId: number): Promise<ImportPanelSnapshot> => {
     const tasks = this.importSnapshot.tasks.filter((task) => task.id !== taskId)
     const next = makeImportSnapshot({
-      ...this.importSnapshot,
       revision: this.importSnapshot.revision + 1,
+      concurrency: this.importSnapshot.concurrency,
       visible: tasks.length > 0,
       tasks,
       completedCounter: this.importSnapshot.completedCounter,
@@ -595,10 +559,28 @@ export class FakeLibrary {
       (task) => task.status.state !== "failed"
     )
     const next = makeImportSnapshot({
-      ...this.importSnapshot,
       revision: this.importSnapshot.revision + 1,
+      concurrency: this.importSnapshot.concurrency,
       visible: tasks.length > 0,
       tasks,
+      completedCounter: this.importSnapshot.completedCounter,
+    })
+    this.emitImportSnapshot(next)
+    return next
+  }
+
+  importClearCompleted = async (): Promise<ImportPanelSnapshot> => {
+    if (
+      this.importSnapshot.stats.remaining > 0 ||
+      (this.importSnapshot.tasks.length === 0 && !this.importSnapshot.visible)
+    ) {
+      return this.importSnapshot
+    }
+    const next = makeImportSnapshot({
+      revision: this.importSnapshot.revision + 1,
+      concurrency: this.importSnapshot.concurrency,
+      visible: false,
+      tasks: [],
       completedCounter: this.importSnapshot.completedCounter,
     })
     this.emitImportSnapshot(next)
@@ -717,14 +699,9 @@ export class FakeLibrary {
         this.importDismissTask(Number(args?.taskId))
       ),
       import_dismiss_errors: wrap(() => this.importDismissErrors()),
+      import_clear_completed: wrap(() => this.importClearCompleted()),
       import_set_concurrency: wrap((args) =>
         this.importSetConcurrency(Number(args?.concurrency))
-      ),
-      import_consume_pending_open_ui: wrap(() =>
-        this.importConsumePendingOpenUi()
-      ),
-      import_set_mobile_ui_open: wrap((args) =>
-        this.importSetMobileUiOpen(Boolean(args?.open))
       ),
     }
   }

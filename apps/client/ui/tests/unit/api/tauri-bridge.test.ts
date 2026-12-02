@@ -3,7 +3,6 @@ import {
   CommandError,
   getBookCoverProtocolUrl,
   isCommandErrorPayload,
-  listenImportOpenUi,
   listenImportState,
   listenRuntimeState,
   listenRustErrors,
@@ -301,9 +300,8 @@ describe("tauri-bridge", () => {
       tauriTestHost.onInvoke("import_cancel_all", () => snap)
       tauriTestHost.onInvoke("import_dismiss_task", () => snap)
       tauriTestHost.onInvoke("import_dismiss_errors", () => snap)
+      tauriTestHost.onInvoke("import_clear_completed", () => snap)
       tauriTestHost.onInvoke("import_set_concurrency", () => snap)
-      tauriTestHost.onInvoke("import_consume_pending_open_ui", () => true)
-      tauriTestHost.onInvoke("import_set_mobile_ui_open", () => undefined)
 
       expect(await tauriBridge.importGetState()).toEqual(snap)
       expect(await tauriBridge.importPickAndEnqueue()).toEqual(snap)
@@ -315,9 +313,8 @@ describe("tauri-bridge", () => {
       expect(await tauriBridge.importCancelAll()).toEqual(snap)
       expect(await tauriBridge.importDismissTask(9)).toEqual(snap)
       expect(await tauriBridge.importDismissErrors()).toEqual(snap)
+      expect(await tauriBridge.importClearCompleted()).toEqual(snap)
       expect(await tauriBridge.importSetConcurrency(6)).toEqual(snap)
-      expect(await tauriBridge.importConsumePendingOpenUi()).toBe(true)
-      await tauriBridge.importSetMobileUiOpen(true)
 
       expect(
         tauriTestHost.invokeCalls("import_enqueue_paths")[0]!.args
@@ -334,16 +331,12 @@ describe("tauri-bridge", () => {
       expect(
         tauriTestHost.invokeCalls("import_set_concurrency")[0]!.args
       ).toEqual({ concurrency: 6 })
-      expect(
-        tauriTestHost.invokeCalls("import_set_mobile_ui_open")[0]!.args
-      ).toEqual({ open: true })
     })
 
-    it("forwards Rust error, runtime state, import state, and import open UI events and honors unlisten", async () => {
+    it("forwards Rust error, runtime state, and import state events and honors unlisten", async () => {
       const receivedErrors: string[] = []
       const receivedPhases: string[] = []
       const receivedRevisions: number[] = []
-      let openUiCount = 0
 
       const unlistenErrors = await listenRustErrors((event) => {
         receivedErrors.push(event.errorId)
@@ -354,31 +347,24 @@ describe("tauri-bridge", () => {
       const unlistenImports = await listenImportState((snapshot) => {
         receivedRevisions.push(snapshot.revision)
       })
-      const unlistenOpenUi = await listenImportOpenUi(() => {
-        openUiCount += 1
-      })
 
       tauriTestHost.emitRustError(makeRustErrorEvent({ errorId: "e-1" }))
       tauriTestHost.emitRuntimeState(readyLocalState({ phase: "ready" }))
       tauriTestHost.emitImportState(makeImportSnapshot({ revision: 5 }))
-      tauriTestHost.emitImportOpenUi()
 
       unlistenErrors()
       unlistenState()
       unlistenImports()
-      unlistenOpenUi()
 
       tauriTestHost.emitRustError(makeRustErrorEvent({ errorId: "e-2" }))
       tauriTestHost.emitRuntimeState(
         readyLocalState({ phase: "startup_failed" })
       )
       tauriTestHost.emitImportState(makeImportSnapshot({ revision: 6 }))
-      tauriTestHost.emitImportOpenUi()
 
       expect(receivedErrors).toEqual(["e-1"])
       expect(receivedPhases).toEqual(["ready"])
       expect(receivedRevisions).toEqual([5])
-      expect(openUiCount).toBe(1)
     })
   })
 })

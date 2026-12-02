@@ -1,12 +1,10 @@
 package com.shiroaqua.shiroreader
 
-import android.Manifest
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 import android.view.ActionMode
@@ -439,9 +437,6 @@ class MainActivity : TauriActivity() {
     if (existingCallback != null) {
       window.callback = SelectionSuppressWindowCallback(existingCallback)
     }
-    ImportNotificationBridge.registerContext(applicationContext)
-    ImportNotificationCoordinator.ensureChannels(this)
-    handleImportNotificationIntent(intent)
 
     // Keep the web content clear of the status bar, cutout, gesture/navigation
     // bar and the on-screen keyboard instead of relying on WebView safe-area
@@ -507,12 +502,6 @@ class MainActivity : TauriActivity() {
     injectCachedSafeAreaCssVars()
   }
 
-  override fun onNewIntent(intent: Intent) {
-    super.onNewIntent(intent)
-    setIntent(intent)
-    handleImportNotificationIntent(intent)
-  }
-
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     webViewRef = webView
@@ -526,30 +515,5 @@ class MainActivity : TauriActivity() {
   override fun onDestroy() {
     webViewRef = null
     super.onDestroy()
-  }
-
-  private fun handleImportNotificationIntent(intent: Intent?) {
-    if (intent?.action != ImportNotificationCoordinator.ACTION_OPEN_IMPORT_UI) {
-      return
-    }
-    val isCompleted = intent.getBooleanExtra(ImportNotificationCoordinator.EXTRA_IS_COMPLETED, false)
-    intent.action = null
-    ImportNotificationCoordinator.onNotificationTapped(isCompleted)
-    ImportNotificationBridge.notifyTapped(isCompleted)
-  }
-
-  fun requestImportNotificationPermission(requestId: Long) {
-    if (ImportNotificationCoordinator.hasNotificationPermission(this)) {
-      ImportNotificationBridge.notifyPermissionResult(requestId, true)
-      return
-    }
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-      ImportNotificationBridge.notifyPermissionResult(requestId, false)
-      return
-    }
-    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) { granted ->
-      val allowed = granted == true && ImportNotificationCoordinator.hasNotificationPermission(this)
-      ImportNotificationBridge.notifyPermissionResult(requestId, allowed)
-    }
   }
 }

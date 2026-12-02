@@ -18,7 +18,7 @@ use tokio::io::AsyncRead;
 use uuid::Uuid;
 
 use crate::{
-    ClientAppState, android_import_notification,
+    ClientAppState,
     config::AppTheme,
     dto::{
         BootstrapStateDto, ImportPanelSnapshotDto, RestoreBooksResult, TagDefinitionDto,
@@ -62,10 +62,6 @@ pub async fn reset_corrupted_settings(
     let snapshot = state.runtime.reset_corrupted_settings().await?;
     crate::sync_window_title(&app, snapshot.locale);
     sync_android_status_bar(&app, snapshot.theme);
-    android_import_notification::on_locale_changed(
-        snapshot.locale,
-        &state.runtime.import_snapshot(),
-    );
     Ok(snapshot)
 }
 
@@ -77,10 +73,6 @@ pub async fn update_settings(
 ) -> Result<BootstrapStateDto, CommandErrorPayload> {
     let snapshot = update_settings_with_host(&app, &state, request).await?;
     crate::sync_window_title(&app, snapshot.locale);
-    android_import_notification::on_locale_changed(
-        snapshot.locale,
-        &state.runtime.import_snapshot(),
-    );
     Ok(snapshot)
 }
 
@@ -107,10 +99,6 @@ pub fn set_app_locale(
 ) -> Result<BootstrapStateDto, CommandErrorPayload> {
     let snapshot = state.runtime.set_locale(locale)?;
     crate::sync_window_title(&app, snapshot.locale);
-    android_import_notification::on_locale_changed(
-        snapshot.locale,
-        &state.runtime.import_snapshot(),
-    );
     Ok(snapshot)
 }
 
@@ -1051,10 +1039,6 @@ pub async fn import_pick_and_enqueue(
     let operation_id = Uuid::new_v4().to_string();
     state.runtime.ensure_library_ready(&operation_id)?;
 
-    android_import_notification::ensure_permission(&app)
-        .await
-        .map_err(|code| state.runtime.error_dispatcher().dispatch_operation(code))?;
-
     let Some(selected_files) = pick_book_files(&app).await.filter(|list| !list.is_empty()) else {
         return Ok(state.runtime.import_snapshot());
     };
@@ -1095,13 +1079,9 @@ pub async fn import_enqueue_paths(
 
 #[tauri::command]
 pub async fn import_retry_task(
-    app: AppHandle,
     state: State<'_, ClientAppState>,
     task_id: u64,
 ) -> Result<ImportPanelSnapshotDto, CommandErrorPayload> {
-    android_import_notification::ensure_permission(&app)
-        .await
-        .map_err(|code| state.runtime.error_dispatcher().dispatch_operation(code))?;
     state.runtime.import_retry_task(task_id).await
 }
 
@@ -1144,19 +1124,10 @@ pub async fn import_set_concurrency(
 }
 
 #[tauri::command]
-pub fn import_consume_pending_open_ui() -> bool {
-    android_import_notification::consume_pending_open_ui()
-}
-
-#[tauri::command]
-pub async fn import_set_mobile_ui_open(
+pub async fn import_clear_completed(
     state: State<'_, ClientAppState>,
-    open: bool,
-) -> Result<(), CommandErrorPayload> {
-    if android_import_notification::set_mobile_ui_open(open) {
-        state.runtime.import_clear_completed().await;
-    }
-    Ok(())
+) -> Result<ImportPanelSnapshotDto, CommandErrorPayload> {
+    Ok(state.runtime.import_clear_completed().await)
 }
 
 fn is_bidi_control(ch: char) -> bool {

@@ -40,7 +40,7 @@ export function MobileOverlayHost() {
   const canSyncImports =
     bootstrap?.canImportBooks === true && bootstrap.phase === "ready"
 
-  useImportQueueSync(queryClient, canSyncImports, { enableMobileOpenUi: true })
+  useImportQueueSync(queryClient, canSyncImports)
 
   const shouldMountReader = readerState.isOpen || readerState.tabs.length > 0
 

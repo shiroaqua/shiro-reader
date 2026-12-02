@@ -58,16 +58,12 @@ export function applyImportSnapshot(next: ImportPanelSnapshot) {
   if (next.revision === state.importQueue.revision && hydrated) return
   hydrated = true
   const wasVisible = state.importQueue.visible
-  const shouldCloseMobile = !next.visible && state.mobileOpen
   updateView({
     importQueue: next,
     expanded: !wasVisible && next.visible ? true : state.expanded,
-    mobileOpen: next.visible ? state.mobileOpen : false,
-    optionsOpen: next.visible ? state.optionsOpen : false,
+    mobileOpen: state.mobileOpen,
+    optionsOpen: next.visible || state.mobileOpen ? state.optionsOpen : false,
   })
-  if (shouldCloseMobile) {
-    void tauriBridge.importSetMobileUiOpen(false).catch(() => {})
-  }
 }
 
 function subscribe(listener: () => void) {
@@ -104,19 +100,16 @@ export function openMobileImportPanel() {
   if (!state.mobileOpen) {
     updateView({ mobileOpen: true })
   }
-  void tauriBridge.importSetMobileUiOpen(true).catch(() => {})
 }
 
 export function closeMobileImportPanel() {
   if (!state.mobileOpen && !state.optionsOpen) {
-    void tauriBridge.importSetMobileUiOpen(false).catch(() => {})
     return
   }
   updateView({
     mobileOpen: false,
     optionsOpen: false,
   })
-  void tauriBridge.importSetMobileUiOpen(false).catch(() => {})
 }
 
 export function toggleImportOptions() {
@@ -191,6 +184,15 @@ export async function dismissImportErrors(): Promise<void> {
   }
 }
 
+export async function clearCompletedImports(): Promise<void> {
+  try {
+    const next = await tauriBridge.importClearCompleted()
+    applyImportSnapshot(next)
+  } catch {
+    // Rust host emits localized shiro://error notification.
+  }
+}
+
 export async function setImportConcurrency(concurrency: number): Promise<void> {
   const clamped = Math.min(16, Math.max(1, Math.floor(concurrency)))
   try {
@@ -208,10 +210,8 @@ export async function setImportConcurrency(concurrency: number): Promise<void> {
  */
 export function useImportQueueSync(
   queryClient: QueryClient,
-  enabled: boolean,
-  options?: { enableMobileOpenUi?: boolean }
+  enabled: boolean
 ) {
-  const enableMobileOpenUi = options?.enableMobileOpenUi ?? false
   const wasEnabledRef = useRef(enabled)
 
   useEffect(() => {
@@ -219,16 +219,12 @@ export function useImportQueueSync(
     wasEnabledRef.current = enabled
     if (!enabled) {
       if (wasEnabled) {
-        if (state.mobileOpen) {
-          void tauriBridge.importSetMobileUiOpen(false).catch(() => {})
-        }
         resetBookImportState()
       }
       return
     }
     let active = true
     let unlisten: (() => void) | undefined
-    let unlistenOpenUi: (() => void) | undefined
     let lastCompleted = state.importQueue.completedCounter
     let pendingTimer: ReturnType<typeof setTimeout> | null = null
     let needsInvalidate = false
@@ -276,26 +272,9 @@ export function useImportQueueSync(
           return
         }
         unlisten = stop
-        if (enableMobileOpenUi) {
-          const stopOpenUi = await tauriBridge.listenImportOpenUi(() => {
-            if (!active) return
-            openMobileImportPanel()
-          })
-          if (!active) {
-            stopOpenUi()
-            return
-          }
-          unlistenOpenUi = stopOpenUi
-        }
         const initial = await tauriBridge.importGetState()
         if (!active) return
         handleSnapshot(initial)
-        if (enableMobileOpenUi) {
-          const pending = await tauriBridge.importConsumePendingOpenUi()
-          if (active && pending) {
-            openMobileImportPanel()
-          }
-        }
       } catch {
         // Ignore bridge initialization failure outside supported runtimes.
       }
@@ -308,7 +287,6 @@ export function useImportQueueSync(
       unsubscribeStore()
       flushInvalidation()
       unlisten?.()
-      unlistenOpenUi?.()
     }
-  }, [queryClient, enabled, enableMobileOpenUi])
+  }, [queryClient, enabled])
 }

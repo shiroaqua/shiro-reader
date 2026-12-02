@@ -20,10 +20,6 @@
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
 
--keepclassmembers class com.shiroaqua.shiroreader.MainActivity {
-    public void requestImportNotificationPermission(long);
-}
-
 -keepattributes RuntimeVisibleAnnotations
 
 -keep class com.shiroaqua.shiroreader.MainActivity$ShiroReaderAndroidBridge {
@@ -33,14 +29,4 @@
 -keepclassmembers class com.shiroaqua.shiroreader.MainActivity$ShiroReaderAndroidBridge {
     @android.webkit.JavascriptInterface <methods>;
     public *;
-}
-
--keepclasseswithmembers class com.shiroaqua.shiroreader.ImportNotificationBridge {
-    public static native void nativeRegisterContext(android.content.Context);
-    public static native void nativeOnPermissionResult(long, boolean);
-    public static native void nativeOnNotificationTapped(boolean);
-    public static native void nativeOnNotificationDismissed();
-    public static void showOngoingFromNative(android.content.Context, java.lang.String, java.lang.String, int, int, boolean);
-    public static void showCompletedFromNative(android.content.Context, java.lang.String, java.lang.String);
-    public static void clearFromNative(android.content.Context);
 }

@@ -533,7 +533,6 @@ describe("BookPropertiesDialog integration", () => {
       hasDismissibleErrors: false,
       tasks: [],
     }))
-    tauriTestHost.onInvoke("import_consume_pending_open_ui", () => false)
 
     const book = makeBook({ id: "b-mobile", title: "Mobile Book" })
     const meta = makeBookMetadata({
@@ -776,7 +775,6 @@ describe("BookPropertiesDialog integration", () => {
       hasDismissibleErrors: false,
       tasks: [],
     }))
-    tauriTestHost.onInvoke("import_consume_pending_open_ui", () => false)
 
     const mobileLib = new FakeLibrary()
       .seedBooks([dune, tea])

@@ -160,7 +160,7 @@ mod tests {
             assert_eq!(ErrorCode::from_code(entry.code), Some(*error_code));
             assert_eq!(ErrorCode::from_key(entry.key), Some(*error_code));
         }
-        assert_eq!(ErrorCode::ALL.len(), 86);
+        assert_eq!(ErrorCode::ALL.len(), 85);
         assert_eq!(ErrorCode::from_code(0), None);
         assert_eq!(ErrorCode::from_key("nonexistent.key"), None);
     }

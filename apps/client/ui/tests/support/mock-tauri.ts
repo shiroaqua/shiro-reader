@@ -34,7 +34,6 @@ function extractCommandErrorPayload(
 const RUST_ERROR_EVENT = "shiro://error"
 const RUST_RUNTIME_STATE_EVENT = "shiro://runtime-state"
 const RUST_IMPORT_STATE_EVENT = "shiro://import-state"
-const RUST_IMPORT_OPEN_UI_EVENT = "shiro://import-open-ui"
 
 export type DragDropPayload =
   | { type: "enter"; paths: string[]; position: { x: number; y: number } }
@@ -98,7 +97,6 @@ class TauriTestHost {
 
     const unsubscribe = fakeLibrary.subscribeHostEvents({
       onImportState: (snapshot) => this.emitImportState(snapshot),
-      onImportOpenUi: () => this.emitImportOpenUi(),
       onRustError: (event) => this.emitRustError(event),
     })
     this.libraryUnlisteners.push(unsubscribe)
@@ -158,10 +156,6 @@ class TauriTestHost {
 
   emitImportState(snapshot: ImportPanelSnapshot) {
     this.emitEvent(RUST_IMPORT_STATE_EVENT, snapshot)
-  }
-
-  emitImportOpenUi() {
-    this.emitEvent(RUST_IMPORT_OPEN_UI_EVENT, undefined)
   }
 
   setDeferBackRegistration(deferred: boolean) {

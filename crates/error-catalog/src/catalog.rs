@@ -153,7 +153,7 @@ define_error_catalog! {
     HighlightAppearanceUnchanged => (2407, "library.highlight.appearance_unchanged", "划线外观未发生变化。", "The highlight appearance has not changed."),
     HighlightNotFound => (2408, "library.highlight.not_found", "划线不存在。", "Highlight not found."),
 
-    // Client lifecycle, settings, local runtime, file import & platform (3002..3003, 3005..3009, 3011..3012, 3030..3032)
+    // Client lifecycle, settings, local runtime, file import & platform (3002..3003, 3005..3009, 3011..3012, 3030..3031)
     ConfigInvalid => (3002, "client.config.invalid", "客户端配置文件损坏或格式无效，请检查或重新完成设置。", "The client configuration file is corrupted or invalid."),
     ConfigSaveFailed => (3003, "client.config.save_failed", "保存客户端设置失败，请检查配置目录写入权限。", "Failed to save client settings. Check directory write permissions."),
     RuntimeNotReady => (3005, "client.runtime.not_ready", "书库尚未就绪，请先处理启动错误。", "The library runtime is not ready. Resolve the startup error first."),
@@ -165,7 +165,6 @@ define_error_catalog! {
     ImportCancelled => (3012, "client.import.cancelled", "文件导入已取消。", "File import was cancelled."),
     ImportNotSupportedOnPlatform => (3030, "client.platform.import_not_supported", "当前平台暂不支持导入书籍。", "Book import is not currently supported on this platform."),
     ImportNoSupportedBooksFound => (3031, "client.import.no_supported_books_found", "所选文件夹中未找到受支持的电子书文件（PDF / EPUB）。", "No supported e-book files (PDF / EPUB) were found in the selected folder."),
-    ImportNotificationPermissionRequired => (3032, "client.import.notification_permission_required", "需要授予通知权限才能在移动端导入书籍，请在系统设置中开启通知后重试。", "Notification permission is required to import books on mobile. Please enable notifications and try again."),
 
     // Client EPUB reader (3101..3108)
     ReaderSessionNotFound => (3101, "client.reader.session_not_found", "阅读会话不存在或已关闭。", "The reader session was not found or has been closed."),
