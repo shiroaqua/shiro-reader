@@ -40,7 +40,7 @@ import {
   tokenizeBookSearch,
   type TagSegment,
 } from "@shiro/ui-shared/lib/book-search"
-import { booksQueryKey, trashQueryKey } from "@shiro/ui-shared/lib/query-keys"
+import { archivedBooksQueryKey, booksQueryKey } from "@shiro/ui-shared/lib/query-keys"
 import {
   loadBookSort,
   saveBookSort,
@@ -64,7 +64,7 @@ export function BookshelfBooks({
   onSearchTag,
   onOpenBook,
   onOpenBookInNewWindow,
-  onBooksDeleted,
+  onBooksArchived,
 }: {
   headerOverlay?: HTMLElement | null
   search?: string
@@ -72,7 +72,7 @@ export function BookshelfBooks({
   onSearchTag?: ((query: string) => void) | undefined
   onOpenBook?: ((book: Book) => void) | undefined
   onOpenBookInNewWindow?: ((book: Book) => void) | undefined
-  onBooksDeleted?: ((bookIds: readonly string[]) => void) | undefined
+  onBooksArchived?: ((bookIds: readonly string[]) => void) | undefined
 }) {
   const { t, locale } = useTranslation()
   const queryClient = useQueryClient()
@@ -265,20 +265,20 @@ export function BookshelfBooks({
   }, [isSelectionMode, batchTagOpen, batchDeleteOpen, visibleBooks, search])
 
   const batchDeleteMutation = useMutation({
-    mutationFn: (ids: string[]) => library.bookshelf.book.deleteBatch(ids),
+    mutationFn: (ids: string[]) => library.bookshelf.book.archiveBatch(ids),
     onSuccess: (_, ids) => {
-      const deleted = new Set(ids)
+      const archived = new Set(ids)
       queryClient.setQueryData<Book[]>(booksQueryKey, (current) =>
-        current?.filter((item) => !deleted.has(item.id))
+        current?.filter((item) => !archived.has(item.id))
       )
       clearSelection()
       setBatchDeleteOpen(false)
-      onBooksDeleted?.(ids)
+      onBooksArchived?.(ids)
     },
     onSettled: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: booksQueryKey }),
-        queryClient.invalidateQueries({ queryKey: trashQueryKey }),
+        queryClient.invalidateQueries({ queryKey: archivedBooksQueryKey }),
       ]),
   })
 
@@ -475,7 +475,7 @@ export function BookshelfBooks({
               }
               onOpenBook={onOpenBook}
               onOpenBookInNewWindow={onOpenBookInNewWindow}
-              onBooksDeleted={onBooksDeleted}
+              onBooksArchived={onBooksArchived}
               onSearchTag={onSearchTag ?? onSearchChange}
             />
           ))}

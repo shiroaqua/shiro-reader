@@ -7,8 +7,8 @@ import {
 } from "@shiro/ui-shared/api/reader-bridge"
 import { isCommandErrorPayload } from "@shiro/ui-shared/api/tauri-bridge"
 import type {
+  AddHighlightInput,
   BookmarkItem,
-  CreateHighlightInput,
   HighlightAppearance,
   HighlightItem,
 } from "../contracts/annotations"
@@ -158,14 +158,14 @@ class BookAnnotationStoreController {
     const current = this.getSnapshot(bookId)
     const matched = findMatchingBookmark(current.bookmarks, relocation)
     if (matched) {
-      await this.deleteBookmark(bookId, matched.id, bridge)
+      await this.removeBookmark(bookId, matched.id, bridge)
       return null
     }
     const locator = relocationToBookmarkLocator(relocation)
     if (!locator) return null
 
     try {
-      const created = await bridge.bookBookmarkCreate({
+      const created = await bridge.bookBookmarkAdd({
         bookId,
         locator,
         progression: relocation.fraction,
@@ -218,13 +218,13 @@ class BookAnnotationStoreController {
     }
   }
 
-  async deleteBookmark(
+  async removeBookmark(
     bookId: string,
     bookmarkId: string,
     bridge: ReaderBridge = readerBridge
   ): Promise<void> {
     try {
-      await bridge.bookBookmarkDelete(bookId, bookmarkId)
+      await bridge.bookBookmarkRemove(bookId, bookmarkId)
     } catch (err) {
       if (getErrorCode(err) !== BOOKMARK_ERROR_CODES.NOT_FOUND) {
         throw err
@@ -236,11 +236,11 @@ class BookAnnotationStoreController {
     }))
   }
 
-  async createHighlight(
-    input: CreateHighlightInput,
+  async addHighlight(
+    input: AddHighlightInput,
     bridge: ReaderBridge = readerBridge
   ): Promise<HighlightItem> {
-    const created = await bridge.bookHighlightCreate(input)
+    const created = await bridge.bookHighlightAdd(input)
     this.updateBookSnapshot(input.bookId, (prev) => ({
       ...prev,
       highlights: sortByProgressionThenCreated([
@@ -251,14 +251,14 @@ class BookAnnotationStoreController {
     return created
   }
 
-  async changeHighlightAppearance(
+  async restyleHighlight(
     bookId: string,
     highlightId: string,
     appearance: HighlightAppearance,
     bridge: ReaderBridge = readerBridge
   ): Promise<HighlightItem | null> {
     try {
-      const updated = await bridge.bookHighlightAppearanceChange(
+      const updated = await bridge.bookHighlightRestyle(
         bookId,
         highlightId,
         appearance
@@ -284,13 +284,13 @@ class BookAnnotationStoreController {
     }
   }
 
-  async deleteHighlight(
+  async removeHighlight(
     bookId: string,
     highlightId: string,
     bridge: ReaderBridge = readerBridge
   ): Promise<void> {
     try {
-      await bridge.bookHighlightDelete(bookId, highlightId)
+      await bridge.bookHighlightRemove(bookId, highlightId)
     } catch (err) {
       if (getErrorCode(err) !== HIGHLIGHT_ERROR_CODES.NOT_FOUND) {
         throw err

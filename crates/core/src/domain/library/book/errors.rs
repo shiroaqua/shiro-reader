@@ -12,11 +12,11 @@ pub enum BookDomainError {
     #[error("unchanged book title")]
     TitleUnchanged,
 
-    #[error("book is already deleted")]
-    AlreadyDeleted,
+    #[error("book is already archived")]
+    AlreadyArchived,
 
-    #[error("book is not deleted")]
-    NotDeleted,
+    #[error("book is not archived")]
+    NotArchived,
 
     #[error("reading unit offset must be finite and within [0.0, 1.0]")]
     InvalidReadingUnitOffset,
@@ -57,11 +57,11 @@ pub enum BookDomainError {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BookMetadataDomainError {
-    #[error("book metadata is already deleted")]
-    AlreadyDeleted,
+    #[error("book metadata is already archived")]
+    AlreadyArchived,
 
-    #[error("book metadata is not deleted")]
-    NotDeleted,
+    #[error("book metadata is not archived")]
+    NotArchived,
 
     #[error("invalid book subtitle")]
     InvalidSubtitle,

@@ -127,7 +127,7 @@ impl BookSpan {
         self.updated_at
     }
 
-    pub fn change_appearance(
+    pub fn restyle(
         &mut self,
         appearance: HighlightAppearance,
     ) -> Result<BookSpanChange<'_>, BookSpanDomainError> {

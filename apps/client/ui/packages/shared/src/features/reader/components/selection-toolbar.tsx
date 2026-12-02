@@ -431,7 +431,7 @@ export function SelectionToolbar({
         }
         const targetAppearance = normalizeAppearance(q.desiredAppearance)
         try {
-          const created = await bookAnnotationStore.createHighlight({
+          const created = await bookAnnotationStore.addHighlight({
             bookId: q.selection.bookId,
             locator,
             progression: q.selection.progression ?? null,
@@ -462,7 +462,7 @@ export function SelectionToolbar({
       if (!q.desiredActive && q.committed !== null) {
         const toDelete = q.committed
         try {
-          await bookAnnotationStore.deleteHighlight(
+          await bookAnnotationStore.removeHighlight(
             q.selection.bookId,
             toDelete.id
           )
@@ -490,7 +490,7 @@ export function SelectionToolbar({
         const current = q.committed
         const nextAppearance = normalizeAppearance(q.desiredAppearance)
         try {
-          const updated = await bookAnnotationStore.changeHighlightAppearance(
+          const updated = await bookAnnotationStore.restyleHighlight(
             q.selection.bookId,
             current.id,
             nextAppearance

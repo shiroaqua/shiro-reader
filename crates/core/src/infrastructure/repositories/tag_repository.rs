@@ -144,12 +144,12 @@ impl TagTransaction for SqliteTagTransaction<'_> {
 
     async fn active_book_exists(&mut self, book_id: &BookId) -> Result<bool, TagRepositoryError> {
         let book = BookRecord::filter(BookRecord::fields().id().eq(book_id.as_uuid()))
-            .select((BookRecord::fields().id(), BookRecord::fields().deleted_at()))
+            .select((BookRecord::fields().id(), BookRecord::fields().archived_at()))
             .first()
             .exec(&mut self.tx)
             .await
             .map_err(map_tag_db_error)?;
-        Ok(book.is_some_and(|(_, deleted_at)| deleted_at.is_none()))
+        Ok(book.is_some_and(|(_, archived_at)| archived_at.is_none()))
     }
 
     async fn find_binding(

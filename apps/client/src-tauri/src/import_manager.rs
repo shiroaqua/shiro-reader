@@ -1369,7 +1369,7 @@ async fn run_import_worker(
         return Err(ErrorCode::ImportCancelled);
     }
 
-    target.create_book(title, file_hash).await
+    target.add_book(title, file_hash).await
 }
 
 pub struct ImportManager {

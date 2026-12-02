@@ -41,8 +41,8 @@ impl From<BookDomainError> for BookApplicationError {
             BookDomainError::MissingTitle => Self::MissingTitle,
             BookDomainError::InvalidTitleFormat => Self::InvalidTitleFormat,
             BookDomainError::TitleUnchanged => Self::TitleUnchanged,
-            BookDomainError::AlreadyDeleted => Self::AlreadyDeleted,
-            BookDomainError::NotDeleted => Self::NotDeleted,
+            BookDomainError::AlreadyArchived => Self::AlreadyArchived,
+            BookDomainError::NotArchived => Self::NotArchived,
             BookDomainError::InvalidReadingUnitOffset => Self::InvalidReadingUnitOffset,
             BookDomainError::InvalidBookProgression => Self::InvalidBookProgression,
             BookDomainError::InvalidEpubResourcePath => Self::InvalidEpubResourcePath,
@@ -62,8 +62,8 @@ impl From<BookDomainError> for BookApplicationError {
 impl From<BookMetadataDomainError> for BookApplicationError {
     fn from(value: BookMetadataDomainError) -> Self {
         match value {
-            BookMetadataDomainError::AlreadyDeleted => Self::AlreadyDeleted,
-            BookMetadataDomainError::NotDeleted => Self::NotDeleted,
+            BookMetadataDomainError::AlreadyArchived => Self::AlreadyArchived,
+            BookMetadataDomainError::NotArchived => Self::NotArchived,
             BookMetadataDomainError::InvalidSubtitle => Self::InvalidSubtitle,
             BookMetadataDomainError::InvalidAuthor => Self::InvalidAuthor,
             BookMetadataDomainError::InvalidPublisher => Self::InvalidPublisher,

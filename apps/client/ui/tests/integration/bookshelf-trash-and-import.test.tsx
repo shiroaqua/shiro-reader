@@ -5,16 +5,16 @@ import { DesktopDropImportOverlay } from "@shiro/desktop-ui/components/desktop-d
 import { ImportPanel } from "@shiro/desktop-ui/components/import-panel"
 import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
-import { TrashList } from "@shiro/ui-shared/features/books/trash-list"
+import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-list"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import {
+  makeArchivedBook,
   makeBook,
   makeBookTag,
   makeImportSnapshot,
   makeImportTask,
   makeRustErrorEvent,
   makeTagNode,
-  makeTrashedBook,
   readyLocalState,
 } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
@@ -129,7 +129,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
         expect(screen.queryByText("Alpha")).not.toBeInTheDocument()
       })
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
-      expect(library.getTrash().map((item) => item.id)).toEqual(["b1"])
+      expect(library.getArchive().map((item) => item.id)).toEqual(["b1"])
 
       // Ctrl+A selects remaining books, Escape clears, then Shift+Click selects range
       await user.click(screen.getByRole("button", { name: 'Select "Bravo"' }))
@@ -152,7 +152,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
       await waitFor(() => {
         expect(screen.getByText("Bookshelf has no books yet.")).toBeInTheDocument()
       })
-      expect(library.getTrash()).toHaveLength(3)
+      expect(library.getArchive()).toHaveLength(3)
     })
 
     it("triggers haptic feedback on mobile long press and suppresses it during selection mode", async () => {
@@ -308,14 +308,14 @@ describe("Bookshelf, Trash, and Import integration", () => {
     })
   })
 
-  describe("TrashList", () => {
-    it("restores trashed books back to bookshelf and permanently deletes after confirmation", async () => {
-      const t1 = makeTrashedBook({ id: "b1", title: "Restorable Book" })
-      const t2 = makeTrashedBook({ id: "b2", title: "Doomed Book" })
-      const library = new FakeLibrary().seedTrash([t1, t2])
+  describe("ArchivedBookList", () => {
+    it("restores archived books back to bookshelf and purges after confirmation", async () => {
+      const t1 = makeArchivedBook({ id: "b1", title: "Restorable Book" })
+      const t2 = makeArchivedBook({ id: "b2", title: "Doomed Book" })
+      const library = new FakeLibrary().seedArchive([t1, t2])
       tauriTestHost.attachLibrary(library)
 
-      const { user } = renderWithProviders(<TrashList />)
+      const { user } = renderWithProviders(<ArchivedBookList />)
 
       expect(await screen.findByText("Restorable Book")).toBeInTheDocument()
       expect(screen.getByText("Doomed Book")).toBeInTheDocument()
@@ -343,7 +343,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
       await waitFor(() => {
         expect(screen.getByText("Trash is empty.")).toBeInTheDocument()
       })
-      expect(library.getTrash()).toHaveLength(0)
+      expect(library.getArchive()).toHaveLength(0)
     })
   })
 

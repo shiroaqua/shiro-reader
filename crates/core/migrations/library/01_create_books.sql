@@ -10,10 +10,10 @@ CREATE TABLE IF NOT EXISTS books (
     file_hash TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    deleted_at TEXT
+    archived_at TEXT
 );
 
 -- #[toasty::breakpoint]
 CREATE UNIQUE INDEX IF NOT EXISTS idx_books_active_title
 ON books(title)
-WHERE deleted_at IS NULL;
+WHERE archived_at IS NULL;

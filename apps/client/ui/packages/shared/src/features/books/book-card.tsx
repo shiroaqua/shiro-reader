@@ -27,7 +27,7 @@ import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
 import { useIsTouch } from "@shiro/ui-shared/hooks/use-touch"
 import { BookTagDialog } from "@shiro/ui-shared/features/tags/book-tag-dialog"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
-import { booksQueryKey, trashQueryKey } from "@shiro/ui-shared/lib/query-keys"
+import { archivedBooksQueryKey, booksQueryKey } from "@shiro/ui-shared/lib/query-keys"
 import type { Book } from "@shiro/ui-shared/lib/types"
 import { cn } from "cn"
 
@@ -42,7 +42,7 @@ export function BookCard({
   onHoverChange,
   onOpenBook,
   onOpenBookInNewWindow,
-  onBooksDeleted,
+  onBooksArchived,
   onSearchTag,
 }: {
   book: Book
@@ -53,7 +53,7 @@ export function BookCard({
   onHoverChange?: ((hovering: boolean) => void) | undefined
   onOpenBook?: ((book: Book) => void) | undefined
   onOpenBookInNewWindow?: ((book: Book) => void) | undefined
-  onBooksDeleted?: ((bookIds: readonly string[]) => void) | undefined
+  onBooksArchived?: ((bookIds: readonly string[]) => void) | undefined
   onSearchTag?: ((query: string) => void) | undefined
 }) {
   const { t } = useTranslation()
@@ -92,7 +92,7 @@ export function BookCard({
     if (error instanceof CommandError && error.payload.key === "library.book.not_found") {
       setRenaming(false)
       updateBooks((books) => books.filter((item) => item.id !== book.id))
-      onBooksDeleted?.([book.id])
+      onBooksArchived?.([book.id])
     }
   }
 
@@ -110,16 +110,16 @@ export function BookCard({
   })
 
   const deleteMutation = useMutation({
-    mutationFn: () => library.bookshelf.book.delete(book.id),
+    mutationFn: () => library.bookshelf.book.archive(book.id),
     onSuccess: () => {
       updateBooks((books) => books.filter((item) => item.id !== book.id))
-      onBooksDeleted?.([book.id])
+      onBooksArchived?.([book.id])
     },
     onError: handleMutationError,
     onSettled: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: booksQueryKey }),
-        queryClient.invalidateQueries({ queryKey: trashQueryKey }),
+        queryClient.invalidateQueries({ queryKey: archivedBooksQueryKey }),
       ]),
   })
 
@@ -376,7 +376,7 @@ export function BookCard({
         book={book}
         open={propertiesOpen && !isSelectionMode}
         onOpenChange={setPropertiesOpen}
-        onBookDeleted={() => onBooksDeleted?.([book.id])}
+        onBookArchived={() => onBooksArchived?.([book.id])}
         onSearchTag={onSearchTag}
       />
     </>

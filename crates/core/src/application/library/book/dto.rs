@@ -21,7 +21,7 @@ use crate::domain::library::{
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CreateBookOutput {
+pub struct AddBookOutput {
     pub id: String,
     pub title: String,
     pub file_hash: String,
@@ -41,8 +41,8 @@ pub struct GetBookOutput {
     pub updated_at: String,
 }
 
-impl From<CreateBookOutput> for GetBookOutput {
-    fn from(value: CreateBookOutput) -> Self {
+impl From<AddBookOutput> for GetBookOutput {
+    fn from(value: AddBookOutput) -> Self {
         Self {
             id: value.id,
             title: value.title,
@@ -55,13 +55,13 @@ impl From<CreateBookOutput> for GetBookOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrashedBookOutput {
+pub struct ArchivedBookOutput {
     #[serde(flatten)]
     pub book: GetBookOutput,
-    pub deleted_at: String,
+    pub archived_at: String,
 }
 
-impl From<(Book, BookType)> for CreateBookOutput {
+impl From<(Book, BookType)> for AddBookOutput {
     fn from((book, book_type): (Book, BookType)) -> Self {
         let book = book.into_inner();
         Self {
@@ -696,7 +696,7 @@ impl HighlightOutput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CreateBookmarkRequest {
+pub struct AddBookmarkRequest {
     pub locator: BookmarkLocatorDto,
     #[serde(default)]
     pub progression: Option<f64>,
@@ -706,7 +706,7 @@ pub struct CreateBookmarkRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CreateHighlightRequest {
+pub struct AddHighlightRequest {
     pub locator: HighlightLocatorDto,
     #[serde(default)]
     pub progression: Option<f64>,
@@ -716,13 +716,13 @@ pub struct CreateHighlightRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ChangeHighlightAppearanceRequest {
+pub struct RestyleHighlightRequest {
     pub style: HighlightStyleDto,
     #[serde(default)]
     pub color: Option<String>,
 }
 
-impl From<HighlightAppearanceDto> for ChangeHighlightAppearanceRequest {
+impl From<HighlightAppearanceDto> for RestyleHighlightRequest {
     fn from(value: HighlightAppearanceDto) -> Self {
         Self {
             style: value.style,
@@ -731,8 +731,8 @@ impl From<HighlightAppearanceDto> for ChangeHighlightAppearanceRequest {
     }
 }
 
-impl From<ChangeHighlightAppearanceRequest> for HighlightAppearanceDto {
-    fn from(value: ChangeHighlightAppearanceRequest) -> Self {
+impl From<RestyleHighlightRequest> for HighlightAppearanceDto {
+    fn from(value: RestyleHighlightRequest) -> Self {
         Self {
             style: value.style,
             color: value.color,

@@ -9,8 +9,8 @@ use crate::{
         ports::{TagRepository, TagTransaction},
         tag::{
             commands::{
-                BindBookTagCommand, ChangeTagColorCommand, CreateTagDefinitionCommand,
-                MoveTagCommand, RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
+                BindBookTagCommand, DefineTagCommand, MoveTagCommand, RecolorTagCommand,
+                RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
             },
             dto::{BookTagOutput, TagDefinitionOutput, TagTreeNodeOutput},
             errors::TagApplicationError,
@@ -46,7 +46,7 @@ impl<R> TagCommandService<R> {
 impl<R: TagRepository> TagCommandService<R> {
     pub async fn define_tag(
         &mut self,
-        command: CreateTagDefinitionCommand,
+        command: DefineTagCommand,
     ) -> Result<TagDefinitionOutput, LibraryApplicationError> {
         let name = TagName::parse(command.name)?;
         let parent_id = command.parent_id.map(TagId::parse).transpose()?;
@@ -66,15 +66,15 @@ impl<R: TagRepository> TagCommandService<R> {
         let id = TagId::parse(command.id)?;
         let mut tx = self.repository.begin_transaction().await?;
         let mut tree = TagTree::new(tx.list_definitions().await?)?;
-        let deletion = tree.plan_delete(&id, command.strategy)?;
-        for (index, change) in deletion.promoted_children().iter().enumerate() {
+        let undefine_plan = tree.plan_undefine(&id, command.strategy)?;
+        for (index, change) in undefine_plan.promoted_children().iter().enumerate() {
             let child = tree
                 .definition(change.id())
                 .ok_or(TagDomainError::NotFound)?;
             if tree.has_sibling_name(change.parent_id(), child.name(), Some(&id)) {
                 return Err(TagApplicationError::SiblingNameConflict.into());
             }
-            for previous in &deletion.promoted_children()[..index] {
+            for previous in &undefine_plan.promoted_children()[..index] {
                 let previous = tree
                     .definition(previous.id())
                     .ok_or(TagDomainError::NotFound)?;
@@ -83,15 +83,15 @@ impl<R: TagRepository> TagCommandService<R> {
                 }
             }
         }
-        let collides_with_deleted_parent = {
+        let collides_with_removed_parent = {
             let target_name = tree.definition(&id).ok_or(TagDomainError::NotFound)?.name();
-            deletion.promoted_children().iter().any(|change| {
+            undefine_plan.promoted_children().iter().any(|change| {
                 tree.definition(change.id())
                     .is_some_and(|child| child.name() == target_name)
             })
         };
-        let (deleted_ids, promoted_children) = deletion.into_parts();
-        if collides_with_deleted_parent {
+        let (removed_ids, promoted_children) = undefine_plan.into_parts();
+        if collides_with_removed_parent {
             // `tag_definitions.parent_id` uses `ON DELETE RESTRICT`, so children must be re-parented
             // before deleting the parent. Vacate the parent's `(parent_id, name)` unique-index slot
             // inside this transaction so a same-named child can be promoted without a constraint error.
@@ -101,7 +101,7 @@ impl<R: TagRepository> TagCommandService<R> {
                 let target_parent_id = target.parent_id();
                 loop {
                     let candidate =
-                        TagName::parse(format!("deleted.{}", TagId::new().as_uuid().simple()))
+                        TagName::parse(format!("removed.{}", TagId::new().as_uuid().simple()))
                             .expect("temporary tag name is valid");
                     if &candidate != target_name
                         && !tree.has_sibling_name(target_parent_id, &candidate, Some(&id))
@@ -126,8 +126,8 @@ impl<R: TagRepository> TagCommandService<R> {
             let patch = definition.change_parent(parent_id)?;
             tx.apply_definition_change(patch).await?;
         }
-        let deleted_definitions = tree.take_definitions(&deleted_ids)?;
-        tx.delete_definitions(deleted_definitions).await?;
+        let removed_definitions = tree.take_definitions(&removed_ids)?;
+        tx.delete_definitions(removed_definitions).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -146,15 +146,15 @@ impl<R: TagRepository> TagCommandService<R> {
         Ok(())
     }
 
-    pub async fn change_tag_color(
+    pub async fn recolor_tag(
         &mut self,
-        command: ChangeTagColorCommand,
+        command: RecolorTagCommand,
     ) -> Result<(), LibraryApplicationError> {
         let id = TagId::parse(command.id)?;
         let color = TagColor::parse(command.color)?;
         let mut tx = self.repository.begin_transaction().await?;
         let mut definition = tx.find_definition_by_id(&id).await?;
-        let patch = definition.change_color(color)?;
+        let patch = definition.recolor(color)?;
         tx.apply_definition_change(patch).await?;
         tx.commit().await?;
         Ok(())
@@ -324,7 +324,7 @@ impl TagQueryService {
         self.query_book_tags(query, false).await
     }
 
-    pub async fn get_trashed_book_tags(
+    pub async fn get_archived_book_tags(
         &self,
         query: GetBookTagsQuery,
     ) -> Result<Vec<BookTagOutput>, LibraryApplicationError> {
@@ -334,17 +334,17 @@ impl TagQueryService {
     async fn query_book_tags(
         &self,
         query: GetBookTagsQuery,
-        trashed: bool,
+        archived: bool,
     ) -> Result<Vec<BookTagOutput>, LibraryApplicationError> {
         let book_uuid =
             Uuid::parse_str(&query.book_id).map_err(|_| BookApplicationError::InvalidId)?;
         let mut db = self.db.clone();
 
         let bf = BookRecord::fields();
-        let book_status_filter = if trashed {
-            bf.deleted_at().is_some()
+        let book_status_filter = if archived {
+            bf.archived_at().is_some()
         } else {
-            bf.deleted_at().is_none()
+            bf.archived_at().is_none()
         };
         let book_exists: Option<Uuid> =
             BookRecord::filter(bf.id().eq(book_uuid).and(book_status_filter))
@@ -358,10 +358,10 @@ impl TagQueryService {
         }
 
         let tf = BookTagRecord::fields();
-        let tag_status_filter = if trashed {
-            tf.deleted_at().is_some()
+        let tag_status_filter = if archived {
+            tf.archived_at().is_some()
         } else {
-            tf.deleted_at().is_none()
+            tf.archived_at().is_none()
         };
         let rows: Vec<(Uuid, Option<String>)> =
             BookTagRecord::filter(tf.book_id().eq(book_uuid).and(tag_status_filter))

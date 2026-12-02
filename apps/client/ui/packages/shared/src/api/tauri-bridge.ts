@@ -4,6 +4,7 @@ import { notifyLocalError, type RustErrorEvent } from "@shiro/ui-shared/lib/erro
 import type { Locale } from "@shiro/ui-shared/lib/i18n"
 import type { AppTheme } from "@shiro/ui-shared/lib/theme"
 import type {
+  ArchivedBook,
   Book,
   BookMetadata,
   EditableBookMetadata,
@@ -11,7 +12,6 @@ import type {
   Tag,
   TagDefinitionInput,
   TagTreeNode,
-  TrashedBook,
   UndefineTagStrategy,
 } from "@shiro/ui-shared/lib/types"
 
@@ -217,7 +217,7 @@ export const tauriBridge = {
   exitApp: () => invokeTauri<void>("exit_app"),
   triggerLongPressHaptic: () => invoke<void>("trigger_long_press_haptic"),
 
-  // Bookshelf & trash
+  // Bookshelf & archive
   booksList: () => invokeTauri<Book[]>("books_list"),
   bookRename: (id: string, title: string) =>
     invokeTauri<void>("book_rename", { id, title }),
@@ -225,12 +225,12 @@ export const tauriBridge = {
     invokeTauri<BookMetadata>("book_metadata_get", { id }),
   bookMetadataEdit: (id: string, metadata: EditableBookMetadata) =>
     invokeTauri<void>("book_metadata_edit", { id, metadata }),
-  booksDelete: (ids: string[]) => invokeTauri<void>("books_delete", { ids }),
-  trashList: () => invokeTauri<TrashedBook[]>("trash_list"),
-  trashRestore: (ids: string[]) =>
-    invokeTauri<RestoreBooksResult>("trash_restore", { ids }),
-  trashPermanentlyDelete: (ids: string[]) =>
-    invokeTauri<void>("trash_permanently_delete", { ids }),
+  booksArchive: (ids: string[]) => invokeTauri<void>("books_archive", { ids }),
+  archivedBooksList: () => invokeTauri<ArchivedBook[]>("archived_books_list"),
+  archivedBooksRestore: (ids: string[]) =>
+    invokeTauri<RestoreBooksResult>("archived_books_restore", { ids }),
+  archivedBooksPurge: (ids: string[]) =>
+    invokeTauri<void>("archived_books_purge", { ids }),
 
   // Tags & book-tag bindings
   tagsList: () => invokeTauri<TagTreeNode[]>("tags_list"),

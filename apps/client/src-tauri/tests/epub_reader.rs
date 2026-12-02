@@ -303,35 +303,35 @@ async fn local_epub_reader_reads_entries_blocks_pdf_evicts_deleted_and_enforces_
     assert_eq!(miss_err.code, ErrorCode::ReaderEntryNotFound.code());
     assert_eq!(sink.error_count(), 0);
 
-    // 4. Deleting epub_book (recycle bin) evicts active session; file-backed open remains available until permanent delete.
-    rt.delete_books(vec![epub_book.id.clone()]).await.unwrap();
+    // 4. Archiving epub_book evicts active session; file-backed open remains available until purge.
+    rt.archive_books(vec![epub_book.id.clone()]).await.unwrap();
     let evicted_err = rt
         .read_epub_entry(opened.session_id, "mimetype")
         .await
         .unwrap_err();
     assert_eq!(evicted_err.code, ErrorCode::ReaderSessionNotFound.code());
-    let reopened_trashed = rt.open_epub(epub_book.id.clone()).await.unwrap();
-    rt.permanently_delete_books(vec![epub_book.id.clone()])
+    let reopened_archived = rt.open_epub(epub_book.id.clone()).await.unwrap();
+    rt.purge_archived_books(vec![epub_book.id.clone()])
         .await
         .unwrap();
     assert_eq!(
-        rt.read_epub_entry(reopened_trashed.session_id, "mimetype")
+        rt.read_epub_entry(reopened_archived.session_id, "mimetype")
             .await
             .unwrap_err()
             .code,
         ErrorCode::ReaderSessionNotFound.code()
     );
-    let reopen_perm_deleted_err = rt.open_epub(epub_book.id.clone()).await.unwrap_err();
-    assert_eq!(reopen_perm_deleted_err.code, ErrorCode::BookNotFound.code());
+    let reopen_purged_err = rt.open_epub(epub_book.id.clone()).await.unwrap_err();
+    assert_eq!(reopen_purged_err.code, ErrorCode::BookNotFound.code());
 
-    // Also verify permanently_delete_books evicts any remaining active session after trash/restore check.
+    // Also verify purge_archived_books evicts any remaining active session after archive/restore check.
     let epub_again = rt
         .import_stream("op-4", "SmokePerm.epub", Cursor::new(epub_bytes), None, None)
         .await
         .unwrap();
     let perm_opened = rt.open_epub(epub_again.id.clone()).await.unwrap();
-    rt.delete_books(vec![epub_again.id.clone()]).await.unwrap();
-    rt.permanently_delete_books(vec![epub_again.id]).await.unwrap();
+    rt.archive_books(vec![epub_again.id.clone()]).await.unwrap();
+    rt.purge_archived_books(vec![epub_again.id]).await.unwrap();
     assert_eq!(
         rt.read_epub_entry(perm_opened.session_id, "mimetype")
             .await

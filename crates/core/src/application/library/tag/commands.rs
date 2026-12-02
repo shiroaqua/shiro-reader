@@ -1,7 +1,7 @@
-use crate::domain::library::tag::value_objects::TagDeleteStrategy;
+use crate::domain::library::tag::value_objects::TagUndefineStrategy;
 
 #[derive(Debug)]
-pub struct CreateTagDefinitionCommand {
+pub struct DefineTagCommand {
     pub name: String,
     pub parent_id: Option<String>,
     pub color: String,
@@ -16,7 +16,7 @@ pub struct RenameTagCommand {
 }
 
 #[derive(Debug)]
-pub struct ChangeTagColorCommand {
+pub struct RecolorTagCommand {
     pub id: String,
     pub color: String,
 }
@@ -43,5 +43,5 @@ pub struct UnbindBookTagCommand {
 #[derive(Debug)]
 pub struct UndefineTagCommand {
     pub id: String,
-    pub strategy: TagDeleteStrategy,
+    pub strategy: TagUndefineStrategy,
 }

@@ -38,14 +38,14 @@ export interface SectionFilterParams {
   readonly pageIndex?: number | undefined
 }
 
-export interface CreateBookmarkInput {
+export interface AddBookmarkInput {
   readonly bookId: UUID
   readonly locator: BookmarkLocator
   readonly progression?: number | null | undefined
   readonly label?: string | null | undefined
 }
 
-export interface CreateHighlightInput {
+export interface AddHighlightInput {
   readonly bookId: UUID
   readonly locator: HighlightLocator
   readonly progression?: number | null | undefined

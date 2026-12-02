@@ -10,15 +10,14 @@ use shiro_core::{
     application::library::{
         book::{
             commands::{
-                ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
-                ClearBookmarkLabelCommand, CreateBookmarkCommand, CreateHighlightCommand,
-                DeleteBookmarkCommand, DeleteBooksCommand, DeleteHighlightCommand,
-                EditBookMetadataCommand, PermanentlyDeleteBooksCommand, RenameBookCommand,
-                RestoreBookIdCommand,
+                AddBookmarkCommand, AddHighlightCommand, ArchiveBooksCommand,
+                ChangeBookmarkLabelCommand, ClearBookmarkLabelCommand, EditBookMetadataCommand,
+                PurgeArchivedBooksCommand, RemoveBookmarkCommand, RemoveHighlightCommand,
+                RenameBookCommand, RestoreBookCommand, RestyleHighlightCommand,
             },
             dto::{
-                BookMetadataOutput, BookmarkLocatorDto, BookmarkOutput, GetBookOutput,
-                HighlightAppearanceDto, HighlightLocatorDto, HighlightOutput, TrashedBookOutput,
+                ArchivedBookOutput, BookMetadataOutput, BookmarkLocatorDto, BookmarkOutput,
+                GetBookOutput, HighlightAppearanceDto, HighlightLocatorDto, HighlightOutput,
             },
             queries::{
                 GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookMetadataQuery,
@@ -29,8 +28,8 @@ use shiro_core::{
         ports::CoverByteStream,
         tag::{
             commands::{
-                BindBookTagCommand, ChangeTagColorCommand, CreateTagDefinitionCommand,
-                MoveTagCommand, RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
+                BindBookTagCommand, DefineTagCommand, MoveTagCommand, RecolorTagCommand,
+                RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
             },
             dto::BookTagOutput,
             queries::GetBookTagsQuery,
@@ -62,8 +61,8 @@ use crate::{
         AppTheme, ClientConfig, ConfigStore, PlatformCapabilities, clamp_import_concurrency,
     },
     dto::{
-        BootstrapStateDto, DeleteTagStrategyDto, ImportPanelSnapshotDto, RestoreBooksItemResult,
-        RestoreBooksResult, StartupDiagnostic, StartupPhase, TagDefinitionDto, TagTreeNodeDto,
+        BootstrapStateDto, ImportPanelSnapshotDto, RestoreBooksItemResult, RestoreBooksResult,
+        StartupDiagnostic, StartupPhase, TagDefinitionDto, TagTreeNodeDto, UndefineTagStrategyDto,
         UpdateSettingsRequest,
     },
     epub_reader::{
@@ -798,7 +797,7 @@ impl ClientRuntime {
             })
     }
 
-    pub async fn create_bookmark(
+    pub async fn add_bookmark(
         &self,
         book_id: String,
         locator: BookmarkLocatorDto,
@@ -807,7 +806,7 @@ impl ClientRuntime {
     ) -> Result<BookmarkOutput, CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .create_bookmark(CreateBookmarkCommand {
+            .add_bookmark(AddBookmarkCommand {
                 book_id,
                 locator,
                 progression,
@@ -858,14 +857,14 @@ impl ClientRuntime {
             })
     }
 
-    pub async fn delete_bookmark(
+    pub async fn remove_bookmark(
         &self,
         book_id: String,
         bookmark_id: String,
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .delete_bookmark(DeleteBookmarkCommand {
+            .remove_bookmark(RemoveBookmarkCommand {
                 book_id,
                 bookmark_id,
             })
@@ -914,7 +913,7 @@ impl ClientRuntime {
             })
     }
 
-    pub async fn create_highlight(
+    pub async fn add_highlight(
         &self,
         book_id: String,
         locator: HighlightLocatorDto,
@@ -924,7 +923,7 @@ impl ClientRuntime {
     ) -> Result<HighlightOutput, CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .create_highlight(CreateHighlightCommand {
+            .add_highlight(AddHighlightCommand {
                 book_id,
                 locator,
                 progression,
@@ -938,7 +937,7 @@ impl ClientRuntime {
             })
     }
 
-    pub async fn change_highlight_appearance(
+    pub async fn restyle_highlight(
         &self,
         book_id: String,
         highlight_id: String,
@@ -946,7 +945,7 @@ impl ClientRuntime {
     ) -> Result<HighlightOutput, CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .change_highlight_appearance(ChangeHighlightAppearanceCommand {
+            .restyle_highlight(RestyleHighlightCommand {
                 book_id,
                 highlight_id,
                 appearance,
@@ -958,14 +957,14 @@ impl ClientRuntime {
             })
     }
 
-    pub async fn delete_highlight(
+    pub async fn remove_highlight(
         &self,
         book_id: String,
         highlight_id: String,
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .delete_highlight(DeleteHighlightCommand {
+            .remove_highlight(RemoveHighlightCommand {
                 book_id,
                 highlight_id,
             })
@@ -987,10 +986,10 @@ impl ClientRuntime {
             })
     }
 
-    pub async fn delete_books(&self, ids: Vec<String>) -> Result<(), CommandErrorPayload> {
+    pub async fn archive_books(&self, ids: Vec<String>) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .delete_books(DeleteBooksCommand { ids: ids.clone() })
+            .archive_books(ArchiveBooksCommand { ids: ids.clone() })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1000,10 +999,12 @@ impl ClientRuntime {
         Ok(())
     }
 
-    pub async fn list_trash(&self) -> Result<Vec<TrashedBookOutput>, CommandErrorPayload> {
+    pub async fn list_archived_books(
+        &self,
+    ) -> Result<Vec<ArchivedBookOutput>, CommandErrorPayload> {
         self.require_ready_library()?
             .book_query_service()
-            .list_trashed_books()
+            .list_archived_books()
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1011,7 +1012,7 @@ impl ClientRuntime {
             })
     }
 
-    /// Restores trashed books one by one, returning per-item outcomes and emitting at most
+    /// Restores archived books one by one, returning per-item outcomes and emitting at most
     /// one localized error event per failed item with matching `operation_id`/`item_id`.
     pub async fn restore_books(
         &self,
@@ -1024,7 +1025,7 @@ impl ClientRuntime {
         let mut failed = Vec::new();
 
         for id in ids {
-            match service.restore_book(RestoreBookIdCommand { id: id.clone() }).await {
+            match service.restore_book(RestoreBookCommand { id: id.clone() }).await {
                 Ok(()) => restored_ids.push(id),
                 Err(err) => {
                     let paired = self.error_dispatcher.dispatch(
@@ -1049,13 +1050,13 @@ impl ClientRuntime {
         })
     }
 
-    pub async fn permanently_delete_books(
+    pub async fn purge_archived_books(
         &self,
         ids: Vec<String>,
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .permanently_delete_books(PermanentlyDeleteBooksCommand { ids: ids.clone() })
+            .purge_archived_books(PurgeArchivedBooksCommand { ids: ids.clone() })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1503,7 +1504,7 @@ impl ClientRuntime {
         let output = self
             .require_ready_library()?
             .tag_command_service()
-            .define_tag(CreateTagDefinitionCommand {
+            .define_tag(DefineTagCommand {
                 name,
                 parent_id,
                 color,
@@ -1529,14 +1530,14 @@ impl ClientRuntime {
             })
     }
 
-    pub async fn change_tag_color(
+    pub async fn recolor_tag(
         &self,
         id: String,
         color: String,
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .tag_command_service()
-            .change_tag_color(ChangeTagColorCommand { id, color })
+            .recolor_tag(RecolorTagCommand { id, color })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1562,7 +1563,7 @@ impl ClientRuntime {
     pub async fn undefine_tag(
         &self,
         id: String,
-        strategy: DeleteTagStrategyDto,
+        strategy: UndefineTagStrategyDto,
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .tag_command_service()

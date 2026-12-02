@@ -23,11 +23,11 @@ pub enum BookApplicationError {
     #[error("unchanged book title")]
     TitleUnchanged,
 
-    #[error("book is already deleted")]
-    AlreadyDeleted,
+    #[error("book is already archived")]
+    AlreadyArchived,
 
-    #[error("book is not deleted")]
-    NotDeleted,
+    #[error("book is not archived")]
+    NotArchived,
 
     #[error("invalid book subtitle")]
     InvalidSubtitle,

@@ -9,7 +9,7 @@ use futures_util::TryStreamExt;
 use shiro_error_catalog::{AppLocale, ErrorCode, ErrorEventPayload};
 use shiro_reader_client_lib::{
     config::{AppTheme, ConfigStore, PlatformCapabilities},
-    dto::{BootstrapStateDto, DeleteTagStrategyDto, StartupPhase, UpdateSettingsRequest},
+    dto::{BootstrapStateDto, StartupPhase, UndefineTagStrategyDto, UpdateSettingsRequest},
     error_sink::ErrorSink,
     runtime::{ClientRuntime, EditableBookMetadata},
     tag_value::TagValueType,
@@ -513,11 +513,11 @@ async fn bookshelf_trash_tags_streaming_import_cancellation_and_error_id_pairing
         .await
         .unwrap();
     runtime
-        .change_tag_color(child_tag.id.clone(), "#112233".into())
+        .recolor_tag(child_tag.id.clone(), "#112233".into())
         .await
         .unwrap();
     runtime
-        .undefine_tag(root_tag.id.clone(), DeleteTagStrategyDto::Promote)
+        .undefine_tag(root_tag.id.clone(), UndefineTagStrategyDto::Promote)
         .await
         .unwrap();
     let tree = runtime.get_tag_tree().await.unwrap();
@@ -526,16 +526,16 @@ async fn bookshelf_trash_tags_streaming_import_cancellation_and_error_id_pairing
             .any(|n| n.tag.id == child_tag.id && n.tag.name == "Astrophysics")
     );
 
-    // 5. Trash & item-by-item restore with paired error ID for failed item.
+    // 5. Archive & item-by-item restore with paired error ID for failed item.
     runtime
         .rename_book(book1.id.clone(), "Renamed Pattern".into())
         .await
         .unwrap();
     runtime
-        .delete_books(vec![book1.id.clone(), book2.id.clone()])
+        .archive_books(vec![book1.id.clone(), book2.id.clone()])
         .await
         .unwrap();
-    assert_eq!(runtime.list_trash().await.unwrap().len(), 2);
+    assert_eq!(runtime.list_archived_books().await.unwrap().len(), 2);
 
     sink.clear();
     let missing_id = "00000000-0000-0000-0000-000000000000".to_owned();
@@ -554,12 +554,12 @@ async fn bookshelf_trash_tags_streaming_import_cancellation_and_error_id_pairing
     assert_eq!(emitted[0].error_id, item_err.error_id);
     assert_eq!(emitted[0].item_id.as_deref(), Some(missing_id.as_str()));
 
-    // Permanently delete book2; original file still exists for book1.
+    // Purge book2; original file still exists for book1.
     runtime
-        .permanently_delete_books(vec![book2.id.clone()])
+        .purge_archived_books(vec![book2.id.clone()])
         .await
         .unwrap();
-    assert!(runtime.list_trash().await.unwrap().is_empty());
+    assert!(runtime.list_archived_books().await.unwrap().is_empty());
     assert_eq!(runtime.list_books().await.unwrap().len(), 1);
 }
 
@@ -800,7 +800,7 @@ async fn custom_regex_tags_resolve_to_text_while_preserving_regex_validation() {
         let custom_tag = local
             .tag_command_service()
             .define_tag(
-                shiro_core::application::library::tag::commands::CreateTagDefinitionCommand {
+                shiro_core::application::library::tag::commands::DefineTagCommand {
                     name: "Code".into(),
                     parent_id: None,
                     color: "#336699".into(),
@@ -814,7 +814,7 @@ async fn custom_regex_tags_resolve_to_text_while_preserving_regex_validation() {
         let date_tag = local
             .tag_command_service()
             .define_tag(
-                shiro_core::application::library::tag::commands::CreateTagDefinitionCommand {
+                shiro_core::application::library::tag::commands::DefineTagCommand {
                     name: "Published".into(),
                     parent_id: None,
                     color: "#336699".into(),
@@ -828,7 +828,7 @@ async fn custom_regex_tags_resolve_to_text_while_preserving_regex_validation() {
         let plain_text_tag = local
             .tag_command_service()
             .define_tag(
-                shiro_core::application::library::tag::commands::CreateTagDefinitionCommand {
+                shiro_core::application::library::tag::commands::DefineTagCommand {
                     name: "Note".into(),
                     parent_id: None,
                     color: "#336699".into(),
@@ -842,7 +842,7 @@ async fn custom_regex_tags_resolve_to_text_while_preserving_regex_validation() {
         let none_tag = local
             .tag_command_service()
             .define_tag(
-                shiro_core::application::library::tag::commands::CreateTagDefinitionCommand {
+                shiro_core::application::library::tag::commands::DefineTagCommand {
                     name: "Favorite".into(),
                     parent_id: None,
                     color: "#336699".into(),
@@ -1093,7 +1093,7 @@ async fn local_runtime_manages_bookmarks_and_highlights_and_dispatches_errors() 
         .expect("import pdf");
 
     let bm = runtime
-        .create_bookmark(
+        .add_bookmark(
             epub.id.clone(),
             BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
@@ -1123,7 +1123,7 @@ async fn local_runtime_manages_bookmarks_and_highlights_and_dispatches_errors() 
         .unwrap();
     assert_eq!(cleared.label, None);
     runtime
-        .delete_bookmark(epub.id.clone(), bm.id.clone())
+        .remove_bookmark(epub.id.clone(), bm.id.clone())
         .await
         .unwrap();
     assert!(
@@ -1135,7 +1135,7 @@ async fn local_runtime_manages_bookmarks_and_highlights_and_dispatches_errors() 
     );
 
     let hl = runtime
-        .create_highlight(
+        .add_highlight(
             pdf.id.clone(),
             HighlightLocatorDto::Pdf {
                 page_index: 1,
@@ -1175,7 +1175,7 @@ async fn local_runtime_manages_bookmarks_and_highlights_and_dispatches_errors() 
     );
 
     let recolored = runtime
-        .change_highlight_appearance(
+        .restyle_highlight(
             pdf.id.clone(),
             hl.id.clone(),
             HighlightAppearanceDto {
@@ -1190,7 +1190,7 @@ async fn local_runtime_manages_bookmarks_and_highlights_and_dispatches_errors() 
 
     sink.clear();
     let mismatch = runtime
-        .create_highlight(
+        .add_highlight(
             epub.id.clone(),
             HighlightLocatorDto::Pdf {
                 page_index: 0,
@@ -1222,7 +1222,7 @@ async fn local_runtime_manages_bookmarks_and_highlights_and_dispatches_errors() 
 
     sink.clear();
     let bad_cfi = runtime
-        .create_highlight(
+        .add_highlight(
             epub.id,
             HighlightLocatorDto::Epub {
                 spine_index: Some(0),
@@ -1243,7 +1243,7 @@ async fn local_runtime_manages_bookmarks_and_highlights_and_dispatches_errors() 
     assert_eq!(bad_cfi.code, ErrorCode::BookInvalidEpubCfi.code());
     assert_eq!(sink.events().len(), 1);
 
-    runtime.delete_highlight(pdf.id.clone(), hl.id).await.unwrap();
+    runtime.remove_highlight(pdf.id.clone(), hl.id).await.unwrap();
     assert!(
         runtime
             .list_highlights(pdf.id, None, None)

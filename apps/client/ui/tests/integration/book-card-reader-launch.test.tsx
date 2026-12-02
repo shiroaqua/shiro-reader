@@ -246,7 +246,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     ).not.toBeInTheDocument()
   })
 
-  it("evicts mobile reader tabs on TrashList permanent delete and exposes Open in New Window in touch ActionSheet", async () => {
+  it("evicts mobile reader tabs on ArchivedBookList purge and exposes Open in New Window in touch ActionSheet", async () => {
     mockLightReaderEngine()
     const epubCloseSpy = vi
       .spyOn(readerBridge, "epubClose")
@@ -254,21 +254,21 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     tauriTestHost.setPlatform("android")
     tauriTestHost.onInvoke("trigger_long_press_haptic", () => undefined)
 
-    const trashedBook = makeBook({
+    const archivedBook = makeBook({
       id: "trash-evict-1",
       title: "Trashed Novel",
       book_type: "epub",
     })
-    const library = new FakeLibrary().seedTrash([
+    const library = new FakeLibrary().seedArchive([
       {
-        ...trashedBook,
-        deleted_at: "2026-01-02T00:00:00Z",
+        ...archivedBook,
+        archived_at: "2026-01-02T00:00:00Z",
       },
     ])
 
-    // Seed an active mobile reader tab for the trashed book
+    // Seed an active mobile reader tab for the archived book
     act(() => {
-      mobileReaderStore.openBook(trashedBook)
+      mobileReaderStore.openBook(archivedBook)
       mobileReaderStore.closeOverlay()
       const tab = mobileReaderStore.getSnapshot().tabs[0]!
       mobileReaderStore.updateSessionId(tab.tabId, "sess-trash-1")

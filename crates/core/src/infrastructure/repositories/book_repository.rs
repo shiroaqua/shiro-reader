@@ -131,11 +131,11 @@ impl BookTransaction for SqliteBookTransaction<'_> {
         &mut self,
         id: &BookId,
     ) -> Result<BookWriteGuard, BookRepositoryError> {
-        let (raw_hash, deleted_at) =
+        let (raw_hash, archived_at) =
             BookRecord::filter(BookRecord::fields().id().eq(id.as_uuid()))
                 .select((
                     BookRecord::fields().file_hash(),
-                    BookRecord::fields().deleted_at(),
+                    BookRecord::fields().archived_at(),
                 ))
                 .first()
                 .exec(&mut self.tx)
@@ -147,13 +147,13 @@ impl BookTransaction for SqliteBookTransaction<'_> {
         })?;
         Ok(BookWriteGuard {
             file_hash,
-            is_deleted: deleted_at.is_some(),
+            is_archived: archived_at.is_some(),
         })
     }
 
     async fn list_active_titles(&mut self) -> Result<HashSet<String>, BookRepositoryError> {
         Ok(
-            BookRecord::filter(BookRecord::fields().deleted_at().is_none())
+            BookRecord::filter(BookRecord::fields().archived_at().is_none())
                 .select(BookRecord::fields().title())
                 .exec(&mut self.tx)
                 .await
@@ -180,8 +180,8 @@ impl BookTransaction for SqliteBookTransaction<'_> {
         if fields.contains(BookFields::UPDATED_AT) {
             update.set_updated_at(DbTimestamp(entity.updated_at()));
         }
-        if fields.contains(BookFields::DELETED_AT) {
-            update.set_deleted_at(entity.deleted_at().map(DbTimestamp));
+        if fields.contains(BookFields::ARCHIVED_AT) {
+            update.set_archived_at(entity.archived_at().map(DbTimestamp));
         }
         update.exec(&mut self.tx).await.map_err(map_book_db_error)
     }
@@ -231,8 +231,8 @@ impl BookTransaction for SqliteBookTransaction<'_> {
         if fields.contains(BookMetadataFields::UPDATED_AT) {
             update.set_updated_at(DbTimestamp(entity.updated_at()));
         }
-        if fields.contains(BookMetadataFields::DELETED_AT) {
-            update.set_deleted_at(entity.deleted_at().map(DbTimestamp));
+        if fields.contains(BookMetadataFields::ARCHIVED_AT) {
+            update.set_archived_at(entity.archived_at().map(DbTimestamp));
         }
         update.exec(&mut self.tx).await.map_err(map_book_db_error)
     }
@@ -447,8 +447,8 @@ pub(crate) async fn apply_book_tag_change(
     if fields.contains(BookTagFields::UPDATED_AT) {
         update.set_updated_at(DbTimestamp(entity.updated_at()));
     }
-    if fields.contains(BookTagFields::DELETED_AT) {
-        update.set_deleted_at(entity.deleted_at().map(DbTimestamp));
+    if fields.contains(BookTagFields::ARCHIVED_AT) {
+        update.set_archived_at(entity.archived_at().map(DbTimestamp));
     }
     update.exec(executor).await
 }

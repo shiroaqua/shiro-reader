@@ -38,7 +38,7 @@ export const highlightActionPlugin: SelectionActionPlugin = {
   isAvailable: isAnnotationEligible,
   execute: async (ctx) => {
     if (!ctx.locator) return { outcome: "keep_open" }
-    await bookAnnotationStore.createHighlight({
+    await bookAnnotationStore.addHighlight({
       bookId: ctx.bookId,
       locator: ctx.locator,
       progression: ctx.progression ?? null,

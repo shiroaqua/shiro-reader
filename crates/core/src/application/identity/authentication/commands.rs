@@ -1,4 +1,4 @@
-pub struct LoginCommand {
+pub struct AuthenticateUserCommand {
     pub username: String,
     pub password: String,
 }
@@ -7,6 +7,6 @@ pub struct RefreshAccessTokenCommand {
     pub token: String,
 }
 
-pub struct LogoutCommand {
+pub struct RevokeSessionCommand {
     pub token: String,
 }

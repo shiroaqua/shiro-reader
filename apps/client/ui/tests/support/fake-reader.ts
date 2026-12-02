@@ -801,7 +801,7 @@ export function createMockReaderBridge(
       return structuredClone(item)
     },
 
-    async bookBookmarkCreate(input) {
+    async bookBookmarkAdd(input) {
       const locator = normalizeBookmarkLocator(input.locator)
       const progression = validateProgression(input.progression)
       const label = validateBookmarkLabel(input.label)
@@ -885,7 +885,7 @@ export function createMockReaderBridge(
       return structuredClone(updated)
     },
 
-    async bookBookmarkDelete(bookId, bookmarkId) {
+    async bookBookmarkRemove(bookId, bookmarkId) {
       const idx = bookmarks.findIndex(
         (entry) => entry.id === bookmarkId && entry.book_id === bookId
       )
@@ -922,7 +922,7 @@ export function createMockReaderBridge(
       return structuredClone(item)
     },
 
-    async bookHighlightCreate(input) {
+    async bookHighlightAdd(input) {
       const locator = normalizeHighlightLocator(input.locator)
       const progression = validateProgression(input.progression)
       const quote = validateHighlightQuote(input.quote)
@@ -952,7 +952,7 @@ export function createMockReaderBridge(
       return structuredClone(created)
     },
 
-    async bookHighlightAppearanceChange(bookId, highlightId, appearance) {
+    async bookHighlightRestyle(bookId, highlightId, appearance) {
       const nextAppearance = normalizeHighlightAppearance(appearance)
       const idx = highlights.findIndex(
         (entry) => entry.id === highlightId && entry.book_id === bookId
@@ -991,7 +991,7 @@ export function createMockReaderBridge(
       return structuredClone(updated)
     },
 
-    async bookHighlightDelete(bookId, highlightId) {
+    async bookHighlightRemove(bookId, highlightId) {
       const idx = highlights.findIndex(
         (entry) => entry.id === highlightId && entry.book_id === bookId
       )

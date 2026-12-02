@@ -10,7 +10,7 @@ use super::errors::TagDomainError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BookTagStatus {
     Active,
-    Deleted { deleted_at: Timestamp },
+    Archived { archived_at: Timestamp },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Display, AsRef, Into)]
@@ -175,7 +175,7 @@ impl TagValueRule {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TagDeleteStrategy {
+pub enum TagUndefineStrategy {
     Cascade,
     Promote,
 }

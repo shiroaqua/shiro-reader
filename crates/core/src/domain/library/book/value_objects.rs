@@ -20,7 +20,7 @@ pub struct BookHash(blake3::Hash);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BookStatus {
     Active,
-    Deleted { deleted_at: Timestamp },
+    Archived { archived_at: Timestamp },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display)]

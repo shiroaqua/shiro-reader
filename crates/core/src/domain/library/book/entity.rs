@@ -20,7 +20,7 @@ pub struct Book {
     hash: BookHash,
     created_at: Timestamp,
     updated_at: Timestamp,
-    deleted_at: Option<Timestamp>,
+    archived_at: Option<Timestamp>,
 }
 
 impl Book {
@@ -32,7 +32,7 @@ impl Book {
             hash,
             created_at,
             updated_at: created_at,
-            deleted_at: None,
+            archived_at: None,
         }
     }
 
@@ -42,7 +42,7 @@ impl Book {
         hash: BookHash,
         created_at: Timestamp,
         updated_at: Timestamp,
-        deleted_at: Option<Timestamp>,
+        archived_at: Option<Timestamp>,
     ) -> Self {
         Self {
             id,
@@ -50,7 +50,7 @@ impl Book {
             hash,
             created_at,
             updated_at,
-            deleted_at,
+            archived_at,
         }
     }
 
@@ -78,47 +78,47 @@ impl Book {
         self.updated_at
     }
 
-    pub fn deleted_at(&self) -> Option<Timestamp> {
-        self.deleted_at
+    pub fn archived_at(&self) -> Option<Timestamp> {
+        self.archived_at
     }
 
     pub fn status(&self) -> BookStatus {
-        match self.deleted_at {
-            Some(deleted_at) => BookStatus::Deleted { deleted_at },
+        match self.archived_at {
+            Some(archived_at) => BookStatus::Archived { archived_at },
             None => BookStatus::Active,
         }
     }
 
-    pub fn mark_deleted(&mut self) -> Result<BookChange<'_>, BookDomainError> {
+    pub fn archive(&mut self) -> Result<BookChange<'_>, BookDomainError> {
         if self.status() != BookStatus::Active {
-            return Err(BookDomainError::AlreadyDeleted);
+            return Err(BookDomainError::AlreadyArchived);
         }
         let now = Timestamp::now();
-        self.deleted_at = Some(now);
+        self.archived_at = Some(now);
         self.updated_at = now;
         Ok(BookChange::new(
             self,
-            BookFields::DELETED_AT | BookFields::UPDATED_AT,
+            BookFields::ARCHIVED_AT | BookFields::UPDATED_AT,
         ))
     }
 
     pub fn restore(&mut self, title: BookTitle) -> Result<BookChange<'_>, BookDomainError> {
         if self.status() == BookStatus::Active {
-            return Err(BookDomainError::NotDeleted);
+            return Err(BookDomainError::NotArchived);
         }
-        let mut fields = BookFields::DELETED_AT | BookFields::UPDATED_AT;
+        let mut fields = BookFields::ARCHIVED_AT | BookFields::UPDATED_AT;
         if self.title != title {
             self.title = title;
             fields |= BookFields::TITLE;
         }
-        self.deleted_at = None;
+        self.archived_at = None;
         self.updated_at = Timestamp::now();
         Ok(BookChange::new(self, fields))
     }
 
     pub fn rename(&mut self, new_title: BookTitle) -> Result<BookChange<'_>, BookDomainError> {
         if self.status() != BookStatus::Active {
-            return Err(BookDomainError::AlreadyDeleted);
+            return Err(BookDomainError::AlreadyArchived);
         }
         if self.title == new_title {
             return Err(BookDomainError::TitleUnchanged);
@@ -146,7 +146,7 @@ pub struct BookMetadata {
     identifier: Option<BookIdentifier>,
     created_at: Timestamp,
     updated_at: Timestamp,
-    deleted_at: Option<Timestamp>,
+    archived_at: Option<Timestamp>,
 }
 
 impl BookMetadata {
@@ -173,7 +173,7 @@ impl BookMetadata {
             identifier,
             created_at,
             updated_at: created_at,
-            deleted_at: None,
+            archived_at: None,
         }
     }
 
@@ -193,7 +193,7 @@ impl BookMetadata {
         identifier: Option<BookIdentifier>,
         created_at: Timestamp,
         updated_at: Timestamp,
-        deleted_at: Option<Timestamp>,
+        archived_at: Option<Timestamp>,
     ) -> Self {
         Self {
             book_id,
@@ -206,7 +206,7 @@ impl BookMetadata {
             identifier,
             created_at,
             updated_at,
-            deleted_at,
+            archived_at,
         }
     }
 
@@ -250,13 +250,13 @@ impl BookMetadata {
         self.updated_at
     }
 
-    pub fn deleted_at(&self) -> Option<Timestamp> {
-        self.deleted_at
+    pub fn archived_at(&self) -> Option<Timestamp> {
+        self.archived_at
     }
 
     pub fn status(&self) -> BookStatus {
-        match self.deleted_at {
-            Some(deleted_at) => BookStatus::Deleted { deleted_at },
+        match self.archived_at {
+            Some(archived_at) => BookStatus::Archived { archived_at },
             None => BookStatus::Active,
         }
     }
@@ -272,7 +272,7 @@ impl BookMetadata {
         identifier: Option<BookIdentifier>,
     ) -> Result<Option<BookMetadataChange<'_>>, BookMetadataDomainError> {
         if self.status() != BookStatus::Active {
-            return Err(BookMetadataDomainError::AlreadyDeleted);
+            return Err(BookMetadataDomainError::AlreadyArchived);
         }
         if !authors.is_empty() {
             BookAuthor::validate_list(&authors)?;
@@ -316,28 +316,28 @@ impl BookMetadata {
         Ok(Some(BookMetadataChange::new(self, fields)))
     }
 
-    pub fn mark_deleted(&mut self) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
+    pub fn archive(&mut self) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
         if self.status() != BookStatus::Active {
-            return Err(BookMetadataDomainError::AlreadyDeleted);
+            return Err(BookMetadataDomainError::AlreadyArchived);
         }
         let now = Timestamp::now();
-        self.deleted_at = Some(now);
+        self.archived_at = Some(now);
         self.updated_at = now;
         Ok(BookMetadataChange::new(
             self,
-            BookMetadataFields::DELETED_AT | BookMetadataFields::UPDATED_AT,
+            BookMetadataFields::ARCHIVED_AT | BookMetadataFields::UPDATED_AT,
         ))
     }
 
     pub fn restore(&mut self) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
         if self.status() == BookStatus::Active {
-            return Err(BookMetadataDomainError::NotDeleted);
+            return Err(BookMetadataDomainError::NotArchived);
         }
-        self.deleted_at = None;
+        self.archived_at = None;
         self.updated_at = Timestamp::now();
         Ok(BookMetadataChange::new(
             self,
-            BookMetadataFields::DELETED_AT | BookMetadataFields::UPDATED_AT,
+            BookMetadataFields::ARCHIVED_AT | BookMetadataFields::UPDATED_AT,
         ))
     }
 
@@ -349,7 +349,7 @@ impl BookMetadata {
         unchanged: BookMetadataDomainError,
     ) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
         if self.status() != BookStatus::Active {
-            return Err(BookMetadataDomainError::AlreadyDeleted);
+            return Err(BookMetadataDomainError::AlreadyArchived);
         }
         let target = slot(self);
         if *target == value {
@@ -389,7 +389,7 @@ impl BookMetadata {
         authors: Vec<BookAuthor>,
     ) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
         if self.status() != BookStatus::Active {
-            return Err(BookMetadataDomainError::AlreadyDeleted);
+            return Err(BookMetadataDomainError::AlreadyArchived);
         }
         BookAuthor::validate_list(&authors)?;
         if self.authors == authors {
@@ -405,7 +405,7 @@ impl BookMetadata {
 
     pub fn clear_authors(&mut self) -> Result<BookMetadataChange<'_>, BookMetadataDomainError> {
         if self.status() != BookStatus::Active {
-            return Err(BookMetadataDomainError::AlreadyDeleted);
+            return Err(BookMetadataDomainError::AlreadyArchived);
         }
         if self.authors.is_empty() {
             return Err(BookMetadataDomainError::AuthorsUnchanged);

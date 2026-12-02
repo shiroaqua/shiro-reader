@@ -1,22 +1,22 @@
 #[derive(Debug)]
-pub struct UserRegisterCommand {
+pub struct RegisterUserCommand {
     pub name: String,
     pub password: String,
 }
 
 #[derive(Debug)]
-pub struct UserUnregisterCommand {
+pub struct UnregisterUserCommand {
     pub id: String,
 }
 
 #[derive(Debug)]
-pub struct UserRenameCommand {
+pub struct RenameUserCommand {
     pub id: String,
     pub name: String,
 }
 
 #[derive(Debug)]
-pub struct UserChangePasswordCommand {
+pub struct ChangeUserPasswordCommand {
     pub id: String,
     pub password: String,
 }

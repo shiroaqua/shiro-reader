@@ -9,11 +9,10 @@ use shiro_core::{
     application::library::{
         book::{
             commands::{
-                ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
-                ClearBookmarkLabelCommand, CreateBookCommand, CreateBookmarkCommand,
-                CreateHighlightCommand, DeleteBookCommand, DeleteBookmarkCommand,
-                DeleteHighlightCommand, EditBookMetadataCommand, PermanentlyDeleteBooksCommand,
-                RestoreBookIdCommand,
+                AddBookCommand, AddBookmarkCommand, AddHighlightCommand, ArchiveBookCommand,
+                ChangeBookmarkLabelCommand, ClearBookmarkLabelCommand, EditBookMetadataCommand,
+                PurgeArchivedBooksCommand, RemoveBookmarkCommand, RemoveHighlightCommand,
+                RestoreBookCommand, RestyleHighlightCommand,
             },
             dto::{
                 BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto, HighlightAppearanceDto,
@@ -30,7 +29,7 @@ use shiro_core::{
         errors::LibraryApplicationError,
         ports::BookFileMetadata,
         tag::{
-            commands::{BindBookTagCommand, CreateTagDefinitionCommand, UndefineTagCommand},
+            commands::{BindBookTagCommand, DefineTagCommand, UndefineTagCommand},
             queries::GetBookTagsQuery,
         },
     },
@@ -39,7 +38,7 @@ use shiro_core::{
             locator::NavigationLocator,
             value_objects::BookType,
         },
-        tag::value_objects::TagDeleteStrategy,
+        tag::value_objects::TagUndefineStrategy,
     },
     infrastructure::library_runtime::LocalLibrary,
 };
@@ -122,7 +121,7 @@ async fn local_library_operates_without_identity_or_axum_and_persists_across_res
 
     let pdf_book = library
         .book_command_service()
-        .create_book(CreateBookCommand {
+        .add_book(AddBookCommand {
             title: "Smoke Pattern PDF".into(),
             file_hash: pdf_hash.clone(),
         })
@@ -132,7 +131,7 @@ async fn local_library_operates_without_identity_or_axum_and_persists_across_res
 
     let epub_book = library
         .book_command_service()
-        .create_book(CreateBookCommand {
+        .add_book(AddBookCommand {
             title: "Smoke Cover EPUB".into(),
             file_hash: epub_hash.clone(),
         })
@@ -160,7 +159,7 @@ async fn local_library_operates_without_identity_or_axum_and_persists_across_res
     // Create custom tag and bind it to the PDF book.
     let custom_tag = library
         .tag_command_service()
-        .define_tag(CreateTagDefinitionCommand {
+        .define_tag(DefineTagCommand {
             name: "Science".into(),
             parent_id: None,
             color: "#336699".into(),
@@ -273,7 +272,7 @@ async fn local_library_wal_checkpoint_keeps_database_self_contained_for_offline_
     let hash = upload_bytes(&library, &epub_bytes).await;
     let book = library
         .book_command_service()
-        .create_book(CreateBookCommand {
+        .add_book(AddBookCommand {
             title: "WAL Checkpoint Book".into(),
             file_hash: hash,
         })
@@ -318,7 +317,7 @@ async fn undefine_tag_promote_allows_child_with_same_name_as_deleted_parent() {
     // Case 1: Root tag "Same" -> child tag "Same" promoted to root.
     let root = library
         .tag_command_service()
-        .define_tag(CreateTagDefinitionCommand {
+        .define_tag(DefineTagCommand {
             name: "Same".into(),
             parent_id: None,
             color: "#112233".into(),
@@ -329,7 +328,7 @@ async fn undefine_tag_promote_allows_child_with_same_name_as_deleted_parent() {
         .expect("define root Same");
     let child = library
         .tag_command_service()
-        .define_tag(CreateTagDefinitionCommand {
+        .define_tag(DefineTagCommand {
             name: "Same".into(),
             parent_id: Some(root.id.clone()),
             color: "#445566".into(),
@@ -343,7 +342,7 @@ async fn undefine_tag_promote_allows_child_with_same_name_as_deleted_parent() {
         .tag_command_service()
         .undefine_tag(UndefineTagCommand {
             id: root.id.clone(),
-            strategy: TagDeleteStrategy::Promote,
+            strategy: TagUndefineStrategy::Promote,
         })
         .await
         .expect("promoting same-named child to root must succeed");
@@ -365,7 +364,7 @@ async fn undefine_tag_promote_allows_child_with_same_name_as_deleted_parent() {
     // Case 2: Nested Grandparent -> Parent("Nested") -> Child("Nested") promoted under Grandparent.
     let parent = library
         .tag_command_service()
-        .define_tag(CreateTagDefinitionCommand {
+        .define_tag(DefineTagCommand {
             name: "Nested".into(),
             parent_id: Some(child.id.clone()),
             color: "#223344".into(),
@@ -376,7 +375,7 @@ async fn undefine_tag_promote_allows_child_with_same_name_as_deleted_parent() {
         .expect("define parent Nested");
     let grandchild = library
         .tag_command_service()
-        .define_tag(CreateTagDefinitionCommand {
+        .define_tag(DefineTagCommand {
             name: "Nested".into(),
             parent_id: Some(parent.id.clone()),
             color: "#778899".into(),
@@ -390,7 +389,7 @@ async fn undefine_tag_promote_allows_child_with_same_name_as_deleted_parent() {
         .tag_command_service()
         .undefine_tag(UndefineTagCommand {
             id: parent.id.clone(),
-            strategy: TagDeleteStrategy::Promote,
+            strategy: TagUndefineStrategy::Promote,
         })
         .await
         .expect("promoting same-named grandchild under grandparent must succeed");
@@ -602,7 +601,7 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
     let hash = upload_bytes(&library, &epub_bytes).await;
     let created = library
         .book_command_service()
-        .create_book(CreateBookCommand {
+        .add_book(AddBookCommand {
             title: "Sample Metadata Book".into(),
             file_hash: hash,
         })
@@ -696,14 +695,14 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
         .await
         .expect("unchanged full edit is accepted");
 
-    // Soft-deleting blocks metadata access; restoring preserves the cleared metadata.
+    // Archiving blocks metadata access; restoring preserves the cleared metadata.
     reopened
         .book_command_service()
-        .delete_book(DeleteBookCommand {
+        .archive_book(ArchiveBookCommand {
             id: created.id.clone(),
         })
         .await
-        .expect("soft delete book");
+        .expect("archive book");
     assert!(matches!(
         reopened
             .book_query_service()
@@ -712,7 +711,7 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
             })
             .await,
         Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
+            BookApplicationError::AlreadyArchived
         ))
     ));
     assert!(matches!(
@@ -721,13 +720,13 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
             .edit_book_metadata(empty_book_metadata_edit(created.id.clone()))
             .await,
         Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
+            BookApplicationError::AlreadyArchived
         ))
     ));
 
     reopened
         .book_command_service()
-        .restore_book(RestoreBookIdCommand {
+        .restore_book(RestoreBookCommand {
             id: created.id.clone(),
         })
         .await
@@ -755,17 +754,17 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
         .await
         .expect("metadata edit succeeds again after restore");
 
-    // Permanent delete cascades removal of book_metadata row.
+    // Purging cascades removal of book_metadata row.
     reopened
         .book_command_service()
-        .delete_book(DeleteBookCommand {
+        .archive_book(ArchiveBookCommand {
             id: created.id.clone(),
         })
         .await
-        .expect("soft delete before permanent delete");
+        .expect("archive before purge");
     reopened
         .book_command_service()
-        .permanently_delete_books(PermanentlyDeleteBooksCommand {
+        .purge_archived_books(PurgeArchivedBooksCommand {
             ids: vec![created.id.clone()],
         })
         .await
@@ -797,7 +796,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
 
     let epub_book = library
         .book_command_service()
-        .create_book(CreateBookCommand {
+        .add_book(AddBookCommand {
             title: "Bookmarks EPUB".into(),
             file_hash: epub_hash,
         })
@@ -805,7 +804,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
         .expect("create epub book");
     let pdf_book = library
         .book_command_service()
-        .create_book(CreateBookCommand {
+        .add_book(AddBookCommand {
             title: "Bookmarks PDF".into(),
             file_hash: pdf_hash,
         })
@@ -815,7 +814,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     // 1. EPUB bookmarks normalize href, reject duplicates, support label updates & section queries.
     let bm1 = library
         .book_command_service()
-        .create_bookmark(CreateBookmarkCommand {
+        .add_bookmark(AddBookmarkCommand {
             book_id: epub_book.id.clone(),
             locator: BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
@@ -837,7 +836,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     assert!(matches!(
         library
             .book_command_service()
-            .create_bookmark(CreateBookmarkCommand {
+            .add_bookmark(AddBookmarkCommand {
                 book_id: epub_book.id.clone(),
                 locator: BookmarkLocatorDto::Epub {
                     spine_index: Some(0),
@@ -857,7 +856,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
 
     let bm2 = library
         .book_command_service()
-        .create_bookmark(CreateBookmarkCommand {
+        .add_bookmark(AddBookmarkCommand {
             book_id: epub_book.id.clone(),
             locator: BookmarkLocatorDto::Epub {
                 spine_index: Some(1),
@@ -896,7 +895,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     // 2. PDF bookmarks canonicalize -0.0 and detect duplicates via SQLite unique index.
     let pdf_bm = library
         .book_command_service()
-        .create_bookmark(CreateBookmarkCommand {
+        .add_bookmark(AddBookmarkCommand {
             book_id: pdf_book.id.clone(),
             locator: BookmarkLocatorDto::Pdf {
                 page_index: 3,
@@ -915,7 +914,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     assert!(matches!(
         library
             .book_command_service()
-            .create_bookmark(CreateBookmarkCommand {
+            .add_bookmark(AddBookmarkCommand {
                 book_id: pdf_book.id.clone(),
                 locator: BookmarkLocatorDto::Pdf {
                     page_index: 3,
@@ -945,7 +944,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     };
     let h1 = library
         .book_command_service()
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_book.id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.12),
@@ -961,7 +960,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
 
     let h1_merged = library
         .book_command_service()
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_book.id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.12),
@@ -977,7 +976,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
 
     let h2 = library
         .book_command_service()
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_book.id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.12),
@@ -991,7 +990,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
         .expect("stack underline h2");
     let h3 = library
         .book_command_service()
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_book.id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.12),
@@ -1005,7 +1004,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
         .expect("stack wavy underline h3");
     let h4 = library
         .book_command_service()
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_book.id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.12),
@@ -1019,7 +1018,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
         .expect("stack uncolored strikethrough h4");
     let h4_merged = library
         .book_command_service()
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_book.id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.12),
@@ -1035,7 +1034,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
 
     let h5 = library
         .book_command_service()
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_book.id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.12),
@@ -1049,7 +1048,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
         .expect("stack colored strikethrough h5");
     let h6 = library
         .book_command_service()
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_book.id.clone(),
             locator: HighlightLocatorDto::Epub {
                 spine_index: Some(0),
@@ -1083,7 +1082,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     // 4. Multi-page PDF highlight populates book_span_sections across every covered page.
     let pdf_hl = library
         .book_command_service()
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: pdf_book.id.clone(),
             locator: HighlightLocatorDto::Pdf {
                 page_index: 2,
@@ -1191,10 +1190,10 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
         .expect("clear bookmark label");
     assert_eq!(cleared.label, None);
 
-    // Changing h2 to match h1 merges into h1 and hard-deletes h2.
+    // Changing h2 to match h1 merges into h1 and removes h2.
     let merged_on_update = reopened
         .book_command_service()
-        .change_highlight_appearance(ChangeHighlightAppearanceCommand {
+        .restyle_highlight(RestyleHighlightCommand {
             book_id: epub_book.id.clone(),
             highlight_id: h2.id.clone(),
             appearance: HighlightAppearanceDto {
@@ -1221,15 +1220,15 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     // Hard delete h3 and pdf_bm permanently.
     reopened
         .book_command_service()
-        .delete_highlight(DeleteHighlightCommand {
+        .remove_highlight(RemoveHighlightCommand {
             book_id: epub_book.id.clone(),
             highlight_id: h3.id.clone(),
         })
         .await
-        .expect("hard delete h3");
+        .expect("remove h3");
     reopened
         .book_command_service()
-        .delete_bookmark(DeleteBookmarkCommand {
+        .remove_bookmark(RemoveBookmarkCommand {
             book_id: pdf_book.id.clone(),
             bookmark_id: pdf_bm.id.clone(),
         })
@@ -1280,14 +1279,14 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     assert!(remaining_epub_hl.iter().any(|h| h.id == h5.id));
     assert!(remaining_epub_hl.iter().any(|h| h.id == h6.id));
 
-    // 6. Book soft-delete blocks access, restore retains annotations, permanent delete cascades.
+    // 6. Book archiving blocks access, restore retains annotations, purge cascades.
     reopened_again
         .book_command_service()
-        .delete_book(DeleteBookCommand {
+        .archive_book(ArchiveBookCommand {
             id: epub_book.id.clone(),
         })
         .await
-        .expect("soft delete epub book");
+        .expect("archive epub book");
     assert!(matches!(
         reopened_again
             .book_query_service()
@@ -1298,7 +1297,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
             })
             .await,
         Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
+            BookApplicationError::AlreadyArchived
         ))
     ));
     assert!(matches!(
@@ -1311,13 +1310,13 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
             })
             .await,
         Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
+            BookApplicationError::AlreadyArchived
         ))
     ));
 
     reopened_again
         .book_command_service()
-        .restore_book(RestoreBookIdCommand {
+        .restore_book(RestoreBookCommand {
             id: epub_book.id.clone(),
         })
         .await
@@ -1335,21 +1334,21 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
 
     reopened_again
         .book_command_service()
-        .delete_book(DeleteBookCommand {
+        .archive_book(ArchiveBookCommand {
             id: epub_book.id.clone(),
         })
         .await
-        .expect("soft delete epub before permanent delete");
+        .expect("archive epub before purge");
     reopened_again
         .book_command_service()
-        .delete_book(DeleteBookCommand {
+        .archive_book(ArchiveBookCommand {
             id: pdf_book.id.clone(),
         })
         .await
-        .expect("soft delete pdf before permanent delete");
+        .expect("archive pdf before purge");
     reopened_again
         .book_command_service()
-        .permanently_delete_books(PermanentlyDeleteBooksCommand {
+        .purge_archived_books(PurgeArchivedBooksCommand {
             ids: vec![epub_book.id.clone(), pdf_book.id.clone()],
         })
         .await

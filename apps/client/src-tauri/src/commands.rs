@@ -2,9 +2,9 @@ use std::{io, path::PathBuf};
 
 use shiro_core::application::library::{
     book::dto::{
-        BookMetadataOutput, BookNavigationOutput, BookmarkLocatorDto, BookmarkOutput,
-        GetBookOutput, HighlightAppearanceDto, HighlightLocatorDto, HighlightOutput,
-        NavigationLocatorDto, TrashedBookOutput,
+        ArchivedBookOutput, BookMetadataOutput, BookNavigationOutput, BookmarkLocatorDto,
+        BookmarkOutput, GetBookOutput, HighlightAppearanceDto, HighlightLocatorDto,
+        HighlightOutput, NavigationLocatorDto,
     },
     tag::dto::BookTagOutput,
 };
@@ -21,8 +21,8 @@ use crate::{
     ClientAppState, android_import_notification,
     config::AppTheme,
     dto::{
-        BootstrapStateDto, DeleteTagStrategyDto, ImportPanelSnapshotDto, RestoreBooksResult,
-        TagDefinitionDto, TagTreeNodeDto, UpdateSettingsRequest,
+        BootstrapStateDto, ImportPanelSnapshotDto, RestoreBooksResult, TagDefinitionDto,
+        TagTreeNodeDto, UndefineTagStrategyDto, UpdateSettingsRequest,
     },
     epub_reader::{EpubSessionId, OpenEpubResponseDto},
     import_manager::{EnqueueImportItem, ImportSourceLocator},
@@ -317,12 +317,12 @@ pub async fn book_rename(
 }
 
 #[tauri::command]
-pub async fn books_delete(
+pub async fn books_archive(
     app: AppHandle,
     state: State<'_, ClientAppState>,
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.delete_books(ids.clone()).await?;
+    state.runtime.archive_books(ids.clone()).await?;
     state
         .reader_windows
         .evict_books(&app, &state.runtime, &ids)
@@ -331,14 +331,14 @@ pub async fn books_delete(
 }
 
 #[tauri::command]
-pub async fn trash_list(
+pub async fn archived_books_list(
     state: State<'_, ClientAppState>,
-) -> Result<Vec<TrashedBookOutput>, CommandErrorPayload> {
-    state.runtime.list_trash().await
+) -> Result<Vec<ArchivedBookOutput>, CommandErrorPayload> {
+    state.runtime.list_archived_books().await
 }
 
 #[tauri::command]
-pub async fn trash_restore(
+pub async fn archived_books_restore(
     state: State<'_, ClientAppState>,
     ids: Vec<String>,
 ) -> Result<RestoreBooksResult, CommandErrorPayload> {
@@ -346,12 +346,12 @@ pub async fn trash_restore(
 }
 
 #[tauri::command]
-pub async fn trash_permanently_delete(
+pub async fn archived_books_purge(
     app: AppHandle,
     state: State<'_, ClientAppState>,
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.permanently_delete_books(ids.clone()).await?;
+    state.runtime.purge_archived_books(ids.clone()).await?;
     state
         .reader_windows
         .evict_books(&app, &state.runtime, &ids)
@@ -411,7 +411,7 @@ pub async fn book_bookmark_get(
 }
 
 #[tauri::command]
-pub async fn book_bookmark_create(
+pub async fn book_bookmark_add(
     state: State<'_, ClientAppState>,
     book_id: String,
     locator: BookmarkLocatorDto,
@@ -420,7 +420,7 @@ pub async fn book_bookmark_create(
 ) -> Result<BookmarkOutput, CommandErrorPayload> {
     state
         .runtime
-        .create_bookmark(book_id, locator, progression, label)
+        .add_bookmark(book_id, locator, progression, label)
         .await
 }
 
@@ -450,12 +450,12 @@ pub async fn book_bookmark_label_clear(
 }
 
 #[tauri::command]
-pub async fn book_bookmark_delete(
+pub async fn book_bookmark_remove(
     state: State<'_, ClientAppState>,
     book_id: String,
     bookmark_id: String,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.delete_bookmark(book_id, bookmark_id).await
+    state.runtime.remove_bookmark(book_id, bookmark_id).await
 }
 
 #[tauri::command]
@@ -481,7 +481,7 @@ pub async fn book_highlight_get(
 }
 
 #[tauri::command]
-pub async fn book_highlight_create(
+pub async fn book_highlight_add(
     state: State<'_, ClientAppState>,
     book_id: String,
     locator: HighlightLocatorDto,
@@ -491,12 +491,12 @@ pub async fn book_highlight_create(
 ) -> Result<HighlightOutput, CommandErrorPayload> {
     state
         .runtime
-        .create_highlight(book_id, locator, progression, quote, appearance)
+        .add_highlight(book_id, locator, progression, quote, appearance)
         .await
 }
 
 #[tauri::command]
-pub async fn book_highlight_appearance_change(
+pub async fn book_highlight_restyle(
     state: State<'_, ClientAppState>,
     book_id: String,
     highlight_id: String,
@@ -504,17 +504,17 @@ pub async fn book_highlight_appearance_change(
 ) -> Result<HighlightOutput, CommandErrorPayload> {
     state
         .runtime
-        .change_highlight_appearance(book_id, highlight_id, appearance)
+        .restyle_highlight(book_id, highlight_id, appearance)
         .await
 }
 
 #[tauri::command]
-pub async fn book_highlight_delete(
+pub async fn book_highlight_remove(
     state: State<'_, ClientAppState>,
     book_id: String,
     highlight_id: String,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.delete_highlight(book_id, highlight_id).await
+    state.runtime.remove_highlight(book_id, highlight_id).await
 }
 
 // -----------------------------------------------------------------------------
@@ -921,7 +921,7 @@ pub async fn tag_recolor(
     id: String,
     color: String,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.change_tag_color(id, color).await
+    state.runtime.recolor_tag(id, color).await
 }
 
 #[tauri::command]
@@ -937,7 +937,7 @@ pub async fn tag_move(
 pub async fn tag_undefine(
     state: State<'_, ClientAppState>,
     id: String,
-    strategy: DeleteTagStrategyDto,
+    strategy: UndefineTagStrategyDto,
 ) -> Result<(), CommandErrorPayload> {
     state.runtime.undefine_tag(id, strategy).await
 }

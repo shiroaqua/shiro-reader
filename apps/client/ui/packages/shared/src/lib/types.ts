@@ -36,8 +36,8 @@ export interface EditableBookMetadata {
   identifier: string;
 }
 
-export interface TrashedBook extends Book {
-  deleted_at: string;
+export interface ArchivedBook extends Book {
+  archived_at: string;
 }
 
 export type TagValueType =

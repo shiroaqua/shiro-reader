@@ -3,28 +3,28 @@ use crate::application::library::book::dto::{
 };
 
 #[derive(Debug)]
-pub struct CreateBookCommand {
+pub struct AddBookCommand {
     pub title: String,
     pub file_hash: String,
 }
 
 #[derive(Debug)]
-pub struct DeleteBookCommand {
+pub struct ArchiveBookCommand {
     pub id: String,
 }
 
 #[derive(Debug)]
-pub struct DeleteBooksCommand {
+pub struct ArchiveBooksCommand {
     pub ids: Vec<String>,
 }
 
 #[derive(Debug)]
-pub struct RestoreBookIdCommand {
+pub struct RestoreBookCommand {
     pub id: String,
 }
 
 #[derive(Debug)]
-pub struct PermanentlyDeleteBooksCommand {
+pub struct PurgeArchivedBooksCommand {
     pub ids: Vec<String>,
 }
 
@@ -47,7 +47,7 @@ pub struct EditBookMetadataCommand {
 }
 
 #[derive(Debug, Clone)]
-pub struct CreateBookmarkCommand {
+pub struct AddBookmarkCommand {
     pub book_id: String,
     pub locator: BookmarkLocatorDto,
     pub progression: Option<f64>,
@@ -68,13 +68,13 @@ pub struct ClearBookmarkLabelCommand {
 }
 
 #[derive(Debug, Clone)]
-pub struct DeleteBookmarkCommand {
+pub struct RemoveBookmarkCommand {
     pub book_id: String,
     pub bookmark_id: String,
 }
 
 #[derive(Debug, Clone)]
-pub struct CreateHighlightCommand {
+pub struct AddHighlightCommand {
     pub book_id: String,
     pub locator: HighlightLocatorDto,
     pub progression: Option<f64>,
@@ -83,14 +83,14 @@ pub struct CreateHighlightCommand {
 }
 
 #[derive(Debug, Clone)]
-pub struct ChangeHighlightAppearanceCommand {
+pub struct RestyleHighlightCommand {
     pub book_id: String,
     pub highlight_id: String,
     pub appearance: HighlightAppearanceDto,
 }
 
 #[derive(Debug, Clone)]
-pub struct DeleteHighlightCommand {
+pub struct RemoveHighlightCommand {
     pub book_id: String,
     pub highlight_id: String,
 }

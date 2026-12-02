@@ -44,7 +44,7 @@ pub struct BookRecord {
     pub file_hash: String,
     pub created_at: DbTimestamp,
     pub updated_at: DbTimestamp,
-    pub deleted_at: Option<DbTimestamp>,
+    pub archived_at: Option<DbTimestamp>,
 }
 
 impl BookRecord {
@@ -55,7 +55,7 @@ impl BookRecord {
             .file_hash(self.file_hash)
             .created_at(self.created_at)
             .updated_at(self.updated_at)
-            .deleted_at(self.deleted_at)
+            .archived_at(self.archived_at)
     }
 }
 
@@ -73,7 +73,7 @@ pub struct BookMetadataRecord {
     pub identifier: Option<String>,
     pub created_at: DbTimestamp,
     pub updated_at: DbTimestamp,
-    pub deleted_at: Option<DbTimestamp>,
+    pub archived_at: Option<DbTimestamp>,
 }
 
 impl BookMetadataRecord {
@@ -89,7 +89,7 @@ impl BookMetadataRecord {
             .identifier(self.identifier)
             .created_at(self.created_at)
             .updated_at(self.updated_at)
-            .deleted_at(self.deleted_at)
+            .archived_at(self.archived_at)
     }
 }
 
@@ -130,7 +130,7 @@ pub struct BookTagRecord {
     pub value: Option<String>,
     pub created_at: DbTimestamp,
     pub updated_at: DbTimestamp,
-    pub deleted_at: Option<DbTimestamp>,
+    pub archived_at: Option<DbTimestamp>,
 }
 
 impl BookTagRecord {
@@ -141,7 +141,7 @@ impl BookTagRecord {
             .value(self.value)
             .created_at(self.created_at)
             .updated_at(self.updated_at)
-            .deleted_at(self.deleted_at)
+            .archived_at(self.archived_at)
     }
 }
 
@@ -310,7 +310,7 @@ pub(in crate::infrastructure) fn book_to_record(book: Book) -> BookRecord {
         file_hash: inner.hash.as_hash().to_hex().to_string(),
         created_at: DbTimestamp(inner.created_at),
         updated_at: DbTimestamp(inner.updated_at),
-        deleted_at: inner.deleted_at.map(DbTimestamp),
+        archived_at: inner.archived_at.map(DbTimestamp),
     }
 }
 
@@ -324,7 +324,7 @@ pub(in crate::infrastructure) fn record_to_book(record: BookRecord) -> anyhow::R
         BookHash::new(file_hash),
         record.created_at.0,
         record.updated_at.0,
-        record.deleted_at.map(|ts| ts.0),
+        record.archived_at.map(|ts| ts.0),
     ))
 }
 
@@ -341,7 +341,7 @@ pub(in crate::infrastructure) fn metadata_to_record(metadata: BookMetadata) -> B
         identifier: inner.identifier.map(Into::into),
         created_at: DbTimestamp(inner.created_at),
         updated_at: DbTimestamp(inner.updated_at),
-        deleted_at: inner.deleted_at.map(DbTimestamp),
+        archived_at: inner.archived_at.map(DbTimestamp),
     }
 }
 
@@ -376,7 +376,7 @@ pub(in crate::infrastructure) fn record_to_metadata(
             .transpose()?,
         record.created_at.0,
         record.updated_at.0,
-        record.deleted_at.map(|ts| ts.0),
+        record.archived_at.map(|ts| ts.0),
     ))
 }
 
@@ -418,7 +418,7 @@ pub(in crate::infrastructure) fn book_tag_to_record(binding: BookTag) -> BookTag
         value: inner.value,
         created_at: DbTimestamp(inner.created_at),
         updated_at: DbTimestamp(inner.updated_at),
-        deleted_at: inner.deleted_at.map(DbTimestamp),
+        archived_at: inner.archived_at.map(DbTimestamp),
     }
 }
 
@@ -429,7 +429,7 @@ pub(in crate::infrastructure) fn record_to_book_tag(record: BookTagRecord) -> Bo
         record.value,
         record.created_at.0,
         record.updated_at.0,
-        record.deleted_at.map(|ts| ts.0),
+        record.archived_at.map(|ts| ts.0),
     )
 }
 

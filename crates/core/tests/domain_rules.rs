@@ -28,7 +28,7 @@ use shiro_core::domain::library::{
         entity::TagDefinition,
         errors::TagDomainError,
         tree::TagTree,
-        value_objects::{TagColor, TagDeleteStrategy, TagId, TagName, TagValueRule},
+        value_objects::{TagColor, TagId, TagName, TagUndefineStrategy, TagValueRule},
     },
 };
 
@@ -60,24 +60,24 @@ fn book_lifecycle_tracks_dirty_fields_and_enforces_state_invariants() {
     assert_eq!(
         book.restore(BookTitle::parse("Renamed Title").unwrap())
             .unwrap_err(),
-        BookDomainError::NotDeleted
+        BookDomainError::NotArchived
     );
 
-    // Marking deleted flips status and tracks DELETED_AT | UPDATED_AT.
-    let delete_change = book.mark_deleted().unwrap();
+    // Archiving flips status and tracks ARCHIVED_AT | UPDATED_AT.
+    let archive_change = book.archive().unwrap();
     assert_eq!(
-        delete_change.fields(),
-        BookFields::DELETED_AT | BookFields::UPDATED_AT
+        archive_change.fields(),
+        BookFields::ARCHIVED_AT | BookFields::UPDATED_AT
     );
-    assert!(matches!(book.status(), BookStatus::Deleted { .. }));
+    assert!(matches!(book.status(), BookStatus::Archived { .. }));
     assert_eq!(
-        book.mark_deleted().unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        book.archive().unwrap_err(),
+        BookDomainError::AlreadyArchived
     );
     assert_eq!(
         book.rename(BookTitle::parse("Another").unwrap())
             .unwrap_err(),
-        BookDomainError::AlreadyDeleted
+        BookDomainError::AlreadyArchived
     );
 
     // Restoring with a conflict-resolved title marks TITLE as dirty too.
@@ -86,7 +86,7 @@ fn book_lifecycle_tracks_dirty_fields_and_enforces_state_invariants() {
         .unwrap();
     assert_eq!(
         restore_change.fields(),
-        BookFields::DELETED_AT | BookFields::UPDATED_AT | BookFields::TITLE
+        BookFields::ARCHIVED_AT | BookFields::UPDATED_AT | BookFields::TITLE
     );
     assert_eq!(book.status(), BookStatus::Active);
 
@@ -99,7 +99,7 @@ fn book_lifecycle_tracks_dirty_fields_and_enforces_state_invariants() {
         inner.hash,
         inner.created_at,
         inner.updated_at,
-        inner.deleted_at,
+        inner.archived_at,
     );
     assert_eq!(reconstructed, cloned);
 }
@@ -200,21 +200,21 @@ fn tag_tree_rejects_cycles_and_plans_cascade_and_promote_deletes() {
     assert_eq!(planned_move.id(), &grandchild_id);
     assert_eq!(planned_move.parent_id(), Some(&root_id));
 
-    // Cascade delete emits descendants before ancestors.
+    // Cascade undefine emits descendants before ancestors.
     let cascade = tree
-        .plan_delete(&root_id, TagDeleteStrategy::Cascade)
+        .plan_undefine(&root_id, TagUndefineStrategy::Cascade)
         .unwrap();
     assert_eq!(
-        cascade.deleted_ids(),
+        cascade.removed_ids(),
         &[grandchild_id.clone(), child_id.clone(), root_id.clone()]
     );
     assert!(cascade.promoted_children().is_empty());
 
-    // Promote delete re-parents direct children to the deleted node's parent.
+    // Promote undefine re-parents direct children to the removed node's parent.
     let promote = tree
-        .plan_delete(&child_id, TagDeleteStrategy::Promote)
+        .plan_undefine(&child_id, TagUndefineStrategy::Promote)
         .unwrap();
-    assert_eq!(promote.deleted_ids(), &[child_id]);
+    assert_eq!(promote.removed_ids(), &[child_id]);
     assert_eq!(promote.promoted_children().len(), 1);
     assert_eq!(promote.promoted_children()[0].id(), &grandchild_id);
     assert_eq!(promote.promoted_children()[0].parent_id(), Some(&root_id));
@@ -1259,7 +1259,7 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
     assert_eq!(meta.language(), None);
     assert_eq!(meta.description(), None);
     assert_eq!(meta.identifier(), None);
-    assert_eq!(meta.deleted_at(), None);
+    assert_eq!(meta.archived_at(), None);
 
     // Clearing already-empty fields is rejected as unchanged for every field.
     assert_eq!(
@@ -1294,7 +1294,7 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
     // Restoring active metadata fails.
     assert_eq!(
         meta.restore().unwrap_err(),
-        BookMetadataDomainError::NotDeleted
+        BookMetadataDomainError::NotArchived
     );
 
     let sub_change = meta
@@ -1511,89 +1511,89 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
         .change_publisher(BookPublisher::parse("O'Reilly").unwrap())
         .unwrap();
 
-    // Soft delete tracks DELETED_AT | UPDATED_AT and blocks mutations + clears + duplicate deletes.
-    let delete_change = meta.mark_deleted().unwrap();
+    // Archiving tracks ARCHIVED_AT | UPDATED_AT and blocks mutations + clears + duplicate archives.
+    let archive_change = meta.archive().unwrap();
     assert_eq!(
-        delete_change.fields(),
-        BookMetadataFields::DELETED_AT | BookMetadataFields::UPDATED_AT
+        archive_change.fields(),
+        BookMetadataFields::ARCHIVED_AT | BookMetadataFields::UPDATED_AT
     );
-    assert!(matches!(meta.status(), BookStatus::Deleted { .. }));
+    assert!(matches!(meta.status(), BookStatus::Archived { .. }));
     assert_eq!(
-        meta.mark_deleted().unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        meta.archive().unwrap_err(),
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.change_subtitle(BookSubtitle::parse("Blocked").unwrap())
             .unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.change_authors(vec![BookAuthor::parse("Blocked").unwrap()])
             .unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.clear_subtitle().unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.clear_authors().unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.change_publisher(BookPublisher::parse("Blocked").unwrap())
             .unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.change_published_date(BookPublishedDate::parse("2025").unwrap())
             .unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.change_language(BookLanguage::parse("en").unwrap())
             .unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.change_description(BookDescription::parse("Blocked").unwrap())
             .unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.change_identifier(BookIdentifier::parse("978-0-306-40615-7").unwrap())
             .unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.clear_publisher().unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.clear_published_date().unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.clear_language().unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.clear_description().unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
     assert_eq!(
         meta.clear_identifier().unwrap_err(),
-        BookMetadataDomainError::AlreadyDeleted
+        BookMetadataDomainError::AlreadyArchived
     );
 
-    // Restore clears deleted_at and tracks DELETED_AT | UPDATED_AT.
+    // Restore clears archived_at and tracks ARCHIVED_AT | UPDATED_AT.
     let restore_change = meta.restore().unwrap();
     assert_eq!(
         restore_change.fields(),
-        BookMetadataFields::DELETED_AT | BookMetadataFields::UPDATED_AT
+        BookMetadataFields::ARCHIVED_AT | BookMetadataFields::UPDATED_AT
     );
     assert_eq!(meta.status(), BookStatus::Active);
-    assert_eq!(meta.deleted_at(), None);
+    assert_eq!(meta.archived_at(), None);
 
     // Reconstruct round-trip preserves all 11 fields.
     let expected = meta.clone();
@@ -1609,7 +1609,7 @@ fn book_metadata_entity_tracks_dirty_fields_and_round_trips() {
         inner.identifier,
         inner.created_at,
         inner.updated_at,
-        inner.deleted_at,
+        inner.archived_at,
     );
     assert_eq!(reconstructed, expected);
 }
@@ -1877,11 +1877,11 @@ fn book_span_colors_styles_appearances_and_lifecycle_enforce_invariants() {
     .unwrap();
     assert!(span.is_highlight());
     assert_eq!(
-        span.change_appearance(strike_no_color).unwrap_err(),
+        span.restyle(strike_no_color).unwrap_err(),
         BookSpanDomainError::AppearanceUnchanged
     );
 
-    let change = span.change_appearance(strike_colored.clone()).unwrap();
+    let change = span.restyle(strike_colored.clone()).unwrap();
     assert_eq!(
         change.fields(),
         BookSpanFields::APPEARANCE | BookSpanFields::UPDATED_AT

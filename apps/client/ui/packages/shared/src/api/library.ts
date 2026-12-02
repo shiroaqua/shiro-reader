@@ -9,19 +9,18 @@ export const library = {
       getMetadata: (id: string) => tauriBridge.bookMetadataGet(id),
       editMetadata: (id: string, metadata: EditableBookMetadata) =>
         tauriBridge.bookMetadataEdit(id, metadata),
-      delete: (id: string) => tauriBridge.booksDelete([id]),
-      deleteBatch: (ids: string[]) => tauriBridge.booksDelete(ids),
+      archive: (id: string) => tauriBridge.booksArchive([id]),
+      archiveBatch: (ids: string[]) => tauriBridge.booksArchive(ids),
       getTags: (id: string) => tauriBridge.bookTagsList(id),
       bindTag: (...args: Parameters<(typeof tauriBridge)["bookTagBind"]>) =>
         tauriBridge.bookTagBind(...args),
       unbindTag: (id: string, tagId: string) =>
         tauriBridge.bookTagUnbind(id, tagId),
     },
-    trash: {
-      list: () => tauriBridge.trashList(),
-      restoreBatch: (ids: string[]) => tauriBridge.trashRestore(ids),
-      permanentlyDeleteBatch: (ids: string[]) =>
-        tauriBridge.trashPermanentlyDelete(ids),
+    archive: {
+      list: () => tauriBridge.archivedBooksList(),
+      restoreBatch: (ids: string[]) => tauriBridge.archivedBooksRestore(ids),
+      purgeBatch: (ids: string[]) => tauriBridge.archivedBooksPurge(ids),
     },
   },
   tag: {

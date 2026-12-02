@@ -14,11 +14,10 @@ use shiro_core::{
     application::library::{
         book::{
             commands::{
-                ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
-                ClearBookmarkLabelCommand, CreateBookCommand, CreateBookmarkCommand,
-                CreateHighlightCommand, DeleteBookCommand, DeleteBookmarkCommand,
-                DeleteHighlightCommand, EditBookMetadataCommand, PermanentlyDeleteBooksCommand,
-                RestoreBookIdCommand,
+                AddBookCommand, AddBookmarkCommand, AddHighlightCommand, ArchiveBookCommand,
+                ChangeBookmarkLabelCommand, ClearBookmarkLabelCommand, EditBookMetadataCommand,
+                PurgeArchivedBooksCommand, RemoveBookmarkCommand, RemoveHighlightCommand,
+                RestoreBookCommand, RestyleHighlightCommand,
             },
             dto::{
                 BookFileDescriptor, BookMetadataOutput, BookNavigationOutput, BookmarkLocatorDto,
@@ -46,7 +45,7 @@ use shiro_core::{
             TagRepository, TagRepositoryError, TagTransaction,
         },
         tag::{
-            commands::{BindBookTagCommand, CreateTagDefinitionCommand, UndefineTagCommand},
+            commands::{BindBookTagCommand, DefineTagCommand, UndefineTagCommand},
             errors::TagApplicationError,
             queries::GetBookTagsQuery,
             service::{TagCommandService, TagQueryService},
@@ -78,7 +77,7 @@ use shiro_core::{
         tag::{
             entity::{BookTag, BookTagChange, TagDefinition, TagDefinitionChange},
             errors::TagDomainError,
-            value_objects::{TagColor, TagDeleteStrategy, TagId, TagName, TagValueRule},
+            value_objects::{TagColor, TagId, TagName, TagUndefineStrategy, TagValueRule},
         },
     },
     infrastructure::db::{
@@ -476,7 +475,7 @@ fn to_book_record(book: &Book) -> BookRecord {
         file_hash: inner.hash.as_hash().to_hex().to_string(),
         created_at: DbTimestamp(inner.created_at),
         updated_at: DbTimestamp(inner.updated_at),
-        deleted_at: inner.deleted_at.map(DbTimestamp),
+        archived_at: inner.archived_at.map(DbTimestamp),
     }
 }
 
@@ -493,7 +492,7 @@ fn to_metadata_record(metadata: &BookMetadata) -> BookMetadataRecord {
         identifier: inner.identifier.map(Into::into),
         created_at: DbTimestamp(inner.created_at),
         updated_at: DbTimestamp(inner.updated_at),
-        deleted_at: inner.deleted_at.map(DbTimestamp),
+        archived_at: inner.archived_at.map(DbTimestamp),
     }
 }
 
@@ -519,7 +518,7 @@ fn to_book_tag_record(binding: &BookTag) -> BookTagRecord {
         value: inner.value,
         created_at: DbTimestamp(inner.created_at),
         updated_at: DbTimestamp(inner.updated_at),
-        deleted_at: inner.deleted_at.map(DbTimestamp),
+        archived_at: inner.archived_at.map(DbTimestamp),
     }
 }
 
@@ -666,7 +665,7 @@ impl MockBookRepository {
             .map(|book| {
                 let mut meta = BookMetadata::empty(book.id().clone());
                 if book.status() != BookStatus::Active {
-                    let _ = meta.mark_deleted();
+                    let _ = meta.archive();
                 }
                 (book.id().clone(), meta)
             })
@@ -800,7 +799,7 @@ impl BookTransaction for MockBookTransaction {
             .ok_or(BookRepositoryError::NotFound)?;
         Ok(BookWriteGuard {
             file_hash: *book.hash(),
-            is_deleted: book.status() != BookStatus::Active,
+            is_archived: book.status() != BookStatus::Active,
         })
     }
 
@@ -1474,13 +1473,13 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
     );
     let active_id = active.id().to_string();
 
-    let mut trashed = Book::new(
+    let mut archived = Book::new(
         BookId::new(),
-        BookTitle::parse("Trashed Book").unwrap(),
+        BookTitle::parse("Archived Book").unwrap(),
         BookHash::new(hash),
     );
-    let trashed_id = trashed.id().to_string();
-    let _ = trashed.mark_deleted().unwrap();
+    let archived_id = archived.id().to_string();
+    let _ = archived.archive().unwrap();
 
     let missing_file_hash = blake3::hash(b"missing-from-store");
     let orphan_book = Book::new(
@@ -1490,7 +1489,7 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
     );
     let orphan_id = orphan_book.id().to_string();
 
-    let repo = MockBookRepository::with_books(vec![active, trashed, orphan_book], HashSet::new()).await;
+    let repo = MockBookRepository::with_books(vec![active, archived, orphan_book], HashSet::new()).await;
     let store = MockBookFileStore::default();
     store.insert_book_file(hash, BookType::EPUB, payload.clone());
     store.set_cover(hash, cover_bytes.clone(), "image/png");
@@ -1499,11 +1498,11 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
     let mut cmd_service = BookCommandService::new(repo.clone(), Arc::clone(&bookfile));
     let query_service = BookQueryService::new(repo.db(), bookfile);
 
-    for id in [&active_id, &trashed_id] {
+    for id in [&active_id, &archived_id] {
         let (mut cover_stream, mime) = query_service
             .get_cover(GetBookCoverQuery { id: id.clone() })
             .await
-            .expect("cover read succeeds for active and trashed books");
+            .expect("cover read succeeds for active and archived books");
         assert_eq!(mime, "image/png");
         let mut collected_cover = Vec::new();
         while let Some(chunk) = cover_stream.next().await {
@@ -1514,7 +1513,7 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
         let descriptor = query_service
             .get_book_file_descriptor(GetBookFileDescriptorQuery { id: id.clone() })
             .await
-            .expect("book file descriptor succeeds for active and trashed books");
+            .expect("book file descriptor succeeds for active and archived books");
         assert_eq!(
             descriptor,
             BookFileDescriptor {
@@ -1531,7 +1530,7 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
                 length: Some(6),
             })
             .await
-            .expect("open book range succeeds for active and trashed books");
+            .expect("open book range succeeds for active and archived books");
         assert_eq!(opened_desc, descriptor);
         assert_eq!(opened.total_size, payload.len() as u64);
         assert_eq!(opened.offset, 4);
@@ -1541,29 +1540,29 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
         assert_eq!(slice.as_slice(), b"456789");
     }
 
-    // Permanent deletion causes all file-backed reads to return NotFound.
+    // Purging causes all file-backed reads to return NotFound.
     cmd_service
-        .permanently_delete_books(PermanentlyDeleteBooksCommand {
-            ids: vec![trashed_id.clone()],
+        .purge_archived_books(PurgeArchivedBooksCommand {
+            ids: vec![archived_id.clone()],
         })
         .await
         .unwrap();
     for purged_res in [
         query_service
             .get_cover(GetBookCoverQuery {
-                id: trashed_id.clone(),
+                id: archived_id.clone(),
             })
             .await
             .map(|_| ()),
         query_service
             .get_book_file_descriptor(GetBookFileDescriptorQuery {
-                id: trashed_id.clone(),
+                id: archived_id.clone(),
             })
             .await
             .map(|_| ()),
         query_service
             .open_book_file_range(OpenBookFileRangeQuery {
-                id: trashed_id,
+                id: archived_id,
                 offset: 0,
                 length: None,
             })
@@ -1604,13 +1603,13 @@ async fn book_service_get_file_info_and_open_range_enforce_active_status_and_exi
 #[tokio::test]
 async fn book_service_restore_exhausted_suffixes_and_missing_book_type_map_to_application_errors() {
     let hash = blake3::hash(b"book-bytes");
-    let mut trashed = Book::new(
+    let mut archived = Book::new(
         BookId::new(),
         BookTitle::parse("Title").unwrap(),
         BookHash::new(hash),
     );
-    let trashed_id = trashed.id().to_string();
-    let _ = trashed.mark_deleted().unwrap();
+    let archived_id = archived.id().to_string();
+    let _ = archived.archive().unwrap();
 
     let mut occupied = HashSet::new();
     occupied.insert("Title".to_owned());
@@ -1618,16 +1617,16 @@ async fn book_service_restore_exhausted_suffixes_and_missing_book_type_map_to_ap
         occupied.insert(format!("Title ({suffix})"));
     }
 
-    let repo = MockBookRepository::with_books(vec![trashed.clone()], occupied).await;
+    let repo = MockBookRepository::with_books(vec![archived.clone()], occupied).await;
     let store = MockBookFileStore::default();
-    // Intentionally leave book type missing for hash -> list_trashed_books and list_books reflect Unsupported.
+    // Intentionally leave book type missing for hash -> list_archived_books and list_books reflect Unsupported.
     store.insert_existing(hash, None);
     let bookfile = Arc::new(BookFileService::new(store));
     let mut cmd_service = BookCommandService::new(repo.clone(), Arc::clone(&bookfile));
     let query_service = BookQueryService::new(repo.db(), bookfile);
 
     let restore_err = cmd_service
-        .restore_book(RestoreBookIdCommand { id: trashed_id })
+        .restore_book(RestoreBookCommand { id: archived_id })
         .await
         .unwrap_err();
     assert!(matches!(
@@ -1635,9 +1634,9 @@ async fn book_service_restore_exhausted_suffixes_and_missing_book_type_map_to_ap
         LibraryApplicationError::Book(BookApplicationError::TitleConflict)
     ));
 
-    let trash_err = query_service.list_trashed_books().await.unwrap_err();
+    let archived_err = query_service.list_archived_books().await.unwrap_err();
     assert!(matches!(
-        trash_err,
+        archived_err,
         LibraryApplicationError::BookFile(BookFileApplicationError::Unsupported)
     ));
 
@@ -1678,7 +1677,7 @@ async fn tag_service_reflects_corrupted_tag_tree_from_repository_as_application_
     let err = cmd_service
         .undefine_tag(UndefineTagCommand {
             id: orphan_id,
-            strategy: TagDeleteStrategy::Promote,
+            strategy: TagUndefineStrategy::Promote,
         })
         .await
         .unwrap_err();
@@ -1693,7 +1692,7 @@ async fn tag_service_reflects_corrupted_tag_tree_from_repository_as_application_
     let mut tag_cmd = TagCommandService::new(book_repo.tag_repo());
     let tag_query = TagQueryService::new(book_repo.db());
     let root_b = tag_cmd
-        .define_tag(CreateTagDefinitionCommand {
+        .define_tag(DefineTagCommand {
             name: "Beta".into(),
             parent_id: None,
             color: "#112233".into(),
@@ -1703,7 +1702,7 @@ async fn tag_service_reflects_corrupted_tag_tree_from_repository_as_application_
         .await
         .unwrap();
     let root_a = tag_cmd
-        .define_tag(CreateTagDefinitionCommand {
+        .define_tag(DefineTagCommand {
             name: "Alpha".into(),
             parent_id: None,
             color: "#445566".into(),
@@ -1713,7 +1712,7 @@ async fn tag_service_reflects_corrupted_tag_tree_from_repository_as_application_
         .await
         .unwrap();
     let child_a1 = tag_cmd
-        .define_tag(CreateTagDefinitionCommand {
+        .define_tag(DefineTagCommand {
             name: "SubAlpha".into(),
             parent_id: Some(root_a.id.clone()),
             color: "#778899".into(),
@@ -2084,13 +2083,13 @@ async fn book_service_get_book_navigation_returns_navigation_and_enforces_invari
     );
     let active_id = active.id().to_string();
 
-    let mut trashed = Book::new(
+    let mut archived = Book::new(
         BookId::new(),
-        BookTitle::parse("Trashed Book").unwrap(),
+        BookTitle::parse("Archived Book").unwrap(),
         BookHash::new(hash),
     );
-    let trashed_id = trashed.id().to_string();
-    let _ = trashed.mark_deleted().unwrap();
+    let archived_id = archived.id().to_string();
+    let _ = archived.archive().unwrap();
 
     let missing_file_hash = blake3::hash(b"missing-nav-file");
     let orphan_book = Book::new(
@@ -2124,7 +2123,7 @@ async fn book_service_get_book_navigation_returns_navigation_and_enforces_invari
     .unwrap();
 
     let repo =
-        MockBookRepository::with_books(vec![active, trashed, orphan_book], HashSet::new()).await;
+        MockBookRepository::with_books(vec![active, archived, orphan_book], HashSet::new()).await;
     let store = MockBookFileStore::default();
     store.insert_book_file(hash, BookType::EPUB, payload);
     store.set_navigation(hash, nav);
@@ -2133,11 +2132,11 @@ async fn book_service_get_book_navigation_returns_navigation_and_enforces_invari
     let mut cmd_service = BookCommandService::new(repo.clone(), Arc::clone(&bookfile));
     let query_service = BookQueryService::new(repo.db(), bookfile);
 
-    for id in [&active_id, &trashed_id] {
+    for id in [&active_id, &archived_id] {
         let output = query_service
             .get_book_navigation(GetBookNavigationQuery { id: id.clone() })
             .await
-            .expect("book navigation succeeds for active and trashed books");
+            .expect("book navigation succeeds for active and archived books");
         assert_eq!(output.total_weight, 100);
         assert_eq!(output.linear_units.len(), 1);
         assert_eq!(output.toc.len(), 1);
@@ -2156,14 +2155,14 @@ async fn book_service_get_book_navigation_returns_navigation_and_enforces_invari
     }
 
     cmd_service
-        .permanently_delete_books(PermanentlyDeleteBooksCommand {
-            ids: vec![trashed_id.clone()],
+        .purge_archived_books(PurgeArchivedBooksCommand {
+            ids: vec![archived_id.clone()],
         })
         .await
         .unwrap();
     assert!(matches!(
         query_service
-            .get_book_navigation(GetBookNavigationQuery { id: trashed_id })
+            .get_book_navigation(GetBookNavigationQuery { id: archived_id })
             .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::NotFound
@@ -2468,7 +2467,7 @@ async fn book_service_create_populates_file_metadata_and_converges_output() {
     let query_service = BookQueryService::new(repo.db(), bookfile);
 
     let created = cmd_service
-        .create_book(CreateBookCommand {
+        .add_book(AddBookCommand {
             title: "PDF With Metadata".into(),
             file_hash: hash_hex,
         })
@@ -2528,7 +2527,7 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     let query_service = BookQueryService::new(repo.db(), bookfile);
 
     let created = cmd_service
-        .create_book(CreateBookCommand {
+        .add_book(AddBookCommand {
             title: "Editable Metadata Book".into(),
             file_hash: hash_hex,
         })
@@ -2720,41 +2719,41 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     assert_eq!(book_newer_output.created_at, "2025-01-01T00:00:00Z");
     assert_eq!(book_newer_output.updated_at, "2026-08-02T00:00:00Z");
 
-    // Trashed books reject active metadata reads and edits, and restore enables them again.
-    let mut trashed = Book::new(
+    // Archived books reject active metadata reads and edits, and restore enables them again.
+    let mut archived = Book::new(
         BookId::new(),
-        BookTitle::parse("Trashed").unwrap(),
+        BookTitle::parse("Archived").unwrap(),
         BookHash::new(hash),
     );
-    let trashed_book_id = trashed.id().clone();
-    let trashed_id = trashed_book_id.to_string();
-    let _ = trashed.mark_deleted().unwrap();
-    let mut trashed_meta = BookMetadata::empty(trashed_book_id.clone());
-    let _ = trashed_meta.mark_deleted().unwrap();
-    repo.books.lock().unwrap().push(trashed);
+    let archived_book_id = archived.id().clone();
+    let archived_id = archived_book_id.to_string();
+    let _ = archived.archive().unwrap();
+    let mut archived_meta = BookMetadata::empty(archived_book_id.clone());
+    let _ = archived_meta.archive().unwrap();
+    repo.books.lock().unwrap().push(archived);
     repo.metadata
         .lock()
         .unwrap()
-        .insert(trashed_book_id, trashed_meta);
+        .insert(archived_book_id, archived_meta);
     repo.sync_db().await;
 
     assert!(matches!(
         query_service
             .get_book_metadata(GetBookMetadataQuery {
-                id: trashed_id.clone(),
+                id: archived_id.clone(),
             })
             .await,
-        Err(LibraryApplicationError::Book(BookApplicationError::AlreadyDeleted))
+        Err(LibraryApplicationError::Book(BookApplicationError::AlreadyArchived))
     ));
     assert!(matches!(
         cmd_service
-            .edit_book_metadata(empty_metadata_edit(trashed_id.clone()))
+            .edit_book_metadata(empty_metadata_edit(archived_id.clone()))
             .await,
-        Err(LibraryApplicationError::Book(BookApplicationError::AlreadyDeleted))
+        Err(LibraryApplicationError::Book(BookApplicationError::AlreadyArchived))
     ));
 
     cmd_service
-        .delete_book(DeleteBookCommand {
+        .archive_book(ArchiveBookCommand {
             id: created.id.clone(),
         })
         .await
@@ -2763,10 +2762,10 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
         cmd_service
             .edit_book_metadata(empty_metadata_edit(created.id.clone()))
             .await,
-        Err(LibraryApplicationError::Book(BookApplicationError::AlreadyDeleted))
+        Err(LibraryApplicationError::Book(BookApplicationError::AlreadyArchived))
     ));
     cmd_service
-        .restore_book(RestoreBookIdCommand {
+        .restore_book(RestoreBookCommand {
             id: created.id.clone(),
         })
         .await
@@ -2777,9 +2776,9 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
 }
 
 #[tokio::test]
-async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_active_or_missing_books()
+async fn archived_queries_return_archived_book_metadata_and_tags_and_reject_active_or_missing_books()
 {
-    let payload = Bytes::from_static(b"%PDF-1.4-trashed-query-fixture");
+    let payload = Bytes::from_static(b"%PDF-1.4-archived-query-fixture");
     let hash = blake3::hash(&payload);
     let hash_hex = hash.to_hex().to_string();
 
@@ -2791,12 +2790,12 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
             book_type: BookType::PDF,
             file_size: payload.len() as u64,
             page_count: Some(42),
-            subtitle: Some(BookSubtitle::parse("Trashed Subtitle").unwrap()),
+            subtitle: Some(BookSubtitle::parse("Archived Subtitle").unwrap()),
             authors: vec![BookAuthor::parse("Jane Doe").unwrap()],
             publisher: Some(BookPublisher::parse("Archive House").unwrap()),
             published_date: Some(BookPublishedDate::parse("2025-11").unwrap()),
             language: Some(BookLanguage::parse("en").unwrap()),
-            description: Some(BookDescription::parse("Preserved in trash").unwrap()),
+            description: Some(BookDescription::parse("Preserved in archive").unwrap()),
             identifier: Some(BookIdentifier::parse("978-0-306-40615-7").unwrap()),
         },
     );
@@ -2814,14 +2813,14 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
     let tag_query = ctx.tag_query_service();
 
     let created = book_cmd
-        .create_book(CreateBookCommand {
+        .add_book(AddBookCommand {
             title: "Lifecycle Book".into(),
             file_hash: hash_hex,
         })
         .await
         .unwrap();
     let plain_tag = tag_cmd
-        .define_tag(CreateTagDefinitionCommand {
+        .define_tag(DefineTagCommand {
             name: "Favorites".into(),
             parent_id: None,
             color: "#112233".into(),
@@ -2831,7 +2830,7 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
         .await
         .unwrap();
     let valued_tag = tag_cmd
-        .define_tag(CreateTagDefinitionCommand {
+        .define_tag(DefineTagCommand {
             name: "Rating".into(),
             parent_id: None,
             color: "#445566".into(),
@@ -2857,19 +2856,19 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
         .await
         .unwrap();
 
-    // Active book is invisible to trashed queries.
-    assert!(book_query.list_trashed_books().await.unwrap().is_empty());
+    // Active book is invisible to archived queries.
+    assert!(book_query.list_archived_books().await.unwrap().is_empty());
     assert!(matches!(
         book_query
-            .get_trashed_book_metadata(GetBookMetadataQuery {
+            .get_archived_book_metadata(GetBookMetadataQuery {
                 id: created.id.clone(),
             })
             .await,
-        Err(LibraryApplicationError::Book(BookApplicationError::NotDeleted))
+        Err(LibraryApplicationError::Book(BookApplicationError::NotArchived))
     ));
     assert!(matches!(
         tag_query
-            .get_trashed_book_tags(GetBookTagsQuery {
+            .get_archived_book_tags(GetBookTagsQuery {
                 book_id: created.id.clone(),
             })
             .await,
@@ -2884,9 +2883,9 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
         .unwrap();
     assert_eq!(active_tags.len(), 2);
 
-    // Soft-delete moves metadata & tag bindings to trashed read path.
+    // Archiving moves metadata & tag bindings to archived read path.
     book_cmd
-        .delete_book(DeleteBookCommand {
+        .archive_book(ArchiveBookCommand {
             id: created.id.clone(),
         })
         .await
@@ -2899,12 +2898,12 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
             .unwrap()
             .is_empty()
     );
-    let trashed_list = book_query.list_trashed_books().await.unwrap();
-    assert_eq!(trashed_list.len(), 1);
-    assert_eq!(trashed_list[0].book.id, created.id);
-    assert_eq!(trashed_list[0].book.title, "Lifecycle Book");
-    assert_eq!(trashed_list[0].book.book_type, "PDF");
-    assert!(!trashed_list[0].deleted_at.is_empty());
+    let archived_list = book_query.list_archived_books().await.unwrap();
+    assert_eq!(archived_list.len(), 1);
+    assert_eq!(archived_list[0].book.id, created.id);
+    assert_eq!(archived_list[0].book.title, "Lifecycle Book");
+    assert_eq!(archived_list[0].book.book_type, "PDF");
+    assert!(!archived_list[0].archived_at.is_empty());
 
     assert!(matches!(
         book_query
@@ -2912,25 +2911,25 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
                 id: created.id.clone(),
             })
             .await,
-        Err(LibraryApplicationError::Book(BookApplicationError::AlreadyDeleted))
+        Err(LibraryApplicationError::Book(BookApplicationError::AlreadyArchived))
     ));
-    let trashed_meta = book_query
-        .get_trashed_book_metadata(GetBookMetadataQuery {
+    let archived_meta = book_query
+        .get_archived_book_metadata(GetBookMetadataQuery {
             id: created.id.clone(),
         })
         .await
         .unwrap();
-    assert_eq!(trashed_meta.book_id, created.id);
-    assert_eq!(trashed_meta.subtitle.as_deref(), Some("Trashed Subtitle"));
-    assert_eq!(trashed_meta.authors, vec!["Jane Doe"]);
-    assert_eq!(trashed_meta.publisher.as_deref(), Some("Archive House"));
-    assert_eq!(trashed_meta.published_date.as_deref(), Some("2025-11"));
-    assert_eq!(trashed_meta.language.as_deref(), Some("en"));
-    assert_eq!(trashed_meta.description.as_deref(), Some("Preserved in trash"));
-    assert_eq!(trashed_meta.identifier.as_deref(), Some("9780306406157"));
-    assert_eq!(trashed_meta.book_type, "PDF");
-    assert_eq!(trashed_meta.file_size, payload.len() as u64);
-    assert_eq!(trashed_meta.page_count, Some(42));
+    assert_eq!(archived_meta.book_id, created.id);
+    assert_eq!(archived_meta.subtitle.as_deref(), Some("Archived Subtitle"));
+    assert_eq!(archived_meta.authors, vec!["Jane Doe"]);
+    assert_eq!(archived_meta.publisher.as_deref(), Some("Archive House"));
+    assert_eq!(archived_meta.published_date.as_deref(), Some("2025-11"));
+    assert_eq!(archived_meta.language.as_deref(), Some("en"));
+    assert_eq!(archived_meta.description.as_deref(), Some("Preserved in archive"));
+    assert_eq!(archived_meta.identifier.as_deref(), Some("9780306406157"));
+    assert_eq!(archived_meta.book_type, "PDF");
+    assert_eq!(archived_meta.file_size, payload.len() as u64);
+    assert_eq!(archived_meta.page_count, Some(42));
 
     assert!(matches!(
         tag_query
@@ -2940,33 +2939,33 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
             .await,
         Err(LibraryApplicationError::Book(BookApplicationError::NotFound))
     ));
-    let trashed_tags = tag_query
-        .get_trashed_book_tags(GetBookTagsQuery {
+    let archived_tags = tag_query
+        .get_archived_book_tags(GetBookTagsQuery {
             book_id: created.id.clone(),
         })
         .await
         .unwrap();
-    assert_eq!(trashed_tags, active_tags);
+    assert_eq!(archived_tags, active_tags);
 
     // Restore returns metadata & tag bindings to active read path.
     book_cmd
-        .restore_book(RestoreBookIdCommand {
+        .restore_book(RestoreBookCommand {
             id: created.id.clone(),
         })
         .await
         .unwrap();
-    assert!(book_query.list_trashed_books().await.unwrap().is_empty());
+    assert!(book_query.list_archived_books().await.unwrap().is_empty());
     assert!(matches!(
         book_query
-            .get_trashed_book_metadata(GetBookMetadataQuery {
+            .get_archived_book_metadata(GetBookMetadataQuery {
                 id: created.id.clone(),
             })
             .await,
-        Err(LibraryApplicationError::Book(BookApplicationError::NotDeleted))
+        Err(LibraryApplicationError::Book(BookApplicationError::NotArchived))
     ));
     assert!(matches!(
         tag_query
-            .get_trashed_book_tags(GetBookTagsQuery {
+            .get_archived_book_tags(GetBookTagsQuery {
                 book_id: created.id.clone(),
             })
             .await,
@@ -2982,23 +2981,23 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
         active_tags
     );
 
-    // Soft-delete + permanent delete removes from both active and trashed queries.
+    // Archive + purge removes from both active and archived queries.
     book_cmd
-        .delete_book(DeleteBookCommand {
+        .archive_book(ArchiveBookCommand {
             id: created.id.clone(),
         })
         .await
         .unwrap();
     book_cmd
-        .permanently_delete_books(PermanentlyDeleteBooksCommand {
+        .purge_archived_books(PurgeArchivedBooksCommand {
             ids: vec![created.id.clone()],
         })
         .await
         .unwrap();
-    assert!(book_query.list_trashed_books().await.unwrap().is_empty());
+    assert!(book_query.list_archived_books().await.unwrap().is_empty());
     assert!(matches!(
         book_query
-            .get_trashed_book_metadata(GetBookMetadataQuery {
+            .get_archived_book_metadata(GetBookMetadataQuery {
                 id: created.id.clone(),
             })
             .await,
@@ -3006,7 +3005,7 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
     ));
     assert!(matches!(
         tag_query
-            .get_trashed_book_tags(GetBookTagsQuery {
+            .get_archived_book_tags(GetBookTagsQuery {
                 book_id: created.id,
             })
             .await,
@@ -3016,7 +3015,7 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
     // Invalid IDs return BookApplicationError::InvalidId.
     assert!(matches!(
         book_query
-            .get_trashed_book_metadata(GetBookMetadataQuery {
+            .get_archived_book_metadata(GetBookMetadataQuery {
                 id: "not-a-uuid".into(),
             })
             .await,
@@ -3024,7 +3023,7 @@ async fn trashed_queries_return_soft_deleted_book_metadata_and_tags_and_reject_a
     ));
     assert!(matches!(
         tag_query
-            .get_trashed_book_tags(GetBookTagsQuery {
+            .get_archived_book_tags(GetBookTagsQuery {
                 book_id: "not-a-uuid".into(),
             })
             .await,
@@ -3056,20 +3055,20 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
         BookTitle::parse("PDF Book").unwrap(),
         BookHash::new(pdf_hash),
     );
-    let mut trashed_book = Book::new(
+    let mut archived_book = Book::new(
         BookId::new(),
-        BookTitle::parse("Trashed EPUB").unwrap(),
+        BookTitle::parse("Archived EPUB").unwrap(),
         BookHash::new(epub_hash),
     );
-    let _ = trashed_book.mark_deleted().unwrap();
+    let _ = archived_book.archive().unwrap();
 
     let epub_id = epub_book.id().to_string();
     let other_id = other_book.id().to_string();
     let pdf_id = pdf_book.id().to_string();
-    let trashed_id = trashed_book.id().to_string();
+    let archived_id = archived_book.id().to_string();
 
     let book_repo = MockBookRepository::with_books(
-        vec![epub_book, other_book, pdf_book, trashed_book],
+        vec![epub_book, other_book, pdf_book, archived_book],
         HashSet::new(),
     )
     .await;
@@ -3085,7 +3084,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
 
     // 1. Locator validation errors map to typed BookApplicationError variants (never Storage).
     assert!(matches!(
-        svc.create_bookmark(CreateBookmarkCommand {
+        svc.add_bookmark(AddBookmarkCommand {
             book_id: epub_id.clone(),
             locator: BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
@@ -3101,7 +3100,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidEpubCfi))
     ));
     assert!(matches!(
-        svc.create_bookmark(CreateBookmarkCommand {
+        svc.add_bookmark(AddBookmarkCommand {
             book_id: epub_id.clone(),
             locator: BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
@@ -3117,7 +3116,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
         ))
     ));
     assert!(matches!(
-        svc.create_bookmark(CreateBookmarkCommand {
+        svc.add_bookmark(AddBookmarkCommand {
             book_id: epub_id.clone(),
             locator: BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
@@ -3133,7 +3132,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
         ))
     ));
     assert!(matches!(
-        svc.create_bookmark(CreateBookmarkCommand {
+        svc.add_bookmark(AddBookmarkCommand {
             book_id: pdf_id.clone(),
             locator: BookmarkLocatorDto::Pdf {
                 page_index: 10,
@@ -3150,7 +3149,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
 
     // 2. Format mismatches and conflicting section filters.
     assert!(matches!(
-        svc.create_bookmark(CreateBookmarkCommand {
+        svc.add_bookmark(AddBookmarkCommand {
             book_id: epub_id.clone(),
             locator: BookmarkLocatorDto::Pdf {
                 page_index: 0,
@@ -3201,9 +3200,9 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
         ))
     ));
 
-    // 3. Create normalizes href, rejects duplicate exact locator, enforces ownership & trashed checks.
+    // 3. Add normalizes href, rejects duplicate exact locator, enforces ownership & archived checks.
     let created = svc
-        .create_bookmark(CreateBookmarkCommand {
+        .add_bookmark(AddBookmarkCommand {
             book_id: epub_id.clone(),
             locator: BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
@@ -3223,7 +3222,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
     ));
 
     assert!(matches!(
-        svc.create_bookmark(CreateBookmarkCommand {
+        svc.add_bookmark(AddBookmarkCommand {
             book_id: epub_id.clone(),
             locator: BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
@@ -3243,7 +3242,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
 
     // PDF -0.0 and 0.0 match as duplicate bookmark.
     let _pdf_bm = svc
-        .create_bookmark(CreateBookmarkCommand {
+        .add_bookmark(AddBookmarkCommand {
             book_id: pdf_id.clone(),
             locator: BookmarkLocatorDto::Pdf {
                 page_index: 2,
@@ -3260,7 +3259,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
         .await
         .unwrap();
     assert!(matches!(
-        svc.create_bookmark(CreateBookmarkCommand {
+        svc.add_bookmark(AddBookmarkCommand {
             book_id: pdf_id.clone(),
             locator: BookmarkLocatorDto::Pdf {
                 page_index: 2,
@@ -3293,7 +3292,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
         ))
     ));
     assert!(matches!(
-        svc.delete_bookmark(DeleteBookmarkCommand {
+        svc.remove_bookmark(RemoveBookmarkCommand {
             book_id: other_id,
             bookmark_id: created.id.clone(),
         })
@@ -3303,21 +3302,21 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
         ))
     ));
 
-    // Trashed book rejects reads and writes with BookApplicationError::AlreadyDeleted.
+    // Archived book rejects reads and writes with BookApplicationError::AlreadyArchived.
     assert!(matches!(
         query_svc
             .list_bookmarks(ListBookmarksQuery {
-                book_id: trashed_id,
+                book_id: archived_id,
                 href: None,
                 page_index: None,
             })
             .await,
         Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
+            BookApplicationError::AlreadyArchived
         ))
     ));
 
-    // Label update, unchanged check, clear, and permanent hard delete.
+    // Label update, unchanged check, clear, and permanent removal.
     assert!(matches!(
         svc.change_bookmark_label(ChangeBookmarkLabelCommand {
             book_id: epub_id.clone(),
@@ -3338,7 +3337,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
         .unwrap();
     assert_eq!(cleared.label, None);
 
-    svc.delete_bookmark(DeleteBookmarkCommand {
+    svc.remove_bookmark(RemoveBookmarkCommand {
         book_id: epub_id.clone(),
         bookmark_id: created.id.clone(),
     })
@@ -3381,21 +3380,21 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         BookTitle::parse("PDF Highlight Book").unwrap(),
         BookHash::new(pdf_hash),
     );
-    let mut trashed_book = Book::new(
+    let mut archived_book = Book::new(
         BookId::new(),
-        BookTitle::parse("Trashed Highlight Book").unwrap(),
+        BookTitle::parse("Archived Highlight Book").unwrap(),
         BookHash::new(epub_hash),
     );
-    let _ = trashed_book.mark_deleted().unwrap();
+    let _ = archived_book.archive().unwrap();
 
     let epub_book_domain_id = epub_book.id().clone();
     let epub_id = epub_book.id().to_string();
     let other_id = other_book.id().to_string();
     let pdf_id = pdf_book.id().to_string();
-    let trashed_id = trashed_book.id().to_string();
+    let archived_id = archived_book.id().to_string();
 
     let book_repo = MockBookRepository::with_books(
-        vec![epub_book, other_book, pdf_book, trashed_book],
+        vec![epub_book, other_book, pdf_book, archived_book],
         HashSet::new(),
     )
     .await;
@@ -3435,7 +3434,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
 
     // 1. Color & style validation errors.
     assert!(matches!(
-        svc.create_highlight(CreateHighlightCommand {
+        svc.add_highlight(AddHighlightCommand {
             book_id: epub_id.clone(),
             locator: shared_locator.clone(),
             progression: None,
@@ -3451,7 +3450,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         ))
     ));
     assert!(matches!(
-        svc.create_highlight(CreateHighlightCommand {
+        svc.add_highlight(AddHighlightCommand {
             book_id: epub_id.clone(),
             locator: shared_locator.clone(),
             progression: None,
@@ -3467,7 +3466,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         ))
     ));
     assert!(matches!(
-        svc.create_highlight(CreateHighlightCommand {
+        svc.add_highlight(AddHighlightCommand {
             book_id: epub_id.clone(),
             locator: shared_locator.clone(),
             progression: None,
@@ -3485,7 +3484,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
 
     // 2. PDF bounds & locator validation errors map to BookApplicationError.
     assert!(matches!(
-        svc.create_highlight(CreateHighlightCommand {
+        svc.add_highlight(AddHighlightCommand {
             book_id: pdf_id.clone(),
             locator: HighlightLocatorDto::Pdf {
                 page_index: 3,
@@ -3520,7 +3519,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         ))
     ));
     assert!(matches!(
-        svc.create_highlight(CreateHighlightCommand {
+        svc.add_highlight(AddHighlightCommand {
             book_id: pdf_id.clone(),
             locator: HighlightLocatorDto::Pdf {
                 page_index: 0,
@@ -3547,7 +3546,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         ))
     ));
     assert!(matches!(
-        svc.create_highlight(CreateHighlightCommand {
+        svc.add_highlight(AddHighlightCommand {
             book_id: epub_id.clone(),
             locator: HighlightLocatorDto::Epub {
                 spine_index: Some(0),
@@ -3569,7 +3568,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
 
     // 3. Multi-highlight idempotent merge & stacking rules.
     let h1 = svc
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.2),
@@ -3582,7 +3581,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         .await
         .unwrap();
     let h1_dup = svc
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.2),
@@ -3597,7 +3596,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     assert_eq!(h1_dup.id, h1.id);
 
     let h2 = svc
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.2),
@@ -3610,7 +3609,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         .await
         .unwrap();
     let h3 = svc
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.2),
@@ -3623,7 +3622,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         .await
         .unwrap();
     let h4 = svc
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.2),
@@ -3636,7 +3635,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         .await
         .unwrap();
     let h5 = svc
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.2),
@@ -3649,7 +3648,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         .await
         .unwrap();
     let h5_dup = svc
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_id.clone(),
             locator: shared_locator.clone(),
             progression: Some(0.2),
@@ -3663,7 +3662,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         .unwrap();
     assert_eq!(h5_dup.id, h5.id);
     let h6 = svc
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_id.clone(),
             locator: shared_locator,
             progression: Some(0.2),
@@ -3676,7 +3675,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         .await
         .unwrap();
     let h7 = svc
-        .create_highlight(CreateHighlightCommand {
+        .add_highlight(AddHighlightCommand {
             book_id: epub_id.clone(),
             locator: HighlightLocatorDto::Epub {
                 spine_index: Some(0),
@@ -3718,7 +3717,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         ))
     ));
     assert!(matches!(
-        svc.delete_highlight(DeleteHighlightCommand {
+        svc.remove_highlight(RemoveHighlightCommand {
             book_id: epub_id.clone(),
             highlight_id: hidden_anchor_id,
         })
@@ -3728,9 +3727,9 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         ))
     ));
 
-    // Appearance change: unchanged fails, non-colliding updates, colliding merges & deletes source.
+    // Appearance change: unchanged fails, non-colliding updates, colliding merges & removes source.
     assert!(matches!(
-        svc.change_highlight_appearance(ChangeHighlightAppearanceCommand {
+        svc.restyle_highlight(RestyleHighlightCommand {
             book_id: epub_id.clone(),
             highlight_id: h2.id.clone(),
             appearance: HighlightAppearanceDto {
@@ -3744,7 +3743,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         ))
     ));
     let h2_updated = svc
-        .change_highlight_appearance(ChangeHighlightAppearanceCommand {
+        .restyle_highlight(RestyleHighlightCommand {
             book_id: epub_id.clone(),
             highlight_id: h2.id.clone(),
             appearance: HighlightAppearanceDto {
@@ -3758,7 +3757,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     assert_eq!(h2_updated.appearance.color.as_deref(), Some("#9C27B0FF"));
 
     let merged = svc
-        .change_highlight_appearance(ChangeHighlightAppearanceCommand {
+        .restyle_highlight(RestyleHighlightCommand {
             book_id: epub_id.clone(),
             highlight_id: h3.id.clone(),
             appearance: HighlightAppearanceDto {
@@ -3781,7 +3780,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         ))
     ));
 
-    // Cross-book & trashed-book protections.
+    // Cross-book & archived-book protections.
     assert!(matches!(
         query_svc
             .get_highlight(GetHighlightQuery {
@@ -3796,18 +3795,18 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     assert!(matches!(
         query_svc
             .list_highlights(ListHighlightsQuery {
-                book_id: trashed_id,
+                book_id: archived_id,
                 href: None,
                 page_index: None,
             })
             .await,
         Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyDeleted
+            BookApplicationError::AlreadyArchived
         ))
     ));
 
-    // Hard delete removes only the targeted highlight and leaves stacked siblings intact.
-    svc.delete_highlight(DeleteHighlightCommand {
+    // Removal deletes only the targeted highlight and leaves stacked siblings intact.
+    svc.remove_highlight(RemoveHighlightCommand {
         book_id: epub_id.clone(),
         highlight_id: h4.id.clone(),
     })

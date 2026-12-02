@@ -36,7 +36,7 @@ import { useAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
 import { DesktopDropImportOverlay } from "../components/desktop-drop-import-overlay"
-import { TrashList } from "@shiro/ui-shared/features/books/trash-list"
+import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-list"
 import { assertBookSupportedInReader } from "@shiro/ui-shared/features/reader/workspace/book-launch"
 import { SettingsDialog } from "@shiro/ui-shared/features/settings/settings-dialog"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
@@ -96,12 +96,12 @@ export function DesktopDashboardScreen() {
       name: t("local.dashboard.statistics"),
     },
     {
-      id: "trash",
+      id: "archive",
       icon: <Trash />,
       name: t("local.dashboard.trash"),
-      isActive: activeMenu === "trash",
+      isActive: activeMenu === "archive",
       onSelect: () => {
-        setActiveMenu("trash")
+        setActiveMenu("archive")
       },
     },
   ]
@@ -173,7 +173,7 @@ export function DesktopDashboardScreen() {
               }}
             />
           )}
-          {activeMenu === "trash" && <TrashList />}
+          {activeMenu === "archive" && <ArchivedBookList />}
         </div>
       </main>
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />

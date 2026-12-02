@@ -4,6 +4,7 @@ import {
   type RestoreBooksResult,
 } from "@shiro/ui-shared/api/tauri-bridge"
 import type {
+  ArchivedBook,
   Book,
   BookMetadata,
   EditableBookMetadata,
@@ -12,7 +13,6 @@ import type {
   TagDefinitionInput,
   TagTreeNode,
   TagValueType,
-  TrashedBook,
   UndefineTagStrategy,
 } from "@shiro/ui-shared/lib/types"
 import {
@@ -27,7 +27,7 @@ type ImportOpenUiListener = () => void
 export class FakeLibrary {
   private books = new Map<string, Book>()
   private metadata = new Map<string, BookMetadata>()
-  private trash = new Map<string, TrashedBook>()
+  private archive = new Map<string, ArchivedBook>()
   private tags = new Map<string, Tag>()
   private bindings = new Map<string, Map<string, BookTag>>()
   private importListeners = new Set<ImportListener>()
@@ -79,9 +79,9 @@ export class FakeLibrary {
     return this
   }
 
-  seedTrash(items: readonly TrashedBook[]): this {
+  seedArchive(items: readonly ArchivedBook[]): this {
     for (const item of items) {
-      this.trash.set(item.id, { ...item })
+      this.archive.set(item.id, { ...item })
     }
     return this
   }
@@ -153,8 +153,8 @@ export class FakeLibrary {
     return [...this.books.values()].map((book) => ({ ...book }))
   }
 
-  getTrash(): TrashedBook[] {
-    return [...this.trash.values()].map((item) => ({ ...item }))
+  getArchive(): ArchivedBook[] {
+    return [...this.archive.values()].map((item) => ({ ...item }))
   }
 
   getTags(): Tag[] {
@@ -226,24 +226,24 @@ export class FakeLibrary {
     })
   }
 
-  booksDelete = async (ids: string[]): Promise<void> => {
+  booksArchive = async (ids: string[]): Promise<void> => {
     const selected = ids.map((id) => this.requireBook(id))
-    const deletedAt = new Date().toISOString()
+    const archivedAt = new Date().toISOString()
     for (const book of selected) {
       this.books.delete(book.id)
-      this.trash.set(book.id, { ...book, deleted_at: deletedAt })
+      this.archive.set(book.id, { ...book, archived_at: archivedAt })
     }
   }
 
-  trashList = async (): Promise<TrashedBook[]> => this.getTrash()
+  archivedBooksList = async (): Promise<ArchivedBook[]> => this.getArchive()
 
-  trashRestore = async (ids: string[]): Promise<RestoreBooksResult> => {
+  archivedBooksRestore = async (ids: string[]): Promise<RestoreBooksResult> => {
     const operationId = nextId("op")
     const restoredIds: string[] = []
     const failed: RestoreBooksResult["failed"] = []
     for (const id of ids) {
-      const trashed = this.trash.get(id)
-      if (!trashed) {
+      const archived = this.archive.get(id)
+      if (!archived) {
         failed.push({
           bookId: id,
           restored: false,
@@ -255,20 +255,20 @@ export class FakeLibrary {
         })
         continue
       }
-      const { deleted_at: deletedAt, ...book } = trashed
-      this.trash.delete(id)
-      this.books.set(id, { ...book, updated_at: deletedAt })
+      const { archived_at: archivedAt, ...book } = archived
+      this.archive.delete(id)
+      this.books.set(id, { ...book, updated_at: archivedAt })
       restoredIds.push(id)
     }
     return { operationId, restoredIds, failed, skippedIds: [] }
   }
 
-  trashPermanentlyDelete = async (ids: string[]): Promise<void> => {
+  archivedBooksPurge = async (ids: string[]): Promise<void> => {
     for (const id of ids) {
-      this.requireTrash(id)
+      this.requireArchived(id)
     }
     for (const id of ids) {
-      this.trash.delete(id)
+      this.archive.delete(id)
       this.metadata.delete(id)
       this.bindings.delete(id)
     }
@@ -495,13 +495,13 @@ export class FakeLibrary {
           String(args?.id),
           args?.metadata as EditableBookMetadata
         ),
-      books_delete: (args) =>
-        this.booksDelete((args?.ids as string[] | undefined) ?? []),
-      trash_list: () => this.trashList(),
-      trash_restore: (args) =>
-        this.trashRestore((args?.ids as string[] | undefined) ?? []),
-      trash_permanently_delete: (args) =>
-        this.trashPermanentlyDelete((args?.ids as string[] | undefined) ?? []),
+      books_archive: (args) =>
+        this.booksArchive((args?.ids as string[] | undefined) ?? []),
+      archived_books_list: () => this.archivedBooksList(),
+      archived_books_restore: (args) =>
+        this.archivedBooksRestore((args?.ids as string[] | undefined) ?? []),
+      archived_books_purge: (args) =>
+        this.archivedBooksPurge((args?.ids as string[] | undefined) ?? []),
       tags_list: () => this.tagsList(),
       tag_define: (args) =>
         this.tagDefine({
@@ -585,8 +585,8 @@ export class FakeLibrary {
     return book
   }
 
-  private requireTrash(id: string): TrashedBook {
-    const item = this.trash.get(id)
+  private requireArchived(id: string): ArchivedBook {
+    const item = this.archive.get(id)
     if (!item) {
       throw new CommandError(
         makeCommandErrorPayload({ key: "library.book.not_found", itemId: id })

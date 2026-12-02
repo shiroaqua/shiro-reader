@@ -50,7 +50,7 @@ pub enum BookRepositoryError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BookWriteGuard {
     pub file_hash: Hash,
-    pub is_deleted: bool,
+    pub is_archived: bool,
 }
 
 pub trait BookRepository: Clone + Send + Sync + 'static {

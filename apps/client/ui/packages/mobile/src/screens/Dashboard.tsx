@@ -23,7 +23,7 @@ import { Separator } from "@shiro/ui-shared/components/ui/separator"
 import { useAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
-import { TrashList } from "@shiro/ui-shared/features/books/trash-list"
+import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-list"
 import { SettingsDialog } from "@shiro/ui-shared/features/settings/settings-dialog"
 import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
 import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
@@ -73,12 +73,12 @@ export function MobileDashboardScreen() {
       name: t("local.dashboard.statistics"),
     },
     {
-      id: "trash",
+      id: "archive",
       icon: <Trash />,
       name: t("local.dashboard.trash"),
-      isActive: activeMenu === "trash",
+      isActive: activeMenu === "archive",
       onSelect: () => {
-        setActiveMenu("trash")
+        setActiveMenu("archive")
       },
     },
   ]
@@ -160,14 +160,14 @@ export function MobileDashboardScreen() {
             onOpenBook={(book) => {
               mobileReaderStore.openBook(book)
             }}
-            onBooksDeleted={(ids) => {
+            onBooksArchived={(ids) => {
               mobileReaderStore.evictBookIds(ids)
             }}
           />
         )}
-        {activeMenu === "trash" && (
-          <TrashList
-            onBooksPermanentlyDeleted={(ids) => {
+        {activeMenu === "archive" && (
+          <ArchivedBookList
+            onBooksPurged={(ids) => {
               mobileReaderStore.evictBookIds(ids)
             }}
           />

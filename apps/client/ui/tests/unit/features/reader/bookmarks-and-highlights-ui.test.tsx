@@ -119,9 +119,9 @@ describe("Bookmarks & Highlights UI", () => {
 
   it("keeps SelectionToolbar compact initially, submits default yellow highlight on click while expanding single-row options, updates styles in real time, and toggles off on re-click", async () => {
     const bridge = createMockReaderBridge()
-    const createSpy = vi.spyOn(bridge, "bookHighlightCreate")
-    const changeSpy = vi.spyOn(bridge, "bookHighlightAppearanceChange")
-    const deleteSpy = vi.spyOn(bridge, "bookHighlightDelete")
+    const createSpy = vi.spyOn(bridge, "bookHighlightAdd")
+    const changeSpy = vi.spyOn(bridge, "bookHighlightRestyle")
+    const deleteSpy = vi.spyOn(bridge, "bookHighlightRemove")
     setReaderBridgeForTest(bridge)
 
     const clearSpy = vi.fn()
@@ -323,18 +323,18 @@ describe("Bookmarks & Highlights UI", () => {
 
   it("reconciles rapid color and style switches queued while highlight creation is still pending", async () => {
     const bridge = createMockReaderBridge()
-    const origCreate = bridge.bookHighlightCreate.bind(bridge)
+    const origCreate = bridge.bookHighlightAdd.bind(bridge)
     let releaseCreate!: () => void
     const createGate = new Promise<void>((resolve) => {
       releaseCreate = resolve
     })
     const createSpy = vi
-      .spyOn(bridge, "bookHighlightCreate")
+      .spyOn(bridge, "bookHighlightAdd")
       .mockImplementation(async (input) => {
         await createGate
         return origCreate(input)
       })
-    const changeSpy = vi.spyOn(bridge, "bookHighlightAppearanceChange")
+    const changeSpy = vi.spyOn(bridge, "bookHighlightRestyle")
     setReaderBridgeForTest(bridge)
 
     const selection: SelectionContext = {
@@ -439,7 +439,7 @@ describe("Bookmarks & Highlights UI", () => {
     expect(cfi2).not.toBeNull()
 
     // Pre-create one translucent highlight and one opaque underline in mock bridge
-    const h1 = await bridge.bookHighlightCreate({
+    const h1 = await bridge.bookHighlightAdd({
       bookId: "book-ov-1",
       locator: {
         kind: "epub",
@@ -451,7 +451,7 @@ describe("Bookmarks & Highlights UI", () => {
       quote: "Alpha",
       appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
     })
-    const h2 = await bridge.bookHighlightCreate({
+    const h2 = await bridge.bookHighlightAdd({
       bookId: "book-ov-1",
       locator: {
         kind: "epub",
@@ -641,7 +641,7 @@ describe("Bookmarks & Highlights UI", () => {
 
     // Modifying h1 makes its updated_at newer than h2 -> tapping overlap now prioritizes h1
     await act(async () => {
-      await bookAnnotationStore.changeHighlightAppearance(
+      await bookAnnotationStore.restyleHighlight(
         "book-ov-1",
         h1.id,
         { style: "highlight", color: HIGHLIGHT_PALETTE[1]!.hex },
@@ -654,7 +654,7 @@ describe("Bookmarks & Highlights UI", () => {
 
     // Deleting h1 immediately removes it from Overlayer via store subscription
     await act(async () => {
-      await bookAnnotationStore.deleteHighlight("book-ov-1", h1.id, bridge)
+      await bookAnnotationStore.removeHighlight("book-ov-1", h1.id, bridge)
     })
     expect(overlayer.element.children.length).toBe(1)
 
@@ -708,7 +708,7 @@ describe("Bookmarks & Highlights UI", () => {
       href: "ch1.xhtml",
       target: { cfi: "epubcfi(/6/2!/4/2,/1:0,/1:5)" },
     }
-    const createdHighlight = await bookAnnotationStore.createHighlight(
+    const createdHighlight = await bookAnnotationStore.addHighlight(
       {
         bookId: "b-edit-1",
         locator,
@@ -722,9 +722,9 @@ describe("Bookmarks & Highlights UI", () => {
       bridge
     )
 
-    const createSpy = vi.spyOn(bridge, "bookHighlightCreate")
-    const changeSpy = vi.spyOn(bridge, "bookHighlightAppearanceChange")
-    const deleteSpy = vi.spyOn(bridge, "bookHighlightDelete")
+    const createSpy = vi.spyOn(bridge, "bookHighlightAdd")
+    const changeSpy = vi.spyOn(bridge, "bookHighlightRestyle")
+    const deleteSpy = vi.spyOn(bridge, "bookHighlightRemove")
     const clearSpy = vi.fn()
 
     const selection: SelectionContext = {
@@ -848,7 +848,7 @@ describe("Bookmarks & Highlights UI", () => {
     const bridge = createMockReaderBridge()
     setReaderBridgeForTest(bridge)
 
-    const bookmark = await bridge.bookBookmarkCreate({
+    const bookmark = await bridge.bookBookmarkAdd({
       bookId: "nav-book-1",
       locator: {
         kind: "epub",
@@ -859,7 +859,7 @@ describe("Bookmarks & Highlights UI", () => {
       progression: 0.35,
       label: null,
     })
-    const highlight = await bridge.bookHighlightCreate({
+    const highlight = await bridge.bookHighlightAdd({
       bookId: "nav-book-1",
       locator: {
         kind: "epub",
@@ -1052,7 +1052,7 @@ describe("Bookmarks & Highlights UI", () => {
     })
 
     // Jumping from Mobile TOC / Bookmarks / Highlights closes sheet and hides mobile chrome
-    await bridge.bookBookmarkCreate({
+    await bridge.bookBookmarkAdd({
       bookId: "mob-bm-1",
       locator: {
         kind: "epub",
@@ -1063,7 +1063,7 @@ describe("Bookmarks & Highlights UI", () => {
       progression: 0.2,
       label: "Mobile Bookmark",
     })
-    await bridge.bookHighlightCreate({
+    await bridge.bookHighlightAdd({
       bookId: "mob-bm-1",
       locator: {
         kind: "epub",
@@ -1174,7 +1174,7 @@ describe("Bookmarks & Highlights UI", () => {
     const bridge = createMockReaderBridge()
     setReaderBridgeForTest(bridge)
 
-    const hl = await bridge.bookHighlightCreate({
+    const hl = await bridge.bookHighlightAdd({
       bookId: "noop-reloc-book",
       locator: {
         kind: "epub",
@@ -1390,8 +1390,8 @@ describe("Bookmarks & Highlights UI", () => {
     ).toBe(HIGHLIGHT_COLOR_BLACK)
 
     const bridge = createMockReaderBridge()
-    const createSpy = vi.spyOn(bridge, "bookHighlightCreate")
-    const changeSpy = vi.spyOn(bridge, "bookHighlightAppearanceChange")
+    const createSpy = vi.spyOn(bridge, "bookHighlightAdd")
+    const changeSpy = vi.spyOn(bridge, "bookHighlightRestyle")
     setReaderBridgeForTest(bridge)
 
     const selection: SelectionContext = {
@@ -1492,8 +1492,8 @@ describe("Bookmarks & Highlights UI", () => {
 
   it("remembers latest manual color per style independently across selections without mutating memory when tapping existing highlights", async () => {
     const bridge = createMockReaderBridge()
-    const createSpy = vi.spyOn(bridge, "bookHighlightCreate")
-    const changeSpy = vi.spyOn(bridge, "bookHighlightAppearanceChange")
+    const createSpy = vi.spyOn(bridge, "bookHighlightAdd")
+    const changeSpy = vi.spyOn(bridge, "bookHighlightRestyle")
     setReaderBridgeForTest(bridge)
 
     const makeSelection = (suffix: string): SelectionContext => ({
@@ -1626,7 +1626,7 @@ describe("Bookmarks & Highlights UI", () => {
     })
 
     // Tapping an existing highlight with a different saved color (Blue underline) must display Blue without overwriting underline memory (Black)
-    const existingBlueUnderline = await bookAnnotationStore.createHighlight(
+    const existingBlueUnderline = await bookAnnotationStore.addHighlight(
       {
         bookId: "book-mem-1",
         locator: {
@@ -1696,7 +1696,7 @@ describe("Bookmarks & Highlights UI", () => {
 
   it("isolates style color memory per tab and resets it when closing a book tab or exiting the reader on desktop and mobile", async () => {
     const bridge = createMockReaderBridge()
-    const createSpy = vi.spyOn(bridge, "bookHighlightCreate")
+    const createSpy = vi.spyOn(bridge, "bookHighlightAdd")
     setReaderBridgeForTest(bridge)
 
     // 1. Per-tab isolation in SelectionToolbar

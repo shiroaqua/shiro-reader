@@ -7,12 +7,12 @@ import type {
 } from "@shiro/ui-shared/api/tauri-bridge"
 import type { RustErrorEvent } from "@shiro/ui-shared/lib/error-notifications"
 import type {
+  ArchivedBook,
   Book,
   BookMetadata,
   BookTag,
   Tag,
   TagTreeNode,
-  TrashedBook,
 } from "@shiro/ui-shared/lib/types"
 
 let idCounter = 0
@@ -63,13 +63,13 @@ export function makeBookMetadata(
   }
 }
 
-export function makeTrashedBook(
-  overrides: Partial<TrashedBook> = {}
-): TrashedBook {
+export function makeArchivedBook(
+  overrides: Partial<ArchivedBook> = {}
+): ArchivedBook {
   const book = makeBook(overrides)
   return {
     ...book,
-    deleted_at: overrides.deleted_at ?? "2026-01-20T12:00:00.000Z",
+    archived_at: overrides.archived_at ?? "2026-01-20T12:00:00.000Z",
     ...overrides,
   }
 }

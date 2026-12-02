@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use shiro_core::{
     application::library::tag::dto::{TagDefinitionOutput, TagTreeNodeOutput},
-    domain::library::tag::value_objects::TagDeleteStrategy,
+    domain::library::tag::value_objects::TagUndefineStrategy,
 };
 use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorEventPayload};
 
@@ -9,16 +9,16 @@ use crate::{config::AppTheme, tag_value::TagValueType};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum DeleteTagStrategyDto {
+pub enum UndefineTagStrategyDto {
     Cascade,
     Promote,
 }
 
-impl From<DeleteTagStrategyDto> for TagDeleteStrategy {
-    fn from(value: DeleteTagStrategyDto) -> Self {
+impl From<UndefineTagStrategyDto> for TagUndefineStrategy {
+    fn from(value: UndefineTagStrategyDto) -> Self {
         match value {
-            DeleteTagStrategyDto::Cascade => Self::Cascade,
-            DeleteTagStrategyDto::Promote => Self::Promote,
+            UndefineTagStrategyDto::Cascade => Self::Cascade,
+            UndefineTagStrategyDto::Promote => Self::Promote,
         }
     }
 }

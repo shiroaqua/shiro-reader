@@ -4,16 +4,16 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LoginOutput {
+pub struct AuthenticateUserOutput {
     pub user_id: String,
     pub username: String,
     pub access_token: String,
     pub refresh_token: String,
 }
 
-impl fmt::Debug for LoginOutput {
+impl fmt::Debug for AuthenticateUserOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LoginOutput")
+        f.debug_struct("AuthenticateUserOutput")
             .field("user_id", &self.user_id)
             .field("username", &self.username)
             .field("access_token", &"[REDACTED]")
@@ -47,7 +47,7 @@ mod tests {
 
     #[test]
     fn sensitive_auth_outputs_redact_secrets_in_debug() {
-        let login_resp = LoginOutput {
+        let login_resp = AuthenticateUserOutput {
             user_id: "uid-1".to_owned(),
             username: "alice".to_owned(),
             access_token: "access-secret-123".to_owned(),

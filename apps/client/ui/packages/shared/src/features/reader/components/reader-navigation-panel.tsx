@@ -214,7 +214,7 @@ export function ReaderNavigationPanel({
                             size="icon-xs"
                             aria-label={t("local.reader.bookmark.delete")}
                             onClick={() => {
-                              void bookAnnotationStore.deleteBookmark(
+                              void bookAnnotationStore.removeBookmark(
                                 bookId,
                                 bookmark.id
                               )
@@ -294,7 +294,7 @@ export function ReaderNavigationPanel({
                       size="icon-xs"
                       aria-label={t("local.reader.highlight.delete")}
                       onClick={() => {
-                        void bookAnnotationStore.deleteHighlight(
+                        void bookAnnotationStore.removeHighlight(
                           bookId,
                           highlight.id
                         )

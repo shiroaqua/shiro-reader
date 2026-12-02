@@ -84,7 +84,7 @@ function isBookUnavailableError(error: unknown): boolean {
   return (
     error instanceof CommandError &&
     (error.payload.key === "library.book.not_found" ||
-      error.payload.key === "library.book.already_deleted")
+      error.payload.key === "library.book.already_archived")
   )
 }
 
@@ -153,13 +153,13 @@ export function BookPropertiesDialog({
   book,
   open,
   onOpenChange,
-  onBookDeleted,
+  onBookArchived,
   onSearchTag,
 }: {
   book: Book
   open: boolean
   onOpenChange: (open: boolean) => void
-  onBookDeleted?: (() => void) | undefined
+  onBookArchived?: (() => void) | undefined
   onSearchTag?: ((query: string) => void) | undefined
 }) {
   const { t } = useTranslation()
@@ -222,7 +222,7 @@ export function BookPropertiesDialog({
               onModeChange={setMode}
               onSavingChange={setIsSaving}
               onClose={() => onOpenChange(false)}
-              onBookDeleted={onBookDeleted}
+              onBookArchived={onBookArchived}
               onSearchTag={onSearchTag}
             />
           )}
@@ -239,7 +239,7 @@ function BookPropertiesBody({
   onModeChange,
   onSavingChange,
   onClose,
-  onBookDeleted,
+  onBookArchived,
   onSearchTag,
 }: {
   book: Book
@@ -248,7 +248,7 @@ function BookPropertiesBody({
   onModeChange: (mode: "view" | "edit") => void
   onSavingChange: (saving: boolean) => void
   onClose: () => void
-  onBookDeleted?: (() => void) | undefined
+  onBookArchived?: (() => void) | undefined
   onSearchTag?: ((query: string) => void) | undefined
 }) {
   const { t, locale } = useTranslation()
@@ -286,7 +286,7 @@ function BookPropertiesBody({
       booksQueryKey,
       (books) => books?.filter((item) => item.id !== book.id)
     )
-    onBookDeleted?.()
+    onBookArchived?.()
     onClose()
   }
 

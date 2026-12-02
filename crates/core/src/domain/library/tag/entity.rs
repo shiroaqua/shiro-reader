@@ -117,7 +117,7 @@ impl TagDefinition {
         ))
     }
 
-    pub fn change_color(
+    pub fn recolor(
         &mut self,
         color: TagColor,
     ) -> Result<TagDefinitionChange<'_>, TagDomainError> {
@@ -142,7 +142,7 @@ pub struct BookTag {
     value: Option<String>,
     created_at: Timestamp,
     updated_at: Timestamp,
-    deleted_at: Option<Timestamp>,
+    archived_at: Option<Timestamp>,
 }
 
 impl BookTag {
@@ -159,7 +159,7 @@ impl BookTag {
             value,
             created_at: now,
             updated_at: now,
-            deleted_at: None,
+            archived_at: None,
         })
     }
 
@@ -169,7 +169,7 @@ impl BookTag {
         value: Option<String>,
         created_at: Timestamp,
         updated_at: Timestamp,
-        deleted_at: Option<Timestamp>,
+        archived_at: Option<Timestamp>,
     ) -> Self {
         Self {
             tag_id,
@@ -177,13 +177,13 @@ impl BookTag {
             value,
             created_at,
             updated_at,
-            deleted_at,
+            archived_at,
         }
     }
 
     pub fn status(&self) -> BookTagStatus {
-        match self.deleted_at {
-            Some(deleted_at) => BookTagStatus::Deleted { deleted_at },
+        match self.archived_at {
+            Some(archived_at) => BookTagStatus::Archived { archived_at },
             None => BookTagStatus::Active,
         }
     }
@@ -208,32 +208,32 @@ impl BookTag {
         self.updated_at
     }
 
-    pub fn deleted_at(&self) -> Option<Timestamp> {
-        self.deleted_at
+    pub fn archived_at(&self) -> Option<Timestamp> {
+        self.archived_at
     }
 
-    pub fn mark_deleted(&mut self) -> Result<BookTagChange<'_>, TagDomainError> {
+    pub fn archive(&mut self) -> Result<BookTagChange<'_>, TagDomainError> {
         if self.status() != BookTagStatus::Active {
-            return Err(TagDomainError::AlreadyDeleted);
+            return Err(TagDomainError::AlreadyArchived);
         }
         let now = Timestamp::now();
-        self.deleted_at = Some(now);
+        self.archived_at = Some(now);
         self.updated_at = now;
         Ok(BookTagChange::new(
             self,
-            BookTagFields::DELETED_AT | BookTagFields::UPDATED_AT,
+            BookTagFields::ARCHIVED_AT | BookTagFields::UPDATED_AT,
         ))
     }
 
     pub fn restore(&mut self) -> Result<BookTagChange<'_>, TagDomainError> {
         if self.status() == BookTagStatus::Active {
-            return Err(TagDomainError::NotDeleted);
+            return Err(TagDomainError::NotArchived);
         }
-        self.deleted_at = None;
+        self.archived_at = None;
         self.updated_at = Timestamp::now();
         Ok(BookTagChange::new(
             self,
-            BookTagFields::DELETED_AT | BookTagFields::UPDATED_AT,
+            BookTagFields::ARCHIVED_AT | BookTagFields::UPDATED_AT,
         ))
     }
 
@@ -249,8 +249,8 @@ impl BookTag {
             fields |= BookTagFields::VALUE;
         }
         if self.status() != BookTagStatus::Active {
-            self.deleted_at = None;
-            fields |= BookTagFields::DELETED_AT;
+            self.archived_at = None;
+            fields |= BookTagFields::ARCHIVED_AT;
         }
         if !fields.is_empty() {
             self.updated_at = Timestamp::now();

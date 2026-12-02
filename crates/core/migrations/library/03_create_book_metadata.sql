@@ -9,5 +9,5 @@ CREATE TABLE IF NOT EXISTS book_metadata (
     identifier TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    deleted_at TEXT
+    archived_at TEXT
 );

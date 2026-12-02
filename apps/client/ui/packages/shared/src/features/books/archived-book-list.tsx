@@ -26,23 +26,26 @@ import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
 import { BookCover } from "@shiro/ui-shared/features/books/book-cover"
 import { formatBookDate } from "@shiro/ui-shared/lib/format"
 import { formatCountMessage, useTranslation } from "@shiro/ui-shared/lib/i18n"
-import { booksQueryKey, trashQueryKey } from "@shiro/ui-shared/lib/query-keys"
-import type { TrashedBook } from "@shiro/ui-shared/lib/types"
+import {
+  archivedBooksQueryKey,
+  booksQueryKey,
+} from "@shiro/ui-shared/lib/query-keys"
+import type { ArchivedBook } from "@shiro/ui-shared/lib/types"
 import { cn } from "cn"
 
-type SortField = "title" | "deleted_at"
-type TrashSort = { field: SortField; order: SortOrder }
+type SortField = "title" | "archived_at"
+type ArchiveSort = { field: SortField; order: SortOrder }
 
-const DEFAULT_SORT: TrashSort = { field: "deleted_at", order: "desc" }
+const DEFAULT_SORT: ArchiveSort = { field: "archived_at", order: "desc" }
 
-const compareDeletedAt = (a: TrashedBook, b: TrashedBook) =>
-  (Date.parse(a.deleted_at) || 0) - (Date.parse(b.deleted_at) || 0)
+const compareArchivedAt = (a: ArchivedBook, b: ArchivedBook) =>
+  (Date.parse(a.archived_at) || 0) - (Date.parse(b.archived_at) || 0)
 
-function sortTrash(
-  books: readonly TrashedBook[],
-  sort: TrashSort,
+function sortArchivedBooks(
+  books: readonly ArchivedBook[],
+  sort: ArchiveSort,
   locale: string
-): TrashedBook[] {
+): ArchivedBook[] {
   const collator = new Intl.Collator(locale, {
     numeric: true,
     sensitivity: "base",
@@ -50,66 +53,70 @@ function sortTrash(
   const direction = sort.order === "asc" ? 1 : -1
   const compare =
     sort.field === "title"
-      ? (a: TrashedBook, b: TrashedBook) =>
+      ? (a: ArchivedBook, b: ArchivedBook) =>
           direction * collator.compare(a.title, b.title) ||
-          compareDeletedAt(b, a)
-      : (a: TrashedBook, b: TrashedBook) =>
-          direction * compareDeletedAt(a, b) ||
+          compareArchivedAt(b, a)
+      : (a: ArchivedBook, b: ArchivedBook) =>
+          direction * compareArchivedAt(a, b) ||
           collator.compare(a.title, b.title)
   return [...books].sort(compare)
 }
 
-export interface TrashListProps {
-  readonly onBooksPermanentlyDeleted?: ((ids: string[]) => void) | undefined
+export interface ArchivedBookListProps {
+  readonly onBooksPurged?: ((ids: string[]) => void) | undefined
 }
 
-export function TrashList({ onBooksPermanentlyDeleted }: TrashListProps = {}) {
+export function ArchivedBookList({
+  onBooksPurged,
+}: ArchivedBookListProps = {}) {
   const { t, locale } = useTranslation()
   const queryClient = useQueryClient()
   const [selectedDraft, setSelectedDraft] = useState<ReadonlySet<string>>(
     () => new Set()
   )
-  const [sort, setSort] = useState<TrashSort>(DEFAULT_SORT)
-  const [permanentDeleteOpen, setPermanentDeleteOpen] = useState(false)
-  const [itemToDelete, setItemToDelete] = useState<TrashedBook | null>(null)
-  const [idsToDelete, setIdsToDelete] = useState<string[]>([])
+  const [sort, setSort] = useState<ArchiveSort>(DEFAULT_SORT)
+  const [purgeConfirmOpen, setPurgeConfirmOpen] = useState(false)
+  const [itemToPurge, setItemToPurge] = useState<ArchivedBook | null>(null)
+  const [idsToPurge, setIdsToPurge] = useState<string[]>([])
 
   const {
-    data: trash,
+    data: archivedBooks,
     isPending,
     isError,
     isFetching,
     refetch,
-  } = useQuery<TrashedBook[]>({
-    queryKey: trashQueryKey,
-    queryFn: () => library.bookshelf.trash.list(),
+  } = useQuery<ArchivedBook[]>({
+    queryKey: archivedBooksQueryKey,
+    queryFn: () => library.bookshelf.archive.list(),
   })
 
-  const sortedTrash = useMemo(
-    () => (trash ? sortTrash(trash, sort, locale) : []),
-    [trash, sort, locale]
+  const sortedArchivedBooks = useMemo(
+    () => (archivedBooks ? sortArchivedBooks(archivedBooks, sort, locale) : []),
+    [archivedBooks, sort, locale]
   )
-  const validTrashIds = useMemo(
-    () => new Set(sortedTrash.map((item) => item.id)),
-    [sortedTrash]
+  const validArchivedIds = useMemo(
+    () => new Set(sortedArchivedBooks.map((item) => item.id)),
+    [sortedArchivedBooks]
   )
   const selectedIds = useMemo(
-    () => new Set([...selectedDraft].filter((id) => validTrashIds.has(id))),
-    [selectedDraft, validTrashIds]
+    () => new Set([...selectedDraft].filter((id) => validArchivedIds.has(id))),
+    [selectedDraft, validArchivedIds]
   )
 
-  const updateTrash = (update: (trash: TrashedBook[]) => TrashedBook[]) =>
-    queryClient.setQueryData<TrashedBook[]>(
-      trashQueryKey,
-      (trash) => trash && update(trash)
+  const updateArchive = (
+    update: (books: ArchivedBook[]) => ArchivedBook[]
+  ) =>
+    queryClient.setQueryData<ArchivedBook[]>(
+      archivedBooksQueryKey,
+      (books) => books && update(books)
     )
 
   const restoreMutation = useMutation({
-    mutationFn: (ids: string[]) => library.bookshelf.trash.restoreBatch(ids),
+    mutationFn: (ids: string[]) => library.bookshelf.archive.restoreBatch(ids),
     onSuccess: ({ restoredIds }) => {
       if (restoredIds.length === 0) return
       const restored = new Set(restoredIds)
-      updateTrash((current) =>
+      updateArchive((current) =>
         current.filter((item) => !restored.has(item.id))
       )
       setSelectedDraft(
@@ -118,31 +125,33 @@ export function TrashList({ onBooksPermanentlyDeleted }: TrashListProps = {}) {
     },
     onSettled: () =>
       Promise.all([
-        queryClient.invalidateQueries({ queryKey: trashQueryKey }),
+        queryClient.invalidateQueries({ queryKey: archivedBooksQueryKey }),
         queryClient.invalidateQueries({ queryKey: booksQueryKey }),
       ]),
   })
 
-  const permanentDeleteMutation = useMutation({
-    mutationFn: (ids: string[]) =>
-      library.bookshelf.trash.permanentlyDeleteBatch(ids),
+  const purgeMutation = useMutation({
+    mutationFn: (ids: string[]) => library.bookshelf.archive.purgeBatch(ids),
     onSuccess: (_, ids) => {
-      onBooksPermanentlyDeleted?.(ids)
-      const deleted = new Set(ids)
-      updateTrash((current) => current.filter((item) => !deleted.has(item.id)))
-      setSelectedDraft(
-        (selected) => new Set([...selected].filter((id) => !deleted.has(id)))
+      onBooksPurged?.(ids)
+      const purged = new Set(ids)
+      updateArchive((current) =>
+        current.filter((item) => !purged.has(item.id))
       )
-      setPermanentDeleteOpen(false)
-      setItemToDelete(null)
-      setIdsToDelete([])
+      setSelectedDraft(
+        (selected) => new Set([...selected].filter((id) => !purged.has(id)))
+      )
+      setPurgeConfirmOpen(false)
+      setItemToPurge(null)
+      setIdsToPurge([])
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: trashQueryKey }),
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: archivedBooksQueryKey }),
   })
 
   const handleSelectAll = (checked: boolean) => {
-    if (checked && trash) {
-      setSelectedDraft(new Set(trash.map((item) => item.id)))
+    if (checked && archivedBooks) {
+      setSelectedDraft(new Set(archivedBooks.map((item) => item.id)))
     } else {
       setSelectedDraft(new Set())
     }
@@ -164,44 +173,47 @@ export function TrashList({ onBooksPermanentlyDeleted }: TrashListProps = {}) {
     }
   }
 
-  const handlePermanentDelete = (item: TrashedBook) => {
-    setItemToDelete(item)
-    setIdsToDelete([item.id])
-    setPermanentDeleteOpen(true)
+  const handlePurge = (item: ArchivedBook) => {
+    setItemToPurge(item)
+    setIdsToPurge([item.id])
+    setPurgeConfirmOpen(true)
   }
 
-  const handlePermanentDeleteSelected = () => {
+  const handlePurgeSelected = () => {
     const ids = Array.from(selectedIds)
-    setItemToDelete(
+    setItemToPurge(
       ids.length === 1
-        ? (trash?.find((item) => item.id === ids[0]) ?? null)
+        ? (archivedBooks?.find((item) => item.id === ids[0]) ?? null)
         : null
     )
-    setIdsToDelete(ids)
-    setPermanentDeleteOpen(true)
+    setIdsToPurge(ids)
+    setPurgeConfirmOpen(true)
   }
 
-  const singleDeleteItem =
-    itemToDelete ??
-    (idsToDelete.length === 1
-      ? (trash?.find((item) => item.id === idsToDelete[0]) ?? null)
+  const singlePurgeItem =
+    itemToPurge ??
+    (idsToPurge.length === 1
+      ? (archivedBooks?.find((item) => item.id === idsToPurge[0]) ?? null)
       : null)
 
-  const confirmPermanentDelete = () => {
-    if (idsToDelete.length > 0) {
-      permanentDeleteMutation.mutate(idsToDelete)
+  const confirmPurge = () => {
+    if (idsToPurge.length > 0) {
+      purgeMutation.mutate(idsToPurge)
     }
   }
 
-  const isAllSelected = !!trash && trash.length > 0 && selectedIds.size === trash.length
+  const isAllSelected =
+    !!archivedBooks &&
+    archivedBooks.length > 0 &&
+    selectedIds.size === archivedBooks.length
   const isSomeSelected = selectedIds.size > 0 && !isAllSelected
 
   return (
     <PageSection aria-label={t("local.dashboard.trash")}>
       <PageToolbar
         start={
-          trash &&
-          trash.length > 0 && (
+          archivedBooks &&
+          archivedBooks.length > 0 && (
             <label className="flex cursor-pointer items-center gap-2.5 select-none">
               <Checkbox
                 checked={isAllSelected}
@@ -216,7 +228,7 @@ export function TrashList({ onBooksPermanentlyDeleted }: TrashListProps = {}) {
                       String(selectedIds.size)
                     )
                   : formatCountMessage(
-                      trash.length,
+                      archivedBooks.length,
                       "local.trash.count_one",
                       "local.trash.count",
                       t
@@ -234,9 +246,7 @@ export function TrashList({ onBooksPermanentlyDeleted }: TrashListProps = {}) {
                   variant="outline"
                   size="sm"
                   onClick={handleRestoreSelected}
-                  disabled={
-                    restoreMutation.isPending || permanentDeleteMutation.isPending
-                  }
+                  disabled={restoreMutation.isPending || purgeMutation.isPending}
                   aria-busy={restoreMutation.isPending}
                 >
                   {restoreMutation.isPending ? (
@@ -250,8 +260,8 @@ export function TrashList({ onBooksPermanentlyDeleted }: TrashListProps = {}) {
                   type="button"
                   variant="destructive"
                   size="sm"
-                  onClick={handlePermanentDeleteSelected}
-                  disabled={permanentDeleteMutation.isPending || restoreMutation.isPending}
+                  onClick={handlePurgeSelected}
+                  disabled={purgeMutation.isPending || restoreMutation.isPending}
                 >
                   <Trash2 aria-hidden="true" />
                   {t("local.trash.permanently_delete_selected")}
@@ -261,7 +271,7 @@ export function TrashList({ onBooksPermanentlyDeleted }: TrashListProps = {}) {
             <SortMenu
               fields={[
                 { value: "title", label: t("local.book.sort.title") },
-                { value: "deleted_at", label: t("local.trash.sort.deleted_date") },
+                { value: "archived_at", label: t("local.trash.sort.deleted_date") },
               ]}
               sort={sort}
               onChange={setSort}
@@ -306,7 +316,7 @@ export function TrashList({ onBooksPermanentlyDeleted }: TrashListProps = {}) {
             </Button>
           }
         />
-      ) : trash.length === 0 ? (
+      ) : archivedBooks.length === 0 ? (
         <EmptyState
           icon={<Trash aria-hidden="true" />}
           title={t("local.trash.empty")}
@@ -314,63 +324,63 @@ export function TrashList({ onBooksPermanentlyDeleted }: TrashListProps = {}) {
         />
       ) : (
         <ul aria-label={t("local.trash.list")} className={LIST_CLASS_NAME}>
-          {sortedTrash.map((item) => (
-            <TrashListItem
+          {sortedArchivedBooks.map((item) => (
+            <ArchivedBookListItem
               key={item.id}
               item={item}
               selected={selectedIds.has(item.id)}
               onSelectChange={(checked) => handleSelectItem(item.id, checked)}
               onRestore={() => restoreMutation.mutate([item.id])}
-              onDelete={() => handlePermanentDelete(item)}
-              disabled={restoreMutation.isPending || permanentDeleteMutation.isPending}
+              onPurge={() => handlePurge(item)}
+              disabled={restoreMutation.isPending || purgeMutation.isPending}
             />
           ))}
         </ul>
       )}
 
       <AlertDialog
-        open={permanentDeleteOpen}
+        open={purgeConfirmOpen}
         onOpenChange={(open) => {
-          if (!permanentDeleteMutation.isPending) {
-            setPermanentDeleteOpen(open)
-            if (!open) setItemToDelete(null)
-            if (!open) setIdsToDelete([])
+          if (!purgeMutation.isPending) {
+            setPurgeConfirmOpen(open)
+            if (!open) setItemToPurge(null)
+            if (!open) setIdsToPurge([])
           }
         }}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t(idsToDelete.length > 1
+              {t(idsToPurge.length > 1
                 ? "local.trash.permanently_delete_batch_confirm_title"
                 : "local.trash.permanently_delete_confirm_title")}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {idsToDelete.length > 1
+              {idsToPurge.length > 1
                 ? t("local.trash.permanently_delete_batch_confirm_description").replace(
                     "{count}",
-                    String(idsToDelete.length)
+                    String(idsToPurge.length)
                   )
                 : t("local.trash.permanently_delete_confirm_description").replace(
                     "{title}",
-                    singleDeleteItem?.title ?? ""
+                    singlePurgeItem?.title ?? ""
                   )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose
-              disabled={permanentDeleteMutation.isPending}
+              disabled={purgeMutation.isPending}
               render={<Button variant="outline" />}
             >
               {t("local.common.cancel")}
             </AlertDialogClose>
             <Button
               variant="destructive"
-              disabled={permanentDeleteMutation.isPending}
-              aria-busy={permanentDeleteMutation.isPending}
-              onClick={confirmPermanentDelete}
+              disabled={purgeMutation.isPending}
+              aria-busy={purgeMutation.isPending}
+              onClick={confirmPurge}
             >
-              {permanentDeleteMutation.isPending && (
+              {purgeMutation.isPending && (
                 <LoaderCircle aria-hidden="true" className="animate-spin" />
               )}
               {t("local.trash.permanently_delete")}
@@ -387,19 +397,19 @@ const LIST_CLASS_NAME = "flex min-w-0 flex-col gap-2"
 const ITEM_CLASS_NAME =
   "flex w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-xl border p-2.5 sm:gap-4 sm:p-3"
 
-function TrashListItem({
+function ArchivedBookListItem({
   item,
   selected,
   onSelectChange,
   onRestore,
-  onDelete,
+  onPurge,
   disabled,
 }: {
-  item: TrashedBook
+  item: ArchivedBook
   selected: boolean
   onSelectChange: (checked: boolean) => void
   onRestore: () => void
-  onDelete: () => void
+  onPurge: () => void
   disabled: boolean
 }) {
   const { t } = useTranslation()
@@ -432,8 +442,8 @@ function TrashListItem({
         </h3>
         <p className="mt-1 truncate text-xs text-muted-foreground">
           {t("local.trash.deleted_at")}{" "}
-          <time dateTime={item.deleted_at} className="tabular-nums">
-            {formatBookDate(item.deleted_at)}
+          <time dateTime={item.archived_at} className="tabular-nums">
+            {formatBookDate(item.archived_at)}
           </time>
         </p>
       </div>
@@ -456,7 +466,7 @@ function TrashListItem({
           type="button"
           variant="destructive"
           size="icon-sm"
-          onClick={onDelete}
+          onClick={onPurge}
           disabled={disabled}
           title={t("local.trash.permanently_delete")}
           aria-label={t("local.trash.permanently_delete")}

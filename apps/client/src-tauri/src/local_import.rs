@@ -13,7 +13,7 @@ use std::{
 use shiro_core::{
     application::library::{
         book::{
-            commands::CreateBookCommand,
+            commands::AddBookCommand,
             dto::GetBookOutput,
             file::errors::BookFileApplicationError,
         },
@@ -94,14 +94,14 @@ impl ImportTarget {
         }
     }
 
-    pub(crate) async fn create_book(
+    pub(crate) async fn add_book(
         &self,
         title: String,
         file_hash: String,
     ) -> Result<GetBookOutput, ErrorCode> {
         self.0
             .book_command_service()
-            .create_book(CreateBookCommand { title, file_hash })
+            .add_book(AddBookCommand { title, file_hash })
             .await
             .map(Into::into)
             .map_err(|err| ErrorCode::from(&err))
@@ -415,7 +415,7 @@ where
 
     let created = library
         .book_command_service()
-        .create_book(CreateBookCommand { title, file_hash })
+        .add_book(AddBookCommand { title, file_hash })
         .await
         .map_err(|err| ErrorCode::from(&err))?;
 
@@ -493,7 +493,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_import_preserves_stored_book_files_when_create_book_fails() {
+    async fn local_import_preserves_stored_book_files_when_add_book_fails() {
         let dir = tempfile::tempdir().unwrap();
         let library = LocalLibrary::open(dir.path(), None).await.unwrap();
 
@@ -534,7 +534,7 @@ mod tests {
         };
         assert_eq!(cover_files_with_hash(&epub_hash), 1);
 
-        // Once validated and persisted, the stored PDF file and cover are preserved even if create_book fails.
+        // Once validated and persisted, the stored PDF file and cover are preserved even if add_book fails.
         let conflict_new = import_reader_into_local(
             &library,
             "SharedTitle.pdf",

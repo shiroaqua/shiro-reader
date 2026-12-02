@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use super::{
     entity::TagDefinition,
     errors::TagDomainError,
-    value_objects::{TagDeleteStrategy, TagId, TagName},
+    value_objects::{TagId, TagName, TagUndefineStrategy},
 };
 
 #[derive(Debug)]
@@ -114,32 +114,32 @@ impl TagTree {
             .any(|tag| Some(tag.id()) != except_id && tag.name() == name)
     }
 
-    pub fn plan_delete(
+    pub fn plan_undefine(
         &self,
         id: &TagId,
-        strategy: TagDeleteStrategy,
-    ) -> Result<TagDeletion, TagDomainError> {
+        strategy: TagUndefineStrategy,
+    ) -> Result<TagUndefinePlan, TagDomainError> {
         let index = *self.by_id.get(id).ok_or(TagDomainError::NotFound)?;
         let tag = &self.tags[index];
         match strategy {
-            TagDeleteStrategy::Cascade => {
+            TagUndefineStrategy::Cascade => {
                 let mut pending = vec![index];
-                let mut deleted_ids = Vec::new();
+                let mut removed_ids = Vec::new();
                 while let Some(index) = pending.pop() {
                     let id = self.tags[index].id();
-                    deleted_ids.push(id.clone());
+                    removed_ids.push(id.clone());
                     if let Some(indices) = self.children.get(&Some(id.clone())) {
                         pending.extend(indices);
                     }
                 }
                 // 持久化时先删子孙，最后删父标签。
-                deleted_ids.reverse();
-                Ok(TagDeletion {
-                    deleted_ids,
+                removed_ids.reverse();
+                Ok(TagUndefinePlan {
+                    removed_ids,
                     promoted_children: Vec::new(),
                 })
             }
-            TagDeleteStrategy::Promote => {
+            TagUndefineStrategy::Promote => {
                 let promoted_children = self
                     .children_of(Some(id))
                     .map(|child| TagParentChange {
@@ -147,8 +147,8 @@ impl TagTree {
                         parent_id: tag.parent_id().cloned(),
                     })
                     .collect();
-                Ok(TagDeletion {
-                    deleted_ids: vec![id.clone()],
+                Ok(TagUndefinePlan {
+                    removed_ids: vec![id.clone()],
                     promoted_children,
                 })
             }
@@ -193,14 +193,14 @@ impl TagTree {
 }
 
 #[derive(Debug)]
-pub struct TagDeletion {
-    deleted_ids: Vec<TagId>,
+pub struct TagUndefinePlan {
+    removed_ids: Vec<TagId>,
     promoted_children: Vec<TagParentChange>,
 }
 
-impl TagDeletion {
-    pub fn deleted_ids(&self) -> &[TagId] {
-        &self.deleted_ids
+impl TagUndefinePlan {
+    pub fn removed_ids(&self) -> &[TagId] {
+        &self.removed_ids
     }
 
     pub fn promoted_children(&self) -> &[TagParentChange] {
@@ -208,7 +208,7 @@ impl TagDeletion {
     }
 
     pub fn into_parts(self) -> (Vec<TagId>, Vec<TagParentChange>) {
-        (self.deleted_ids, self.promoted_children)
+        (self.removed_ids, self.promoted_children)
     }
 }
 

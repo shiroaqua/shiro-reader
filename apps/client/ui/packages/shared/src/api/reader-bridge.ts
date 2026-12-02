@@ -2,9 +2,9 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { CommandError, isCommandErrorPayload } from "./tauri-bridge"
 import type {
+  AddBookmarkInput,
+  AddHighlightInput,
   BookmarkItem,
-  CreateBookmarkInput,
-  CreateHighlightInput,
   HighlightAppearance,
   HighlightItem,
   HighlightStyle,
@@ -24,9 +24,9 @@ import type {
 } from "@shiro/ui-shared/features/reader/contracts/settings"
 
 export type {
+  AddBookmarkInput,
+  AddHighlightInput,
   BookmarkItem,
-  CreateBookmarkInput,
-  CreateHighlightInput,
   HighlightAppearance,
   HighlightItem,
   HighlightStyle,
@@ -198,7 +198,7 @@ export interface ReaderBridge {
     filter?: SectionFilterParams
   ): Promise<BookmarkItem[]>
   bookBookmarkGet(bookId: string, bookmarkId: string): Promise<BookmarkItem>
-  bookBookmarkCreate(input: CreateBookmarkInput): Promise<BookmarkItem>
+  bookBookmarkAdd(input: AddBookmarkInput): Promise<BookmarkItem>
   bookBookmarkLabelChange(
     bookId: string,
     bookmarkId: string,
@@ -208,19 +208,19 @@ export interface ReaderBridge {
     bookId: string,
     bookmarkId: string
   ): Promise<BookmarkItem>
-  bookBookmarkDelete(bookId: string, bookmarkId: string): Promise<void>
+  bookBookmarkRemove(bookId: string, bookmarkId: string): Promise<void>
   bookHighlightsList(
     bookId: string,
     filter?: SectionFilterParams
   ): Promise<HighlightItem[]>
   bookHighlightGet(bookId: string, highlightId: string): Promise<HighlightItem>
-  bookHighlightCreate(input: CreateHighlightInput): Promise<HighlightItem>
-  bookHighlightAppearanceChange(
+  bookHighlightAdd(input: AddHighlightInput): Promise<HighlightItem>
+  bookHighlightRestyle(
     bookId: string,
     highlightId: string,
     appearance: HighlightAppearance
   ): Promise<HighlightItem>
-  bookHighlightDelete(bookId: string, highlightId: string): Promise<void>
+  bookHighlightRemove(bookId: string, highlightId: string): Promise<void>
   readerGetSettings(): Promise<ReaderSettingsSnapshot>
   readerUpdateGlobalSettings(
     settings: ReaderProfile
@@ -315,8 +315,8 @@ export const tauriReaderBridge: ReaderBridge = {
     }),
   bookBookmarkGet: (bookId, bookmarkId) =>
     invokeReader<BookmarkItem>("book_bookmark_get", { bookId, bookmarkId }),
-  bookBookmarkCreate: (input) =>
-    invokeReader<BookmarkItem>("book_bookmark_create", {
+  bookBookmarkAdd: (input) =>
+    invokeReader<BookmarkItem>("book_bookmark_add", {
       bookId: input.bookId,
       locator: input.locator,
       progression: input.progression ?? null,
@@ -333,8 +333,8 @@ export const tauriReaderBridge: ReaderBridge = {
       bookId,
       bookmarkId,
     }),
-  bookBookmarkDelete: (bookId, bookmarkId) =>
-    invokeReader<void>("book_bookmark_delete", { bookId, bookmarkId }),
+  bookBookmarkRemove: (bookId, bookmarkId) =>
+    invokeReader<void>("book_bookmark_remove", { bookId, bookmarkId }),
   bookHighlightsList: (bookId, filter) =>
     invokeReader<HighlightItem[]>("book_highlights_list", {
       bookId,
@@ -346,22 +346,22 @@ export const tauriReaderBridge: ReaderBridge = {
       bookId,
       highlightId,
     }),
-  bookHighlightCreate: (input) =>
-    invokeReader<HighlightItem>("book_highlight_create", {
+  bookHighlightAdd: (input) =>
+    invokeReader<HighlightItem>("book_highlight_add", {
       bookId: input.bookId,
       locator: input.locator,
       progression: input.progression ?? null,
       quote: input.quote,
       appearance: input.appearance,
     }),
-  bookHighlightAppearanceChange: (bookId, highlightId, appearance) =>
-    invokeReader<HighlightItem>("book_highlight_appearance_change", {
+  bookHighlightRestyle: (bookId, highlightId, appearance) =>
+    invokeReader<HighlightItem>("book_highlight_restyle", {
       bookId,
       highlightId,
       appearance,
     }),
-  bookHighlightDelete: (bookId, highlightId) =>
-    invokeReader<void>("book_highlight_delete", { bookId, highlightId }),
+  bookHighlightRemove: (bookId, highlightId) =>
+    invokeReader<void>("book_highlight_remove", { bookId, highlightId }),
   readerGetSettings: () =>
     invokeReader<ReaderSettingsSnapshot>("reader_get_settings"),
   readerUpdateGlobalSettings: (settings) =>

@@ -10,8 +10,8 @@ use crate::{
         },
         user::{
             commands::{
-                UserChangePasswordCommand, UserRegisterCommand, UserRenameCommand,
-                UserUnregisterCommand,
+                ChangeUserPasswordCommand, RegisterUserCommand, RenameUserCommand,
+                UnregisterUserCommand,
             },
             dto::GetUserOutput,
             errors::UserApplicationError,
@@ -57,9 +57,9 @@ where
     P: UserLibraryProvisioner,
     C: IdentityCrypto,
 {
-    pub async fn register(
+    pub async fn register_user(
         &self,
-        command: UserRegisterCommand,
+        command: RegisterUserCommand,
     ) -> Result<(), IdentityApplicationError> {
         let id = UserId::new();
         let name = UserName::parse(command.name)?;
@@ -91,9 +91,9 @@ where
         }
     }
 
-    pub async fn unregister(
+    pub async fn unregister_user(
         &self,
-        command: UserUnregisterCommand,
+        command: UnregisterUserCommand,
     ) -> Result<(), IdentityApplicationError> {
         let id = UserId::parse(command.id)?;
         self.repository.delete_by_id(&id).await?;
@@ -103,7 +103,10 @@ where
             .map_err(|error| UserApplicationError::Storage(error).into())
     }
 
-    pub async fn rename(&self, command: UserRenameCommand) -> Result<(), IdentityApplicationError> {
+    pub async fn rename_user(
+        &self,
+        command: RenameUserCommand,
+    ) -> Result<(), IdentityApplicationError> {
         let id = UserId::parse(command.id)?;
         let name = UserName::parse(command.name)?;
         let mut session = self.repository.session();
@@ -115,9 +118,9 @@ where
         Ok(())
     }
 
-    pub async fn change_password(
+    pub async fn change_user_password(
         &self,
-        command: UserChangePasswordCommand,
+        command: ChangeUserPasswordCommand,
     ) -> Result<(), IdentityApplicationError> {
         let id = UserId::parse(command.id)?;
         let password_hash = UserPasswordHash::parse(self.crypto.hash_password(&command.password)?)?;

@@ -45,9 +45,9 @@ pub enum TagDomainError {
     #[error("tag tree contains duplicate ids, missing parents or a cycle")]
     InvalidTree,
 
-    #[error("tag binding is already deleted")]
-    AlreadyDeleted,
+    #[error("tag binding is already archived")]
+    AlreadyArchived,
 
-    #[error("tag binding is not deleted")]
-    NotDeleted,
+    #[error("tag binding is not archived")]
+    NotArchived,
 }

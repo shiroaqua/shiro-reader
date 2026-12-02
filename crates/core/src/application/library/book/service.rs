@@ -10,16 +10,16 @@ use crate::{
     application::library::{
         book::{
             commands::{
-                ChangeBookmarkLabelCommand, ChangeHighlightAppearanceCommand,
-                ClearBookmarkLabelCommand, CreateBookCommand, CreateBookmarkCommand,
-                CreateHighlightCommand, DeleteBookCommand, DeleteBookmarkCommand,
-                DeleteBooksCommand, DeleteHighlightCommand, EditBookMetadataCommand,
-                PermanentlyDeleteBooksCommand, RenameBookCommand, RestoreBookIdCommand,
+                AddBookCommand, AddBookmarkCommand, AddHighlightCommand, ArchiveBookCommand,
+                ArchiveBooksCommand, ChangeBookmarkLabelCommand, ClearBookmarkLabelCommand,
+                EditBookMetadataCommand, PurgeArchivedBooksCommand, RemoveBookmarkCommand,
+                RemoveHighlightCommand, RenameBookCommand, RestoreBookCommand,
+                RestyleHighlightCommand,
             },
             dto::{
-                BookFileDescriptor, BookMetadataOutput, BookNavigationOutput, BookmarkOutput,
-                CreateBookOutput, GetBookOutput, HighlightAppearanceDto, HighlightOutput,
-                HighlightStyleDto, TrashedBookOutput,
+                AddBookOutput, ArchivedBookOutput, BookFileDescriptor, BookMetadataOutput,
+                BookNavigationOutput, BookmarkOutput, GetBookOutput, HighlightAppearanceDto,
+                HighlightOutput, HighlightStyleDto,
             },
             errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
             file::{errors::BookFileApplicationError, service::BookFileService},
@@ -120,10 +120,10 @@ where
     R: BookRepository,
     F: BookFileStore,
 {
-    pub async fn create_book(
+    pub async fn add_book(
         &mut self,
-        command: CreateBookCommand,
-    ) -> Result<CreateBookOutput, LibraryApplicationError> {
+        command: AddBookCommand,
+    ) -> Result<AddBookOutput, LibraryApplicationError> {
         let title = BookTitle::parse(command.title)?;
         let hash = self.bookfile.parse_existing_hash(&command.file_hash)?;
         let file_metadata = self
@@ -150,19 +150,19 @@ where
         Ok((book, book_type).into())
     }
 
-    pub async fn delete_book(
+    pub async fn archive_book(
         &mut self,
-        command: DeleteBookCommand,
+        command: ArchiveBookCommand,
     ) -> Result<(), LibraryApplicationError> {
-        self.delete_books(DeleteBooksCommand {
+        self.archive_books(ArchiveBooksCommand {
             ids: vec![command.id],
         })
         .await
     }
 
-    pub async fn delete_books(
+    pub async fn archive_books(
         &mut self,
-        command: DeleteBooksCommand,
+        command: ArchiveBooksCommand,
     ) -> Result<(), LibraryApplicationError> {
         let ids = command
             .ids
@@ -189,15 +189,15 @@ where
             let change = books
                 .get_mut(id)
                 .expect("book existence checked")
-                .mark_deleted()?;
+                .archive()?;
             tx.apply_book_change(change).await?;
         }
         for mut metadata in tx.find_metadata_by_book_ids(&ids).await? {
-            let change = metadata.mark_deleted()?;
+            let change = metadata.archive()?;
             tx.apply_metadata_change(change).await?;
         }
         for mut binding in tx.list_tag_bindings(&ids).await? {
-            let change = binding.mark_deleted()?;
+            let change = binding.archive()?;
             tx.apply_tag_binding_change(change).await?;
         }
         tx.commit().await?;
@@ -206,13 +206,13 @@ where
 
     pub async fn restore_book(
         &mut self,
-        command: RestoreBookIdCommand,
+        command: RestoreBookCommand,
     ) -> Result<(), LibraryApplicationError> {
         let id = BookId::parse(command.id)?;
         let mut tx = self.repository.begin_transaction().await?;
         let mut book = tx.find_by_id(&id).await?;
         if book.status() == BookStatus::Active {
-            return Err(BookDomainError::NotDeleted.into());
+            return Err(BookDomainError::NotArchived.into());
         }
         let occupied = tx.list_active_titles().await?;
         let restored_title = available_restore_title(&occupied, book.title())?;
@@ -231,9 +231,9 @@ where
         Ok(())
     }
 
-    pub async fn permanently_delete_books(
+    pub async fn purge_archived_books(
         &mut self,
-        command: PermanentlyDeleteBooksCommand,
+        command: PurgeArchivedBooksCommand,
     ) -> Result<(), LibraryApplicationError> {
         let ids = command
             .ids
@@ -306,9 +306,9 @@ where
         Ok(())
     }
 
-    pub async fn create_bookmark(
+    pub async fn add_bookmark(
         &mut self,
-        command: CreateBookmarkCommand,
+        command: AddBookmarkCommand,
     ) -> Result<BookmarkOutput, LibraryApplicationError> {
         let book_id = BookId::parse(command.book_id)?;
         let locator = command.locator.try_into_domain()?;
@@ -317,8 +317,8 @@ where
 
         let mut tx = self.repository.begin_transaction().await?;
         let guard = tx.find_book_write_guard(&book_id).await?;
-        if guard.is_deleted {
-            return Err(BookApplicationError::AlreadyDeleted.into());
+        if guard.is_archived {
+            return Err(BookApplicationError::AlreadyArchived.into());
         }
 
         let file_meta = self
@@ -372,17 +372,17 @@ where
             .await
     }
 
-    pub async fn delete_bookmark(
+    pub async fn remove_bookmark(
         &mut self,
-        command: DeleteBookmarkCommand,
+        command: RemoveBookmarkCommand,
     ) -> Result<(), LibraryApplicationError> {
         let book_id = BookId::parse(command.book_id)?;
         let bookmark_id = BookmarkId::parse(command.bookmark_id)?;
 
         let mut tx = self.repository.begin_transaction().await?;
         let guard = tx.find_book_write_guard(&book_id).await?;
-        if guard.is_deleted {
-            return Err(BookApplicationError::AlreadyDeleted.into());
+        if guard.is_archived {
+            return Err(BookApplicationError::AlreadyArchived.into());
         }
 
         let bookmark = tx.find_bookmark_by_id(&bookmark_id).await?;
@@ -402,8 +402,8 @@ where
     ) -> Result<BookmarkOutput, LibraryApplicationError> {
         let mut tx = self.repository.begin_transaction().await?;
         let guard = tx.find_book_write_guard(book_id).await?;
-        if guard.is_deleted {
-            return Err(BookApplicationError::AlreadyDeleted.into());
+        if guard.is_archived {
+            return Err(BookApplicationError::AlreadyArchived.into());
         }
 
         let mut bookmark = tx.find_bookmark_by_id(bookmark_id).await?;
@@ -416,9 +416,9 @@ where
         Ok(bookmark.into())
     }
 
-    pub async fn create_highlight(
+    pub async fn add_highlight(
         &mut self,
-        command: CreateHighlightCommand,
+        command: AddHighlightCommand,
     ) -> Result<HighlightOutput, LibraryApplicationError> {
         let book_id = BookId::parse(command.book_id)?;
         let locator = command.locator.try_into_domain()?;
@@ -428,8 +428,8 @@ where
 
         let mut tx = self.repository.begin_transaction().await?;
         let guard = tx.find_book_write_guard(&book_id).await?;
-        if guard.is_deleted {
-            return Err(BookApplicationError::AlreadyDeleted.into());
+        if guard.is_archived {
+            return Err(BookApplicationError::AlreadyArchived.into());
         }
 
         let file_meta = self
@@ -471,9 +471,9 @@ where
         Ok(HighlightOutput::try_from_span(created).expect("created highlight has appearance"))
     }
 
-    pub async fn change_highlight_appearance(
+    pub async fn restyle_highlight(
         &mut self,
-        command: ChangeHighlightAppearanceCommand,
+        command: RestyleHighlightCommand,
     ) -> Result<HighlightOutput, LibraryApplicationError> {
         let book_id = BookId::parse(command.book_id)?;
         let span_id = BookSpanId::parse(command.highlight_id)?;
@@ -481,8 +481,8 @@ where
 
         let mut tx = self.repository.begin_transaction().await?;
         let guard = tx.find_book_write_guard(&book_id).await?;
-        if guard.is_deleted {
-            return Err(BookApplicationError::AlreadyDeleted.into());
+        if guard.is_archived {
+            return Err(BookApplicationError::AlreadyArchived.into());
         }
 
         let mut span = tx.find_span_by_id(&span_id).await?;
@@ -508,23 +508,23 @@ where
             );
         }
 
-        let change = span.change_appearance(new_appearance)?;
+        let change = span.restyle(new_appearance)?;
         tx.apply_span_change(change).await?;
         tx.commit().await?;
         Ok(HighlightOutput::try_from_span(span).expect("updated highlight has appearance"))
     }
 
-    pub async fn delete_highlight(
+    pub async fn remove_highlight(
         &mut self,
-        command: DeleteHighlightCommand,
+        command: RemoveHighlightCommand,
     ) -> Result<(), LibraryApplicationError> {
         let book_id = BookId::parse(command.book_id)?;
         let span_id = BookSpanId::parse(command.highlight_id)?;
 
         let mut tx = self.repository.begin_transaction().await?;
         let guard = tx.find_book_write_guard(&book_id).await?;
-        if guard.is_deleted {
-            return Err(BookApplicationError::AlreadyDeleted.into());
+        if guard.is_archived {
+            return Err(BookApplicationError::AlreadyArchived.into());
         }
 
         let span = tx.find_span_by_id(&span_id).await?;
@@ -574,9 +574,12 @@ where
         let mut db = self.db.clone();
         let bf = BookRecord::fields();
         let filter = match ids.as_slice() {
-            [] => bf.deleted_at().is_none(),
-            [uid] => bf.id().eq(*uid).and(bf.deleted_at().is_none()),
-            uids => bf.id().in_list(uids.to_vec()).and(bf.deleted_at().is_none()),
+            [] => bf.archived_at().is_none(),
+            [uid] => bf.id().eq(*uid).and(bf.archived_at().is_none()),
+            uids => bf
+                .id()
+                .in_list(uids.to_vec())
+                .and(bf.archived_at().is_none()),
         };
         let rows = BookRecord::filter(filter)
             .select((
@@ -623,7 +626,7 @@ where
                 bf.file_hash(),
                 bf.created_at(),
                 bf.updated_at(),
-                bf.deleted_at(),
+                bf.archived_at(),
             ))
             .first()
             .exec(&mut db)
@@ -632,7 +635,7 @@ where
         let (raw_hash, DbTimestamp(book_created_at), DbTimestamp(book_updated_at)) = match book_row
         {
             None => return Err(BookApplicationError::NotFound.into()),
-            Some((_, _, _, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
+            Some((_, _, _, Some(_))) => return Err(BookApplicationError::AlreadyArchived.into()),
             Some((file_hash, created_at, updated_at, None)) => (file_hash, created_at, updated_at),
         };
         let hash = decode_stored_file_hash(&raw_hash)?;
@@ -652,7 +655,7 @@ where
         ) = BookMetadataRecord::filter(
             mf.book_id()
                 .eq(book_uuid)
-                .and(mf.deleted_at().is_none()),
+                .and(mf.archived_at().is_none()),
         )
         .select((
             (
@@ -700,14 +703,14 @@ where
         let mut db = self.db.clone();
         let bf = BookRecord::fields();
         match BookRecord::filter(bf.id().eq(book_uuid))
-            .select((bf.id(), bf.deleted_at()))
+            .select((bf.id(), bf.archived_at()))
             .first()
             .exec(&mut db)
             .await
             .map_err(map_query_db_err)?
         {
             None => return Err(BookApplicationError::NotFound.into()),
-            Some((_, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
+            Some((_, Some(_))) => return Err(BookApplicationError::AlreadyArchived.into()),
             Some((_, None)) => {}
         }
 
@@ -750,14 +753,14 @@ where
         let mut db = self.db.clone();
         let bf = BookRecord::fields();
         let raw_hash = match BookRecord::filter(bf.id().eq(book_uuid))
-            .select((bf.file_hash(), bf.deleted_at()))
+            .select((bf.file_hash(), bf.archived_at()))
             .first()
             .exec(&mut db)
             .await
             .map_err(map_query_db_err)?
         {
             None => return Err(BookApplicationError::NotFound.into()),
-            Some((_, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
+            Some((_, Some(_))) => return Err(BookApplicationError::AlreadyArchived.into()),
             Some((file_hash, None)) => file_hash,
         };
         let hash = decode_stored_file_hash(&raw_hash)?;
@@ -816,14 +819,14 @@ where
         let mut db = self.db.clone();
         let bf = BookRecord::fields();
         match BookRecord::filter(bf.id().eq(book_uuid))
-            .select((bf.id(), bf.deleted_at()))
+            .select((bf.id(), bf.archived_at()))
             .first()
             .exec(&mut db)
             .await
             .map_err(map_query_db_err)?
         {
             None => return Err(BookApplicationError::NotFound.into()),
-            Some((_, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
+            Some((_, Some(_))) => return Err(BookApplicationError::AlreadyArchived.into()),
             Some((_, None)) => {}
         }
 
@@ -879,14 +882,14 @@ where
         let mut db = self.db.clone();
         let bf = BookRecord::fields();
         let raw_hash = match BookRecord::filter(bf.id().eq(book_uuid))
-            .select((bf.file_hash(), bf.deleted_at()))
+            .select((bf.file_hash(), bf.archived_at()))
             .first()
             .exec(&mut db)
             .await
             .map_err(map_query_db_err)?
         {
             None => return Err(BookApplicationError::NotFound.into()),
-            Some((_, Some(_))) => return Err(BookApplicationError::AlreadyDeleted.into()),
+            Some((_, Some(_))) => return Err(BookApplicationError::AlreadyArchived.into()),
             Some((file_hash, None)) => file_hash,
         };
         let hash = decode_stored_file_hash(&raw_hash)?;
@@ -961,17 +964,19 @@ where
         Ok(highlights)
     }
 
-    pub async fn list_trashed_books(&self) -> Result<Vec<TrashedBookOutput>, LibraryApplicationError> {
+    pub async fn list_archived_books(
+        &self,
+    ) -> Result<Vec<ArchivedBookOutput>, LibraryApplicationError> {
         let mut db = self.db.clone();
         let bf = BookRecord::fields();
-        let rows = BookRecord::filter(bf.deleted_at().is_some())
+        let rows = BookRecord::filter(bf.archived_at().is_some())
             .select((
                 bf.id(),
                 bf.title(),
                 bf.file_hash(),
                 bf.created_at(),
                 bf.updated_at(),
-                bf.deleted_at(),
+                bf.archived_at(),
             ))
             .exec(&mut db)
             .await
@@ -985,17 +990,17 @@ where
                     file_hash,
                     DbTimestamp(created_at),
                     DbTimestamp(updated_at),
-                    deleted_at,
+                    archived_at,
                 )| {
-                    let Some(DbTimestamp(deleted_at)) = deleted_at else {
-                        return Err(BookApplicationError::NotDeleted.into());
+                    let Some(DbTimestamp(archived_at)) = archived_at else {
+                        return Err(BookApplicationError::NotArchived.into());
                     };
                     let hash = decode_stored_file_hash(&file_hash)?;
                     let book_type = self
                         .bookfile
                         .get_book_type(&hash)
                         .ok_or(BookFileApplicationError::Unsupported)?;
-                    Ok(TrashedBookOutput {
+                    Ok(ArchivedBookOutput {
                         book: GetBookOutput {
                             id: id.to_string(),
                             title,
@@ -1004,14 +1009,14 @@ where
                             created_at: created_at.to_string(),
                             updated_at: updated_at.to_string(),
                         },
-                        deleted_at: deleted_at.to_string(),
+                        archived_at: archived_at.to_string(),
                     })
                 },
             )
             .collect()
     }
 
-    pub async fn get_trashed_book_metadata(
+    pub async fn get_archived_book_metadata(
         &self,
         query: GetBookMetadataQuery,
     ) -> Result<BookMetadataOutput, LibraryApplicationError> {
@@ -1023,7 +1028,7 @@ where
                 bf.file_hash(),
                 bf.created_at(),
                 bf.updated_at(),
-                bf.deleted_at(),
+                bf.archived_at(),
             ))
             .first()
             .exec(&mut db)
@@ -1032,7 +1037,7 @@ where
         let (raw_hash, DbTimestamp(book_created_at), DbTimestamp(book_updated_at)) = match book_row
         {
             None => return Err(BookApplicationError::NotFound.into()),
-            Some((_, _, _, None)) => return Err(BookApplicationError::NotDeleted.into()),
+            Some((_, _, _, None)) => return Err(BookApplicationError::NotArchived.into()),
             Some((file_hash, created_at, updated_at, Some(_))) => {
                 (file_hash, created_at, updated_at)
             }
@@ -1054,7 +1059,7 @@ where
         ) = BookMetadataRecord::filter(
             mf.book_id()
                 .eq(book_uuid)
-                .and(mf.deleted_at().is_some()),
+                .and(mf.archived_at().is_some()),
         )
         .select((
             (

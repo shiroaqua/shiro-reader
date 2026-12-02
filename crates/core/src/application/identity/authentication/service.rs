@@ -3,8 +3,10 @@ use std::sync::Arc;
 use crate::{
     application::identity::{
         authentication::{
-            commands::{LoginCommand, LogoutCommand, RefreshAccessTokenCommand},
-            dto::{LoginOutput, RefreshAccessTokenOutput, VerifyAccessTokenOutput},
+            commands::{
+                AuthenticateUserCommand, RefreshAccessTokenCommand, RevokeSessionCommand,
+            },
+            dto::{AuthenticateUserOutput, RefreshAccessTokenOutput, VerifyAccessTokenOutput},
             errors::AuthenticationApplicationError,
             queries::VerifyAccessTokenQuery,
         },
@@ -50,10 +52,10 @@ where
     S: SessionRepository,
     C: IdentityCrypto,
 {
-    pub async fn login(
+    pub async fn authenticate_user(
         &self,
-        command: LoginCommand,
-    ) -> Result<LoginOutput, IdentityApplicationError> {
+        command: AuthenticateUserCommand,
+    ) -> Result<AuthenticateUserOutput, IdentityApplicationError> {
         let name = UserName::parse(command.username)?;
         let user = self
             .user_repository
@@ -82,7 +84,7 @@ where
             .create_session(session, access)
             .await?;
 
-        Ok(LoginOutput {
+        Ok(AuthenticateUserOutput {
             user_id,
             username,
             access_token,
@@ -90,7 +92,10 @@ where
         })
     }
 
-    pub async fn logout(&self, command: LogoutCommand) -> Result<(), IdentityApplicationError> {
+    pub async fn revoke_session(
+        &self,
+        command: RevokeSessionCommand,
+    ) -> Result<(), IdentityApplicationError> {
         let user_id = self.crypto.verify_refresh_token(&command.token)?;
         let user_id = UserId::parse(&user_id)
             .map_err(|error| AuthenticationApplicationError::Storage(error.into()))?;

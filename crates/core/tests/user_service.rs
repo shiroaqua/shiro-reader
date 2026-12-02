@@ -18,7 +18,7 @@ use shiro_core::{
         },
         user::{
             commands::{
-                UserChangePasswordCommand, UserRegisterCommand, UserUnregisterCommand,
+                ChangeUserPasswordCommand, RegisterUserCommand, UnregisterUserCommand,
             },
             errors::UserApplicationError,
             queries::GetUsersQuery,
@@ -243,7 +243,7 @@ async fn register_compensates_provisioned_library_when_repository_create_fails()
     let service = UserCommandService::new(repo.clone(), Arc::clone(&provisioner), crypto);
 
     let err = service
-        .register(UserRegisterCommand {
+        .register_user(RegisterUserCommand {
             name: "Alice".into(),
             password: "pw".into(),
         })
@@ -269,7 +269,7 @@ async fn register_reports_cleanup_context_when_both_create_and_remove_fail() {
     let service = UserCommandService::new(repo, Arc::clone(&provisioner), crypto);
 
     let err = service
-        .register(UserRegisterCommand {
+        .register_user(RegisterUserCommand {
             name: "Alice".into(),
             password: "pw".into(),
         })
@@ -294,7 +294,7 @@ async fn register_cleans_up_failed_provision_when_provisioning_fails() {
     let service = UserCommandService::new(repo, Arc::clone(&provisioner), crypto);
 
     let err = service
-        .register(UserRegisterCommand {
+        .register_user(RegisterUserCommand {
             name: "Alice".into(),
             password: "pw".into(),
         })
@@ -323,7 +323,7 @@ async fn unregister_deletes_by_id_and_removes_library_or_returns_not_found() {
     let service = UserCommandService::new(repo.clone(), Arc::clone(&provisioner), crypto);
 
     service
-        .unregister(UserUnregisterCommand {
+        .unregister_user(UnregisterUserCommand {
             id: user_id.clone(),
         })
         .await
@@ -332,7 +332,7 @@ async fn unregister_deletes_by_id_and_removes_library_or_returns_not_found() {
     assert_eq!(provisioner.removed.lock().unwrap().as_slice(), &[user_id]);
 
     let missing_err = service
-        .unregister(UserUnregisterCommand {
+        .unregister_user(UnregisterUserCommand {
             id: UserId::new().to_string(),
         })
         .await
@@ -360,7 +360,7 @@ async fn invalid_or_unchanged_password_hash_maps_to_user_application_errors() {
     let bad_service = UserCommandService::new(repo.clone(), Arc::clone(&provisioner), bad_crypto);
 
     let reg_err = bad_service
-        .register(UserRegisterCommand {
+        .register_user(RegisterUserCommand {
             name: "Bob".into(),
             password: "pw".into(),
         })
@@ -372,7 +372,7 @@ async fn invalid_or_unchanged_password_hash_maps_to_user_application_errors() {
     ));
 
     let change_bad = bad_service
-        .change_password(UserChangePasswordCommand {
+        .change_user_password(ChangeUserPasswordCommand {
             id: user_id.clone(),
             password: "pw".into(),
         })
@@ -387,7 +387,7 @@ async fn invalid_or_unchanged_password_hash_maps_to_user_application_errors() {
     let same_crypto = Arc::new(MockCrypto::returning(VALID_HASH_1));
     let same_service = UserCommandService::new(repo, provisioner, same_crypto);
     let unchanged = same_service
-        .change_password(UserChangePasswordCommand {
+        .change_user_password(ChangeUserPasswordCommand {
             id: user_id,
             password: "pw".into(),
         })
