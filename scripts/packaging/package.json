@@ -16,6 +16,6 @@
     "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
-    "tar": "^7.5.23"
+    "tar": "^8.0.4"
   }
 }

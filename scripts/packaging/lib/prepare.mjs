@@ -87,27 +87,16 @@ export function swapDirectoryAtomic(nextDir, targetDir) {
 
 export async function inspectArchiveSafety(archivePath) {
   const entries = []
-  // Errors thrown inside onReadEntry escape tar's stream as uncaught exceptions instead of
-  // rejecting tar.t(), so record the first violation and rethrow after listing completes.
-  let violation = null
   await tar.t({
     file: archivePath,
-    onReadEntry(entry) {
-      if (violation) return
-      try {
-        assertSafeEntryPath(entry.path)
-        if (entry.type !== "File" && entry.type !== "Directory") {
-          fail(`disallowed tar entry type '${entry.type}' for ${entry.path}`)
-        }
-        entries.push(entry.path)
-      } catch (err) {
-        violation = err
+    onEntry(entry) {
+      assertSafeEntryPath(entry.path)
+      if (entry.type !== "File" && entry.type !== "Directory") {
+        fail(`disallowed tar entry type '${entry.type}' for ${entry.path}`)
       }
+      entries.push(entry.path)
     },
   })
-  if (violation) {
-    throw violation
-  }
   return entries
 }
 
