@@ -8,7 +8,7 @@ import {
   type CSSProperties,
 } from "react"
 import { createPortal } from "react-dom"
-import { Check } from "lucide-react"
+import { Check, Trash2 } from "lucide-react"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { cn } from "cn"
 import { bookAnnotationStore } from "../annotations/book-annotation-store"
@@ -785,6 +785,8 @@ export function SelectionToolbar({
           const showGroupDivider =
             prevPlugin !== undefined && prevPlugin.group !== plugin.group
           const isHighlightAction = plugin.id === BUILTIN_HIGHLIGHT_ACTION_ID
+          const isRemoveHighlightAction =
+            isHighlightAction && highlightUi.active
           const label = isHighlightAction
             ? highlightUi.active
               ? t("local.reader.highlight.remove")
@@ -796,9 +798,8 @@ export function SelectionToolbar({
               ? `${label} (${plugin.shortcutHint})`
               : label
           const isPressed = isHighlightAction ? highlightUi.active : undefined
-          const isActiveButton = isHighlightAction
-            ? highlightUi.active
-            : activeSubpanelId === plugin.id
+          const isActiveButton =
+            !isHighlightAction && activeSubpanelId === plugin.id
 
           return (
             <Fragment key={plugin.id}>
@@ -833,23 +834,20 @@ export function SelectionToolbar({
                   plugin.iconOnly ? "px-2" : "px-2.5",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   isDarkSurface ? "hover:bg-white/10" : "hover:bg-black/5",
+                  isRemoveHighlightAction && "text-destructive",
                   isActiveButton &&
                     (isDarkSurface ? "bg-white/15" : "bg-black/10")
                 )}
               >
                 {isHighlightAction ? (
-                  <HighlightStyleIcon
-                    style={
-                      highlightUi.active
-                        ? highlightUi.appearance.style
-                        : DEFAULT_HIGHLIGHT_APPEARANCE.style
-                    }
-                    color={
-                      highlightUi.active
-                        ? highlightUi.appearance.color
-                        : styleColors[DEFAULT_HIGHLIGHT_APPEARANCE.style]
-                    }
-                  />
+                  highlightUi.active ? (
+                    <Trash2 className="size-4 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <HighlightStyleIcon
+                      style={DEFAULT_HIGHLIGHT_APPEARANCE.style}
+                      color={styleColors[DEFAULT_HIGHLIGHT_APPEARANCE.style]}
+                    />
+                  )
                 ) : (
                   plugin.renderIcon()
                 )}

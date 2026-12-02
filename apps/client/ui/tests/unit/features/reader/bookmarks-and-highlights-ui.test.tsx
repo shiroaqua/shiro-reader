@@ -195,6 +195,10 @@ describe("Bookmarks & Highlights UI", () => {
     expect(highlightToggleBtn.textContent?.trim()).toBe("")
     expect(highlightToggleBtn).toHaveAttribute("aria-pressed", "false")
     expect(highlightToggleBtn).toHaveAttribute("aria-expanded", "false")
+    expect(highlightToggleBtn).not.toHaveClass("text-destructive")
+    const initialHighlightSvg = highlightToggleBtn.querySelector("svg")
+    expect(initialHighlightSvg).toHaveAttribute("viewBox", "0 0 20 20")
+    expect(initialHighlightSvg).not.toHaveClass("lucide-trash")
     expect(
       screen.queryByTestId("selection-toolbar-highlight-panel")
     ).not.toBeInTheDocument()
@@ -223,6 +227,10 @@ describe("Bookmarks & Highlights UI", () => {
     })
     expect(activeToggleBtn).toHaveAttribute("aria-pressed", "true")
     expect(activeToggleBtn).toHaveAttribute("aria-expanded", "true")
+    expect(activeToggleBtn).toHaveClass("text-destructive")
+    expect(activeToggleBtn).not.toHaveClass("bg-white/15")
+    expect(activeToggleBtn).not.toHaveClass("bg-black/10")
+    expect(activeToggleBtn.querySelector("svg")).toHaveClass("lucide-trash")
 
     const expandedPanel = screen.getByTestId(
       "selection-toolbar-highlight-panel"
@@ -295,6 +303,7 @@ describe("Bookmarks & Highlights UI", () => {
       })
     })
     expect(blackSwatch).toHaveAttribute("aria-pressed", "true")
+    expect(activeToggleBtn.querySelector("svg")).toHaveClass("lucide-trash")
 
     // 4. Re-clicking top Highlight toggle deletes highlight and collapses panel
     fireEvent.click(activeToggleBtn)
@@ -307,11 +316,16 @@ describe("Bookmarks & Highlights UI", () => {
     expect(
       screen.queryByTestId("selection-toolbar-highlight-panel")
     ).not.toBeInTheDocument()
+    const revertedHighlightBtn = screen.getByRole("button", {
+      name: /^(Highlight|高亮)$/i,
+    })
+    expect(revertedHighlightBtn).not.toHaveClass("text-destructive")
+    const revertedHighlightSvg = revertedHighlightBtn.querySelector("svg")
+    expect(revertedHighlightSvg).toHaveAttribute("viewBox", "0 0 20 20")
+    expect(revertedHighlightSvg).not.toHaveClass("lucide-trash")
 
     // Clicking Highlight again uses Highlight's remembered color (Coral Red)
-    fireEvent.click(
-      screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
-    )
+    fireEvent.click(revertedHighlightBtn)
     await waitFor(() => {
       expect(createSpy).toHaveBeenCalledTimes(2)
       expect(createSpy).toHaveBeenLastCalledWith({
@@ -1166,9 +1180,12 @@ describe("Bookmarks & Highlights UI", () => {
     expect(
       screen.getByTestId("selection-toolbar-highlight-panel")
     ).toBeInTheDocument()
-    expect(
-      screen.getByRole("button", { name: /^(Remove highlight|取消高亮)$/i })
-    ).toHaveAttribute("aria-pressed", "true")
+    const tappedRemoveBtn = screen.getByRole("button", {
+      name: /^(Remove highlight|取消高亮)$/i,
+    })
+    expect(tappedRemoveBtn).toHaveAttribute("aria-pressed", "true")
+    expect(tappedRemoveBtn).toHaveClass("text-destructive")
+    expect(tappedRemoveBtn.querySelector("svg")).toHaveClass("lucide-trash")
 
     // No-op snap relocate on touch release must keep SelectionToolbar open
     act(() => {
@@ -1426,6 +1443,13 @@ describe("Bookmarks & Highlights UI", () => {
         capabilities={BASE_CAPS}
       />
     )
+    const tappedRemoveHighlightBtn = screen.getByRole("button", {
+      name: /^(Remove highlight|取消高亮)$/i,
+    })
+    expect(tappedRemoveHighlightBtn).toHaveClass("text-destructive")
+    expect(tappedRemoveHighlightBtn.querySelector("svg")).toHaveClass(
+      "lucide-trash"
+    )
     const tapColorRow = screen.getByTestId("selection-toolbar-color-row")
     const tapStyleRow = screen.getByTestId("selection-toolbar-style-row")
     expect(within(tapColorRow).getAllByRole("button")[2]).toHaveAttribute(
@@ -1470,6 +1494,13 @@ describe("Bookmarks & Highlights UI", () => {
     expect(
       screen.queryByTestId("selection-toolbar-highlight-panel")
     ).not.toBeInTheDocument()
+    const restoredHighlightBtn = screen.getByRole("button", {
+      name: /^(Highlight|高亮)$/i,
+    })
+    expect(restoredHighlightBtn).not.toHaveClass("text-destructive")
+    const restoredHighlightSvg = restoredHighlightBtn.querySelector("svg")
+    expect(restoredHighlightSvg).toHaveAttribute("viewBox", "0 0 20 20")
+    expect(restoredHighlightSvg).not.toHaveClass("lucide-trash")
 
     // Escape dismisses toolbar via clearSelection
     fireEvent.keyDown(document, { key: "Escape" })
