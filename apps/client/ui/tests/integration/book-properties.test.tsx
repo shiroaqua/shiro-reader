@@ -554,6 +554,12 @@ describe("BookPropertiesDialog integration", () => {
     await user.click(await screen.findByRole("button", { name: "Properties" }))
 
     const dialog = await screen.findByRole("dialog", { name: "Book Details" })
+    const header = dialog.querySelector("header")!
+    const scrollBody = header.nextElementSibling!
+    expect(header.className).toContain("env(safe-area-inset-top")
+    expect(header.className).not.toContain("--shiro-safe-top")
+    expect(scrollBody.className).toContain("env(safe-area-inset-bottom")
+    expect(scrollBody.className).not.toContain("--shiro-safe-bottom")
     expect(within(dialog).getByRole("button", { name: "Back" })).toBeInTheDocument()
     expect(within(dialog).queryByRole("button", { name: "Close" })).not.toBeInTheDocument()
     expect(within(dialog).getByText("Mobile Press")).toBeInTheDocument()

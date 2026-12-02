@@ -202,6 +202,7 @@ describe("StartupError screens and SettingsDialog", () => {
 
       expect(await screen.findByRole("dialog")).toBeInTheDocument()
 
+      expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument()
       const saveBtn = screen.getByRole("button", { name: "Save" })
       expect(saveBtn).toBeDisabled()
 
@@ -256,7 +257,7 @@ describe("StartupError screens and SettingsDialog", () => {
       expect(tauriTestHost.invokeCalls("exit_app")).toHaveLength(1)
     })
 
-    it("hides library folder picker and omits Save button on mobile while applying language and theme live", async () => {
+    it("hides library folder picker and omits Save and Close buttons on mobile while applying language and theme live", async () => {
       tauriTestHost.setPlatform("android")
       tauriTestHost.onInvoke("get_bootstrap_state", () =>
         readyLocalState({
@@ -293,6 +294,9 @@ describe("StartupError screens and SettingsDialog", () => {
       ).not.toBeInTheDocument()
       expect(
         screen.queryByRole("button", { name: "Save" })
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole("button", { name: "Close" })
       ).not.toBeInTheDocument()
 
       await user.click(screen.getByRole("radio", { name: "Green" }))

@@ -454,8 +454,8 @@ function BookPropertiesBody({
         className={cn(
           "flex shrink-0 items-center justify-between gap-2 border-b px-4 py-3",
           isMobile
-            ? "pt-[max(0.75rem,var(--shiro-safe-top,env(safe-area-inset-top,0px)))]"
-            : "max-sm:pt-[max(0.75rem,var(--shiro-safe-top,env(safe-area-inset-top,0px)))] sm:px-5 sm:py-3.5"
+            ? "pt-[max(0.75rem,env(safe-area-inset-top,0px))]"
+            : "max-sm:pt-[max(0.75rem,env(safe-area-inset-top,0px))] sm:px-5 sm:py-3.5"
         )}
       >
         <div className="flex min-w-0 items-center gap-1.5">
@@ -539,8 +539,8 @@ function BookPropertiesBody({
         className={cn(
           "min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5",
           isMobile
-            ? "pb-[max(1.25rem,var(--shiro-safe-bottom,env(safe-area-inset-bottom,0px)))]"
-            : "max-sm:pb-[max(1.25rem,var(--shiro-safe-bottom,env(safe-area-inset-bottom,0px)))] sm:pb-5"
+            ? "pb-[max(1.25rem,env(safe-area-inset-bottom,0px))]"
+            : "max-sm:pb-[max(1.25rem,env(safe-area-inset-bottom,0px))] sm:pb-5"
         )}
       >
         {mode === "view" ? (

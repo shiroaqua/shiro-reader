@@ -17,6 +17,7 @@ import {
   DialogTitle,
 } from "@shiro/ui-shared/components/ui/dialog"
 import { useAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
+import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
 import { useTranslation, type Locale } from "@shiro/ui-shared/lib/i18n"
 import { APP_THEME_LABEL_KEYS, APP_THEMES, type AppTheme } from "@shiro/ui-shared/lib/theme"
 import { cn } from "cn"
@@ -62,7 +63,10 @@ function SettingsForm({ onClose }: { onClose: () => void }) {
 
   if (!bootstrap) return null
 
+  const isMobile = isMobilePlatform()
+  const showCloseButton = !isMobile
   const canPickDir = bootstrap.canPickLibraryDir
+  const showFooter = showCloseButton || canPickDir
 
   const isDirty =
     canPickDir && libraryRootDraft.trim() !== bootstrap.configuredLibraryRoot
@@ -249,30 +253,34 @@ function SettingsForm({ onClose }: { onClose: () => void }) {
         )}
       </div>
 
-      <DialogFooter>
-        <DialogClose
-          render={
+      {showFooter && (
+        <DialogFooter>
+          {showCloseButton && (
+            <DialogClose
+              render={
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={onClose}
+                  disabled={saving}
+                />
+              }
+            >
+              {t("local.common.close")}
+            </DialogClose>
+          )}
+          {canPickDir && (
             <Button
               type="button"
-              variant="outline"
-              onClick={onClose}
-              disabled={saving}
-            />
-          }
-        >
-          {t("local.common.close")}
-        </DialogClose>
-        {canPickDir && (
-          <Button
-            type="button"
-            onClick={() => void handleSave()}
-            disabled={saving || !isDirty}
-          >
-            {saving && <LoaderCircle className="animate-spin" />}
-            {saving ? t("local.settings.saving") : t("local.settings.save")}
-          </Button>
-        )}
-      </DialogFooter>
+              onClick={() => void handleSave()}
+              disabled={saving || !isDirty}
+            >
+              {saving && <LoaderCircle className="animate-spin" />}
+              {saving ? t("local.settings.saving") : t("local.settings.save")}
+            </Button>
+          )}
+        </DialogFooter>
+      )}
     </>
   )
 }
