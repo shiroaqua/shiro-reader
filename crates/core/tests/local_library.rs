@@ -547,7 +547,7 @@ async fn local_book_file_storage_supports_info_open_range_and_positional_read_wi
 #[tokio::test]
 async fn local_library_extract_navigation_handles_valid_epub_and_returns_empty_on_failure() {
     let dir = tempfile::tempdir().unwrap();
-    let epub_bytes = fs::read(workspace_root().join("apps/server/tests/samples/sample_document.epub"))
+    let epub_bytes = fs::read(workspace_root().join("crates/core/tests/samples/sample_document.epub"))
         .expect("sample_document.epub fixture");
     let broken_pdf_bytes = b"%PDF-1.4\nbroken-content-without-xref".to_vec();
 
@@ -592,7 +592,7 @@ async fn local_library_extract_navigation_handles_valid_epub_and_returns_empty_o
 #[tokio::test]
 async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_permanent_delete() {
     let dir = tempfile::tempdir().unwrap();
-    let epub_bytes = fs::read(workspace_root().join("apps/server/tests/samples/sample_document.epub"))
+    let epub_bytes = fs::read(workspace_root().join("crates/core/tests/samples/sample_document.epub"))
         .expect("sample_document.epub fixture");
 
     let library = LocalLibrary::open(dir.path(), None)
@@ -783,9 +783,9 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
 #[tokio::test]
 async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade() {
     let dir = tempfile::tempdir().unwrap();
-    let epub_bytes = fs::read(workspace_root().join("apps/server/tests/samples/sample_document.epub"))
+    let epub_bytes = fs::read(workspace_root().join("crates/core/tests/samples/sample_document.epub"))
         .expect("sample_document.epub fixture");
-    let pdf_bytes = fs::read(workspace_root().join("apps/server/tests/samples/sample_document.pdf"))
+    let pdf_bytes = fs::read(workspace_root().join("crates/core/tests/samples/sample_document.pdf"))
         .expect("sample_document.pdf fixture");
 
     let library = LocalLibrary::open(dir.path(), None)

@@ -15,11 +15,8 @@ import { installMediaMocks, resetMediaMocks } from "./support/media"
 import { tauriTestHost } from "./support/mock-tauri"
 
 vi.mock("@tauri-apps/api/core", async () => {
-  const { FakeChannel, tauriTestHost: host } = await import(
-    "./support/mock-tauri"
-  )
+  const { tauriTestHost: host } = await import("./support/mock-tauri")
   return {
-    Channel: FakeChannel,
     invoke: (command: string, args?: Record<string, unknown>) =>
       host.invoke(command, args),
     isTauri: () => host.isTauriRuntime(),

@@ -315,9 +315,9 @@ class MainActivity : TauriActivity() {
     if (existingCallback != null) {
       window.callback = SelectionSuppressWindowCallback(existingCallback)
     }
-    UploadNotificationBridge.registerContext(applicationContext)
-    UploadNotificationCoordinator.ensureChannels(this)
-    handleUploadNotificationIntent(intent)
+    ImportNotificationBridge.registerContext(applicationContext)
+    ImportNotificationCoordinator.ensureChannels(this)
+    handleImportNotificationIntent(intent)
 
     // Keep the web content clear of the status bar, cutout, gesture/navigation
     // bar and the on-screen keyboard instead of relying on WebView safe-area
@@ -386,7 +386,7 @@ class MainActivity : TauriActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    handleUploadNotificationIntent(intent)
+    handleImportNotificationIntent(intent)
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -404,28 +404,28 @@ class MainActivity : TauriActivity() {
     super.onDestroy()
   }
 
-  private fun handleUploadNotificationIntent(intent: Intent?) {
-    if (intent?.action != UploadNotificationCoordinator.ACTION_OPEN_UPLOAD_UI) {
+  private fun handleImportNotificationIntent(intent: Intent?) {
+    if (intent?.action != ImportNotificationCoordinator.ACTION_OPEN_IMPORT_UI) {
       return
     }
-    val isCompleted = intent.getBooleanExtra(UploadNotificationCoordinator.EXTRA_IS_COMPLETED, false)
+    val isCompleted = intent.getBooleanExtra(ImportNotificationCoordinator.EXTRA_IS_COMPLETED, false)
     intent.action = null
-    UploadNotificationCoordinator.onNotificationTapped(isCompleted)
-    UploadNotificationBridge.notifyTapped(isCompleted)
+    ImportNotificationCoordinator.onNotificationTapped(isCompleted)
+    ImportNotificationBridge.notifyTapped(isCompleted)
   }
 
-  fun requestUploadNotificationPermission(requestId: Long) {
-    if (UploadNotificationCoordinator.hasNotificationPermission(this)) {
-      UploadNotificationBridge.notifyPermissionResult(requestId, true)
+  fun requestImportNotificationPermission(requestId: Long) {
+    if (ImportNotificationCoordinator.hasNotificationPermission(this)) {
+      ImportNotificationBridge.notifyPermissionResult(requestId, true)
       return
     }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-      UploadNotificationBridge.notifyPermissionResult(requestId, false)
+      ImportNotificationBridge.notifyPermissionResult(requestId, false)
       return
     }
     requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) { granted ->
-      val allowed = granted == true && UploadNotificationCoordinator.hasNotificationPermission(this)
-      UploadNotificationBridge.notifyPermissionResult(requestId, allowed)
+      val allowed = granted == true && ImportNotificationCoordinator.hasNotificationPermission(this)
+      ImportNotificationBridge.notifyPermissionResult(requestId, allowed)
     }
   }
 }

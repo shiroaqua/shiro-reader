@@ -1,30 +1,21 @@
 import type { Platform } from "@tauri-apps/plugin-os"
 import type {
   BootstrapState,
-  UploadPanelSnapshot,
+  ImportPanelSnapshot,
 } from "@shiro/ui-shared/api/tauri-bridge"
 import type { RustErrorEvent } from "@shiro/ui-shared/lib/error-notifications"
 import type { FakeLibrary } from "./fake-library"
 
 const RUST_ERROR_EVENT = "shiro://error"
 const RUST_RUNTIME_STATE_EVENT = "shiro://runtime-state"
-const RUST_UPLOAD_STATE_EVENT = "shiro://upload-state"
-const RUST_UPLOAD_OPEN_UI_EVENT = "shiro://upload-open-ui"
+const RUST_IMPORT_STATE_EVENT = "shiro://import-state"
+const RUST_IMPORT_OPEN_UI_EVENT = "shiro://import-open-ui"
 
 export type DragDropPayload =
   | { type: "enter"; paths: string[]; position: { x: number; y: number } }
   | { type: "over"; position: { x: number; y: number } }
   | { type: "drop"; paths: string[]; position: { x: number; y: number } }
   | { type: "leave" }
-
-export class FakeChannel<T = unknown> {
-  id = 1
-  onmessage: (response: T) => void
-
-  constructor(onmessage?: (response: T) => void) {
-    this.onmessage = onmessage ?? (() => {})
-  }
-}
 
 export type InvokeCall = {
   command: string
@@ -122,12 +113,12 @@ class TauriTestHost {
     this.emitEvent(RUST_RUNTIME_STATE_EVENT, state)
   }
 
-  emitUploadState(snapshot: UploadPanelSnapshot) {
-    this.emitEvent(RUST_UPLOAD_STATE_EVENT, snapshot)
+  emitImportState(snapshot: ImportPanelSnapshot) {
+    this.emitEvent(RUST_IMPORT_STATE_EVENT, snapshot)
   }
 
-  emitUploadOpenUi() {
-    this.emitEvent(RUST_UPLOAD_OPEN_UI_EVENT, undefined)
+  emitImportOpenUi() {
+    this.emitEvent(RUST_IMPORT_OPEN_UI_EVENT, undefined)
   }
 
   setDeferBackRegistration(deferred: boolean) {

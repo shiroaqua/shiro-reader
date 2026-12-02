@@ -21,7 +21,7 @@
 #-renamesourcefileattribute SourceFile
 
 -keepclassmembers class com.shiroaqua.shiroreader.MainActivity {
-    public void requestUploadNotificationPermission(long);
+    public void requestImportNotificationPermission(long);
 }
 
 -keepattributes RuntimeVisibleAnnotations
@@ -35,7 +35,7 @@
     public *;
 }
 
--keepclasseswithmembers class com.shiroaqua.shiroreader.UploadNotificationBridge {
+-keepclasseswithmembers class com.shiroaqua.shiroreader.ImportNotificationBridge {
     public static native void nativeRegisterContext(android.content.Context);
     public static native void nativeOnPermissionResult(long, boolean);
     public static native void nativeOnNotificationTapped(boolean);

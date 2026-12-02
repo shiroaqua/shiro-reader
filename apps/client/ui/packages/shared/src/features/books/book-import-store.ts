@@ -1,12 +1,12 @@
 import { useEffect, useRef, useSyncExternalStore } from "react"
 import type { QueryClient } from "@tanstack/react-query"
 import { libraryBridge } from "@shiro/ui-shared/api/library"
-import type { UploadPanelSnapshot } from "@shiro/ui-shared/api/tauri-bridge"
+import type { ImportPanelSnapshot } from "@shiro/ui-shared/api/tauri-bridge"
 import { booksQueryKey } from "@shiro/ui-shared/lib/query-keys"
 
 const INVALIDATE_THROTTLE_MS = 150
 
-export const INITIAL_UPLOAD_SNAPSHOT: UploadPanelSnapshot = {
+export const INITIAL_IMPORT_SNAPSHOT: ImportPanelSnapshot = {
   revision: 0,
   visible: false,
   concurrency: 4,
@@ -23,7 +23,7 @@ export const INITIAL_UPLOAD_SNAPSHOT: UploadPanelSnapshot = {
 }
 
 export interface BookImportViewState {
-  upload: UploadPanelSnapshot
+  importQueue: ImportPanelSnapshot
   expanded: boolean
   mobileOpen: boolean
   optionsOpen: boolean
@@ -31,7 +31,7 @@ export interface BookImportViewState {
 }
 
 const INITIAL_VIEW_STATE: BookImportViewState = {
-  upload: INITIAL_UPLOAD_SNAPSHOT,
+  importQueue: INITIAL_IMPORT_SNAPSHOT,
   expanded: true,
   mobileOpen: false,
   optionsOpen: false,
@@ -51,20 +51,20 @@ function updateView(patch: Partial<BookImportViewState>) {
   emitChange()
 }
 
-export function applyUploadSnapshot(next: UploadPanelSnapshot) {
-  if (next.revision < state.upload.revision) return
-  if (next.revision === state.upload.revision && hydrated) return
+export function applyImportSnapshot(next: ImportPanelSnapshot) {
+  if (next.revision < state.importQueue.revision) return
+  if (next.revision === state.importQueue.revision && hydrated) return
   hydrated = true
-  const wasVisible = state.upload.visible
+  const wasVisible = state.importQueue.visible
   const shouldCloseMobile = !next.visible && state.mobileOpen
   updateView({
-    upload: next,
+    importQueue: next,
     expanded: !wasVisible && next.visible ? true : state.expanded,
     mobileOpen: next.visible ? state.mobileOpen : false,
     optionsOpen: next.visible ? state.optionsOpen : false,
   })
   if (shouldCloseMobile) {
-    void libraryBridge.uploadSetMobileUiOpen(false).catch(() => {})
+    void libraryBridge.importSetMobileUiOpen(false).catch(() => {})
   }
 }
 
@@ -90,7 +90,7 @@ export function resetBookImportState() {
   emitChange()
 }
 
-export function setUploadPanelExpanded(expanded: boolean) {
+export function setImportPanelExpanded(expanded: boolean) {
   if (state.expanded === expanded) return
   updateView({
     expanded,
@@ -98,26 +98,26 @@ export function setUploadPanelExpanded(expanded: boolean) {
   })
 }
 
-export function openMobileUploadPanel() {
+export function openMobileImportPanel() {
   if (!state.mobileOpen) {
     updateView({ mobileOpen: true })
   }
-  void libraryBridge.uploadSetMobileUiOpen(true).catch(() => {})
+  void libraryBridge.importSetMobileUiOpen(true).catch(() => {})
 }
 
-export function closeMobileUploadPanel() {
+export function closeMobileImportPanel() {
   if (!state.mobileOpen && !state.optionsOpen) {
-    void libraryBridge.uploadSetMobileUiOpen(false).catch(() => {})
+    void libraryBridge.importSetMobileUiOpen(false).catch(() => {})
     return
   }
   updateView({
     mobileOpen: false,
     optionsOpen: false,
   })
-  void libraryBridge.uploadSetMobileUiOpen(false).catch(() => {})
+  void libraryBridge.importSetMobileUiOpen(false).catch(() => {})
 }
 
-export function toggleUploadOptions() {
+export function toggleImportOptions() {
   updateView({ optionsOpen: !state.optionsOpen })
 }
 
@@ -125,8 +125,8 @@ export async function pickAndEnqueueBooks(): Promise<void> {
   if (state.pickerOpening) return
   updateView({ pickerOpening: true })
   try {
-    const next = await libraryBridge.uploadPickAndEnqueue()
-    applyUploadSnapshot(next)
+    const next = await libraryBridge.importPickAndEnqueue()
+    applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
   } finally {
@@ -134,77 +134,77 @@ export async function pickAndEnqueueBooks(): Promise<void> {
   }
 }
 
-export async function enqueueUploadPaths(paths: string[]): Promise<void> {
+export async function enqueueImportPaths(paths: string[]): Promise<void> {
   if (paths.length === 0) return
   try {
-    const next = await libraryBridge.uploadEnqueuePaths(paths)
-    applyUploadSnapshot(next)
+    const next = await libraryBridge.importEnqueuePaths(paths)
+    applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
   }
 }
 
-export async function retryUploadTask(taskId: number): Promise<void> {
+export async function retryImportTask(taskId: number): Promise<void> {
   try {
-    const next = await libraryBridge.uploadRetryTask(taskId)
-    applyUploadSnapshot(next)
+    const next = await libraryBridge.importRetryTask(taskId)
+    applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
   }
 }
 
-export async function cancelUploadTask(taskId: number): Promise<void> {
+export async function cancelImportTask(taskId: number): Promise<void> {
   try {
-    const next = await libraryBridge.uploadCancelTask(taskId)
-    applyUploadSnapshot(next)
+    const next = await libraryBridge.importCancelTask(taskId)
+    applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
   }
 }
 
-export async function cancelAllUploads(): Promise<void> {
+export async function cancelAllImports(): Promise<void> {
   try {
-    const next = await libraryBridge.uploadCancelAll()
-    applyUploadSnapshot(next)
+    const next = await libraryBridge.importCancelAll()
+    applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
   }
 }
 
-export async function dismissUploadTask(taskId: number): Promise<void> {
+export async function dismissImportTask(taskId: number): Promise<void> {
   try {
-    const next = await libraryBridge.uploadDismissTask(taskId)
-    applyUploadSnapshot(next)
+    const next = await libraryBridge.importDismissTask(taskId)
+    applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
   }
 }
 
-export async function dismissUploadErrors(): Promise<void> {
+export async function dismissImportErrors(): Promise<void> {
   try {
-    const next = await libraryBridge.uploadDismissErrors()
-    applyUploadSnapshot(next)
+    const next = await libraryBridge.importDismissErrors()
+    applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
   }
 }
 
-export async function setUploadConcurrency(concurrency: number): Promise<void> {
+export async function setImportConcurrency(concurrency: number): Promise<void> {
   const clamped = Math.min(16, Math.max(1, Math.floor(concurrency)))
   try {
-    const next = await libraryBridge.uploadSetConcurrency(clamped)
-    applyUploadSnapshot(next)
+    const next = await libraryBridge.importSetConcurrency(clamped)
+    applyImportSnapshot(next)
   } catch {
     // Rust host emits localized shiro://error notification.
   }
 }
 
 /**
- * Subscribes to `libraryBridge.listenUploadState` (covering both Tauri and mock preview),
+ * Subscribes to `libraryBridge.listenImportState` (covering both Tauri and mock preview),
  * hydrates initial state, and invalidates bookshelf queries with 150ms throttling whenever
  * the monotonic `completedCounter` advances (flushing immediately once `remaining === 0`).
  */
-export function useUploadQueueSync(
+export function useImportQueueSync(
   queryClient: QueryClient,
   enabled: boolean,
   options?: { enableMobileOpenUi?: boolean }
@@ -218,7 +218,7 @@ export function useUploadQueueSync(
     if (!enabled) {
       if (wasEnabled) {
         if (state.mobileOpen) {
-          void libraryBridge.uploadSetMobileUiOpen(false).catch(() => {})
+          void libraryBridge.importSetMobileUiOpen(false).catch(() => {})
         }
         resetBookImportState()
       }
@@ -227,7 +227,7 @@ export function useUploadQueueSync(
     let active = true
     let unlisten: (() => void) | undefined
     let unlistenOpenUi: (() => void) | undefined
-    let lastCompleted = state.upload.completedCounter
+    let lastCompleted = state.importQueue.completedCounter
     let pendingTimer: ReturnType<typeof setTimeout> | null = null
     let needsInvalidate = false
 
@@ -241,7 +241,7 @@ export function useUploadQueueSync(
       void queryClient.invalidateQueries({ queryKey: booksQueryKey })
     }
 
-    const checkCompletedCounter = (next: UploadPanelSnapshot) => {
+    const checkCompletedCounter = (next: ImportPanelSnapshot) => {
       if (!active) return
       if (next.completedCounter > lastCompleted) {
         lastCompleted = next.completedCounter
@@ -257,27 +257,27 @@ export function useUploadQueueSync(
     }
 
     const unsubscribeStore = subscribe(() => {
-      checkCompletedCounter(state.upload)
+      checkCompletedCounter(state.importQueue)
     })
 
-    const handleSnapshot = (next: UploadPanelSnapshot) => {
+    const handleSnapshot = (next: ImportPanelSnapshot) => {
       if (!active) return
-      applyUploadSnapshot(next)
-      checkCompletedCounter(state.upload)
+      applyImportSnapshot(next)
+      checkCompletedCounter(state.importQueue)
     }
 
     const init = async () => {
       try {
-        const stop = await libraryBridge.listenUploadState(handleSnapshot)
+        const stop = await libraryBridge.listenImportState(handleSnapshot)
         if (!active) {
           stop()
           return
         }
         unlisten = stop
         if (enableMobileOpenUi) {
-          const stopOpenUi = await libraryBridge.listenUploadOpenUi(() => {
+          const stopOpenUi = await libraryBridge.listenImportOpenUi(() => {
             if (!active) return
-            openMobileUploadPanel()
+            openMobileImportPanel()
           })
           if (!active) {
             stopOpenUi()
@@ -285,13 +285,13 @@ export function useUploadQueueSync(
           }
           unlistenOpenUi = stopOpenUi
         }
-        const initial = await libraryBridge.uploadGetState()
+        const initial = await libraryBridge.importGetState()
         if (!active) return
         handleSnapshot(initial)
         if (enableMobileOpenUi) {
-          const pending = await libraryBridge.uploadConsumePendingOpenUi()
+          const pending = await libraryBridge.importConsumePendingOpenUi()
           if (active && pending) {
-            openMobileUploadPanel()
+            openMobileImportPanel()
           }
         }
       } catch {

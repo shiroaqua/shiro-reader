@@ -3,18 +3,18 @@ import {
   CommandError,
   getBookCoverProtocolUrl,
   isCommandErrorPayload,
+  listenImportState,
   listenRuntimeState,
   listenRustErrors,
-  listenUploadState,
   setCoverUrlBase,
   tauriBridge,
 } from "@shiro/ui-shared/api/tauri-bridge"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import {
   makeCommandErrorPayload,
+  makeImportSnapshot,
+  makeImportTask,
   makeRustErrorEvent,
-  makeUploadSnapshot,
-  makeUploadTask,
   readyLocalState,
 } from "../../support/builders"
 import { tauriTestHost } from "../../support/mock-tauri"
@@ -152,46 +152,46 @@ describe("tauri-bridge", () => {
       ).toEqual({ id: "b1", metadata: editable })
     })
 
-    it("invokes concurrent upload queue IPC commands with exact argument payloads", async () => {
-      const snap = makeUploadSnapshot({
+    it("invokes concurrent import queue IPC commands with exact argument payloads", async () => {
+      const snap = makeImportSnapshot({
         revision: 2,
         concurrency: 6,
-        tasks: [makeUploadTask({ id: 9, fileName: "novel.epub" })],
+        tasks: [makeImportTask({ id: 9, fileName: "novel.epub" })],
       })
-      tauriTestHost.onInvoke("upload_get_state", () => snap)
-      tauriTestHost.onInvoke("upload_pick_and_enqueue", () => snap)
-      tauriTestHost.onInvoke("upload_enqueue_paths", () => snap)
-      tauriTestHost.onInvoke("upload_retry_task", () => snap)
-      tauriTestHost.onInvoke("upload_cancel_task", () => snap)
-      tauriTestHost.onInvoke("upload_cancel_all", () => snap)
-      tauriTestHost.onInvoke("upload_dismiss_task", () => snap)
-      tauriTestHost.onInvoke("upload_dismiss_errors", () => snap)
-      tauriTestHost.onInvoke("upload_set_concurrency", () => snap)
+      tauriTestHost.onInvoke("import_get_state", () => snap)
+      tauriTestHost.onInvoke("import_pick_and_enqueue", () => snap)
+      tauriTestHost.onInvoke("import_enqueue_paths", () => snap)
+      tauriTestHost.onInvoke("import_retry_task", () => snap)
+      tauriTestHost.onInvoke("import_cancel_task", () => snap)
+      tauriTestHost.onInvoke("import_cancel_all", () => snap)
+      tauriTestHost.onInvoke("import_dismiss_task", () => snap)
+      tauriTestHost.onInvoke("import_dismiss_errors", () => snap)
+      tauriTestHost.onInvoke("import_set_concurrency", () => snap)
 
-      expect(await tauriBridge.uploadGetState()).toEqual(snap)
-      expect(await tauriBridge.uploadPickAndEnqueue()).toEqual(snap)
-      expect(await tauriBridge.uploadEnqueuePaths(["/books/a.epub"])).toEqual(
+      expect(await tauriBridge.importGetState()).toEqual(snap)
+      expect(await tauriBridge.importPickAndEnqueue()).toEqual(snap)
+      expect(await tauriBridge.importEnqueuePaths(["/books/a.epub"])).toEqual(
         snap
       )
-      expect(await tauriBridge.uploadRetryTask(9)).toEqual(snap)
-      expect(await tauriBridge.uploadCancelTask(9)).toEqual(snap)
-      expect(await tauriBridge.uploadCancelAll()).toEqual(snap)
-      expect(await tauriBridge.uploadDismissTask(9)).toEqual(snap)
-      expect(await tauriBridge.uploadDismissErrors()).toEqual(snap)
-      expect(await tauriBridge.uploadSetConcurrency(6)).toEqual(snap)
+      expect(await tauriBridge.importRetryTask(9)).toEqual(snap)
+      expect(await tauriBridge.importCancelTask(9)).toEqual(snap)
+      expect(await tauriBridge.importCancelAll()).toEqual(snap)
+      expect(await tauriBridge.importDismissTask(9)).toEqual(snap)
+      expect(await tauriBridge.importDismissErrors()).toEqual(snap)
+      expect(await tauriBridge.importSetConcurrency(6)).toEqual(snap)
 
-      expect(tauriTestHost.invokeCalls("upload_enqueue_paths")[0]!.args).toEqual(
+      expect(tauriTestHost.invokeCalls("import_enqueue_paths")[0]!.args).toEqual(
         { paths: ["/books/a.epub"] }
       )
-      expect(tauriTestHost.invokeCalls("upload_retry_task")[0]!.args).toEqual({
+      expect(tauriTestHost.invokeCalls("import_retry_task")[0]!.args).toEqual({
         taskId: 9,
       })
       expect(
-        tauriTestHost.invokeCalls("upload_set_concurrency")[0]!.args
+        tauriTestHost.invokeCalls("import_set_concurrency")[0]!.args
       ).toEqual({ concurrency: 6 })
     })
 
-    it("forwards Rust error, runtime state, and upload state events and honors unlisten", async () => {
+    it("forwards Rust error, runtime state, and import state events and honors unlisten", async () => {
       const receivedErrors: string[] = []
       const receivedPhases: string[] = []
       const receivedRevisions: number[] = []
@@ -202,23 +202,23 @@ describe("tauri-bridge", () => {
       const unlistenState = await listenRuntimeState((state) => {
         receivedPhases.push(state.phase)
       })
-      const unlistenUploads = await listenUploadState((snapshot) => {
+      const unlistenImports = await listenImportState((snapshot) => {
         receivedRevisions.push(snapshot.revision)
       })
 
       tauriTestHost.emitRustError(makeRustErrorEvent({ errorId: "e-1" }))
       tauriTestHost.emitRuntimeState(readyLocalState({ phase: "ready" }))
-      tauriTestHost.emitUploadState(makeUploadSnapshot({ revision: 5 }))
+      tauriTestHost.emitImportState(makeImportSnapshot({ revision: 5 }))
 
       unlistenErrors()
       unlistenState()
-      unlistenUploads()
+      unlistenImports()
 
       tauriTestHost.emitRustError(makeRustErrorEvent({ errorId: "e-2" }))
       tauriTestHost.emitRuntimeState(
         readyLocalState({ phase: "startup_failed" })
       )
-      tauriTestHost.emitUploadState(makeUploadSnapshot({ revision: 6 }))
+      tauriTestHost.emitImportState(makeImportSnapshot({ revision: 6 }))
 
       expect(receivedErrors).toEqual(["e-1"])
       expect(receivedPhases).toEqual(["ready"])

@@ -4,12 +4,12 @@ import { useQueryClient } from "@tanstack/react-query"
 import { isTauriRuntime, type BootstrapState } from "@shiro/ui-shared/api/tauri-bridge"
 import { ApiErrorAlerts } from "@shiro/ui-shared/components/api-error-alerts"
 import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
-import { useUploadQueueSync } from "@shiro/ui-shared/features/books/book-import-store"
+import { useImportQueueSync } from "@shiro/ui-shared/features/books/book-import-store"
 import {
   mobileReaderStore,
   useMobileReaderStore,
 } from "./reader/mobile-reader-store"
-import { MobileUploadScreen } from "./screens/UploadScreen"
+import { MobileImportScreen } from "./screens/ImportScreen"
 
 const LazyMobileReaderOverlay = lazy(() =>
   import("./reader/MobileReaderOverlay").then((mod) => ({
@@ -25,37 +25,24 @@ export function MobileOverlayHost() {
   const readerState = useMobileReaderStore()
 
   const prevPhaseRef = useRef<BootstrapState["phase"] | null>(null)
-  const prevModeRef = useRef<BootstrapState["activeMode"] | null>(null)
-  const prevUserIdRef = useRef<string | null>(null)
 
   useEffect(() => {
     const nextPhase = bootstrap?.phase ?? null
-    const nextMode = bootstrap?.activeMode ?? null
-    const nextUserId = bootstrap?.cloud?.user?.userId ?? null
-
     const leavingReady =
       prevPhaseRef.current === "ready" && nextPhase !== "ready"
-    const modeChanged =
-      prevModeRef.current !== null &&
-      nextMode !== null &&
-      prevModeRef.current !== nextMode
-    const userChanged =
-      prevUserIdRef.current !== null && prevUserIdRef.current !== nextUserId
 
-    if (leavingReady || modeChanged || userChanged) {
+    if (leavingReady) {
       mobileReaderStore.closeAllTabs()
     }
 
     prevPhaseRef.current = nextPhase
-    prevModeRef.current = nextMode
-    prevUserIdRef.current = nextUserId
-  }, [bootstrap?.phase, bootstrap?.activeMode, bootstrap?.cloud?.user?.userId])
+  }, [bootstrap?.phase])
 
-  const canSyncUploads =
+  const canSyncImports =
     !isTauri ||
     (bootstrap?.canImportBooks === true && bootstrap.phase === "ready")
 
-  useUploadQueueSync(queryClient, canSyncUploads, { enableMobileOpenUi: true })
+  useImportQueueSync(queryClient, canSyncImports, { enableMobileOpenUi: true })
 
   const shouldMountReader = readerState.isOpen || readerState.tabs.length > 0
 
@@ -66,7 +53,7 @@ export function MobileOverlayHost() {
           <LazyMobileReaderOverlay />
         </Suspense>
       )}
-      <MobileUploadScreen />
+      <MobileImportScreen />
       {createPortal(
         <div
           data-floating-dock=""

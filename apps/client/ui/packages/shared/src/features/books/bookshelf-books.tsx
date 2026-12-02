@@ -29,7 +29,7 @@ import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
 import { BookCard } from "@shiro/ui-shared/features/books/book-card"
 import { ActiveSearchFilters } from "@shiro/ui-shared/features/books/book-search"
-import { UploadBookButton } from "@shiro/ui-shared/features/books/upload-book-button"
+import { ImportBookButton } from "@shiro/ui-shared/features/books/import-book-button"
 import { useBookTagIndex } from "@shiro/ui-shared/features/books/use-book-tag-index"
 import { BatchBookTagDialog } from "@shiro/ui-shared/features/tags/book-tag-dialog"
 import {
@@ -357,7 +357,7 @@ export function BookshelfBooks({
               sort={sort}
               onChange={changeSort}
             />
-            <UploadBookButton />
+            <ImportBookButton />
           </>
         }
       />
@@ -397,7 +397,7 @@ export function BookshelfBooks({
           icon={<LibraryBig aria-hidden="true" />}
           title={t("local.book.empty")}
           description={t("local.book.empty_hint")}
-          action={<UploadBookButton />}
+          action={<ImportBookButton />}
         />
       ) : visibleBooks.length === 0 ? (
         <EmptyState

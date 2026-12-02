@@ -1,8 +1,8 @@
 import { StrictMode, useState } from "react"
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import { DesktopDropUploadOverlay } from "@shiro/desktop-ui/components/desktop-drop-upload-overlay"
-import { UploadPanel } from "@shiro/desktop-ui/components/upload-panel"
+import { DesktopDropImportOverlay } from "@shiro/desktop-ui/components/desktop-drop-import-overlay"
+import { ImportPanel } from "@shiro/desktop-ui/components/import-panel"
 import { setPreviewLibrary } from "@shiro/ui-shared/api/library"
 import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
@@ -11,11 +11,11 @@ import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import {
   makeBook,
   makeBookTag,
+  makeImportSnapshot,
+  makeImportTask,
   makeRustErrorEvent,
   makeTagNode,
   makeTrashedBook,
-  makeUploadSnapshot,
-  makeUploadTask,
   readyLocalState,
 } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
@@ -45,7 +45,7 @@ function BookshelfHarness({ initialSearch = "" }: { initialSearch?: string }) {
   )
 }
 
-describe("Bookshelf, Trash, and Upload integration", () => {
+describe("Bookshelf, Trash, and Import integration", () => {
   describe("BookshelfBooks", () => {
     it("shows empty state and recovers from load error on retry", async () => {
       const library = new FakeLibrary()
@@ -348,8 +348,8 @@ describe("Bookshelf, Trash, and Upload integration", () => {
     })
   })
 
-  describe("Concurrent Upload UI, Panel, Drag-Drop, Preview & Mobile Pruning", () => {
-    it("allows appending uploads while active, switches expanded/minimized badges, adjusts concurrency, and handles inline retry/dismiss without global toast spam", async () => {
+  describe("Concurrent Import UI, Panel, Drag-Drop, Preview & Mobile Pruning", () => {
+    it("allows appending imports while active, switches expanded/minimized badges, adjusts concurrency, and handles inline retry/dismiss without global toast spam", async () => {
       let revision = 0
       const library = new FakeLibrary().seedBooks([
         makeBook({ id: "b-init", title: "Initial Book" }),
@@ -358,18 +358,18 @@ describe("Bookshelf, Trash, and Upload integration", () => {
       library.setPickHandler(async () => {
         revision += 1
         if (revision === 1) {
-          return makeUploadSnapshot({
+          return makeImportSnapshot({
             revision,
             visible: true,
             concurrency: 4,
             completedCounter: 0,
             tasks: [
-              makeUploadTask({
+              makeImportTask({
                 id: 1,
                 fileName: "tea.epub",
                 status: {
                   state: "active",
-                  stage: "uploading",
+                  stage: "staging",
                   progressPercent: 45,
                   bytesProcessed: 1024 * 1024,
                   totalBytes: 2 * 1024 * 1024,
@@ -377,7 +377,7 @@ describe("Bookshelf, Trash, and Upload integration", () => {
                   etaSeconds: 2,
                 },
               }),
-              makeUploadTask({
+              makeImportTask({
                 id: 2,
                 fileName: "corrupt.pdf",
                 status: {
@@ -392,18 +392,18 @@ describe("Bookshelf, Trash, and Upload integration", () => {
             ],
           })
         }
-        return makeUploadSnapshot({
+        return makeImportSnapshot({
           revision,
           visible: true,
           concurrency: 4,
           completedCounter: 0,
           tasks: [
-            makeUploadTask({
+            makeImportTask({
               id: 1,
               fileName: "tea.epub",
               status: {
                 state: "active",
-                stage: "uploading",
+                stage: "staging",
                 progressPercent: 60,
                 bytesProcessed: 1200 * 1024,
                 totalBytes: 2 * 1024 * 1024,
@@ -411,7 +411,7 @@ describe("Bookshelf, Trash, and Upload integration", () => {
                 etaSeconds: 2,
               },
             }),
-            makeUploadTask({
+            makeImportTask({
               id: 2,
               fileName: "corrupt.pdf",
               status: {
@@ -423,14 +423,14 @@ describe("Bookshelf, Trash, and Upload integration", () => {
                 }),
               },
             }),
-            makeUploadTask({ id: 3, fileName: "appended.epub" }),
+            makeImportTask({ id: 3, fileName: "appended.epub" }),
           ],
         })
       })
 
-      const retrySpy = vi.spyOn(library, "uploadRetryTask")
-      const dismissSpy = vi.spyOn(library, "uploadDismissTask")
-      const concurrencySpy = vi.spyOn(library, "uploadSetConcurrency")
+      const retrySpy = vi.spyOn(library, "importRetryTask")
+      const dismissSpy = vi.spyOn(library, "importDismissTask")
+      const concurrencySpy = vi.spyOn(library, "importSetConcurrency")
 
       const { user } = renderDesktopApp({
         bootstrap: readyLocalState(),
@@ -440,42 +440,42 @@ describe("Bookshelf, Trash, and Upload integration", () => {
       expect(await screen.findByText("Initial Book")).toBeInTheDocument()
 
       // First click enqueues active + failed tasks; button stays enabled for appending!
-      const uploadBtn = screen.getByRole("button", { name: "Upload book" })
-      await user.click(uploadBtn)
+      const importBtn = screen.getByRole("button", { name: "Import book" })
+      await user.click(importBtn)
 
       expect(await screen.findByText("tea.epub")).toBeInTheDocument()
-      expect(screen.getByText(/Uploading 45%/)).toBeInTheDocument()
+      expect(screen.getByText(/Reading 45%/)).toBeInTheDocument()
       expect(
         screen.getByText("This book file format is not supported.")
       ).toBeInTheDocument()
       // Per-task failure must NOT flood global ApiErrorAlerts.
       expect(getErrorNotifications()).toHaveLength(0)
 
-      // Upload button is NOT disabled during active upload -> clicking immediately appends!
-      expect(uploadBtn).not.toBeDisabled()
-      await user.click(uploadBtn)
+      // Import button is NOT disabled during active import -> clicking immediately appends!
+      expect(importBtn).not.toBeDisabled()
+      await user.click(importBtn)
       expect(await screen.findByText("appended.epub")).toBeInTheDocument()
 
       // Minimize to pulsing circular FAB and verify remaining + failed badges.
       await user.click(
-        screen.getByRole("button", { name: "Minimize upload panel" })
+        screen.getByRole("button", { name: "Minimize import panel" })
       )
       const expandBtn = screen.getByRole("button", {
-        name: "Expand upload panel",
+        name: "Expand import panel",
       })
       expect(
-        expandBtn.querySelector("[data-upload-badge-remaining]")
+        expandBtn.querySelector("[data-import-badge-remaining]")
       ).toHaveTextContent("2")
       expect(
-        expandBtn.querySelector("[data-upload-badge-failed]")
+        expandBtn.querySelector("[data-import-badge-failed]")
       ).toHaveTextContent("1")
 
       // Expand back and adjust concurrency via gear settings.
       await user.click(expandBtn)
       await user.click(
-        screen.getByRole("button", { name: "Upload concurrency settings" })
+        screen.getByRole("button", { name: "Import concurrency settings" })
       )
-      const concurrencyInput = screen.getByLabelText(/Concurrent uploads/i)
+      const concurrencyInput = screen.getByLabelText(/Concurrent imports/i)
       fireEvent.change(concurrencyInput, { target: { value: "8" } })
       expect(concurrencySpy).toHaveBeenCalledWith(8)
 
@@ -485,12 +485,12 @@ describe("Bookshelf, Trash, and Upload integration", () => {
 
       // Re-emit a failed task and dismiss it.
       act(() => {
-        tauriTestHost.emitUploadState(
-          makeUploadSnapshot({
+        tauriTestHost.emitImportState(
+          makeImportSnapshot({
             revision: 99,
             visible: true,
             tasks: [
-              makeUploadTask({
+              makeImportTask({
                 id: 9,
                 fileName: "bad2.pdf",
                 status: {
@@ -507,10 +507,10 @@ describe("Bookshelf, Trash, and Upload integration", () => {
       expect(dismissSpy).toHaveBeenCalledWith(9)
 
       // Bookshelf refreshes across batches when completedCounter advances.
-      library.seedBooks([makeBook({ id: "b-new", title: "Fresh Upload" })])
+      library.seedBooks([makeBook({ id: "b-new", title: "Fresh Import" })])
       act(() => {
-        tauriTestHost.emitUploadState(
-          makeUploadSnapshot({
+        tauriTestHost.emitImportState(
+          makeImportSnapshot({
             revision: 100,
             visible: false,
             completedCounter: 1,
@@ -519,50 +519,50 @@ describe("Bookshelf, Trash, and Upload integration", () => {
           })
         )
       })
-      expect(await screen.findByText("Fresh Upload")).toBeInTheDocument()
+      expect(await screen.findByText("Fresh Import")).toBeInTheDocument()
     })
 
     it("caps rendered task items at 100 and shows overflow summary for massive queues", async () => {
       tauriTestHost.setTauriRuntime(false)
       const tasks = Array.from({ length: 125 }, (_, i) =>
-        makeUploadTask({ id: i + 1, fileName: `book-${i + 1}.epub` })
+        makeImportTask({ id: i + 1, fileName: `book-${i + 1}.epub` })
       )
-      const fake = new FakeLibrary().setUploadSnapshot(
-        makeUploadSnapshot({ revision: 1, visible: true, tasks })
+      const fake = new FakeLibrary().setImportSnapshot(
+        makeImportSnapshot({ revision: 1, visible: true, tasks })
       )
       setPreviewLibrary(fake)
 
-      renderWithProviders(<UploadPanel />)
+      renderWithProviders(<ImportPanel />)
       act(() => {
-        fake.emitUploadSnapshot(
-          makeUploadSnapshot({ revision: 2, visible: true, tasks })
+        fake.emitImportSnapshot(
+          makeImportSnapshot({ revision: 2, visible: true, tasks })
         )
       })
 
-      // Also apply directly via store since UploadPanel doesn't mount sync on its own.
-      const { applyUploadSnapshot } = await import(
+      // Also apply directly via store since ImportPanel doesn't mount sync on its own.
+      const { applyImportSnapshot } = await import(
         "@shiro/ui-shared/features/books/book-import-store"
       )
       act(() => {
-        applyUploadSnapshot(
-          makeUploadSnapshot({ revision: 3, visible: true, tasks })
+        applyImportSnapshot(
+          makeImportSnapshot({ revision: 3, visible: true, tasks })
         )
       })
 
-      expect(document.querySelectorAll("[data-upload-task]")).toHaveLength(100)
+      expect(document.querySelectorAll("[data-import-task]")).toHaveLength(100)
       expect(
-        screen.getByText("25 more queued for upload…")
+        screen.getByText("25 more queued for import…")
       ).toBeInTheDocument()
     })
 
     it("prevents concurrency input async snap-back and rejects malformed integer suffixes", async () => {
       tauriTestHost.setTauriRuntime(false)
-      let resolveFirst!: (snap: ReturnType<typeof makeUploadSnapshot>) => void
-      let resolveSecond!: (snap: ReturnType<typeof makeUploadSnapshot>) => void
+      let resolveFirst!: (snap: ReturnType<typeof makeImportSnapshot>) => void
+      let resolveSecond!: (snap: ReturnType<typeof makeImportSnapshot>) => void
       const fake = new FakeLibrary()
       let callIndex = 0
       const setConcurrencySpy = vi
-        .spyOn(fake, "uploadSetConcurrency")
+        .spyOn(fake, "importSetConcurrency")
         .mockImplementation(() => {
           callIndex += 1
           if (callIndex === 1) {
@@ -576,26 +576,26 @@ describe("Bookshelf, Trash, and Upload integration", () => {
         })
       setPreviewLibrary(fake)
 
-      const { user } = renderWithProviders(<UploadPanel />)
-      const { applyUploadSnapshot } = await import(
+      const { user } = renderWithProviders(<ImportPanel />)
+      const { applyImportSnapshot } = await import(
         "@shiro/ui-shared/features/books/book-import-store"
       )
       act(() => {
-        applyUploadSnapshot(
-          makeUploadSnapshot({
+        applyImportSnapshot(
+          makeImportSnapshot({
             revision: 1,
             visible: true,
             concurrency: 4,
-            tasks: [makeUploadTask({ id: 1, fileName: "queued.epub" })],
+            tasks: [makeImportTask({ id: 1, fileName: "queued.epub" })],
           })
         )
       })
 
       await user.click(
-        screen.getByRole("button", { name: "Upload concurrency settings" })
+        screen.getByRole("button", { name: "Import concurrency settings" })
       )
       const concurrencyInput = screen.getByLabelText(
-        /Concurrent uploads/i
+        /Concurrent imports/i
       ) as HTMLInputElement
       expect(concurrencyInput.value).toBe("4")
 
@@ -612,11 +612,11 @@ describe("Bookshelf, Trash, and Upload integration", () => {
       // Stale first response must not overwrite active draft "12".
       await act(async () => {
         resolveFirst(
-          makeUploadSnapshot({
+          makeImportSnapshot({
             revision: 2,
             visible: true,
             concurrency: 1,
-            tasks: [makeUploadTask({ id: 1, fileName: "queued.epub" })],
+            tasks: [makeImportTask({ id: 1, fileName: "queued.epub" })],
           })
         )
         await Promise.resolve()
@@ -625,11 +625,11 @@ describe("Bookshelf, Trash, and Upload integration", () => {
 
       await act(async () => {
         resolveSecond(
-          makeUploadSnapshot({
+          makeImportSnapshot({
             revision: 3,
             visible: true,
             concurrency: 12,
-            tasks: [makeUploadTask({ id: 1, fileName: "queued.epub" })],
+            tasks: [makeImportTask({ id: 1, fileName: "queued.epub" })],
           })
         )
         await Promise.resolve()
@@ -648,14 +648,14 @@ describe("Bookshelf, Trash, and Upload integration", () => {
     it("enqueues dropped paths only once under React StrictMode and clears overlay on Escape/blur", async () => {
       tauriTestHost.setDeferDragDropRegistration(true)
       const enqueuePaths = vi.fn(async () =>
-        makeUploadSnapshot({ revision: 1, visible: true, tasks: [] })
+        makeImportSnapshot({ revision: 1, visible: true, tasks: [] })
       )
       const library = new FakeLibrary().setEnqueuePathsHandler(enqueuePaths)
       tauriTestHost.attachLibrary(library)
 
       renderWithProviders(
         <StrictMode>
-          <DesktopDropUploadOverlay enabled />
+          <DesktopDropImportOverlay enabled />
         </StrictMode>
       )
 
@@ -673,12 +673,12 @@ describe("Bookshelf, Trash, and Upload integration", () => {
           position: { x: 10, y: 10 },
         })
       })
-      expect(screen.getByText("Drop e-books to upload")).toBeInTheDocument()
+      expect(screen.getByText("Drop e-books to import")).toBeInTheDocument()
 
       // Escape dismisses stuck overlay cleanly.
       fireEvent.keyDown(window, { key: "Escape" })
       expect(
-        screen.queryByText("Drop e-books to upload")
+        screen.queryByText("Drop e-books to import")
       ).not.toBeInTheDocument()
 
       // Blur also clears overlay cleanly.
@@ -688,13 +688,13 @@ describe("Bookshelf, Trash, and Upload integration", () => {
           position: { x: 20, y: 20 },
         })
       })
-      expect(screen.getByText("Drop e-books to upload")).toBeInTheDocument()
+      expect(screen.getByText("Drop e-books to import")).toBeInTheDocument()
       fireEvent(window, new Event("blur"))
       expect(
-        screen.queryByText("Drop e-books to upload")
+        screen.queryByText("Drop e-books to import")
       ).not.toBeInTheDocument()
 
-      // Drop invokes upload_enqueue_paths EXACTLY once.
+      // Drop invokes import_enqueue_paths EXACTLY once.
       await act(async () => {
         tauriTestHost.emitDragDrop({
           type: "drop",
@@ -710,15 +710,15 @@ describe("Bookshelf, Trash, and Upload integration", () => {
       ])
     })
 
-    it("supports dev:mock preview mode upload flow and shows desktop empty-bookshelf quick upload button", async () => {
+    it("supports dev:mock preview mode import flow and shows desktop empty-bookshelf quick import button", async () => {
       const library = new FakeLibrary()
       let rev = 0
       library.setPickHandler(async () => {
         rev += 1
-        return makeUploadSnapshot({
+        return makeImportSnapshot({
           revision: rev,
           visible: true,
-          tasks: [makeUploadTask({ id: 1, fileName: "Preview book 1.epub" })],
+          tasks: [makeImportTask({ id: 1, fileName: "Preview book 1.epub" })],
         })
       })
       setPreviewLibrary(library)
@@ -728,19 +728,19 @@ describe("Bookshelf, Trash, and Upload integration", () => {
       expect(
         await screen.findByText("Bookshelf has no books yet.")
       ).toBeInTheDocument()
-      // Both toolbar and EmptyState show upload button on desktop.
-      const uploadButtons = screen.getAllByRole("button", {
-        name: "Upload book",
+      // Both toolbar and EmptyState show import button on desktop.
+      const importButtons = screen.getAllByRole("button", {
+        name: "Import book",
       })
-      expect(uploadButtons.length).toBeGreaterThanOrEqual(2)
+      expect(importButtons.length).toBeGreaterThanOrEqual(2)
 
-      await user.click(uploadButtons[0]!)
+      await user.click(importButtons[0]!)
       expect(
         await screen.findByText("Preview book 1.epub")
       ).toBeInTheDocument()
     })
 
-    it("hides ALL upload buttons, panel, and drop overlay on mobile when canImportBooks is false", async () => {
+    it("hides ALL import buttons, panel, and drop overlay on mobile when canImportBooks is false", async () => {
       tauriTestHost.reset()
       tauriTestHost.setPlatform("android")
       const library = new FakeLibrary()
@@ -761,36 +761,36 @@ describe("Bookshelf, Trash, and Upload integration", () => {
       ).toBeInTheDocument()
       expect(document.querySelector('[data-sidebar="sidebar"]')).toBeNull()
       expect(
-        screen.queryByRole("button", { name: "Upload book" })
+        screen.queryByRole("button", { name: "Import book" })
       ).not.toBeInTheDocument()
-      expect(document.querySelector("[data-upload-panel]")).toBeNull()
+      expect(document.querySelector("[data-import-panel]")).toBeNull()
       expect(tauriTestHost.dragDropListenerCount()).toBe(0)
 
-      // Even if a snapshot were somehow present, MobileUploadScreen stays hidden when canImportBooks is false.
-      const { applyUploadSnapshot, openMobileUploadPanel } = await import(
+      // Even if a snapshot were somehow present, MobileImportScreen stays hidden when canImportBooks is false.
+      const { applyImportSnapshot, openMobileImportPanel } = await import(
         "@shiro/ui-shared/features/books/book-import-store"
       )
       act(() => {
-        applyUploadSnapshot(
-          makeUploadSnapshot({
+        applyImportSnapshot(
+          makeImportSnapshot({
             revision: 1,
             visible: true,
-            tasks: [makeUploadTask({ id: 1, fileName: "hidden.epub" })],
+            tasks: [makeImportTask({ id: 1, fileName: "hidden.epub" })],
           })
         )
-        openMobileUploadPanel()
+        openMobileImportPanel()
       })
-      expect(document.querySelector("[data-upload-panel]")).toBeNull()
+      expect(document.querySelector("[data-import-panel]")).toBeNull()
     })
 
-    it("on Android opens full-screen upload UI ONLY via notification tap and closes via button or Back gesture", async () => {
+    it("on Android opens full-screen import UI ONLY via notification tap and closes via button or Back gesture", async () => {
       tauriTestHost.reset()
       tauriTestHost.setPlatform("android")
       const library = new FakeLibrary()
       let rev = 0
       library.setPickHandler(async () => {
         rev += 1
-        return makeUploadSnapshot({
+        return makeImportSnapshot({
           revision: rev,
           visible: true,
           stats: {
@@ -801,7 +801,7 @@ describe("Bookshelf, Trash, and Upload integration", () => {
             failed: 0,
           },
           tasks: [
-            makeUploadTask({
+            makeImportTask({
               id: 1,
               fileName: "Done Android.epub",
               status: {
@@ -810,12 +810,12 @@ describe("Bookshelf, Trash, and Upload integration", () => {
                 title: "Done Android",
               },
             }),
-            makeUploadTask({
+            makeImportTask({
               id: 2,
               fileName: "Active Android.epub",
               status: {
                 state: "active",
-                stage: "uploading",
+                stage: "staging",
                 progressPercent: 60,
                 bytesProcessed: 600,
                 totalBytes: 1000,
@@ -842,28 +842,28 @@ describe("Bookshelf, Trash, and Upload integration", () => {
         screen.getByRole("navigation", { name: "Main navigation" })
       ).toBeInTheDocument()
       expect(document.querySelector('[data-sidebar="sidebar"]')).toBeNull()
-      // Upload button is available on Android (both toolbar and empty state), drag-drop stays disabled.
-      const uploadButtons = screen.getAllByRole("button", {
-        name: "Upload book",
+      // Import button is available on Android (both toolbar and empty state), drag-drop stays disabled.
+      const importButtons = screen.getAllByRole("button", {
+        name: "Import book",
       })
-      expect(uploadButtons.length).toBeGreaterThanOrEqual(2)
+      expect(importButtons.length).toBeGreaterThanOrEqual(2)
       expect(tauriTestHost.dragDropListenerCount()).toBe(0)
 
-      // Starting an upload must keep user on bookshelf and NOT render UploadPanel / FAB automatically.
-      await user.click(uploadButtons[0]!)
+      // Starting an import must keep user on bookshelf and NOT render ImportPanel / FAB automatically.
+      await user.click(importButtons[0]!)
       await act(async () => {
         await Promise.resolve()
       })
-      expect(document.querySelector("[data-upload-panel]")).toBeNull()
+      expect(document.querySelector("[data-import-panel]")).toBeNull()
       expect(
-        screen.queryByRole("button", { name: "Expand upload panel" })
+        screen.queryByRole("button", { name: "Expand import panel" })
       ).not.toBeInTheDocument()
 
-      // Tapping the Android notification emits shiro://upload-open-ui -> opens full-screen upload UI.
+      // Tapping the Android notification emits shiro://import-open-ui -> opens full-screen import UI.
       act(() => {
-        tauriTestHost.emitUploadOpenUi()
+        tauriTestHost.emitImportOpenUi()
       })
-      const panel = document.querySelector("[data-upload-panel]")
+      const panel = document.querySelector("[data-import-panel]")
       expect(panel).not.toBeNull()
       expect(panel).toHaveClass("fixed", "inset-0")
       expect(screen.getByText("Done Android.epub")).toBeInTheDocument()
@@ -872,16 +872,16 @@ describe("Bookshelf, Trash, and Upload integration", () => {
 
       // Close button closes the full-screen UI and notifies backend.
       await user.click(
-        screen.getByRole("button", { name: "Close upload screen" })
+        screen.getByRole("button", { name: "Close import screen" })
       )
-      expect(document.querySelector("[data-upload-panel]")).toBeNull()
+      expect(document.querySelector("[data-import-panel]")).toBeNull()
       expect(library.mobileUiOpenHistory).toEqual([true, false])
 
       // Re-open after completion (tap completed notification) and close via Android hardware Back gesture.
       rev += 1
       act(() => {
-        tauriTestHost.emitUploadState(
-          makeUploadSnapshot({
+        tauriTestHost.emitImportState(
+          makeImportSnapshot({
             revision: rev,
             visible: true,
             completedCounter: 2,
@@ -893,7 +893,7 @@ describe("Bookshelf, Trash, and Upload integration", () => {
               failed: 0,
             },
             tasks: [
-              makeUploadTask({
+              makeImportTask({
                 id: 1,
                 fileName: "Done Android.epub",
                 status: {
@@ -902,7 +902,7 @@ describe("Bookshelf, Trash, and Upload integration", () => {
                   title: "Done Android",
                 },
               }),
-              makeUploadTask({
+              makeImportTask({
                 id: 2,
                 fileName: "Active Android.epub",
                 status: {
@@ -914,20 +914,20 @@ describe("Bookshelf, Trash, and Upload integration", () => {
             ],
           })
         )
-        tauriTestHost.emitUploadOpenUi()
+        tauriTestHost.emitImportOpenUi()
       })
-      expect(document.querySelector("[data-upload-panel]")).not.toBeNull()
+      expect(document.querySelector("[data-import-panel]")).not.toBeNull()
       expect(screen.getByText("2/2 processed")).toBeInTheDocument()
 
       act(() => {
         tauriTestHost.triggerAndroidBack()
       })
-      expect(document.querySelector("[data-upload-panel]")).toBeNull()
+      expect(document.querySelector("[data-import-panel]")).toBeNull()
       expect(tauriTestHost.exitCalls).toHaveLength(0)
       expect(library.mobileUiOpenHistory).toEqual([true, false, true, false])
     })
 
-    it("keeps underlying Settings dialog open and lets mobile upload inputs focus & close independently via Back", async () => {
+    it("keeps underlying Settings dialog open and lets mobile import inputs focus & close independently via Back", async () => {
       tauriTestHost.reset()
       tauriTestHost.setPlatform("android")
       const library = new FakeLibrary()
@@ -949,8 +949,8 @@ describe("Bookshelf, Trash, and Upload integration", () => {
       await user.click(await screen.findByText("Settings"))
       expect(await screen.findByText("Color Theme")).toBeInTheDocument()
 
-      // Open full-screen upload screen via notification tap over the open Settings dialog.
-      const overDialogSnap = makeUploadSnapshot({
+      // Open full-screen import screen via notification tap over the open Settings dialog.
+      const overDialogSnap = makeImportSnapshot({
         revision: 1,
         visible: true,
         concurrency: 4,
@@ -962,12 +962,12 @@ describe("Bookshelf, Trash, and Upload integration", () => {
           failed: 0,
         },
         tasks: [
-          makeUploadTask({
+          makeImportTask({
             id: 1,
             fileName: "OverDialog.epub",
             status: {
               state: "active",
-              stage: "uploading",
+              stage: "staging",
               progressPercent: 50,
               bytesProcessed: 500,
               totalBytes: 1000,
@@ -978,47 +978,47 @@ describe("Bookshelf, Trash, and Upload integration", () => {
         ],
       })
       act(() => {
-        library.setUploadSnapshot(overDialogSnap)
-        tauriTestHost.emitUploadState(overDialogSnap)
-        tauriTestHost.emitUploadOpenUi()
+        library.setImportSnapshot(overDialogSnap)
+        tauriTestHost.emitImportState(overDialogSnap)
+        tauriTestHost.emitImportOpenUi()
       })
 
-      expect(document.querySelector("[data-upload-panel]")).not.toBeNull()
+      expect(document.querySelector("[data-import-panel]")).not.toBeNull()
       // Settings dialog stays mounted underneath.
       expect(screen.getByText("Color Theme")).toBeInTheDocument()
 
       // Focus concurrency settings & update concurrency without closing Settings dialog.
       await user.click(
-        screen.getByRole("button", { name: "Upload concurrency settings" })
+        screen.getByRole("button", { name: "Import concurrency settings" })
       )
       const concurrencyInput = (await screen.findByLabelText(
-        /Concurrent uploads/i
+        /Concurrent imports/i
       )) as HTMLInputElement
       await user.clear(concurrencyInput)
       await user.type(concurrencyInput, "8{Enter}")
       expect(concurrencyInput.value).toBe("8")
       expect(
-        screen.getByRole("dialog", { name: "Upload Queue" })
+        screen.getByRole("dialog", { name: "Import Queue" })
       ).toBeInTheDocument()
       expect(screen.getByText("Color Theme")).toBeInTheDocument()
 
-      // First Android Back closes ONLY MobileUploadScreen; Settings stays open.
+      // First Android Back closes ONLY MobileImportScreen; Settings stays open.
       act(() => {
         tauriTestHost.triggerAndroidBack()
       })
-      expect(document.querySelector("[data-upload-panel]")).toBeNull()
+      expect(document.querySelector("[data-import-panel]")).toBeNull()
       expect(screen.getByText("Color Theme")).toBeInTheDocument()
       expect(library.mobileUiOpenHistory).toEqual([true, false])
 
-      // Re-open via notification tap and verify Escape closes ONLY MobileUploadScreen too.
+      // Re-open via notification tap and verify Escape closes ONLY MobileImportScreen too.
       act(() => {
-        tauriTestHost.emitUploadOpenUi()
+        tauriTestHost.emitImportOpenUi()
       })
       expect(
-        screen.getByRole("dialog", { name: "Upload Queue" })
+        screen.getByRole("dialog", { name: "Import Queue" })
       ).toBeInTheDocument()
       await user.keyboard("{Escape}")
-      expect(document.querySelector("[data-upload-panel]")).toBeNull()
+      expect(document.querySelector("[data-import-panel]")).toBeNull()
       expect(screen.getByText("Color Theme")).toBeInTheDocument()
 
       // Next Android Back closes Settings dialog.
@@ -1029,7 +1029,7 @@ describe("Bookshelf, Trash, and Upload integration", () => {
       expect(tauriTestHost.exitCalls).toHaveLength(0)
     })
 
-    it("closes MobileUploadScreen on Escape even when focus remains inside an underlying dialog", async () => {
+    it("closes MobileImportScreen on Escape even when focus remains inside an underlying dialog", async () => {
       tauriTestHost.reset()
       tauriTestHost.setPlatform("android")
       const library = new FakeLibrary()
@@ -1056,7 +1056,7 @@ describe("Bookshelf, Trash, and Upload integration", () => {
       })
       expect(langButton).toHaveFocus()
 
-      const snap = makeUploadSnapshot({
+      const snap = makeImportSnapshot({
         revision: 1,
         visible: true,
         concurrency: 4,
@@ -1067,34 +1067,34 @@ describe("Bookshelf, Trash, and Upload integration", () => {
           succeeded: 0,
           failed: 0,
         },
-        tasks: [makeUploadTask({ id: 1, fileName: "FocusRace.epub" })],
+        tasks: [makeImportTask({ id: 1, fileName: "FocusRace.epub" })],
       })
       act(() => {
-        library.setUploadSnapshot(snap)
-        tauriTestHost.emitUploadState(snap)
-        tauriTestHost.emitUploadOpenUi()
+        library.setImportSnapshot(snap)
+        tauriTestHost.emitImportState(snap)
+        tauriTestHost.emitImportOpenUi()
       })
-      expect(document.querySelector("[data-upload-panel]")).not.toBeNull()
+      expect(document.querySelector("[data-import-panel]")).not.toBeNull()
 
       await user.click(
-        screen.getByRole("button", { name: "Upload concurrency settings" })
+        screen.getByRole("button", { name: "Import concurrency settings" })
       )
-      const concurrencyInput = await screen.findByLabelText(/Concurrent uploads/i)
+      const concurrencyInput = await screen.findByLabelText(/Concurrent imports/i)
       await user.click(concurrencyInput)
 
       act(() => {
         tauriTestHost.triggerAndroidBack()
       })
-      expect(document.querySelector("[data-upload-panel]")).toBeNull()
+      expect(document.querySelector("[data-import-panel]")).toBeNull()
 
       act(() => {
         langButton.focus()
-        tauriTestHost.emitUploadOpenUi()
+        tauriTestHost.emitImportOpenUi()
       })
-      expect(document.querySelector("[data-upload-panel]")).not.toBeNull()
+      expect(document.querySelector("[data-import-panel]")).not.toBeNull()
 
       await user.keyboard("{Escape}")
-      expect(document.querySelector("[data-upload-panel]")).toBeNull()
+      expect(document.querySelector("[data-import-panel]")).toBeNull()
       expect(screen.getByText("Color Theme")).toBeInTheDocument()
 
       await user.keyboard("{Escape}")

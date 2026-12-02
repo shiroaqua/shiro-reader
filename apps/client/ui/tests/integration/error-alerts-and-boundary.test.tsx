@@ -9,16 +9,16 @@ import {
   DialogTitle,
 } from "@shiro/ui-shared/components/ui/dialog"
 import {
-  applyUploadSnapshot,
-  openMobileUploadPanel,
+  applyImportSnapshot,
+  openMobileImportPanel,
 } from "@shiro/ui-shared/features/books/book-import-store"
 import { notifyRustError } from "@shiro/ui-shared/lib/error-notifications"
 import { DesktopOverlayDock } from "@shiro/desktop-ui/DesktopOverlayDock"
 import { MobileOverlayHost } from "@shiro/mobile-ui/MobileOverlayHost"
 import {
+  makeImportSnapshot,
+  makeImportTask,
   makeRustErrorEvent,
-  makeUploadSnapshot,
-  makeUploadTask,
 } from "../support/builders"
 import { tauriTestHost } from "../support/mock-tauri"
 import { renderWithProviders } from "../support/render"
@@ -79,7 +79,7 @@ describe("ApiErrorAlerts, OverlayHosts, and ErrorBoundary", () => {
   })
 
   describe("DesktopOverlayDock and Dialog exemption", () => {
-    it("stacks ApiErrorAlerts strictly above UploadPanel inside the unified dock and prevents outside-press closing Dialog", async () => {
+    it("stacks ApiErrorAlerts strictly above ImportPanel inside the unified dock and prevents outside-press closing Dialog", async () => {
       tauriTestHost.setTauriRuntime(false)
 
       const { user } = renderWithProviders(<DialogWithDockHarness />)
@@ -88,17 +88,17 @@ describe("ApiErrorAlerts, OverlayHosts, and ErrorBoundary", () => {
         notifyRustError(
           makeRustErrorEvent({ errorId: "dock-err", message: "Queue warning" })
         )
-        applyUploadSnapshot(
-          makeUploadSnapshot({
+        applyImportSnapshot(
+          makeImportSnapshot({
             revision: 1,
             visible: true,
             tasks: [
-              makeUploadTask({
+              makeImportTask({
                 id: 1,
                 fileName: "dock-book.epub",
                 status: {
                   state: "active",
-                  stage: "uploading",
+                  stage: "staging",
                   progressPercent: 55,
                   bytesProcessed: 550,
                   totalBytes: 1000,
@@ -114,27 +114,27 @@ describe("ApiErrorAlerts, OverlayHosts, and ErrorBoundary", () => {
       const dock = document.querySelector("[data-floating-dock]")
       expect(dock).not.toBeNull()
       const alertsEl = dock!.querySelector("[data-error-alerts]")
-      const panelEl = dock!.querySelector("[data-upload-panel]")
+      const panelEl = dock!.querySelector("[data-import-panel]")
       expect(alertsEl).not.toBeNull()
       expect(panelEl).not.toBeNull()
-      // ApiErrorAlerts precedes UploadPanel inside the flex-col dock -> strictly above it.
+      // ApiErrorAlerts precedes ImportPanel inside the flex-col dock -> strictly above it.
       expect(
         alertsEl!.compareDocumentPosition(panelEl!) &
           Node.DOCUMENT_POSITION_FOLLOWING
       ).not.toBe(0)
 
-      // Clicking inside UploadPanel (e.g. Minimize button) must NOT dismiss the open Dialog!
+      // Clicking inside ImportPanel (e.g. Minimize button) must NOT dismiss the open Dialog!
       expect(screen.getByText("Active Edit Modal")).toBeInTheDocument()
       await user.click(
         screen.getByRole("button", {
-          name: "Minimize upload panel",
+          name: "Minimize import panel",
           hidden: true,
         })
       )
       expect(screen.getByText("Active Edit Modal")).toBeInTheDocument()
       expect(
         screen.getByRole("button", {
-          name: "Expand upload panel",
+          name: "Expand import panel",
           hidden: true,
         })
       ).toBeInTheDocument()
@@ -142,7 +142,7 @@ describe("ApiErrorAlerts, OverlayHosts, and ErrorBoundary", () => {
   })
 
   describe("MobileOverlayHost", () => {
-    it("renders ApiErrorAlerts and MobileUploadScreen when opened, and never mounts desktop UploadPanel", () => {
+    it("renders ApiErrorAlerts and MobileImportScreen when opened, and never mounts desktop ImportPanel", () => {
       tauriTestHost.setTauriRuntime(false)
 
       renderWithProviders(<MobileOverlayHost />)
@@ -154,11 +154,11 @@ describe("ApiErrorAlerts, OverlayHosts, and ErrorBoundary", () => {
             message: "Mobile overlay warning",
           })
         )
-        applyUploadSnapshot(
-          makeUploadSnapshot({
+        applyImportSnapshot(
+          makeImportSnapshot({
             revision: 1,
             visible: true,
-            tasks: [makeUploadTask({ id: 1, fileName: "mobile-host.epub" })],
+            tasks: [makeImportTask({ id: 1, fileName: "mobile-host.epub" })],
           })
         )
       })
@@ -166,20 +166,20 @@ describe("ApiErrorAlerts, OverlayHosts, and ErrorBoundary", () => {
       const dock = document.querySelector("[data-floating-dock]")
       expect(dock).not.toBeNull()
       expect(dock!.querySelector("[data-error-alerts]")).not.toBeNull()
-      expect(dock!.querySelector("[data-upload-panel]")).toBeNull()
+      expect(dock!.querySelector("[data-import-panel]")).toBeNull()
       expect(
-        screen.queryByRole("button", { name: "Minimize upload panel" })
+        screen.queryByRole("button", { name: "Minimize import panel" })
       ).not.toBeInTheDocument()
       expect(
-        screen.queryByRole("button", { name: "Expand upload panel" })
+        screen.queryByRole("button", { name: "Expand import panel" })
       ).not.toBeInTheDocument()
 
       act(() => {
-        openMobileUploadPanel()
+        openMobileImportPanel()
       })
 
-      const mobileDialog = screen.getByRole("dialog", { name: "Upload Queue" })
-      expect(mobileDialog).toHaveAttribute("data-upload-panel", "")
+      const mobileDialog = screen.getByRole("dialog", { name: "Import Queue" })
+      expect(mobileDialog).toHaveAttribute("data-import-panel", "")
       expect(screen.getByText("mobile-host.epub")).toBeInTheDocument()
       expect(screen.getByText("Mobile overlay warning")).toBeInTheDocument()
     })

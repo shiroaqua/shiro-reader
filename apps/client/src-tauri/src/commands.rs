@@ -1,14 +1,12 @@
 use std::{io, path::PathBuf};
 
-use shiro_compatibility::{
-    AppTheme, BookMetadataOutput, BookNavigationOutput, BookTagOutput, BookmarkLocatorDto,
-    BookmarkOutput, BootstrapStateDto, CloudOriginCheckResult, DeleteTagStrategyDto,
-    EditableBookMetadata, EnqueueUploadItem, EpubSessionId, GetBookOutput,
-    HighlightAppearanceDto, HighlightLocatorDto,
-    HighlightOutput, InitialSetupRequest, NavigationLocatorDto, OpenEpubResponseDto,
-    ReaderProfileDto, ReaderProfilePatchDto, ReaderSettingsSnapshotDto, RestoreBooksResult,
-    SystemFontFamilyDto, TagDefinitionDto, TagTreeNodeDto, TagValueType, TrashedBookOutput,
-    UpdateSettingsRequest, UploadPanelSnapshotDto, UploadSourceLocator,
+use shiro_core::application::library::{
+    book::dto::{
+        BookMetadataOutput, BookNavigationOutput, BookmarkLocatorDto, BookmarkOutput,
+        GetBookOutput, HighlightAppearanceDto, HighlightLocatorDto, HighlightOutput,
+        NavigationLocatorDto, TrashedBookOutput,
+    },
+    tag::dto::BookTagOutput,
 };
 use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorCode};
 #[cfg(target_os = "android")]
@@ -20,8 +18,19 @@ use tokio::io::AsyncRead;
 use uuid::Uuid;
 
 use crate::{
-    ClientAppState, android_upload_notification,
+    ClientAppState, android_import_notification,
+    config::AppTheme,
+    dto::{
+        BootstrapStateDto, DeleteTagStrategyDto, ImportPanelSnapshotDto, RestoreBooksResult,
+        TagDefinitionDto, TagTreeNodeDto, UpdateSettingsRequest,
+    },
+    epub_reader::{EpubSessionId, OpenEpubResponseDto},
+    import_manager::{EnqueueImportItem, ImportSourceLocator},
+    reader_config::{ReaderProfileDto, ReaderProfilePatchDto, ReaderSettingsSnapshotDto},
+    reader_fonts::SystemFontFamilyDto,
     reader_windows::{ReaderWindowSnapshotDto, TabStateUpdate},
+    runtime::EditableBookMetadata,
+    tag_value::TagValueType,
 };
 
 // -----------------------------------------------------------------------------
@@ -36,16 +45,16 @@ pub fn get_bootstrap_state(app: AppHandle, state: State<'_, ClientAppState>) -> 
 }
 
 #[tauri::command]
-pub async fn complete_initial_setup(
+pub async fn reset_corrupted_settings(
     app: AppHandle,
     state: State<'_, ClientAppState>,
-    request: InitialSetupRequest,
 ) -> Result<BootstrapStateDto, CommandErrorPayload> {
-    let snapshot = state.runtime.complete_initial_setup(request).await?;
+    let snapshot = state.runtime.reset_corrupted_settings().await?;
     crate::sync_window_title(&app, snapshot.locale);
-    android_upload_notification::on_locale_changed(
+    sync_android_status_bar(&app, snapshot.theme);
+    android_import_notification::on_locale_changed(
         snapshot.locale,
-        &state.runtime.upload_snapshot(),
+        &state.runtime.import_snapshot(),
     );
     Ok(snapshot)
 }
@@ -64,9 +73,9 @@ pub async fn update_settings(
             .await;
     }
     crate::sync_window_title(&app, snapshot.locale);
-    android_upload_notification::on_locale_changed(
+    android_import_notification::on_locale_changed(
         snapshot.locale,
-        &state.runtime.upload_snapshot(),
+        &state.runtime.import_snapshot(),
     );
     Ok(snapshot)
 }
@@ -79,9 +88,9 @@ pub fn set_app_locale(
 ) -> Result<BootstrapStateDto, CommandErrorPayload> {
     let snapshot = state.runtime.set_locale(locale)?;
     crate::sync_window_title(&app, snapshot.locale);
-    android_upload_notification::on_locale_changed(
+    android_import_notification::on_locale_changed(
         snapshot.locale,
-        &state.runtime.upload_snapshot(),
+        &state.runtime.import_snapshot(),
     );
     Ok(snapshot)
 }
@@ -286,55 +295,6 @@ fn perform_android_long_press_haptic(app: &AppHandle) {
 
 #[cfg(not(target_os = "android"))]
 fn perform_android_long_press_haptic(_app: &AppHandle) {}
-
-// -----------------------------------------------------------------------------
-// Cloud Mode Commands (Probe, Origin Recovery, Auth)
-// -----------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn cloud_check_origin(
-    state: State<'_, ClientAppState>,
-    origin: String,
-) -> Result<CloudOriginCheckResult, CommandErrorPayload> {
-    Ok(state.runtime.check_cloud_origin(origin).await)
-}
-
-#[tauri::command]
-pub async fn cloud_probe(
-    state: State<'_, ClientAppState>,
-) -> Result<BootstrapStateDto, CommandErrorPayload> {
-    state.runtime.cloud_probe().await
-}
-
-#[tauri::command]
-pub async fn cloud_update_origin(
-    state: State<'_, ClientAppState>,
-    origin: String,
-) -> Result<BootstrapStateDto, CommandErrorPayload> {
-    state.runtime.cloud_update_origin(origin).await
-}
-
-#[tauri::command]
-pub async fn cloud_login(
-    state: State<'_, ClientAppState>,
-    username: String,
-    password: String,
-) -> Result<BootstrapStateDto, CommandErrorPayload> {
-    state.runtime.cloud_login(username, password).await
-}
-
-#[tauri::command]
-pub async fn cloud_logout(
-    app: AppHandle,
-    state: State<'_, ClientAppState>,
-) -> Result<BootstrapStateDto, CommandErrorPayload> {
-    let snapshot = state.runtime.cloud_logout().await?;
-    state
-        .reader_windows
-        .close_all_windows_async(&app, &state.runtime)
-        .await;
-    Ok(snapshot)
-}
 
 // -----------------------------------------------------------------------------
 // Bookshelf & Trash Commands
@@ -1010,19 +970,19 @@ pub async fn book_tag_unbind(
 }
 
 // -----------------------------------------------------------------------------
-// Concurrent Upload Queue Commands (Local & Cloud, Desktop Paths + SAF URIs)
+// Concurrent Local Book Import Queue Commands (Desktop Paths + SAF URIs)
 // -----------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn upload_get_state(state: State<'_, ClientAppState>) -> UploadPanelSnapshotDto {
-    state.runtime.upload_snapshot()
+pub fn import_get_state(state: State<'_, ClientAppState>) -> ImportPanelSnapshotDto {
+    state.runtime.import_snapshot()
 }
 
 #[tauri::command]
-pub async fn upload_pick_and_enqueue(
+pub async fn import_pick_and_enqueue(
     app: AppHandle,
     state: State<'_, ClientAppState>,
-) -> Result<UploadPanelSnapshotDto, CommandErrorPayload> {
+) -> Result<ImportPanelSnapshotDto, CommandErrorPayload> {
     if !state.runtime.capabilities().can_import_books {
         return Err(state
             .runtime
@@ -1033,110 +993,110 @@ pub async fn upload_pick_and_enqueue(
     let operation_id = Uuid::new_v4().to_string();
     state.runtime.ensure_library_ready(&operation_id)?;
 
-    android_upload_notification::ensure_permission(&app)
+    android_import_notification::ensure_permission(&app)
         .await
         .map_err(|code| state.runtime.error_dispatcher().dispatch_operation(code))?;
 
     let Some(selected_files) = pick_book_files(&app).await.filter(|list| !list.is_empty()) else {
-        return Ok(state.runtime.upload_snapshot());
+        return Ok(state.runtime.import_snapshot());
     };
 
-    let items: Vec<EnqueueUploadItem> = selected_files
+    let items: Vec<EnqueueImportItem> = selected_files
         .into_iter()
         .map(|file_path| {
             let file_name = extract_file_name(&file_path);
             match file_path {
                 FilePath::Path(path) => {
                     let total_bytes = std::fs::metadata(&path).ok().map(|meta| meta.len());
-                    EnqueueUploadItem {
+                    EnqueueImportItem {
                         file_name,
                         total_bytes,
-                        locator: UploadSourceLocator::Path(path),
+                        locator: ImportSourceLocator::Path(path),
                     }
                 }
-                FilePath::Url(url) => EnqueueUploadItem {
+                FilePath::Url(url) => EnqueueImportItem {
                     file_name,
                     total_bytes: None,
-                    locator: UploadSourceLocator::Uri(url.to_string()),
+                    locator: ImportSourceLocator::Uri(url.to_string()),
                 },
             }
         })
         .collect();
 
-    state.runtime.upload_enqueue(items).await
+    state.runtime.import_enqueue(items).await
 }
 
 #[tauri::command]
-pub async fn upload_enqueue_paths(
+pub async fn import_enqueue_paths(
     state: State<'_, ClientAppState>,
     paths: Vec<String>,
-) -> Result<UploadPanelSnapshotDto, CommandErrorPayload> {
+) -> Result<ImportPanelSnapshotDto, CommandErrorPayload> {
     let path_bufs = paths.into_iter().map(PathBuf::from).collect();
-    state.runtime.upload_enqueue_paths(path_bufs).await
+    state.runtime.import_enqueue_paths(path_bufs).await
 }
 
 #[tauri::command]
-pub async fn upload_retry_task(
+pub async fn import_retry_task(
     app: AppHandle,
     state: State<'_, ClientAppState>,
     task_id: u64,
-) -> Result<UploadPanelSnapshotDto, CommandErrorPayload> {
-    android_upload_notification::ensure_permission(&app)
+) -> Result<ImportPanelSnapshotDto, CommandErrorPayload> {
+    android_import_notification::ensure_permission(&app)
         .await
         .map_err(|code| state.runtime.error_dispatcher().dispatch_operation(code))?;
-    state.runtime.upload_retry_task(task_id).await
+    state.runtime.import_retry_task(task_id).await
 }
 
 #[tauri::command]
-pub async fn upload_cancel_task(
+pub async fn import_cancel_task(
     state: State<'_, ClientAppState>,
     task_id: u64,
-) -> Result<UploadPanelSnapshotDto, CommandErrorPayload> {
-    Ok(state.runtime.upload_cancel_task(task_id).await)
+) -> Result<ImportPanelSnapshotDto, CommandErrorPayload> {
+    Ok(state.runtime.import_cancel_task(task_id).await)
 }
 
 #[tauri::command]
-pub async fn upload_cancel_all(
+pub async fn import_cancel_all(
     state: State<'_, ClientAppState>,
-) -> Result<UploadPanelSnapshotDto, CommandErrorPayload> {
-    Ok(state.runtime.upload_cancel_all().await)
+) -> Result<ImportPanelSnapshotDto, CommandErrorPayload> {
+    Ok(state.runtime.import_cancel_all().await)
 }
 
 #[tauri::command]
-pub async fn upload_dismiss_task(
+pub async fn import_dismiss_task(
     state: State<'_, ClientAppState>,
     task_id: u64,
-) -> Result<UploadPanelSnapshotDto, CommandErrorPayload> {
-    Ok(state.runtime.upload_dismiss_task(task_id).await)
+) -> Result<ImportPanelSnapshotDto, CommandErrorPayload> {
+    Ok(state.runtime.import_dismiss_task(task_id).await)
 }
 
 #[tauri::command]
-pub async fn upload_dismiss_errors(
+pub async fn import_dismiss_errors(
     state: State<'_, ClientAppState>,
-) -> Result<UploadPanelSnapshotDto, CommandErrorPayload> {
-    Ok(state.runtime.upload_dismiss_failed().await)
+) -> Result<ImportPanelSnapshotDto, CommandErrorPayload> {
+    Ok(state.runtime.import_dismiss_failed().await)
 }
 
 #[tauri::command]
-pub async fn upload_set_concurrency(
+pub async fn import_set_concurrency(
     state: State<'_, ClientAppState>,
     concurrency: usize,
-) -> Result<UploadPanelSnapshotDto, CommandErrorPayload> {
-    state.runtime.set_upload_concurrency(concurrency).await
+) -> Result<ImportPanelSnapshotDto, CommandErrorPayload> {
+    state.runtime.set_import_concurrency(concurrency).await
 }
 
 #[tauri::command]
-pub fn upload_consume_pending_open_ui() -> bool {
-    android_upload_notification::consume_pending_open_ui()
+pub fn import_consume_pending_open_ui() -> bool {
+    android_import_notification::consume_pending_open_ui()
 }
 
 #[tauri::command]
-pub async fn upload_set_mobile_ui_open(
+pub async fn import_set_mobile_ui_open(
     state: State<'_, ClientAppState>,
     open: bool,
 ) -> Result<(), CommandErrorPayload> {
-    if android_upload_notification::set_mobile_ui_open(open) {
-        state.runtime.upload_clear_completed().await;
+    if android_import_notification::set_mobile_ui_open(open) {
+        state.runtime.import_clear_completed().await;
     }
     Ok(())
 }

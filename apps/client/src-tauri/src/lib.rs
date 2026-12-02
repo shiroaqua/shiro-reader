@@ -1,8 +1,18 @@
-mod android_upload_notification;
+mod android_import_notification;
 mod commands;
+pub mod config;
 mod cover;
+pub mod dto;
+pub mod epub_reader;
+pub mod error_sink;
 mod font_protocol;
+pub mod import_manager;
+pub mod local_import;
+pub mod reader_config;
+pub mod reader_fonts;
 pub mod reader_windows;
+pub mod runtime;
+pub mod tag_value;
 
 use std::{
     path::{Path, PathBuf},
@@ -10,27 +20,30 @@ use std::{
     sync::Arc,
 };
 
-use shiro_compatibility::{
-    BootstrapStateDto, ClientLogLevel, ClientRuntime, ConfigStore, ErrorSink,
-    OpenUploadSourceFuture, PlatformCapabilities, UploadPanelSnapshotDto, UploadSourceLocator,
-    UploadSourceOpener,
-};
-use shiro_error_catalog::{AppLocale, ErrorCode, ErrorEventPayload};
 use shiro_core::infrastructure::pdfium::load_bundled_pdfium;
+use shiro_error_catalog::{AppLocale, ErrorCode, ErrorEventPayload};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use tauri_plugin_dialog::FilePath;
+
+use crate::{
+    config::{ClientLogLevel, ConfigStore, PlatformCapabilities},
+    dto::{BootstrapStateDto, ImportPanelSnapshotDto, StartupPhase},
+    error_sink::ErrorSink,
+    import_manager::{ImportSourceLocator, ImportSourceOpener, OpenImportSourceFuture},
+    runtime::ClientRuntime,
+};
 
 /// Tauri event name carrying Rust-localized client error notifications.
 pub const ERROR_EVENT_NAME: &str = "shiro://error";
 
-/// Tauri event name carrying asynchronous runtime state transitions (e.g. cloud session revocation).
+/// Tauri event name carrying asynchronous runtime state transitions.
 pub const RUNTIME_STATE_EVENT_NAME: &str = "shiro://runtime-state";
 
-/// Tauri event name carrying concurrent upload queue snapshots.
-pub const UPLOAD_STATE_EVENT_NAME: &str = "shiro://upload-state";
+/// Tauri event name carrying concurrent import queue snapshots.
+pub const IMPORT_STATE_EVENT_NAME: &str = "shiro://import-state";
 
-/// Tauri event name emitted when the user taps the Android upload notification.
-pub const UPLOAD_OPEN_UI_EVENT_NAME: &str = "shiro://upload-open-ui";
+/// Tauri event name emitted when the user taps the Android import notification.
+pub const IMPORT_OPEN_UI_EVENT_NAME: &str = "shiro://import-open-ui";
 
 /// Tauri event name carrying local reader settings and custom font manifest updates.
 pub const READER_SETTINGS_EVENT_NAME: &str = "shiro://reader-settings";
@@ -53,14 +66,14 @@ struct TauriSourceOpener {
     app: AppHandle,
 }
 
-impl UploadSourceOpener for TauriSourceOpener {
-    fn open_source(&self, locator: &UploadSourceLocator) -> OpenUploadSourceFuture {
+impl ImportSourceOpener for TauriSourceOpener {
+    fn open_source(&self, locator: &ImportSourceLocator) -> OpenImportSourceFuture {
         let app = self.app.clone();
         let locator = locator.clone();
         Box::pin(async move {
             let file_path = match locator {
-                UploadSourceLocator::Path(path) => FilePath::Path(path),
-                UploadSourceLocator::Uri(uri) => {
+                ImportSourceLocator::Path(path) => FilePath::Path(path),
+                ImportSourceLocator::Uri(uri) => {
                     let parsed = url::Url::parse(&uri).map_err(|_| ErrorCode::ImportReadFailed)?;
                     FilePath::Url(parsed)
                 }
@@ -87,7 +100,7 @@ impl ErrorSink for TauriErrorSink {
 
     fn emit_runtime_state(&self, state: &BootstrapStateDto) {
         let _ = self.app.emit(RUNTIME_STATE_EVENT_NAME, state);
-        if state.phase != shiro_compatibility::StartupPhase::Ready
+        if state.phase != StartupPhase::Ready
             && let Some(app_state) = self.app.try_state::<ClientAppState>()
         {
             app_state
@@ -96,9 +109,9 @@ impl ErrorSink for TauriErrorSink {
         }
     }
 
-    fn emit_upload_state(&self, snapshot: &UploadPanelSnapshotDto) {
-        let _ = self.app.emit(UPLOAD_STATE_EVENT_NAME, snapshot);
-        android_upload_notification::on_upload_snapshot(snapshot);
+    fn emit_import_state(&self, snapshot: &ImportPanelSnapshotDto) {
+        let _ = self.app.emit(IMPORT_STATE_EVENT_NAME, snapshot);
+        android_import_notification::on_import_snapshot(snapshot);
     }
 }
 
@@ -228,7 +241,7 @@ pub fn run() {
 
             let initial_locale = runtime.bootstrap_state().locale;
             sync_window_title(handle, initial_locale);
-            android_upload_notification::init(
+            android_import_notification::init(
                 handle.clone(),
                 Arc::downgrade(&runtime),
                 initial_locale,
@@ -238,7 +251,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_bootstrap_state,
-            commands::complete_initial_setup,
+            commands::reset_corrupted_settings,
             commands::update_settings,
             commands::set_app_locale,
             commands::set_app_theme,
@@ -247,11 +260,6 @@ pub fn run() {
             commands::retry_startup,
             commands::exit_app,
             commands::trigger_long_press_haptic,
-            commands::cloud_check_origin,
-            commands::cloud_probe,
-            commands::cloud_update_origin,
-            commands::cloud_login,
-            commands::cloud_logout,
             commands::books_list,
             commands::book_rename,
             commands::books_delete,
@@ -307,17 +315,17 @@ pub fn run() {
             commands::book_tags_list,
             commands::book_tag_bind,
             commands::book_tag_unbind,
-            commands::upload_get_state,
-            commands::upload_pick_and_enqueue,
-            commands::upload_enqueue_paths,
-            commands::upload_retry_task,
-            commands::upload_cancel_task,
-            commands::upload_cancel_all,
-            commands::upload_dismiss_task,
-            commands::upload_dismiss_errors,
-            commands::upload_set_concurrency,
-            commands::upload_consume_pending_open_ui,
-            commands::upload_set_mobile_ui_open,
+            commands::import_get_state,
+            commands::import_pick_and_enqueue,
+            commands::import_enqueue_paths,
+            commands::import_retry_task,
+            commands::import_cancel_task,
+            commands::import_cancel_all,
+            commands::import_dismiss_task,
+            commands::import_dismiss_errors,
+            commands::import_set_concurrency,
+            commands::import_consume_pending_open_ui,
+            commands::import_set_mobile_ui_open,
         ])
         .on_window_event(|window, event| {
             #[cfg(desktop)]
@@ -351,7 +359,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
-            android_upload_notification::clear_immediately();
+            android_import_notification::clear_immediately();
             let state = app_handle.state::<ClientAppState>();
             state
                 .reader_windows
@@ -370,17 +378,19 @@ mod tests {
         sync::Arc,
     };
 
-    use shiro_compatibility::{
-        ClientLogLevel, ClientRuntime, InitialSetupRequest, LaunchMode, NoopErrorSink,
-        PlatformCapabilities, StartupPhase,
-    };
     use shiro_error_catalog::AppLocale;
 
     use tauri::http::Method;
 
     use crate::{
-        build_client_env_filter, cover::handle_cover_request, font_protocol::handle_font_request,
+        build_client_env_filter,
+        config::{ClientLogLevel, PlatformCapabilities},
+        cover::handle_cover_request,
+        dto::StartupPhase,
+        error_sink::NoopErrorSink,
+        font_protocol::handle_font_request,
         localized_app_title,
+        runtime::ClientRuntime,
     };
 
     #[test]
@@ -392,15 +402,22 @@ mod tests {
     #[tokio::test]
     async fn cover_protocol_handles_bad_paths_and_uninitialized_runtime_without_panicking() {
         let tmp = tempfile::tempdir().unwrap();
+        let config_dir = tmp.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(config_dir.join("settings.json"), b"{corrupted-json").unwrap();
+
         let runtime = ClientRuntime::initialize(
-            tmp.path().join("config"),
+            &config_dir,
             PlatformCapabilities::current_host(tmp.path().join("library")),
             AppLocale::En,
             None,
             Arc::new(NoopErrorSink),
         )
         .await;
-        assert_eq!(runtime.bootstrap_state().phase, StartupPhase::SetupRequired);
+        assert_eq!(
+            runtime.bootstrap_state().phase,
+            StartupPhase::StartupFailed
+        );
 
         for bad_path in ["/", "/book/", "/book/a/b", "/other/123"] {
             let resp = handle_cover_request(&runtime, bad_path).await;
@@ -422,16 +439,6 @@ mod tests {
             Arc::new(NoopErrorSink),
         )
         .await;
-
-        runtime
-            .complete_initial_setup(InitialSetupRequest {
-                mode: LaunchMode::Local,
-                locale: AppLocale::En,
-                local_library_root: None,
-                cloud_origin: None,
-            })
-            .await
-            .expect("initial local setup");
 
         let epub_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../scripts/packaging/fixtures/smoke_cover.epub");
@@ -459,83 +466,27 @@ mod tests {
         assert_eq!(missing.status(), 404);
     }
 
-    #[tokio::test]
-    async fn cover_protocol_returns_401_when_cloud_session_is_missing() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind mock meta server");
-        let addr = listener.local_addr().unwrap();
-
-        let server_task = tokio::spawn(async move {
-            if let Ok((mut socket, _)) = listener.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = socket.read(&mut buf).await;
-                let body = br#"{"service":"shiro-reader","api_version":1,"server_version":"0.0.1","max_upload_bytes":1024}"#;
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = socket.write_all(response.as_bytes()).await;
-                let _ = socket.write_all(body).await;
-                let _ = socket.shutdown().await;
-            }
-        });
-
-        let tmp = tempfile::tempdir().unwrap();
-        let config_dir = tmp.path().join("config");
-        fs::create_dir_all(&config_dir).unwrap();
-        let origin = format!("http://127.0.0.1:{}", addr.port());
-        fs::write(
-            config_dir.join("settings.json"),
-            format!(
-                r#"{{"schemaVersion":1,"mode":"cloud","locale":"en","localLibraryRoot":null,"cloudOrigin":"{origin}"}}"#
-            ),
-        )
-        .unwrap();
-
-        let runtime = ClientRuntime::initialize(
-            &config_dir,
-            PlatformCapabilities::current_host(tmp.path().join("library")),
-            AppLocale::En,
-            None,
-            Arc::new(NoopErrorSink),
-        )
-        .await;
-        assert_eq!(
-            runtime.bootstrap_state().phase,
-            StartupPhase::CloudAuthRequired
-        );
-
-        let resp = handle_cover_request(&runtime, "/book/any-id").await;
-        assert_eq!(resp.status(), 401);
-        let _ = server_task.await;
-    }
-
     #[test]
     fn client_env_filter_respects_platform_capabilities_and_precedence() {
         let desktop_caps = PlatformCapabilities {
             can_pick_library_dir: true,
             can_configure_log_level: true,
             can_import_books: true,
-            retain_completed_uploads: false,
+            retain_completed_imports: false,
             default_library_root: PathBuf::from("library"),
             cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
             font_url_base: "shiro-font://localhost/font/".to_owned(),
             can_enumerate_system_fonts: true,
-            epub_cache_max_bytes: 64 * 1024 * 1024,
         };
         let mobile_caps = PlatformCapabilities {
             can_pick_library_dir: false,
             can_configure_log_level: false,
             can_import_books: true,
-            retain_completed_uploads: true,
+            retain_completed_imports: true,
             default_library_root: PathBuf::from("library"),
             cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
             font_url_base: "http://shiro-font.localhost/font/".to_owned(),
             can_enumerate_system_fonts: false,
-            epub_cache_max_bytes: 24 * 1024 * 1024,
         };
 
         assert_eq!(

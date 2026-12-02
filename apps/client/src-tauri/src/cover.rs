@@ -1,5 +1,5 @@
 use futures_util::TryStreamExt;
-use shiro_compatibility::ClientRuntime;
+use crate::runtime::ClientRuntime;
 use shiro_error_catalog::ErrorCode;
 use tauri::http::Response;
 use tracing::warn;
@@ -27,18 +27,7 @@ pub async fn handle_cover_request(runtime: &ClientRuntime, path: &str) -> Respon
 
     let (mut stream, mime) = match runtime.get_cover_stream(book_id.to_owned()).await {
         Ok(result) => result,
-        Err(
-            ErrorCode::SetupRequired
-            | ErrorCode::RuntimeNotReady
-            | ErrorCode::CloudProtocolIncompatible
-            | ErrorCode::CloudNetworkUnreachable
-            | ErrorCode::CloudRequestTimeout,
-        ) => {
-            return plain_text_response(503, b"library unavailable");
-        }
-        Err(ErrorCode::CloudNotAuthenticated | ErrorCode::AuthenticationInvalidToken) => {
-            return plain_text_response(401, b"cloud session unavailable");
-        }
+        Err(ErrorCode::RuntimeNotReady) => return plain_text_response(503, b"library unavailable"),
         Err(code) => {
             warn!(book_id, code = code.code(), "cover request failed");
             return plain_text_response(404, b"cover unavailable");

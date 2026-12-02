@@ -24,12 +24,11 @@ import {
   registerBackHandler,
 } from "@shiro/ui-shared/lib/back-navigation"
 import {
-  cloudAuthRequiredState,
   makeBook,
-  makeCloudStatus,
-  readyCloudState,
   readyLocalState,
+  startupFailedState,
 } from "../../../support/builders"
+import { FakeLibrary } from "../../../support/fake-library"
 import { tauriTestHost } from "../../../support/mock-tauri"
 import { renderWithProviders } from "../../../support/render"
 
@@ -369,25 +368,14 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
     expect(epubCloseSpy).toHaveBeenCalledWith("sess-b")
   })
 
-  it("clears mobile reader tabs when runtime leaves ready phase or switches cloud user", async () => {
+  it("clears mobile reader tabs when runtime leaves ready phase", async () => {
     setupMockReaderEngine()
-    const cloudAlice = readyCloudState({
-      cloud: makeCloudStatus({
-        origin: "https://books.example.com",
-        user: { userId: "alice-id", username: "alice" },
-        hasSavedSession: true,
-      }),
-    })
-    const cloudBob = readyCloudState({
-      cloud: makeCloudStatus({
-        origin: "https://books.example.com",
-        user: { userId: "bob-id", username: "bob" },
-        hasSavedSession: true,
-      }),
-    })
 
     tauriTestHost.setTauriRuntime(true)
-    tauriTestHost.onInvoke("get_bootstrap_state", () => cloudAlice)
+    tauriTestHost.attachLibrary(new FakeLibrary())
+    tauriTestHost.onInvoke("get_bootstrap_state", () =>
+      readyLocalState({ canPickLibraryDir: false })
+    )
 
     renderWithProviders(<MobileOverlayHost />, { withRuntime: true })
 
@@ -395,29 +383,9 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
       expect(mobileReaderStore.getSnapshot().tabs).toHaveLength(0)
     })
 
-    // Open a book while ready as Alice
     act(() => {
       mobileReaderStore.openBook(
-        makeBook({ id: "cloud-1", title: "Cloud Book 1", book_type: "epub" })
-      )
-    })
-    await waitFor(() => {
-      expect(mobileReaderStore.getSnapshot().tabs).toHaveLength(1)
-    })
-
-    // Switching cloud user clears all open tabs
-    act(() => {
-      tauriTestHost.emitRuntimeState(cloudBob)
-    })
-    await waitFor(() => {
-      expect(mobileReaderStore.getSnapshot().tabs).toHaveLength(0)
-      expect(mobileReaderStore.getSnapshot().isOpen).toBe(false)
-    })
-
-    // Re-open in cloud mode, then switch runtime phase away from ready -> clears tabs
-    act(() => {
-      mobileReaderStore.openBook(
-        makeBook({ id: "cloud-2", title: "Cloud Book 2", book_type: "epub" })
+        makeBook({ id: "local-1", title: "Local Book 1", book_type: "epub" })
       )
     })
     await waitFor(() => {
@@ -425,16 +393,20 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
     })
 
     act(() => {
-      tauriTestHost.emitRuntimeState(cloudAuthRequiredState())
+      tauriTestHost.emitRuntimeState(
+        startupFailedState({ canPickLibraryDir: false })
+      )
     })
     await waitFor(() => {
       expect(mobileReaderStore.getSnapshot().tabs).toHaveLength(0)
       expect(mobileReaderStore.getSnapshot().isOpen).toBe(false)
     })
 
-    // Switching back from local ready should remain safe
+    // Switching back to local ready should remain safe
     act(() => {
-      tauriTestHost.emitRuntimeState(readyLocalState())
+      tauriTestHost.emitRuntimeState(
+        readyLocalState({ canPickLibraryDir: false })
+      )
     })
     await waitFor(() => {
       expect(mobileReaderStore.getSnapshot().tabs).toHaveLength(0)

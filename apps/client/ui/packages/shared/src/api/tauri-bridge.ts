@@ -17,17 +17,10 @@ import type {
 
 export const RUST_ERROR_EVENT = "shiro://error"
 export const RUST_RUNTIME_STATE_EVENT = "shiro://runtime-state"
-export const RUST_UPLOAD_STATE_EVENT = "shiro://upload-state"
-export const RUST_UPLOAD_OPEN_UI_EVENT = "shiro://upload-open-ui"
+export const RUST_IMPORT_STATE_EVENT = "shiro://import-state"
+export const RUST_IMPORT_OPEN_UI_EVENT = "shiro://import-open-ui"
 
-export type LaunchMode = "local" | "cloud"
-export type StartupPhase =
-  | "setup_required"
-  | "ready"
-  | "startup_failed"
-  | "cloud_protocol_incompatible"
-  | "cloud_unreachable"
-  | "cloud_auth_required"
+export type StartupPhase = "ready" | "startup_failed"
 
 export interface CommandErrorPayload {
   operationId: string
@@ -46,54 +39,23 @@ export interface StartupDiagnostic {
   path: string | null
 }
 
-export interface CloudUserInfo {
-  userId: string
-  username: string
-}
-
-export interface CloudOriginCheckResult {
-  ok: boolean
-  message: string | null
-}
-
-export interface CloudStatus {
-  origin: string
-  user: CloudUserInfo | null
-  hasSavedSession: boolean
-  protocolVersion: number | null
-  diagnostic: StartupDiagnostic | null
-}
-
 export interface BootstrapState {
   phase: StartupPhase
-  activeMode: LaunchMode | null
-  configuredMode: LaunchMode | null
   pendingRestart: boolean
   locale: Locale
   theme: AppTheme
   configuredLibraryRoot: string
   defaultLibraryRoot: string
-  cloudOrigin: string | null
   canPickLibraryDir: boolean
   canImportBooks: boolean
   coverUrlBase: string
   startupError: StartupDiagnostic | null
-  cloud: CloudStatus | null
   bufferedErrors: RustErrorEvent[]
 }
 
-export interface InitialSetupRequest {
-  mode: LaunchMode
-  locale: Locale
-  localLibraryRoot: string | null
-  cloudOrigin: string | null
-}
-
 export interface UpdateSettingsRequest {
-  mode: LaunchMode | null
   locale: Locale | null
   localLibraryRoot: string | null
-  cloudOrigin: string | null
 }
 
 export interface RestoreBooksItemResult {
@@ -109,13 +71,13 @@ export interface RestoreBooksResult {
   skippedIds: string[]
 }
 
-export type UploadActiveStage = "staging" | "uploading" | "finalizing"
+export type ImportActiveStage = "staging" | "finalizing"
 
-export type UploadTaskStatus =
+export type ImportTaskStatus =
   | { state: "queued" }
   | {
       state: "active"
-      stage: UploadActiveStage
+      stage: ImportActiveStage
       progressPercent: number
       bytesProcessed: number
       totalBytes: number | null
@@ -132,13 +94,13 @@ export type UploadTaskStatus =
       error: RustErrorEvent
     }
 
-export interface UploadTask {
+export interface ImportTask {
   id: number
   fileName: string
-  status: UploadTaskStatus
+  status: ImportTaskStatus
 }
 
-export interface UploadSessionStats {
+export interface ImportSessionStats {
   total: number
   remaining: number
   active: number
@@ -146,14 +108,14 @@ export interface UploadSessionStats {
   failed: number
 }
 
-export interface UploadPanelSnapshot {
+export interface ImportPanelSnapshot {
   revision: number
   visible: boolean
   concurrency: number
   completedCounter: number
-  stats: UploadSessionStats
+  stats: ImportSessionStats
   hasDismissibleErrors: boolean
-  tasks: UploadTask[]
+  tasks: ImportTask[]
 }
 
 let activeCoverUrlBase = "shiro-cover://localhost/book/"
@@ -227,16 +189,16 @@ export function listenRuntimeState(
   })
 }
 
-export function listenUploadState(
-  handler: (snapshot: UploadPanelSnapshot) => void
+export function listenImportState(
+  handler: (snapshot: ImportPanelSnapshot) => void
 ): Promise<UnlistenFn> {
-  return listen<UploadPanelSnapshot>(RUST_UPLOAD_STATE_EVENT, (event) => {
+  return listen<ImportPanelSnapshot>(RUST_IMPORT_STATE_EVENT, (event) => {
     handler(event.payload)
   })
 }
 
-export function listenUploadOpenUi(handler: () => void): Promise<UnlistenFn> {
-  return listen<void>(RUST_UPLOAD_OPEN_UI_EVENT, () => {
+export function listenImportOpenUi(handler: () => void): Promise<UnlistenFn> {
+  return listen<void>(RUST_IMPORT_OPEN_UI_EVENT, () => {
     handler()
   })
 }
@@ -244,8 +206,6 @@ export function listenUploadOpenUi(handler: () => void): Promise<UnlistenFn> {
 export const tauriBridge = {
   // Lifecycle, settings & platform
   getBootstrapState: () => invoke<BootstrapState>("get_bootstrap_state"),
-  completeInitialSetup: (request: InitialSetupRequest) =>
-    invokeTauri<BootstrapState>("complete_initial_setup", { request }),
   updateSettings: (request: UpdateSettingsRequest) =>
     invokeTauri<BootstrapState>("update_settings", { request }),
   setAppLocale: (locale: Locale) =>
@@ -255,19 +215,11 @@ export const tauriBridge = {
   pickLibraryDir: () => invokeTauri<string | null>("pick_library_dir"),
   repairLocalLibraryRoot: (path: string) =>
     invokeTauri<BootstrapState>("repair_local_library_root", { path }),
+  resetCorruptedSettings: () =>
+    invokeTauri<BootstrapState>("reset_corrupted_settings"),
   retryStartup: () => invokeTauri<BootstrapState>("retry_startup"),
   exitApp: () => invokeTauri<void>("exit_app"),
   triggerLongPressHaptic: () => invoke<void>("trigger_long_press_haptic"),
-
-  // Cloud mode connection & authentication (tokens stay strictly in Rust)
-  cloudCheckOrigin: (origin: string) =>
-    invokeTauri<CloudOriginCheckResult>("cloud_check_origin", { origin }),
-  cloudProbe: () => invokeTauri<BootstrapState>("cloud_probe"),
-  cloudUpdateOrigin: (origin: string) =>
-    invokeTauri<BootstrapState>("cloud_update_origin", { origin }),
-  cloudLogin: (username: string, password: string) =>
-    invokeTauri<BootstrapState>("cloud_login", { username, password }),
-  cloudLogout: () => invokeTauri<BootstrapState>("cloud_logout"),
 
   // Bookshelf & trash
   booksList: () => invokeTauri<Book[]>("books_list"),
@@ -312,27 +264,27 @@ export const tauriBridge = {
   bookTagUnbind: (bookId: string, tagId: string) =>
     invokeTauri<void>("book_tag_unbind", { bookId, tagId }),
 
-  // Concurrent upload queue (Local & Cloud)
-  listenUploadState,
-  listenUploadOpenUi,
-  uploadGetState: () => invokeTauri<UploadPanelSnapshot>("upload_get_state"),
-  uploadPickAndEnqueue: () =>
-    invokeTauri<UploadPanelSnapshot>("upload_pick_and_enqueue"),
-  uploadEnqueuePaths: (paths: string[]) =>
-    invokeTauri<UploadPanelSnapshot>("upload_enqueue_paths", { paths }),
-  uploadRetryTask: (taskId: number) =>
-    invokeTauri<UploadPanelSnapshot>("upload_retry_task", { taskId }),
-  uploadCancelTask: (taskId: number) =>
-    invokeTauri<UploadPanelSnapshot>("upload_cancel_task", { taskId }),
-  uploadCancelAll: () => invokeTauri<UploadPanelSnapshot>("upload_cancel_all"),
-  uploadDismissTask: (taskId: number) =>
-    invokeTauri<UploadPanelSnapshot>("upload_dismiss_task", { taskId }),
-  uploadDismissErrors: () =>
-    invokeTauri<UploadPanelSnapshot>("upload_dismiss_errors"),
-  uploadSetConcurrency: (concurrency: number) =>
-    invokeTauri<UploadPanelSnapshot>("upload_set_concurrency", { concurrency }),
-  uploadConsumePendingOpenUi: () =>
-    invokeTauri<boolean>("upload_consume_pending_open_ui"),
-  uploadSetMobileUiOpen: (open: boolean) =>
-    invokeTauri<void>("upload_set_mobile_ui_open", { open }),
+  // Concurrent local book import queue
+  listenImportState,
+  listenImportOpenUi,
+  importGetState: () => invokeTauri<ImportPanelSnapshot>("import_get_state"),
+  importPickAndEnqueue: () =>
+    invokeTauri<ImportPanelSnapshot>("import_pick_and_enqueue"),
+  importEnqueuePaths: (paths: string[]) =>
+    invokeTauri<ImportPanelSnapshot>("import_enqueue_paths", { paths }),
+  importRetryTask: (taskId: number) =>
+    invokeTauri<ImportPanelSnapshot>("import_retry_task", { taskId }),
+  importCancelTask: (taskId: number) =>
+    invokeTauri<ImportPanelSnapshot>("import_cancel_task", { taskId }),
+  importCancelAll: () => invokeTauri<ImportPanelSnapshot>("import_cancel_all"),
+  importDismissTask: (taskId: number) =>
+    invokeTauri<ImportPanelSnapshot>("import_dismiss_task", { taskId }),
+  importDismissErrors: () =>
+    invokeTauri<ImportPanelSnapshot>("import_dismiss_errors"),
+  importSetConcurrency: (concurrency: number) =>
+    invokeTauri<ImportPanelSnapshot>("import_set_concurrency", { concurrency }),
+  importConsumePendingOpenUi: () =>
+    invokeTauri<boolean>("import_consume_pending_open_ui"),
+  importSetMobileUiOpen: (open: boolean) =>
+    invokeTauri<void>("import_set_mobile_ui_open", { open }),
 }

@@ -74,7 +74,7 @@ describe("back-navigation", () => {
     }
   )
 
-  it("lets uploadOverlay priority handlers consume Back before underlying DOM dialogs", () => {
+  it("lets importOverlay priority handlers consume Back before underlying DOM dialogs", () => {
     const overlay = document.createElement("div")
     overlay.setAttribute("role", "dialog")
     document.body.appendChild(overlay)
@@ -82,18 +82,18 @@ describe("back-navigation", () => {
     const keydownListener = vi.fn()
     document.body.addEventListener("keydown", keydownListener)
 
-    const uploadHandler = vi.fn(() => true)
-    const unsubUpload = registerBackHandler(
-      BACK_PRIORITY.uploadOverlay,
-      uploadHandler
+    const importHandler = vi.fn(() => true)
+    const unsubImport = registerBackHandler(
+      BACK_PRIORITY.importOverlay,
+      importHandler
     )
 
     try {
       expect(dispatchBack()).toBe(true)
-      expect(uploadHandler).toHaveBeenCalledTimes(1)
+      expect(importHandler).toHaveBeenCalledTimes(1)
       expect(keydownListener).not.toHaveBeenCalled()
     } finally {
-      unsubUpload()
+      unsubImport()
       document.body.removeEventListener("keydown", keydownListener)
       overlay.remove()
     }

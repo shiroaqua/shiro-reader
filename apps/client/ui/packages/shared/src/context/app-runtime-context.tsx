@@ -16,8 +16,6 @@ import {
   setCoverUrlBase,
   tauriBridge,
   type BootstrapState,
-  type CloudOriginCheckResult,
-  type InitialSetupRequest,
   type UpdateSettingsRequest,
 } from "@shiro/ui-shared/api/tauri-bridge"
 import { resetBookImportState } from "@shiro/ui-shared/features/books/book-import-store"
@@ -34,18 +32,13 @@ interface AppRuntimeContextValue {
   isTauri: boolean
   isLoading: boolean
   bootstrap: BootstrapState | null
-  completeSetup: (request: InitialSetupRequest) => Promise<BootstrapState>
   updateSettings: (request: UpdateSettingsRequest) => Promise<BootstrapState>
   changeLocale: (locale: Locale) => Promise<BootstrapState>
   changeTheme: (theme: AppTheme) => Promise<BootstrapState>
   pickLibraryDir: () => Promise<string | null>
   repairLibraryRoot: (path: string) => Promise<BootstrapState>
+  resetCorruptedSettings: () => Promise<BootstrapState>
   retryStartup: () => Promise<BootstrapState | void>
-  cloudCheckOrigin: (origin: string) => Promise<CloudOriginCheckResult>
-  cloudProbe: () => Promise<BootstrapState>
-  cloudUpdateOrigin: (origin: string) => Promise<BootstrapState>
-  cloudLogin: (username: string, password: string) => Promise<BootstrapState>
-  cloudLogout: () => Promise<BootstrapState>
   exitApp: () => Promise<void>
 }
 
@@ -69,7 +62,6 @@ export function AppRuntimeProvider({
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null)
   const [isLoading, setIsLoading] = useState(isTauri)
   const [bootAttempt, setBootAttempt] = useState(0)
-  const lastUserIdRef = useRef<string | null>(null)
   const lastPhaseRef = useRef<BootstrapState["phase"] | null>(null)
   const errorFilterRef = useRef(errorFilter)
   useLayoutEffect(() => {
@@ -82,25 +74,18 @@ export function AppRuntimeProvider({
       applyAppTheme(next.theme)
       setCoverUrlBase(next.coverUrlBase)
 
-      // Clear cached React Query library data whenever leaving ready state or switching cloud user.
-      const nextUserId = next.cloud?.user?.userId ?? null
+      // Clear cached React Query library data whenever leaving ready state.
       const leavingReady =
         lastPhaseRef.current === "ready" && next.phase !== "ready"
-      const userChanged =
-        lastUserIdRef.current !== null && lastUserIdRef.current !== nextUserId
-      if (leavingReady || userChanged) {
+      if (leavingReady) {
         queryClient.clear()
         resetBookImportState()
       }
       lastPhaseRef.current = next.phase
-      lastUserIdRef.current = nextUserId
 
       if (shouldReplayBuffered) {
         if (next.phase === "startup_failed" && next.startupError) {
           markRustErrorHandled(next.startupError.errorId)
-        }
-        if (next.phase !== "ready" && next.cloud?.diagnostic) {
-          markRustErrorHandled(next.cloud.diagnostic.errorId)
         }
         for (const buffered of next.bufferedErrors) {
           notifyRustError(buffered)
@@ -168,16 +153,6 @@ export function AppRuntimeProvider({
     }
   }, [isTauri, applyBootstrap, bootAttempt, replayBuffered, listenGlobalErrors])
 
-  const completeSetup = useCallback(
-    async (request: InitialSetupRequest) => {
-      const next = await tauriBridge.completeInitialSetup(request)
-      queryClient.clear()
-      applyBootstrap(next)
-      return next
-    },
-    [applyBootstrap, queryClient]
-  )
-
   const updateSettings = useCallback(
     async (request: UpdateSettingsRequest) => {
       const next = await tauriBridge.updateSettings(request)
@@ -217,6 +192,13 @@ export function AppRuntimeProvider({
     [applyBootstrap, queryClient]
   )
 
+  const resetCorruptedSettings = useCallback(async () => {
+    const next = await tauriBridge.resetCorruptedSettings()
+    queryClient.clear()
+    applyBootstrap(next)
+    return next
+  }, [applyBootstrap, queryClient])
+
   const retryStartup = useCallback(async () => {
     if (!bootstrap) {
       setIsLoading(true)
@@ -229,44 +211,6 @@ export function AppRuntimeProvider({
     return next
   }, [applyBootstrap, bootstrap, queryClient])
 
-  const cloudCheckOrigin = useCallback(
-    (origin: string) => tauriBridge.cloudCheckOrigin(origin),
-    []
-  )
-
-  const cloudProbe = useCallback(async () => {
-    const next = await tauriBridge.cloudProbe()
-    applyBootstrap(next)
-    return next
-  }, [applyBootstrap])
-
-  const cloudUpdateOrigin = useCallback(
-    async (origin: string) => {
-      const next = await tauriBridge.cloudUpdateOrigin(origin)
-      queryClient.clear()
-      applyBootstrap(next)
-      return next
-    },
-    [applyBootstrap, queryClient]
-  )
-
-  const cloudLogin = useCallback(
-    async (username: string, password: string) => {
-      const next = await tauriBridge.cloudLogin(username, password)
-      queryClient.clear()
-      applyBootstrap(next)
-      return next
-    },
-    [applyBootstrap, queryClient]
-  )
-
-  const cloudLogout = useCallback(async () => {
-    const next = await tauriBridge.cloudLogout()
-    queryClient.clear()
-    applyBootstrap(next)
-    return next
-  }, [applyBootstrap, queryClient])
-
   const exitApp = useCallback(() => tauriBridge.exitApp(), [])
 
   return (
@@ -275,18 +219,13 @@ export function AppRuntimeProvider({
         isTauri,
         isLoading,
         bootstrap,
-        completeSetup,
         updateSettings,
         changeLocale,
         changeTheme,
         pickLibraryDir,
         repairLibraryRoot,
+        resetCorruptedSettings,
         retryStartup,
-        cloudCheckOrigin,
-        cloudProbe,
-        cloudUpdateOrigin,
-        cloudLogin,
-        cloudLogout,
         exitApp,
       }}
     >

@@ -5,9 +5,7 @@ import {
 } from "@shiro/ui-shared/context/app-runtime-context"
 import { translateLocal, useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { DesktopOverlayDock } from "./DesktopOverlayDock"
-import { DesktopCloudGateScreen } from "./screens/CloudGate"
 import { DesktopDashboardScreen } from "./screens/Dashboard"
-import { DesktopSetupScreen } from "./screens/Setup"
 import { DesktopStartupErrorScreen } from "./screens/StartupError"
 
 function DesktopLoadingScreen() {
@@ -43,14 +41,8 @@ function DesktopContent({ preview }: { preview: boolean }) {
   if (!bootstrap) return <DesktopStartupErrorScreen />
 
   switch (bootstrap.phase) {
-    case "setup_required":
-      return <DesktopSetupScreen />
     case "startup_failed":
       return <DesktopStartupErrorScreen />
-    case "cloud_protocol_incompatible":
-    case "cloud_unreachable":
-    case "cloud_auth_required":
-      return <DesktopCloudGateScreen />
     case "ready":
       return <DesktopDashboardScreen />
   }

@@ -1,6 +1,6 @@
 import { setPreviewLibrary, type LibraryBridge } from "./library"
 import { enableReaderPreview } from "./reader-mock"
-import type { UploadPanelSnapshot, UploadTask } from "./tauri-bridge"
+import type { ImportPanelSnapshot, ImportTask } from "./tauri-bridge"
 import type {
   Book,
   BookMetadata,
@@ -66,16 +66,16 @@ function removeTag(id: string, cascade: boolean) {
 }
 
 // -----------------------------------------------------------------------------
-// In-memory Mock Upload Queue (for pnpm dev:mock preview)
+// In-memory Mock Import Queue (for pnpm dev:mock preview)
 // -----------------------------------------------------------------------------
 
 interface MockTaskEntry {
-  task: UploadTask
+  task: ImportTask
   timer?: ReturnType<typeof setInterval>
   dismissTimer?: ReturnType<typeof setTimeout>
 }
 
-const mockUploadListeners = new Set<(snapshot: UploadPanelSnapshot) => void>()
+const mockImportListeners = new Set<(snapshot: ImportPanelSnapshot) => void>()
 const mockTasks = new Map<number, MockTaskEntry>()
 const mockPendingQueue: number[] = []
 let mockNextTaskId = 1
@@ -88,7 +88,7 @@ let mockSucceeded = 0
 let mockFailed = 0
 let mockPickSeq = 1
 
-function buildMockUploadSnapshot(): UploadPanelSnapshot {
+function buildMockImportSnapshot(): ImportPanelSnapshot {
   const activeCount = [...mockTasks.values()].filter(
     (entry) => entry.task.status.state === "active"
   ).length
@@ -125,14 +125,14 @@ function maybeResetMockPanel() {
   }
 }
 
-function emitMockUploadState(): UploadPanelSnapshot {
+function emitMockImportState(): ImportPanelSnapshot {
   mockRevision += 1
-  const snapshot = buildMockUploadSnapshot()
-  mockUploadListeners.forEach((listener) => listener(snapshot))
+  const snapshot = buildMockImportSnapshot()
+  mockImportListeners.forEach((listener) => listener(snapshot))
   return snapshot
 }
 
-function pumpMockUploadQueue() {
+function pumpMockImportQueue() {
   const activeCount = () =>
     [...mockTasks.values()].filter(
       (entry) => entry.task.status.state === "active"
@@ -171,7 +171,7 @@ function pumpMockUploadQueue() {
           ...current.task,
           status: {
             state: "active",
-            stage: step >= 3 ? "finalizing" : "uploading",
+            stage: step >= 3 ? "finalizing" : "staging",
             progressPercent: progress,
             bytesProcessed: Math.round((totalBytes * progress) / 100),
             totalBytes,
@@ -179,7 +179,7 @@ function pumpMockUploadQueue() {
             etaSeconds: Math.max(0, 4 - step),
           },
         }
-        emitMockUploadState()
+        emitMockImportState()
         return
       }
 
@@ -223,17 +223,17 @@ function pumpMockUploadQueue() {
         current.dismissTimer = setTimeout(() => {
           mockTasks.delete(taskId)
           maybeResetMockPanel()
-          emitMockUploadState()
+          emitMockImportState()
         }, 1_000)
       }
-      pumpMockUploadQueue()
-      emitMockUploadState()
+      pumpMockImportQueue()
+      emitMockImportState()
     }, 250)
   }
 }
 
-function enqueueMockFiles(fileNames: string[]): UploadPanelSnapshot {
-  if (fileNames.length === 0) return buildMockUploadSnapshot()
+function enqueueMockFiles(fileNames: string[]): ImportPanelSnapshot {
+  if (fileNames.length === 0) return buildMockImportSnapshot()
   mockVisible = true
   for (const fileName of fileNames) {
     const id = mockNextTaskId++
@@ -243,8 +243,8 @@ function enqueueMockFiles(fileNames: string[]): UploadPanelSnapshot {
     mockPendingQueue.push(id)
     mockTotal += 1
   }
-  pumpMockUploadQueue()
-  return emitMockUploadState()
+  pumpMockImportQueue()
+  return emitMockImportState()
 }
 
 const previewLibrary: LibraryBridge = {
@@ -406,54 +406,54 @@ const previewLibrary: LibraryBridge = {
     requireItem(books, id)
     bindings.get(id)?.delete(tagId)
   },
-  async listenUploadState(handler) {
-    mockUploadListeners.add(handler)
+  async listenImportState(handler) {
+    mockImportListeners.add(handler)
     return () => {
-      mockUploadListeners.delete(handler)
+      mockImportListeners.delete(handler)
     }
   },
-  async uploadGetState() {
-    return buildMockUploadSnapshot()
+  async importGetState() {
+    return buildMockImportSnapshot()
   },
-  async uploadPickAndEnqueue() {
+  async importPickAndEnqueue() {
     const seq = mockPickSeq++
     return enqueueMockFiles([`Preview book ${seq}.epub`])
   },
-  async uploadEnqueuePaths(paths) {
+  async importEnqueuePaths(paths) {
     const names = paths.map(
       (path) => path.split(/[\\/]/).filter(Boolean).pop() ?? path
     )
     return enqueueMockFiles(names)
   },
-  async uploadRetryTask(taskId) {
+  async importRetryTask(taskId) {
     const entry = mockTasks.get(taskId)
     if (!entry || entry.task.status.state !== "failed") {
-      return buildMockUploadSnapshot()
+      return buildMockImportSnapshot()
     }
     mockFailed = Math.max(0, mockFailed - 1)
     entry.task = { ...entry.task, status: { state: "queued" } }
     mockPendingQueue.push(taskId)
-    pumpMockUploadQueue()
-    return emitMockUploadState()
+    pumpMockImportQueue()
+    return emitMockImportState()
   },
-  async uploadCancelTask(taskId) {
+  async importCancelTask(taskId) {
     const entry = mockTasks.get(taskId)
-    if (!entry) return buildMockUploadSnapshot()
+    if (!entry) return buildMockImportSnapshot()
     if (entry.task.status.state === "queued") {
       const idx = mockPendingQueue.indexOf(taskId)
       if (idx >= 0) mockPendingQueue.splice(idx, 1)
     } else if (entry.task.status.state === "active") {
       if (entry.timer) clearInterval(entry.timer)
     } else {
-      return buildMockUploadSnapshot()
+      return buildMockImportSnapshot()
     }
     mockTasks.delete(taskId)
     mockTotal = Math.max(0, mockTotal - 1)
-    pumpMockUploadQueue()
+    pumpMockImportQueue()
     maybeResetMockPanel()
-    return emitMockUploadState()
+    return emitMockImportState()
   },
-  async uploadCancelAll() {
+  async importCancelAll() {
     for (const [id, entry] of [...mockTasks.entries()]) {
       if (
         entry.task.status.state === "queued" ||
@@ -466,11 +466,11 @@ const previewLibrary: LibraryBridge = {
     }
     mockPendingQueue.length = 0
     maybeResetMockPanel()
-    return emitMockUploadState()
+    return emitMockImportState()
   },
-  async uploadDismissTask(taskId) {
+  async importDismissTask(taskId) {
     const entry = mockTasks.get(taskId)
-    if (!entry) return buildMockUploadSnapshot()
+    if (!entry) return buildMockImportSnapshot()
     if (entry.task.status.state === "failed") {
       mockFailed = Math.max(0, mockFailed - 1)
       mockTotal = Math.max(0, mockTotal - 1)
@@ -480,9 +480,9 @@ const previewLibrary: LibraryBridge = {
       mockTasks.delete(taskId)
     }
     maybeResetMockPanel()
-    return emitMockUploadState()
+    return emitMockImportState()
   },
-  async uploadDismissErrors() {
+  async importDismissErrors() {
     for (const [id, entry] of [...mockTasks.entries()]) {
       if (entry.task.status.state === "failed") {
         mockTasks.delete(id)
@@ -491,20 +491,20 @@ const previewLibrary: LibraryBridge = {
       }
     }
     maybeResetMockPanel()
-    return emitMockUploadState()
+    return emitMockImportState()
   },
-  async uploadSetConcurrency(concurrency) {
+  async importSetConcurrency(concurrency) {
     mockConcurrency = Math.min(16, Math.max(1, Math.floor(concurrency)))
-    pumpMockUploadQueue()
-    return emitMockUploadState()
+    pumpMockImportQueue()
+    return emitMockImportState()
   },
-  async listenUploadOpenUi() {
+  async listenImportOpenUi() {
     return () => {}
   },
-  async uploadConsumePendingOpenUi() {
+  async importConsumePendingOpenUi() {
     return false
   },
-  async uploadSetMobileUiOpen() {},
+  async importSetMobileUiOpen() {},
   coverUrl: () => undefined,
 }
 

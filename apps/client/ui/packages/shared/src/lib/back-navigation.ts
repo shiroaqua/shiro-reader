@@ -9,7 +9,7 @@ export const BACK_PRIORITY = {
   search: 40,
   readerWorkspace: 42,
   readerSelection: 46,
-  uploadOverlay: 50,
+  importOverlay: 50,
 } as const
 
 type BackHandler = { priority: number; handle: () => boolean }
@@ -33,7 +33,7 @@ export function registerBackHandler(
 export function dispatchBack(): boolean {
   const ordered = [...handlers].sort((a, b) => b.priority - a.priority)
   const topPriority = ordered.filter(
-    (entry) => entry.priority >= BACK_PRIORITY.uploadOverlay
+    (entry) => entry.priority >= BACK_PRIORITY.importOverlay
   )
   if (topPriority.some((entry) => entry.handle())) {
     return true
@@ -51,6 +51,6 @@ export function dispatchBack(): boolean {
     return true
   }
   return ordered
-    .filter((entry) => entry.priority < BACK_PRIORITY.uploadOverlay)
+    .filter((entry) => entry.priority < BACK_PRIORITY.importOverlay)
     .some((entry) => entry.handle())
 }

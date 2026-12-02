@@ -6,9 +6,7 @@ import {
 import { translateLocal, useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { MobileOverlayHost } from "./MobileOverlayHost"
 import { useAndroidBackButton } from "./hooks/use-android-back-button"
-import { MobileCloudGateScreen } from "./screens/CloudGate"
 import { MobileDashboardScreen } from "./screens/Dashboard"
-import { MobileSetupScreen } from "./screens/Setup"
 import { MobileStartupErrorScreen } from "./screens/StartupError"
 
 function MobileLoadingScreen() {
@@ -44,14 +42,8 @@ function MobileContent({ preview }: { preview: boolean }) {
   if (!bootstrap) return <MobileStartupErrorScreen />
 
   switch (bootstrap.phase) {
-    case "setup_required":
-      return <MobileSetupScreen />
     case "startup_failed":
       return <MobileStartupErrorScreen />
-    case "cloud_protocol_incompatible":
-    case "cloud_unreachable":
-    case "cloud_auth_required":
-      return <MobileCloudGateScreen />
     case "ready":
       return <MobileDashboardScreen />
   }

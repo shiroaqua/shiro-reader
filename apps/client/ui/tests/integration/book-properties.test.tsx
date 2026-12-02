@@ -517,7 +517,7 @@ describe("BookPropertiesDialog integration", () => {
   it("renders fullscreen on mobile from long-press menu and navigates back through edit -> details -> closed", async () => {
     tauriTestHost.setPlatform("android")
     tauriTestHost.onInvoke("trigger_long_press_haptic", () => undefined)
-    tauriTestHost.onInvoke("upload_get_state", () => ({
+    tauriTestHost.onInvoke("import_get_state", () => ({
       revision: 0,
       visible: false,
       concurrency: 4,
@@ -526,7 +526,7 @@ describe("BookPropertiesDialog integration", () => {
       hasDismissibleErrors: false,
       tasks: [],
     }))
-    tauriTestHost.onInvoke("upload_consume_pending_open_ui", () => false)
+    tauriTestHost.onInvoke("import_consume_pending_open_ui", () => false)
 
     const book = makeBook({ id: "b-mobile", title: "Mobile Book" })
     const meta = makeBookMetadata({
@@ -774,7 +774,7 @@ describe("BookPropertiesDialog integration", () => {
     tauriTestHost.reset()
     tauriTestHost.setPlatform("android")
     tauriTestHost.onInvoke("trigger_long_press_haptic", () => undefined)
-    tauriTestHost.onInvoke("upload_get_state", () => ({
+    tauriTestHost.onInvoke("import_get_state", () => ({
       revision: 0,
       visible: false,
       concurrency: 4,
@@ -783,7 +783,7 @@ describe("BookPropertiesDialog integration", () => {
       hasDismissibleErrors: false,
       tasks: [],
     }))
-    tauriTestHost.onInvoke("upload_consume_pending_open_ui", () => false)
+    tauriTestHost.onInvoke("import_consume_pending_open_ui", () => false)
 
     const mobileLib = new FakeLibrary()
       .seedBooks([dune, tea])

@@ -16,19 +16,17 @@ export function DesktopStartupErrorScreen() {
   const {
     bootstrap,
     changeLocale,
-    completeSetup,
     exitApp,
     pickLibraryDir,
     repairLibraryRoot,
+    resetCorruptedSettings,
     retryStartup,
   } = useAppRuntime()
   const [busy, setBusy] = useState(false)
 
   const diagnostic = bootstrap?.startupError
   const canPickDir = bootstrap?.canPickLibraryDir ?? false
-  const canReconfigureLocal =
-    diagnostic?.key === "client.config.invalid" ||
-    diagnostic?.key === "client.cloud.invalid_origin"
+  const canResetSettings = diagnostic?.key === "client.config.invalid"
 
   const handleLocale = async (nextLocale: Locale) => {
     try {
@@ -65,16 +63,11 @@ export function DesktopStartupErrorScreen() {
     }
   }
 
-  const handleReconfigureLocal = async () => {
+  const handleResetSettings = async () => {
     if (busy) return
     setBusy(true)
     try {
-      await completeSetup({
-        mode: "local",
-        locale,
-        localLibraryRoot: null,
-        cloudOrigin: null,
-      })
+      await resetCorruptedSettings()
     } catch {
       // Host emits localized error event.
     } finally {
@@ -162,14 +155,14 @@ export function DesktopStartupErrorScreen() {
             </Button>
           )}
 
-          {canReconfigureLocal && (
+          {canResetSettings && (
             <Button
               type="button"
               variant="secondary"
-              onClick={() => void handleReconfigureLocal()}
+              onClick={() => void handleResetSettings()}
               disabled={busy}
             >
-              {t("local.startup_error.reconfigure")}
+              {t("local.startup_error.reset_settings")}
             </Button>
           )}
 

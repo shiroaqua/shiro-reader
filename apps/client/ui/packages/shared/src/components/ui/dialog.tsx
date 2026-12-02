@@ -5,7 +5,7 @@ import { cn } from "cn"
 function isWithinFloatingOverlay(target: EventTarget | null): boolean {
   return (
     target instanceof Element &&
-    target.closest("[data-error-alerts], [data-upload-panel]") !== null
+    target.closest("[data-error-alerts], [data-import-panel]") !== null
   )
 }
 
@@ -22,11 +22,11 @@ export function shouldCancelUnderlyingModalDismiss(
   if (open) return false
   if (
     eventDetails.reason === "escape-key" &&
-    document.querySelector('[data-upload-panel][role="dialog"]') !== null
+    document.querySelector('[data-import-panel][role="dialog"]') !== null
   ) {
     eventDetails.cancel()
     // Keep Escape bubbling past the underlying modal's portal so the
-    // top-level MobileUploadScreen document listener can dismiss itself even
+    // top-level MobileImportScreen document listener can dismiss itself even
     // when focus is still inside the underlying modal.
     eventDetails.allowPropagation?.()
     return true

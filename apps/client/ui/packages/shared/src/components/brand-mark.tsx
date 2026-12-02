@@ -1,7 +1,7 @@
 import { Book } from "lucide-react"
 import { cn } from "cn"
 
-/** ShiroReader logo mark shared by the login screen and sidebar header. */
+/** ShiroReader logo mark rendered in the sidebar header. */
 export function BrandMark({ className }: { className?: string }) {
   return (
     <span

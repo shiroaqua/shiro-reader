@@ -1,4 +1,4 @@
-use shiro_compatibility::ClientRuntime;
+use crate::runtime::ClientRuntime;
 use tauri::http::{Method, Response};
 
 fn plain_text_response(status: u16, body: &'static [u8]) -> Response<Vec<u8>> {

@@ -10,16 +10,14 @@ export function MobileStartupErrorScreen() {
   const {
     bootstrap,
     changeLocale,
-    completeSetup,
     exitApp,
+    resetCorruptedSettings,
     retryStartup,
   } = useAppRuntime()
   const [busy, setBusy] = useState(false)
 
   const diagnostic = bootstrap?.startupError
-  const canReconfigureLocal =
-    diagnostic?.key === "client.config.invalid" ||
-    diagnostic?.key === "client.cloud.invalid_origin"
+  const canResetSettings = diagnostic?.key === "client.config.invalid"
 
   const handleLocale = async (nextLocale: Locale) => {
     try {
@@ -41,16 +39,11 @@ export function MobileStartupErrorScreen() {
     }
   }
 
-  const handleReconfigureLocal = async () => {
+  const handleResetSettings = async () => {
     if (busy) return
     setBusy(true)
     try {
-      await completeSetup({
-        mode: "local",
-        locale,
-        localLibraryRoot: null,
-        cloudOrigin: null,
-      })
+      await resetCorruptedSettings()
     } catch {
       // Host emits localized error event.
     } finally {
@@ -123,14 +116,14 @@ export function MobileStartupErrorScreen() {
         </Alert>
 
         <div className="flex flex-wrap gap-2">
-          {canReconfigureLocal && (
+          {canResetSettings && (
             <Button
               type="button"
               variant="secondary"
-              onClick={() => void handleReconfigureLocal()}
+              onClick={() => void handleResetSettings()}
               disabled={busy}
             >
-              {t("local.startup_error.reconfigure")}
+              {t("local.startup_error.reset_settings")}
             </Button>
           )}
 

@@ -4,21 +4,15 @@ import type {
   BootstrapState,
   StartupPhase,
 } from "@shiro/ui-shared/api/tauri-bridge"
-import { applyUploadSnapshot } from "@shiro/ui-shared/features/books/book-import-store"
+import { applyImportSnapshot } from "@shiro/ui-shared/features/books/book-import-store"
 import { booksQueryKey } from "@shiro/ui-shared/lib/query-keys"
 import {
-  cloudAuthRequiredState,
-  cloudIncompatibleState,
-  cloudUnreachableState,
   makeBook,
-  makeCloudStatus,
+  makeImportSnapshot,
+  makeImportTask,
   makeRustErrorEvent,
   makeStartupDiagnostic,
-  makeUploadSnapshot,
-  makeUploadTask,
-  readyCloudState,
   readyLocalState,
-  setupRequiredState,
   startupFailedState,
 } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
@@ -77,23 +71,7 @@ describe("App runtime routing and event synchronization", () => {
 
   describe("desktop bootstrap startup phase routing", () => {
     it.each<[StartupPhase, () => BootstrapState, string]>([
-      ["setup_required", () => setupRequiredState(), "Welcome to ShiroReader"],
       ["startup_failed", () => startupFailedState(), "Library Startup Failed"],
-      [
-        "cloud_protocol_incompatible",
-        () => cloudIncompatibleState(),
-        "Incompatible Server Protocol",
-      ],
-      [
-        "cloud_unreachable",
-        () => cloudUnreachableState(),
-        "Cloud Server Unreachable",
-      ],
-      [
-        "cloud_auth_required",
-        () => cloudAuthRequiredState(),
-        "Sign In to Cloud Library",
-      ],
       ["ready", () => readyLocalState(), "Bookshelf"],
     ])("routes desktop phase %s to its matching screen", async (_phase, buildState, heading) => {
       const library = new FakeLibrary()
@@ -123,23 +101,7 @@ describe("App runtime routing and event synchronization", () => {
     })
 
     it.each<[StartupPhase, () => BootstrapState, string]>([
-      ["setup_required", () => setupRequiredState(), "Welcome to ShiroReader"],
       ["startup_failed", () => startupFailedState(), "Library Startup Failed"],
-      [
-        "cloud_protocol_incompatible",
-        () => cloudIncompatibleState(),
-        "Incompatible Server Protocol",
-      ],
-      [
-        "cloud_unreachable",
-        () => cloudUnreachableState(),
-        "Cloud Server Unreachable",
-      ],
-      [
-        "cloud_auth_required",
-        () => cloudAuthRequiredState(),
-        "Sign In to Cloud Library",
-      ],
       ["ready", () => readyLocalState(), "Bookshelf"],
     ])(
       "routes mobile phase %s to its mobile screen",
@@ -232,70 +194,32 @@ describe("App runtime routing and event synchronization", () => {
       ).not.toBeInTheDocument()
     })
 
-    it("suppresses buffered errors matching cloud diagnostic when not ready", async () => {
-      const cloudDiag = makeStartupDiagnostic({
-        errorId: "cloud-diag-1",
-        message: "Cloud probe failed",
-      })
-      renderDesktopApp({
-        bootstrap: cloudUnreachableState({
-          cloud: makeCloudStatus({
-            origin: "https://books.example.com",
-            diagnostic: cloudDiag,
-          }),
-          bufferedErrors: [
-            makeRustErrorEvent({
-              errorId: "cloud-diag-1",
-              message: "Duplicate cloud diagnostic",
-            }),
-            makeRustErrorEvent({
-              errorId: "cloud-extra",
-              message: "Additional cloud event",
-            }),
-          ],
-        }),
-      })
-
-      expect(
-        await screen.findByText("Additional cloud event")
-      ).toBeInTheDocument()
-      expect(
-        screen.queryByText("Duplicate cloud diagnostic")
-      ).not.toBeInTheDocument()
-    })
-
-    it("clears React Query cache and resets active import when runtime-state leaves ready or switches cloud user", async () => {
+    it("clears React Query cache and resets active import when runtime-state leaves ready", async () => {
       const library = new FakeLibrary().seedBooks([
-        makeBook({ id: "b1", title: "Cloud Book" }),
+        makeBook({ id: "b1", title: "Local Book" }),
       ])
 
       const { queryClient } = renderDesktopApp({
-        bootstrap: readyCloudState({
-          cloud: makeCloudStatus({
-            origin: "https://books.example.com",
-            user: { userId: "user-1", username: "alice" },
-            hasSavedSession: true,
-          }),
-        }),
+        bootstrap: readyLocalState(),
         library,
       })
 
-      expect(await screen.findByText("Cloud Book")).toBeInTheDocument()
+      expect(await screen.findByText("Local Book")).toBeInTheDocument()
       expect(queryClient.getQueryData(booksQueryKey)).toBeDefined()
 
-      // Populate an active upload snapshot so leaving ready must reset and hide the upload panel.
+      // Populate an active import snapshot so leaving ready must reset and hide the import panel.
       act(() => {
-        applyUploadSnapshot(
-          makeUploadSnapshot({
+        applyImportSnapshot(
+          makeImportSnapshot({
             revision: 2,
             visible: true,
             tasks: [
-              makeUploadTask({
+              makeImportTask({
                 id: 1,
                 fileName: "in-flight.epub",
                 status: {
                   state: "active",
-                  stage: "uploading",
+                  stage: "staging",
                   progressPercent: 40,
                   bytesProcessed: 400,
                   totalBytes: 1000,
@@ -309,39 +233,15 @@ describe("App runtime routing and event synchronization", () => {
       })
       expect(await screen.findByText("in-flight.epub")).toBeInTheDocument()
 
-      // Leaving ready -> transitions to CloudGateScreen and clears query cache + upload panel
+      // Leaving ready -> transitions to StartupErrorScreen and clears query cache + import panel
       act(() => {
-        tauriTestHost.emitRuntimeState(cloudAuthRequiredState())
+        tauriTestHost.emitRuntimeState(startupFailedState())
       })
       expect(
-        await screen.findByRole("heading", { name: "Sign In to Cloud Library" })
+        await screen.findByRole("heading", { name: "Library Startup Failed" })
       ).toBeInTheDocument()
       expect(queryClient.getQueryData(booksQueryKey)).toBeUndefined()
       expect(screen.queryByText("in-flight.epub")).not.toBeInTheDocument()
-
-      // Switching back to ready as a different user also clears stale cache cleanly
-      const user2Library = new FakeLibrary().seedBooks([
-        makeBook({ id: "b2", title: "Bob Book" }),
-      ])
-      tauriTestHost.attachLibrary(user2Library)
-      queryClient.setQueryData(booksQueryKey, [
-        makeBook({ id: "stale", title: "Stale Alice Book" }),
-      ])
-
-      act(() => {
-        tauriTestHost.emitRuntimeState(
-          readyCloudState({
-            cloud: makeCloudStatus({
-              origin: "https://books.example.com",
-              user: { userId: "user-2", username: "bob" },
-              hasSavedSession: true,
-            }),
-          })
-        )
-      })
-
-      expect(await screen.findByText("Bob Book")).toBeInTheDocument()
-      expect(screen.queryByText("Stale Alice Book")).not.toBeInTheDocument()
     })
 
     it("surfaces live shiro://error events in ApiErrorAlerts", async () => {

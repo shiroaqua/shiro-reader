@@ -160,18 +160,13 @@ mod tests {
             assert_eq!(ErrorCode::from_code(entry.code), Some(*error_code));
             assert_eq!(ErrorCode::from_key(entry.key), Some(*error_code));
         }
-        assert!(ErrorCode::ALL.len() >= 70);
+        assert_eq!(ErrorCode::ALL.len(), 93);
 
         let reader_and_range_cases = [
             (
                 ErrorCode::BookFileRangeNotSatisfiable,
                 2116,
                 "library.book.file.range_not_satisfiable",
-            ),
-            (
-                ErrorCode::BookFileInvalidRange,
-                2117,
-                "library.book.file.invalid_range",
             ),
             (
                 ErrorCode::ReaderSessionNotFound,
@@ -223,12 +218,6 @@ mod tests {
             assert!(!entry.zh.trim().is_empty());
             assert!(!entry.en.trim().is_empty());
         }
-
-        let import_too_large = ErrorCode::ImportFileTooLarge.entry();
-        assert!(import_too_large.zh.contains("512 MiB"));
-        assert!(!import_too_large.zh.contains("256 MiB"));
-        assert!(import_too_large.en.contains("512 MiB"));
-        assert!(!import_too_large.en.contains("256 MiB"));
     }
 
     #[test]

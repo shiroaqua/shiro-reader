@@ -15,20 +15,6 @@ target/
 
 
 # =========================
-# Server runtime data & dependencies
-# =========================
-
-/config.toml
-/libs/
-/books/
-/users/
-/apps/server/config.toml
-/apps/server/libs/
-/apps/server/books/
-/apps/server/users/
-
-
-# =========================
 # SQLite files
 # =========================
 
@@ -55,13 +41,11 @@ target/
 
 
 # =========================
-# Uploads and temporary files
+# Temporary files
 # =========================
 
-/uploads/
 /tmp/
 /temp/
-*.upload
 *.tmp
 *.temp
 core.[0-9]*
@@ -116,13 +100,6 @@ coverage/
 Thumbs.db
 ehthumbs.db
 Desktop.ini
-
-
-# =========================
-# Docker / local compose override
-# =========================
-
-docker-compose.override.yml
 
 
 # =========================

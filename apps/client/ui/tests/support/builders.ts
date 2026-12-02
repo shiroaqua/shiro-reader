@@ -1,10 +1,9 @@
 import type {
   BootstrapState,
-  CloudStatus,
   CommandErrorPayload,
+  ImportPanelSnapshot,
+  ImportTask,
   StartupDiagnostic,
-  UploadPanelSnapshot,
-  UploadTask,
 } from "@shiro/ui-shared/api/tauri-bridge"
 import type { RustErrorEvent } from "@shiro/ui-shared/lib/error-notifications"
 import type {
@@ -152,9 +151,9 @@ export function makeStartupDiagnostic(
   }
 }
 
-export function makeUploadTask(
-  overrides: Partial<UploadTask> = {}
-): UploadTask {
+export function makeImportTask(
+  overrides: Partial<ImportTask> = {}
+): ImportTask {
   return {
     id: 1,
     fileName: "book.epub",
@@ -163,9 +162,9 @@ export function makeUploadTask(
   }
 }
 
-export function makeUploadSnapshot(
-  overrides: Partial<UploadPanelSnapshot> = {}
-): UploadPanelSnapshot {
+export function makeImportSnapshot(
+  overrides: Partial<ImportPanelSnapshot> = {}
+): ImportPanelSnapshot {
   const tasks = overrides.tasks ?? []
   const active = tasks.filter((task) => task.status.state === "active").length
   const queued = tasks.filter((task) => task.status.state === "queued").length
@@ -191,51 +190,23 @@ export function makeUploadSnapshot(
   }
 }
 
-export function makeCloudStatus(
-  overrides: Partial<CloudStatus> = {}
-): CloudStatus {
-  return {
-    origin: "https://books.example.com",
-    user: null,
-    hasSavedSession: false,
-    protocolVersion: 1,
-    diagnostic: null,
-    ...overrides,
-  }
-}
-
 export function makeBootstrapState(
   overrides: Partial<BootstrapState> = {}
 ): BootstrapState {
   return {
     phase: "ready",
-    activeMode: "local",
-    configuredMode: "local",
     pendingRestart: false,
     locale: "en",
     theme: "default",
     configuredLibraryRoot: "/tmp/shiro-library",
     defaultLibraryRoot: "/tmp/shiro-library",
-    cloudOrigin: null,
     canPickLibraryDir: true,
     canImportBooks: true,
     coverUrlBase: "shiro-cover://localhost/book/",
     startupError: null,
-    cloud: null,
     bufferedErrors: [],
     ...overrides,
   }
-}
-
-export function setupRequiredState(
-  overrides: Partial<BootstrapState> = {}
-): BootstrapState {
-  return makeBootstrapState({
-    phase: "setup_required",
-    activeMode: null,
-    configuredMode: null,
-    ...overrides,
-  })
 }
 
 export function readyLocalState(
@@ -243,26 +214,6 @@ export function readyLocalState(
 ): BootstrapState {
   return makeBootstrapState({
     phase: "ready",
-    activeMode: "local",
-    configuredMode: "local",
-    ...overrides,
-  })
-}
-
-export function readyCloudState(
-  overrides: Partial<BootstrapState> = {}
-): BootstrapState {
-  const origin = overrides.cloudOrigin ?? "https://books.example.com"
-  return makeBootstrapState({
-    phase: "ready",
-    activeMode: "cloud",
-    configuredMode: "cloud",
-    cloudOrigin: origin,
-    cloud: makeCloudStatus({
-      origin,
-      user: { userId: "user-1", username: "alice" },
-      hasSavedSession: true,
-    }),
     ...overrides,
   })
 }
@@ -272,69 +223,7 @@ export function startupFailedState(
 ): BootstrapState {
   return makeBootstrapState({
     phase: "startup_failed",
-    activeMode: null,
-    configuredMode: "local",
     startupError: makeStartupDiagnostic(),
-    ...overrides,
-  })
-}
-
-export function cloudAuthRequiredState(
-  overrides: Partial<BootstrapState> = {}
-): BootstrapState {
-  const origin = overrides.cloudOrigin ?? "https://books.example.com"
-  return makeBootstrapState({
-    phase: "cloud_auth_required",
-    activeMode: "cloud",
-    configuredMode: "cloud",
-    cloudOrigin: origin,
-    cloud: makeCloudStatus({ origin }),
-    ...overrides,
-  })
-}
-
-export function cloudUnreachableState(
-  overrides: Partial<BootstrapState> = {}
-): BootstrapState {
-  const origin = overrides.cloudOrigin ?? "https://books.example.com"
-  return makeBootstrapState({
-    phase: "cloud_unreachable",
-    activeMode: "cloud",
-    configuredMode: "cloud",
-    cloudOrigin: origin,
-    cloud: makeCloudStatus({
-      origin,
-      protocolVersion: null,
-      diagnostic: makeStartupDiagnostic({
-        key: "client.cloud.unreachable",
-        message: "Connection refused",
-        path: null,
-        detail: null,
-      }),
-    }),
-    ...overrides,
-  })
-}
-
-export function cloudIncompatibleState(
-  overrides: Partial<BootstrapState> = {}
-): BootstrapState {
-  const origin = overrides.cloudOrigin ?? "https://books.example.com"
-  return makeBootstrapState({
-    phase: "cloud_protocol_incompatible",
-    activeMode: "cloud",
-    configuredMode: "cloud",
-    cloudOrigin: origin,
-    cloud: makeCloudStatus({
-      origin,
-      protocolVersion: 99,
-      diagnostic: makeStartupDiagnostic({
-        key: "client.cloud.protocol_incompatible",
-        message: "Server protocol v99 is not supported",
-        path: null,
-        detail: "Supported: v1",
-      }),
-    }),
     ...overrides,
   })
 }

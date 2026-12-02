@@ -1,13 +1,11 @@
 import type { ReactNode } from "react"
-import { useRef, useState } from "react"
+import { useState } from "react"
 import {
   ArrowLeft,
   ChartNoAxesCombined,
   Clock,
   EllipsisVertical,
   LibraryBig,
-  LoaderCircle,
-  LogOut,
   NotebookPen,
   Search,
   Settings,
@@ -34,7 +32,7 @@ import { mobileReaderStore } from "../reader/mobile-reader-store"
 
 export function MobileDashboardScreen() {
   const { t } = useTranslation()
-  const { isTauri, bootstrap, cloudLogout } = useAppRuntime()
+  const { isTauri, bootstrap } = useAppRuntime()
   const [activeMenu, setActiveMenu] = useState<string>("bookshelf")
   const [headerOverlay, setHeaderOverlay] = useState<HTMLDivElement | null>(
     null
@@ -89,28 +87,6 @@ export function MobileDashboardScreen() {
     menus.find((item) => item.id === activeMenu)?.name ??
     t("local.dashboard.bookshelf")
 
-  const isLocalTauriMode = isTauri && bootstrap?.activeMode === "local"
-  const isCloudTauriMode = isTauri && bootstrap?.activeMode === "cloud"
-
-  const accountMenu = isLocalTauriMode ? (
-    <MobileAccountMenu
-      username={t("local.dashboard.local_library")}
-      subtitle={t("local.mode.local")}
-      pendingRestart={bootstrap?.pendingRestart}
-      onOpenSettings={() => setSettingsOpen(true)}
-    />
-  ) : isCloudTauriMode ? (
-    <MobileAccountMenu
-      username={bootstrap.cloud?.user?.username ?? null}
-      subtitle={bootstrap.cloud?.origin}
-      pendingRestart={bootstrap.pendingRestart}
-      onOpenSettings={() => setSettingsOpen(true)}
-      onLogout={async () => {
-        await cloudLogout()
-      }}
-    />
-  ) : null
-
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background">
       <header className="group/header box-content flex h-14 shrink-0 items-center gap-2 border-b pt-[env(safe-area-inset-top)] pr-[max(1rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-left))] transition-colors has-data-[slot=selection-bar]:bg-muted/60">
@@ -163,7 +139,13 @@ export function MobileDashboardScreen() {
                 )}
               </Button>
             )}
-            {accountMenu}
+            {isTauri && (
+              <MobileAccountMenu
+                title={t("local.dashboard.local_library")}
+                pendingRestart={bootstrap?.pendingRestart}
+                onOpenSettings={() => setSettingsOpen(true)}
+              />
+            )}
           </div>
         )}
       </header>
@@ -209,42 +191,16 @@ type MobileMenu = {
   onSelect?: () => void
 }
 
-function useLogout(onLogout?: () => Promise<void>) {
-  const submitting = useRef(false)
-  const [isLoggingOut, setIsLoggingOut] = useState(false)
-
-  const logout = async () => {
-    if (submitting.current || !onLogout) return
-    submitting.current = true
-    setIsLoggingOut(true)
-    try {
-      await onLogout()
-    } catch {
-      // The bridge owns error notifications.
-    } finally {
-      submitting.current = false
-      setIsLoggingOut(false)
-    }
-  }
-
-  return { isLoggingOut, logout }
-}
-
 function MobileAccountMenu({
-  username,
-  subtitle,
+  title,
   pendingRestart,
   onOpenSettings,
-  onLogout,
 }: {
-  username: string | null
-  subtitle?: string | null | undefined
+  title: string
   pendingRestart?: boolean | undefined
   onOpenSettings: () => void
-  onLogout?: () => Promise<void>
 }) {
   const { t } = useTranslation()
-  const { isLoggingOut, logout } = useLogout(onLogout)
 
   return (
     <DropdownMenu>
@@ -255,16 +211,10 @@ function MobileAccountMenu({
             size="icon"
             className="relative"
             aria-label={t("local.dashboard.more")}
-            disabled={isLoggingOut}
-            aria-busy={isLoggingOut}
           />
         }
       >
-        {isLoggingOut ? (
-          <LoaderCircle aria-hidden="true" className="animate-spin" />
-        ) : (
-          <EllipsisVertical aria-hidden="true" />
-        )}
+        <EllipsisVertical aria-hidden="true" />
         {pendingRestart && (
           <span
             aria-hidden="true"
@@ -274,14 +224,7 @@ function MobileAccountMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent className="min-w-56" align="end" sideOffset={4}>
         <div className="grid gap-0.5 px-2 py-1.5">
-          <span className="truncate text-sm font-medium">
-            {username || t("local.common.user")}
-          </span>
-          {subtitle && (
-            <span className="truncate text-xs text-muted-foreground">
-              {subtitle}
-            </span>
-          )}
+          <span className="truncate text-sm font-medium">{title}</span>
           {pendingRestart && (
             <span className="text-xs text-amber-600">
               {t("local.dashboard.restart_pending")}
@@ -294,16 +237,6 @@ function MobileAccountMenu({
             <Settings />
             <span>{t("local.dashboard.settings")}</span>
           </DropdownMenuItem>
-          {onLogout && (
-            <DropdownMenuItem
-              variant="destructive"
-              onClick={logout}
-              disabled={isLoggingOut}
-            >
-              <LogOut />
-              <span>{t("local.dashboard.profile.logout")}</span>
-            </DropdownMenuItem>
-          )}
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>

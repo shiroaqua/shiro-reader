@@ -7,7 +7,6 @@ source "${SCRIPT_DIR}/lib/build-common.sh"
 
 DEBUG=0
 OFFLINE=0
-WITH_SERVER=0
 
 usage() {
   cat <<'EOF'
@@ -19,7 +18,6 @@ Cross-compiles via cargo-xwin + makensis when executed on Linux.
 Options:
   --debug        Build debug variant instead of release
   --offline      Use offline Cargo/xwin/PDFium caches only
-  --with-server  Also compile shiro-reader-server.exe for x86_64-pc-windows-msvc
   -h, --help     Show this help message
 EOF
 }
@@ -32,10 +30,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --offline)
       OFFLINE=1
-      shift
-      ;;
-    --with-server)
-      WITH_SERVER=1
       shift
       ;;
     -h|--help)
@@ -77,20 +71,3 @@ cmd=(node "$PACKAGING_SCRIPT" build --target windows-x64)
 log "Building Windows x64 client (host=${HOST_OS}, profile=$([[ "$DEBUG" -eq 1 ]] && echo debug || echo release))..."
 (cd "$REPO_ROOT" && "${cmd[@]}")
 print_report_summary "windows-x64"
-
-if [[ "$WITH_SERVER" -eq 1 ]]; then
-  server_runner=(cargo)
-  if [[ "$HOST_OS" == "linux" ]]; then
-    server_runner=(cargo-xwin)
-    if [[ "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS:-}" != *"/ignore:4099"* ]]; then
-      export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS:+${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS} }-C link-arg=/ignore:4099"
-    fi
-  fi
-  server_args=(build -q --locked -p shiro-reader-server --target x86_64-pc-windows-msvc)
-  [[ "$DEBUG" -eq 0 ]] && server_args+=(--release)
-  [[ "$OFFLINE" -eq 1 ]] && server_args+=(--offline)
-  log "Building Windows x64 server binary..."
-  (cd "$REPO_ROOT" && "${server_runner[@]}" "${server_args[@]}")
-  profile_dir="$([[ "$DEBUG" -eq 1 ]] && echo debug || echo release)"
-  log "Server binary: target/x86_64-pc-windows-msvc/${profile_dir}/shiro-reader-server.exe"
-fi

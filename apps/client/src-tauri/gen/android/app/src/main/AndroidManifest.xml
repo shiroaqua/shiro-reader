@@ -39,12 +39,12 @@
         </provider>
 
         <service
-            android:name=".UploadForegroundService"
+            android:name=".ImportForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
         <receiver
-            android:name=".UploadNotificationDismissReceiver"
+            android:name=".ImportNotificationDismissReceiver"
             android:exported="false" />
     </application>
 </manifest>

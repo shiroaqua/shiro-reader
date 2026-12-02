@@ -10,7 +10,6 @@ ANDROID_FORMAT="apk"
 LINUX_FORMAT="deb"
 DEBUG=0
 OFFLINE=0
-WITH_SERVER=0
 
 usage() {
   cat <<'EOF'
@@ -25,7 +24,6 @@ Options:
                                Linux bundle format (default: deb)
   --debug                      Build debug variants instead of release
   --offline                    Use offline caches only
-  --with-server                Also compile shiro-reader-server for Windows and Linux
   -h, --help                   Show this help message
 EOF
 }
@@ -67,10 +65,6 @@ while [[ $# -gt 0 ]]; do
       OFFLINE=1
       shift
       ;;
-    --with-server)
-      WITH_SERVER=1
-      shift
-      ;;
     -h|--help)
       usage
       exit 0
@@ -98,13 +92,11 @@ for raw_target in "${requested[@]}"; do
       ;;
     windows)
       win_flags=("${common_flags[@]}")
-      [[ "$WITH_SERVER" -eq 1 ]] && win_flags+=(--with-server)
       "${SCRIPT_DIR}/build-windows.sh" "${win_flags[@]}"
       built_targets+=("windows-x64")
       ;;
     linux)
       linux_flags=(--format "$LINUX_FORMAT" "${common_flags[@]}")
-      [[ "$WITH_SERVER" -eq 1 ]] && linux_flags+=(--with-server)
       "${SCRIPT_DIR}/build-linux.sh" "${linux_flags[@]}"
       built_targets+=("linux-x64")
       ;;

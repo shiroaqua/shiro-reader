@@ -8,7 +8,6 @@ source "${SCRIPT_DIR}/lib/build-common.sh"
 FORMAT="deb"
 DEBUG=0
 OFFLINE=0
-WITH_SERVER=0
 RUN_SMOKE=0
 
 usage() {
@@ -21,7 +20,6 @@ Options:
   --format <deb|rpm|appimage>  Bundle format (default: deb)
   --debug                      Build debug variant instead of release
   --offline                    Use offline Cargo/PDFium caches only
-  --with-server                Also compile shiro-reader-server binary
   --smoke                      Run Linux dynamic-library smoke verification after building
   -h, --help                   Show this help message
 EOF
@@ -44,10 +42,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --offline)
       OFFLINE=1
-      shift
-      ;;
-    --with-server)
-      WITH_SERVER=1
       shift
       ;;
     --smoke)
@@ -104,14 +98,4 @@ if [[ "$RUN_SMOKE" -eq 1 ]]; then
     process.stdout.write(r.artifactPath);
   ' "${REPO_ROOT}/target/packaging/reports/linux-x64-build-report.json")"
   (cd "$REPO_ROOT" && node "$PACKAGING_SCRIPT" smoke --target linux-x64 --artifact "${REPO_ROOT}/${artifact_path}")
-fi
-
-if [[ "$WITH_SERVER" -eq 1 ]]; then
-  server_args=(build -q --locked -p shiro-reader-server --target x86_64-unknown-linux-gnu)
-  [[ "$DEBUG" -eq 0 ]] && server_args+=(--release)
-  [[ "$OFFLINE" -eq 1 ]] && server_args+=(--offline)
-  log "Building Linux x64 server binary..."
-  (cd "$REPO_ROOT" && cargo "${server_args[@]}")
-  profile_dir="$([[ "$DEBUG" -eq 1 ]] && echo debug || echo release)"
-  log "Server binary: target/x86_64-unknown-linux-gnu/${profile_dir}/shiro-reader-server"
 fi

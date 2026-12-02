@@ -1,8 +1,8 @@
 import type { LibraryBridge } from "@shiro/ui-shared/api/library"
 import {
   CommandError,
+  type ImportPanelSnapshot,
   type RestoreBooksResult,
-  type UploadPanelSnapshot,
 } from "@shiro/ui-shared/api/tauri-bridge"
 import type {
   Book,
@@ -18,12 +18,12 @@ import type {
 } from "@shiro/ui-shared/lib/types"
 import {
   makeCommandErrorPayload,
-  makeUploadSnapshot,
+  makeImportSnapshot,
   nextId,
 } from "./builders"
 
-type UploadListener = (snapshot: UploadPanelSnapshot) => void
-type UploadOpenUiListener = () => void
+type ImportListener = (snapshot: ImportPanelSnapshot) => void
+type ImportOpenUiListener = () => void
 
 export class FakeLibrary implements LibraryBridge {
   private books = new Map<string, Book>()
@@ -31,19 +31,19 @@ export class FakeLibrary implements LibraryBridge {
   private trash = new Map<string, TrashedBook>()
   private tags = new Map<string, Tag>()
   private bindings = new Map<string, Map<string, BookTag>>()
-  private uploadListeners = new Set<UploadListener>()
-  private uploadOpenUiListeners = new Set<UploadOpenUiListener>()
+  private importListeners = new Set<ImportListener>()
+  private importOpenUiListeners = new Set<ImportOpenUiListener>()
   private pendingOpenUi = false
   mobileUiOpenHistory: boolean[] = []
-  private uploadSnapshot: UploadPanelSnapshot = makeUploadSnapshot({
+  private importSnapshot: ImportPanelSnapshot = makeImportSnapshot({
     revision: 0,
     visible: false,
     tasks: [],
   })
-  private pickHandler?: () => Promise<UploadPanelSnapshot>
+  private pickHandler?: () => Promise<ImportPanelSnapshot>
   private enqueuePathsHandler?: (
     paths: string[]
-  ) => Promise<UploadPanelSnapshot>
+  ) => Promise<ImportPanelSnapshot>
   private coverBaseUrl = "shiro-cover://localhost/book/"
 
   seedBooks(items: readonly Book[]): this {
@@ -108,14 +108,14 @@ export class FakeLibrary implements LibraryBridge {
     return this
   }
 
-  setUploadSnapshot(snapshot: UploadPanelSnapshot): this {
-    this.uploadSnapshot = snapshot
+  setImportSnapshot(snapshot: ImportPanelSnapshot): this {
+    this.importSnapshot = snapshot
     return this
   }
 
-  emitUploadSnapshot(snapshot: UploadPanelSnapshot): this {
-    this.uploadSnapshot = snapshot
-    for (const listener of [...this.uploadListeners]) {
+  emitImportSnapshot(snapshot: ImportPanelSnapshot): this {
+    this.importSnapshot = snapshot
+    for (const listener of [...this.importListeners]) {
       listener(snapshot)
     }
     return this
@@ -126,20 +126,20 @@ export class FakeLibrary implements LibraryBridge {
     return this
   }
 
-  emitUploadOpenUi(): this {
-    for (const listener of [...this.uploadOpenUiListeners]) {
+  emitImportOpenUi(): this {
+    for (const listener of [...this.importOpenUiListeners]) {
       listener()
     }
     return this
   }
 
-  setPickHandler(handler: () => Promise<UploadPanelSnapshot>): this {
+  setPickHandler(handler: () => Promise<ImportPanelSnapshot>): this {
     this.pickHandler = handler
     return this
   }
 
   setEnqueuePathsHandler(
-    handler: (paths: string[]) => Promise<UploadPanelSnapshot>
+    handler: (paths: string[]) => Promise<ImportPanelSnapshot>
   ): this {
     this.enqueuePathsHandler = handler
     return this
@@ -345,137 +345,137 @@ export class FakeLibrary implements LibraryBridge {
     this.bindings.get(bookId)?.delete(tagId)
   }
 
-  listenUploadState = async (
-    handler: (snapshot: UploadPanelSnapshot) => void
+  listenImportState = async (
+    handler: (snapshot: ImportPanelSnapshot) => void
   ): Promise<() => void> => {
-    this.uploadListeners.add(handler)
+    this.importListeners.add(handler)
     return () => {
-      this.uploadListeners.delete(handler)
+      this.importListeners.delete(handler)
     }
   }
 
-  listenUploadOpenUi = async (handler: () => void): Promise<() => void> => {
-    this.uploadOpenUiListeners.add(handler)
+  listenImportOpenUi = async (handler: () => void): Promise<() => void> => {
+    this.importOpenUiListeners.add(handler)
     return () => {
-      this.uploadOpenUiListeners.delete(handler)
+      this.importOpenUiListeners.delete(handler)
     }
   }
 
-  uploadConsumePendingOpenUi = async (): Promise<boolean> => {
+  importConsumePendingOpenUi = async (): Promise<boolean> => {
     const pending = this.pendingOpenUi
     this.pendingOpenUi = false
     return pending
   }
 
-  uploadSetMobileUiOpen = async (open: boolean): Promise<void> => {
+  importSetMobileUiOpen = async (open: boolean): Promise<void> => {
     this.mobileUiOpenHistory.push(open)
   }
 
-  uploadGetState = async (): Promise<UploadPanelSnapshot> => this.uploadSnapshot
+  importGetState = async (): Promise<ImportPanelSnapshot> => this.importSnapshot
 
-  uploadPickAndEnqueue = async (): Promise<UploadPanelSnapshot> => {
+  importPickAndEnqueue = async (): Promise<ImportPanelSnapshot> => {
     if (this.pickHandler) {
       const next = await this.pickHandler()
-      this.emitUploadSnapshot(next)
+      this.emitImportSnapshot(next)
       return next
     }
-    return this.uploadSnapshot
+    return this.importSnapshot
   }
 
-  uploadEnqueuePaths = async (
+  importEnqueuePaths = async (
     paths: string[]
-  ): Promise<UploadPanelSnapshot> => {
+  ): Promise<ImportPanelSnapshot> => {
     if (this.enqueuePathsHandler) {
       const next = await this.enqueuePathsHandler(paths)
-      this.emitUploadSnapshot(next)
+      this.emitImportSnapshot(next)
       return next
     }
-    return this.uploadSnapshot
+    return this.importSnapshot
   }
 
-  uploadRetryTask = async (taskId: number): Promise<UploadPanelSnapshot> => {
-    const tasks = this.uploadSnapshot.tasks.map((task) =>
+  importRetryTask = async (taskId: number): Promise<ImportPanelSnapshot> => {
+    const tasks = this.importSnapshot.tasks.map((task) =>
       task.id === taskId && task.status.state === "failed"
         ? { ...task, status: { state: "queued" as const } }
         : task
     )
-    const next = makeUploadSnapshot({
-      ...this.uploadSnapshot,
-      revision: this.uploadSnapshot.revision + 1,
+    const next = makeImportSnapshot({
+      ...this.importSnapshot,
+      revision: this.importSnapshot.revision + 1,
       tasks,
-      completedCounter: this.uploadSnapshot.completedCounter,
+      completedCounter: this.importSnapshot.completedCounter,
     })
-    this.emitUploadSnapshot(next)
+    this.emitImportSnapshot(next)
     return next
   }
 
-  uploadCancelTask = async (taskId: number): Promise<UploadPanelSnapshot> => {
-    const tasks = this.uploadSnapshot.tasks.filter((task) => task.id !== taskId)
-    const next = makeUploadSnapshot({
-      ...this.uploadSnapshot,
-      revision: this.uploadSnapshot.revision + 1,
+  importCancelTask = async (taskId: number): Promise<ImportPanelSnapshot> => {
+    const tasks = this.importSnapshot.tasks.filter((task) => task.id !== taskId)
+    const next = makeImportSnapshot({
+      ...this.importSnapshot,
+      revision: this.importSnapshot.revision + 1,
       visible: tasks.length > 0,
       tasks,
-      completedCounter: this.uploadSnapshot.completedCounter,
+      completedCounter: this.importSnapshot.completedCounter,
     })
-    this.emitUploadSnapshot(next)
+    this.emitImportSnapshot(next)
     return next
   }
 
-  uploadCancelAll = async (): Promise<UploadPanelSnapshot> => {
-    const tasks = this.uploadSnapshot.tasks.filter(
+  importCancelAll = async (): Promise<ImportPanelSnapshot> => {
+    const tasks = this.importSnapshot.tasks.filter(
       (task) =>
         task.status.state !== "queued" && task.status.state !== "active"
     )
-    const next = makeUploadSnapshot({
-      ...this.uploadSnapshot,
-      revision: this.uploadSnapshot.revision + 1,
+    const next = makeImportSnapshot({
+      ...this.importSnapshot,
+      revision: this.importSnapshot.revision + 1,
       visible: tasks.length > 0,
       tasks,
-      completedCounter: this.uploadSnapshot.completedCounter,
+      completedCounter: this.importSnapshot.completedCounter,
     })
-    this.emitUploadSnapshot(next)
+    this.emitImportSnapshot(next)
     return next
   }
 
-  uploadDismissTask = async (taskId: number): Promise<UploadPanelSnapshot> => {
-    const tasks = this.uploadSnapshot.tasks.filter((task) => task.id !== taskId)
-    const next = makeUploadSnapshot({
-      ...this.uploadSnapshot,
-      revision: this.uploadSnapshot.revision + 1,
+  importDismissTask = async (taskId: number): Promise<ImportPanelSnapshot> => {
+    const tasks = this.importSnapshot.tasks.filter((task) => task.id !== taskId)
+    const next = makeImportSnapshot({
+      ...this.importSnapshot,
+      revision: this.importSnapshot.revision + 1,
       visible: tasks.length > 0,
       tasks,
-      completedCounter: this.uploadSnapshot.completedCounter,
+      completedCounter: this.importSnapshot.completedCounter,
     })
-    this.emitUploadSnapshot(next)
+    this.emitImportSnapshot(next)
     return next
   }
 
-  uploadDismissErrors = async (): Promise<UploadPanelSnapshot> => {
-    const tasks = this.uploadSnapshot.tasks.filter(
+  importDismissErrors = async (): Promise<ImportPanelSnapshot> => {
+    const tasks = this.importSnapshot.tasks.filter(
       (task) => task.status.state !== "failed"
     )
-    const next = makeUploadSnapshot({
-      ...this.uploadSnapshot,
-      revision: this.uploadSnapshot.revision + 1,
+    const next = makeImportSnapshot({
+      ...this.importSnapshot,
+      revision: this.importSnapshot.revision + 1,
       visible: tasks.length > 0,
       tasks,
-      completedCounter: this.uploadSnapshot.completedCounter,
+      completedCounter: this.importSnapshot.completedCounter,
     })
-    this.emitUploadSnapshot(next)
+    this.emitImportSnapshot(next)
     return next
   }
 
-  uploadSetConcurrency = async (
+  importSetConcurrency = async (
     concurrency: number
-  ): Promise<UploadPanelSnapshot> => {
+  ): Promise<ImportPanelSnapshot> => {
     const clamped = Math.min(16, Math.max(1, Math.floor(concurrency)))
-    const next: UploadPanelSnapshot = {
-      ...this.uploadSnapshot,
-      revision: this.uploadSnapshot.revision + 1,
+    const next: ImportPanelSnapshot = {
+      ...this.importSnapshot,
+      revision: this.importSnapshot.revision + 1,
       concurrency: clamped,
     }
-    this.emitUploadSnapshot(next)
+    this.emitImportSnapshot(next)
     return next
   }
 
@@ -533,21 +533,21 @@ export class FakeLibrary implements LibraryBridge {
         }),
       book_tag_unbind: (args) =>
         this.bookTagUnbind(String(args?.bookId), String(args?.tagId)),
-      upload_get_state: () => this.uploadGetState(),
-      upload_pick_and_enqueue: () => this.uploadPickAndEnqueue(),
-      upload_enqueue_paths: (args) =>
-        this.uploadEnqueuePaths((args?.paths as string[] | undefined) ?? []),
-      upload_retry_task: (args) => this.uploadRetryTask(Number(args?.taskId)),
-      upload_cancel_task: (args) => this.uploadCancelTask(Number(args?.taskId)),
-      upload_cancel_all: () => this.uploadCancelAll(),
-      upload_dismiss_task: (args) =>
-        this.uploadDismissTask(Number(args?.taskId)),
-      upload_dismiss_errors: () => this.uploadDismissErrors(),
-      upload_set_concurrency: (args) =>
-        this.uploadSetConcurrency(Number(args?.concurrency)),
-      upload_consume_pending_open_ui: () => this.uploadConsumePendingOpenUi(),
-      upload_set_mobile_ui_open: (args) =>
-        this.uploadSetMobileUiOpen(Boolean(args?.open)),
+      import_get_state: () => this.importGetState(),
+      import_pick_and_enqueue: () => this.importPickAndEnqueue(),
+      import_enqueue_paths: (args) =>
+        this.importEnqueuePaths((args?.paths as string[] | undefined) ?? []),
+      import_retry_task: (args) => this.importRetryTask(Number(args?.taskId)),
+      import_cancel_task: (args) => this.importCancelTask(Number(args?.taskId)),
+      import_cancel_all: () => this.importCancelAll(),
+      import_dismiss_task: (args) =>
+        this.importDismissTask(Number(args?.taskId)),
+      import_dismiss_errors: () => this.importDismissErrors(),
+      import_set_concurrency: (args) =>
+        this.importSetConcurrency(Number(args?.concurrency)),
+      import_consume_pending_open_ui: () => this.importConsumePendingOpenUi(),
+      import_set_mobile_ui_open: (args) =>
+        this.importSetMobileUiOpen(Boolean(args?.open)),
     }
   }
 

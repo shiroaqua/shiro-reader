@@ -2,27 +2,27 @@ import { act, renderHook } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { setPreviewLibrary } from "@shiro/ui-shared/api/library"
 import {
-  applyUploadSnapshot,
-  cancelAllUploads,
-  cancelUploadTask,
-  closeMobileUploadPanel,
-  dismissUploadErrors,
-  dismissUploadTask,
-  openMobileUploadPanel,
+  applyImportSnapshot,
+  cancelAllImports,
+  cancelImportTask,
+  closeMobileImportPanel,
+  dismissImportErrors,
+  dismissImportTask,
+  openMobileImportPanel,
   pickAndEnqueueBooks,
   resetBookImportState,
-  retryUploadTask,
-  setUploadConcurrency,
-  setUploadPanelExpanded,
-  toggleUploadOptions,
+  retryImportTask,
+  setImportConcurrency,
+  setImportPanelExpanded,
+  toggleImportOptions,
   useBookImportState,
-  useUploadQueueSync,
+  useImportQueueSync,
 } from "@shiro/ui-shared/features/books/book-import-store"
 import { booksQueryKey } from "@shiro/ui-shared/lib/query-keys"
 import {
+  makeImportSnapshot,
+  makeImportTask,
   makeRustErrorEvent,
-  makeUploadSnapshot,
-  makeUploadTask,
 } from "../../support/builders"
 import { FakeLibrary } from "../../support/fake-library"
 import { createTestQueryClient } from "../../support/render"
@@ -30,37 +30,37 @@ import { createTestQueryClient } from "../../support/render"
 describe("book-import-store", () => {
   it("filters out stale revisions and preserves monotonic snapshots", () => {
     const { result } = renderHook(() => useBookImportState())
-    expect(result.current.upload.revision).toBe(0)
+    expect(result.current.importQueue.revision).toBe(0)
 
     act(() => {
-      applyUploadSnapshot(
-        makeUploadSnapshot({
+      applyImportSnapshot(
+        makeImportSnapshot({
           revision: 5,
           concurrency: 6,
-          tasks: [makeUploadTask({ id: 1, fileName: "a.epub" })],
+          tasks: [makeImportTask({ id: 1, fileName: "a.epub" })],
         })
       )
     })
-    expect(result.current.upload.revision).toBe(5)
-    expect(result.current.upload.concurrency).toBe(6)
+    expect(result.current.importQueue.revision).toBe(5)
+    expect(result.current.importQueue.concurrency).toBe(6)
 
     // Out-of-order older revision must be ignored.
     act(() => {
-      applyUploadSnapshot(
-        makeUploadSnapshot({
+      applyImportSnapshot(
+        makeImportSnapshot({
           revision: 3,
           concurrency: 2,
           tasks: [],
         })
       )
     })
-    expect(result.current.upload.revision).toBe(5)
-    expect(result.current.upload.concurrency).toBe(6)
+    expect(result.current.importQueue.revision).toBe(5)
+    expect(result.current.importQueue.concurrency).toBe(6)
 
     // Newer revision applies cleanly.
     act(() => {
-      applyUploadSnapshot(
-        makeUploadSnapshot({
+      applyImportSnapshot(
+        makeImportSnapshot({
           revision: 6,
           concurrency: 8,
           tasks: [],
@@ -68,9 +68,9 @@ describe("book-import-store", () => {
         })
       )
     })
-    expect(result.current.upload.revision).toBe(6)
-    expect(result.current.upload.concurrency).toBe(8)
-    expect(result.current.upload.visible).toBe(false)
+    expect(result.current.importQueue.revision).toBe(6)
+    expect(result.current.importQueue.concurrency).toBe(8)
+    expect(result.current.importQueue.visible).toBe(false)
   })
 
   it("throttles bookshelf invalidation across bursts and refreshes reliably across batches via completedCounter", async () => {
@@ -80,29 +80,29 @@ describe("book-import-store", () => {
     const fakeLibrary = new FakeLibrary()
     setPreviewLibrary(fakeLibrary)
 
-    renderHook(() => useUploadQueueSync(queryClient, true))
+    renderHook(() => useImportQueueSync(queryClient, true))
     await act(async () => {
       await Promise.resolve()
     })
 
     // Batch 1: 2 books finish while 1 remains -> throttled to 1 invalidation after 150ms.
     act(() => {
-      fakeLibrary.emitUploadSnapshot(
-        makeUploadSnapshot({
+      fakeLibrary.emitImportSnapshot(
+        makeImportSnapshot({
           revision: 1,
           visible: true,
           completedCounter: 1,
           stats: { total: 3, remaining: 2, active: 1, succeeded: 1, failed: 0 },
-          tasks: [makeUploadTask({ id: 1 })],
+          tasks: [makeImportTask({ id: 1 })],
         })
       )
-      fakeLibrary.emitUploadSnapshot(
-        makeUploadSnapshot({
+      fakeLibrary.emitImportSnapshot(
+        makeImportSnapshot({
           revision: 2,
           visible: true,
           completedCounter: 2,
           stats: { total: 3, remaining: 1, active: 1, succeeded: 2, failed: 0 },
-          tasks: [makeUploadTask({ id: 2 })],
+          tasks: [makeImportTask({ id: 2 })],
         })
       )
     })
@@ -116,8 +116,8 @@ describe("book-import-store", () => {
 
     // Last item of Batch 1 completes (remaining === 0) -> flushes IMMEDIATELY without waiting 150ms.
     act(() => {
-      fakeLibrary.emitUploadSnapshot(
-        makeUploadSnapshot({
+      fakeLibrary.emitImportSnapshot(
+        makeImportSnapshot({
           revision: 3,
           visible: true,
           completedCounter: 3,
@@ -130,8 +130,8 @@ describe("book-import-store", () => {
 
     // Panel hides & resets batch stats (succeeded returns to 0), keeping completedCounter = 3.
     act(() => {
-      fakeLibrary.emitUploadSnapshot(
-        makeUploadSnapshot({
+      fakeLibrary.emitImportSnapshot(
+        makeImportSnapshot({
           revision: 4,
           visible: false,
           completedCounter: 3,
@@ -144,8 +144,8 @@ describe("book-import-store", () => {
 
     // Batch 2: single book completes -> completedCounter advances 3 -> 4 and immediately refreshes!
     act(() => {
-      fakeLibrary.emitUploadSnapshot(
-        makeUploadSnapshot({
+      fakeLibrary.emitImportSnapshot(
+        makeImportSnapshot({
           revision: 5,
           visible: true,
           completedCounter: 4,
@@ -158,14 +158,14 @@ describe("book-import-store", () => {
   })
 
   it("guards picker re-entrancy only while dialog is open and forwards task/queue actions", async () => {
-    let resolvePick!: (snap: ReturnType<typeof makeUploadSnapshot>) => void
+    let resolvePick!: (snap: ReturnType<typeof makeImportSnapshot>) => void
     const fakeLibrary = new FakeLibrary().setPickHandler(
       () =>
         new Promise((resolve) => {
           resolvePick = resolve
         })
     )
-    const pickSpy = vi.spyOn(fakeLibrary, "uploadPickAndEnqueue")
+    const pickSpy = vi.spyOn(fakeLibrary, "importPickAndEnqueue")
     setPreviewLibrary(fakeLibrary)
 
     const { result } = renderHook(() => useBookImportState())
@@ -184,10 +184,10 @@ describe("book-import-store", () => {
 
     await act(async () => {
       resolvePick(
-        makeUploadSnapshot({
+        makeImportSnapshot({
           revision: 1,
           tasks: [
-            makeUploadTask({
+            makeImportTask({
               id: 1,
               fileName: "a.epub",
               status: {
@@ -195,52 +195,52 @@ describe("book-import-store", () => {
                 error: makeRustErrorEvent({ message: "Bad file" }),
               },
             }),
-            makeUploadTask({ id: 2, fileName: "b.epub" }),
+            makeImportTask({ id: 2, fileName: "b.epub" }),
           ],
         })
       )
       await p1
     })
     expect(result.current.pickerOpening).toBe(false)
-    expect(result.current.upload.tasks).toHaveLength(2)
+    expect(result.current.importQueue.tasks).toHaveLength(2)
 
     // View toggles and queue commands work cleanly.
     act(() => {
-      toggleUploadOptions()
+      toggleImportOptions()
     })
     expect(result.current.optionsOpen).toBe(true)
 
     act(() => {
-      setUploadPanelExpanded(false)
+      setImportPanelExpanded(false)
     })
     expect(result.current.expanded).toBe(false)
     expect(result.current.optionsOpen).toBe(false)
 
     await act(async () => {
-      await setUploadConcurrency(12)
-      await retryUploadTask(1)
-      await cancelUploadTask(2)
-      await cancelAllUploads()
-      await dismissUploadTask(1)
-      await dismissUploadErrors()
+      await setImportConcurrency(12)
+      await retryImportTask(1)
+      await cancelImportTask(2)
+      await cancelAllImports()
+      await dismissImportTask(1)
+      await dismissImportErrors()
     })
-    expect(result.current.upload.concurrency).toBe(12)
+    expect(result.current.importQueue.concurrency).toBe(12)
 
     act(() => {
       resetBookImportState()
     })
-    expect(result.current.upload.revision).toBe(0)
-    expect(result.current.upload.visible).toBe(false)
+    expect(result.current.importQueue.revision).toBe(0)
+    expect(result.current.importQueue.visible).toBe(false)
   })
 
-  it("resets upload state when useUploadQueueSync transitions from enabled to disabled", async () => {
+  it("resets import state when useImportQueueSync transitions from enabled to disabled", async () => {
     const queryClient = createTestQueryClient()
     const fakeLibrary = new FakeLibrary()
     setPreviewLibrary(fakeLibrary)
 
     const { result, rerender } = renderHook(
       ({ enabled }: { enabled: boolean }) => {
-        useUploadQueueSync(queryClient, enabled)
+        useImportQueueSync(queryClient, enabled)
         return useBookImportState()
       },
       { initialProps: { enabled: true } }
@@ -250,28 +250,28 @@ describe("book-import-store", () => {
     })
 
     act(() => {
-      fakeLibrary.emitUploadSnapshot(
-        makeUploadSnapshot({
+      fakeLibrary.emitImportSnapshot(
+        makeImportSnapshot({
           revision: 3,
           visible: true,
-          tasks: [makeUploadTask({ id: 7, fileName: "stale.epub" })],
+          tasks: [makeImportTask({ id: 7, fileName: "stale.epub" })],
         })
       )
     })
-    expect(result.current.upload.visible).toBe(true)
-    expect(result.current.upload.tasks).toHaveLength(1)
+    expect(result.current.importQueue.visible).toBe(true)
+    expect(result.current.importQueue.tasks).toHaveLength(1)
 
     rerender({ enabled: false })
-    expect(result.current.upload.visible).toBe(false)
-    expect(result.current.upload.tasks).toHaveLength(0)
-    expect(result.current.upload.revision).toBe(0)
+    expect(result.current.importQueue.visible).toBe(false)
+    expect(result.current.importQueue.tasks).toHaveLength(0)
+    expect(result.current.importQueue.revision).toBe(0)
   })
 
-  it("invalidates bookshelf when initial hydration already reflects a newly completed upload", async () => {
+  it("invalidates bookshelf when initial hydration already reflects a newly completed import", async () => {
     const queryClient = createTestQueryClient()
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
-    const fakeLibrary = new FakeLibrary().setUploadSnapshot(
-      makeUploadSnapshot({
+    const fakeLibrary = new FakeLibrary().setImportSnapshot(
+      makeImportSnapshot({
         revision: 1,
         visible: false,
         completedCounter: 1,
@@ -281,7 +281,7 @@ describe("book-import-store", () => {
     )
     setPreviewLibrary(fakeLibrary)
 
-    renderHook(() => useUploadQueueSync(queryClient, true))
+    renderHook(() => useImportQueueSync(queryClient, true))
     await act(async () => {
       await Promise.resolve()
       await Promise.resolve()
@@ -298,19 +298,19 @@ describe("book-import-store", () => {
     const fakeLibrary = new FakeLibrary()
     setPreviewLibrary(fakeLibrary)
 
-    const { unmount } = renderHook(() => useUploadQueueSync(queryClient, true))
+    const { unmount } = renderHook(() => useImportQueueSync(queryClient, true))
     await act(async () => {
       await Promise.resolve()
     })
 
     act(() => {
-      fakeLibrary.emitUploadSnapshot(
-        makeUploadSnapshot({
+      fakeLibrary.emitImportSnapshot(
+        makeImportSnapshot({
           revision: 1,
           visible: true,
           completedCounter: 1,
           stats: { total: 2, remaining: 1, active: 1, succeeded: 1, failed: 0 },
-          tasks: [makeUploadTask({ id: 2 })],
+          tasks: [makeImportTask({ id: 2 })],
         })
       )
     })
@@ -328,13 +328,13 @@ describe("book-import-store", () => {
     const { result } = renderHook(() => useBookImportState())
     expect(result.current.mobileOpen).toBe(false)
 
-    // Receiving visible upload snapshots never opens the mobile full-screen UI automatically.
+    // Receiving visible import snapshots never opens the mobile full-screen UI automatically.
     act(() => {
-      applyUploadSnapshot(
-        makeUploadSnapshot({
+      applyImportSnapshot(
+        makeImportSnapshot({
           revision: 1,
           visible: true,
-          tasks: [makeUploadTask({ id: 1, fileName: "mobile.epub" })],
+          tasks: [makeImportTask({ id: 1, fileName: "mobile.epub" })],
         })
       )
     })
@@ -342,15 +342,15 @@ describe("book-import-store", () => {
 
     // Opening via notification tap sets mobileOpen and notifies backend.
     act(() => {
-      openMobileUploadPanel()
+      openMobileImportPanel()
     })
     expect(result.current.mobileOpen).toBe(true)
     expect(fakeLibrary.mobileUiOpenHistory).toEqual([true])
 
     // Explicit close resets mobileOpen + optionsOpen and notifies backend.
     act(() => {
-      toggleUploadOptions()
-      closeMobileUploadPanel()
+      toggleImportOptions()
+      closeMobileImportPanel()
     })
     expect(result.current.mobileOpen).toBe(false)
     expect(result.current.optionsOpen).toBe(false)
@@ -358,9 +358,9 @@ describe("book-import-store", () => {
 
     // If opened again and backend clears/hides the queue, mobileOpen closes automatically.
     act(() => {
-      openMobileUploadPanel()
-      applyUploadSnapshot(
-        makeUploadSnapshot({
+      openMobileImportPanel()
+      applyImportSnapshot(
+        makeImportSnapshot({
           revision: 2,
           visible: false,
           tasks: [],
@@ -371,14 +371,14 @@ describe("book-import-store", () => {
     expect(fakeLibrary.mobileUiOpenHistory).toEqual([true, false, true, false])
   })
 
-  it("notifies backend mobile UI closed when useUploadQueueSync disables while mobileOpen is true", async () => {
+  it("notifies backend mobile UI closed when useImportQueueSync disables while mobileOpen is true", async () => {
     const queryClient = createTestQueryClient()
     const fakeLibrary = new FakeLibrary()
     setPreviewLibrary(fakeLibrary)
 
     const { result, rerender } = renderHook(
       ({ enabled }: { enabled: boolean }) => {
-        useUploadQueueSync(queryClient, enabled)
+        useImportQueueSync(queryClient, enabled)
         return useBookImportState()
       },
       { initialProps: { enabled: true } }
@@ -388,14 +388,14 @@ describe("book-import-store", () => {
     })
 
     act(() => {
-      applyUploadSnapshot(
-        makeUploadSnapshot({
+      applyImportSnapshot(
+        makeImportSnapshot({
           revision: 1,
           visible: true,
-          tasks: [makeUploadTask({ id: 1, fileName: "active.epub" })],
+          tasks: [makeImportTask({ id: 1, fileName: "active.epub" })],
         })
       )
-      openMobileUploadPanel()
+      openMobileImportPanel()
     })
     expect(result.current.mobileOpen).toBe(true)
     expect(fakeLibrary.mobileUiOpenHistory).toEqual([true])
@@ -405,15 +405,15 @@ describe("book-import-store", () => {
     expect(fakeLibrary.mobileUiOpenHistory).toEqual([true, false])
   })
 
-  it("subscribes to upload-open-ui and consumes pending open-ui ONLY when enableMobileOpenUi is true", async () => {
+  it("subscribes to import-open-ui and consumes pending open-ui ONLY when enableMobileOpenUi is true", async () => {
     const queryClient = createTestQueryClient()
     const fakeLibrary = new FakeLibrary().setPendingOpenUi(true)
-    const consumeSpy = vi.spyOn(fakeLibrary, "uploadConsumePendingOpenUi")
-    const listenOpenSpy = vi.spyOn(fakeLibrary, "listenUploadOpenUi")
+    const consumeSpy = vi.spyOn(fakeLibrary, "importConsumePendingOpenUi")
+    const listenOpenSpy = vi.spyOn(fakeLibrary, "listenImportOpenUi")
     setPreviewLibrary(fakeLibrary)
 
     const { result, unmount } = renderHook(() => {
-      useUploadQueueSync(queryClient, true)
+      useImportQueueSync(queryClient, true)
       return useBookImportState()
     })
     await act(async () => {
@@ -426,13 +426,13 @@ describe("book-import-store", () => {
     expect(result.current.mobileOpen).toBe(false)
 
     act(() => {
-      fakeLibrary.emitUploadOpenUi()
+      fakeLibrary.emitImportOpenUi()
     })
     expect(result.current.mobileOpen).toBe(false)
     unmount()
 
     const { result: mobileResult } = renderHook(() => {
-      useUploadQueueSync(queryClient, true, { enableMobileOpenUi: true })
+      useImportQueueSync(queryClient, true, { enableMobileOpenUi: true })
       return useBookImportState()
     })
     await act(async () => {

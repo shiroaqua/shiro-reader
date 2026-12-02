@@ -4,12 +4,14 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use shiro_compatibility::{ClientRuntime, EpubSessionId, NavigationLocatorDto};
+use shiro_core::application::library::book::dto::NavigationLocatorDto;
 use shiro_error_catalog::{CommandErrorPayload, ErrorCode};
 use tauri::{AppHandle, Emitter};
 #[cfg(desktop)]
 use tauri::{Manager, PhysicalPosition, Position, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
+
+use crate::{epub_reader::EpubSessionId, runtime::ClientRuntime};
 
 pub const READER_WINDOW_STATE_EVENT: &str = "shiro://reader-window-state";
 pub const READER_TAB_DROP_PREVIEW_EVENT: &str = "shiro://reader-tab-drop-preview";
@@ -1914,7 +1916,9 @@ impl ReaderWindowCoordinator {
 mod tests {
     use std::collections::HashMap;
 
-    use shiro_compatibility::{EpubNavTargetDto, EpubSessionId, NavigationLocatorDto};
+    use shiro_core::application::library::book::dto::{EpubNavTargetDto, NavigationLocatorDto};
+
+    use crate::epub_reader::EpubSessionId;
 
     use super::{
         BookOpenSpec, CoordinatorCore, TabStateUpdate, TearOffOutcome, WindowHitRect,

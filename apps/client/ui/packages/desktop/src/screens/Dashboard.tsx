@@ -1,20 +1,16 @@
 import type { ReactNode } from "react"
-import { Suspense, lazy, useCallback, useRef, useState } from "react"
+import { Suspense, lazy, useCallback, useState } from "react"
 import {
+  ChartNoAxesCombined,
   ChevronsUpDown,
   Clock,
   HardDrive,
   LibraryBig,
-  LoaderCircle,
-  LogOut,
   NotebookPen,
-  ChartNoAxesCombined,
   Settings,
   Trash,
-  User,
 } from "lucide-react"
 import { readerBridge } from "@shiro/ui-shared/api/reader-bridge"
-import { Avatar, AvatarFallback } from "@shiro/ui-shared/components/ui/avatar"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -39,7 +35,7 @@ import { BrandMark } from "@shiro/ui-shared/components/brand-mark"
 import { useAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
-import { DesktopDropUploadOverlay } from "../components/desktop-drop-upload-overlay"
+import { DesktopDropImportOverlay } from "../components/desktop-drop-import-overlay"
 import { TrashList } from "@shiro/ui-shared/features/books/trash-list"
 import { assertBookSupportedInReader } from "@shiro/ui-shared/features/reader/workspace/book-launch"
 import { SettingsDialog } from "@shiro/ui-shared/features/settings/settings-dialog"
@@ -54,7 +50,7 @@ const LazyDesktopReaderChrome = lazy(() =>
 
 export function DesktopDashboardScreen() {
   const { t } = useTranslation()
-  const { isTauri, bootstrap, cloudLogout } = useAppRuntime()
+  const { isTauri, bootstrap } = useAppRuntime()
   const [activeMenu, setActiveMenu] = useState<string>("bookshelf")
   const [headerOverlay, setHeaderOverlay] = useState<HTMLDivElement | null>(
     null
@@ -126,9 +122,6 @@ export function DesktopDashboardScreen() {
     menus.find((item) => item.id === activeMenu)?.name ??
     t("local.dashboard.bookshelf")
 
-  const isLocalTauriMode = isTauri && bootstrap?.activeMode === "local"
-  const isCloudTauriMode = isTauri && bootstrap?.activeMode === "cloud"
-
   return (
     <SidebarProvider className="h-dvh overflow-hidden">
       <Sidebar collapsible="icon">
@@ -151,29 +144,13 @@ export function DesktopDashboardScreen() {
         </SidebarContent>
 
         <SidebarFooter className="pb-2">
-          {isLocalTauriMode ? (
+          {isTauri && (
             <UserProfileMenu
-              leading={
-                <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                  <HardDrive className="size-4" />
-                </div>
-              }
-              username={t("local.dashboard.local_library")}
-              subtitle={t("local.mode.local")}
+              title={t("local.dashboard.local_library")}
               pendingRestart={bootstrap?.pendingRestart}
               onOpenSettings={() => setSettingsOpen(true)}
             />
-          ) : isCloudTauriMode ? (
-            <UserProfileMenu
-              username={bootstrap.cloud?.user?.username ?? null}
-              subtitle={bootstrap.cloud?.origin}
-              pendingRestart={bootstrap.pendingRestart}
-              onOpenSettings={() => setSettingsOpen(true)}
-              onLogout={async () => {
-                await cloudLogout()
-              }}
-            />
-          ) : null}
+          )}
         </SidebarFooter>
       </Sidebar>
       <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
@@ -231,7 +208,7 @@ export function DesktopDashboardScreen() {
           </Suspense>
         </div>
       )}
-      <DesktopDropUploadOverlay
+      <DesktopDropImportOverlay
         enabled={
           isTauri &&
           bootstrap?.canImportBooks === true &&
@@ -267,23 +244,15 @@ function DashboardMenuItem({ item }: { item: DashboardMenu }) {
 }
 
 function UserProfileMenu({
-  leading,
-  username,
-  subtitle,
+  title,
   pendingRestart,
   onOpenSettings,
-  onLogout,
 }: {
-  leading?: ReactNode
-  username: string | null
-  subtitle?: string | null | undefined
+  title: string
   pendingRestart?: boolean | undefined
   onOpenSettings: () => void
-  onLogout?: () => Promise<void>
 }) {
   const { t } = useTranslation()
-  const { isLoggingOut, logout: handleLogout } = useLogout(onLogout)
-  const initial = username?.trim().charAt(0).toUpperCase() || undefined
 
   return (
     <SidebarMenu>
@@ -293,28 +262,15 @@ function UserProfileMenu({
             render={
               <SidebarMenuButton
                 size="lg"
-                disabled={isLoggingOut}
-                aria-busy={isLoggingOut}
                 className="data-popup-open:bg-sidebar-accent data-popup-open:text-sidebar-accent-foreground"
               />
             }
           >
-            {leading ?? (
-              <Avatar className="size-8 rounded-lg">
-                <AvatarFallback className="rounded-lg bg-gradient-to-br from-primary/80 to-primary font-semibold text-primary-foreground">
-                  {initial ?? <User className="size-4" />}
-                </AvatarFallback>
-              </Avatar>
-            )}
+            <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <HardDrive className="size-4" />
+            </div>
             <div className="grid flex-1 text-left text-sm leading-tight">
-              <span className="truncate font-medium">
-                {username || t("local.common.user")}
-              </span>
-              {subtitle && (
-                <span className="truncate text-xs text-muted-foreground">
-                  {subtitle}
-                </span>
-              )}
+              <span className="truncate font-medium">{title}</span>
             </div>
             {pendingRestart && (
               <span
@@ -322,14 +278,7 @@ function UserProfileMenu({
                 title={t("local.dashboard.restart_pending")}
               />
             )}
-            {isLoggingOut ? (
-              <LoaderCircle
-                aria-hidden="true"
-                className="ml-auto size-4 animate-spin text-muted-foreground"
-              />
-            ) : (
-              <ChevronsUpDown className="ml-auto size-4 text-muted-foreground" />
-            )}
+            <ChevronsUpDown className="ml-auto size-4 text-muted-foreground" />
           </DropdownMenuTrigger>
           <DropdownMenuContent
             className="min-w-56"
@@ -342,41 +291,10 @@ function UserProfileMenu({
                 <Settings />
                 <span>{t("local.dashboard.settings")}</span>
               </DropdownMenuItem>
-              {onLogout && (
-                <DropdownMenuItem
-                  variant="destructive"
-                  onClick={handleLogout}
-                  disabled={isLoggingOut}
-                >
-                  <LogOut />
-                  <span>{t("local.dashboard.profile.logout")}</span>
-                </DropdownMenuItem>
-              )}
             </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>
     </SidebarMenu>
   )
-}
-
-function useLogout(onLogout?: () => Promise<void>) {
-  const submitting = useRef(false)
-  const [isLoggingOut, setIsLoggingOut] = useState(false)
-
-  const logout = async () => {
-    if (submitting.current || !onLogout) return
-    submitting.current = true
-    setIsLoggingOut(true)
-    try {
-      await onLogout()
-    } catch {
-      // The bridge owns error notifications.
-    } finally {
-      submitting.current = false
-      setIsLoggingOut(false)
-    }
-  }
-
-  return { isLoggingOut, logout }
 }

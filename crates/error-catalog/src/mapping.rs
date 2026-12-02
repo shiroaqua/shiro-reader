@@ -75,8 +75,8 @@ impl From<&BookFileApplicationError> for ErrorCode {
             BookFileApplicationError::HashMismatch => Self::BookFileHashMismatch,
             BookFileApplicationError::NotFound => Self::BookFileNotFound,
             BookFileApplicationError::AlreadyExists => Self::BookFileAlreadyExists,
-            BookFileApplicationError::UploadConflict => Self::BookFileUploadConflict,
-            BookFileApplicationError::UploadTimeout => Self::BookFileUploadTimeout,
+            BookFileApplicationError::UploadConflict => Self::BookFileImportConflict,
+            BookFileApplicationError::UploadTimeout => Self::BookFileImportTimeout,
             BookFileApplicationError::SizeMismatch => Self::BookFileSizeMismatch,
             BookFileApplicationError::RangeNotSatisfiable { .. } => Self::BookFileRangeNotSatisfiable,
             BookFileApplicationError::Unsupported => Self::BookFileUnsupported,
@@ -313,11 +313,11 @@ mod tests {
             ),
             (
                 BookFileApplicationError::UploadConflict,
-                ErrorCode::BookFileUploadConflict,
+                ErrorCode::BookFileImportConflict,
             ),
             (
                 BookFileApplicationError::UploadTimeout,
-                ErrorCode::BookFileUploadTimeout,
+                ErrorCode::BookFileImportTimeout,
             ),
             (
                 BookFileApplicationError::SizeMismatch,
