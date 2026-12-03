@@ -395,7 +395,10 @@ function MobileReaderOverlayContent({
           )
         }}
         onOpenToc={() => setTocOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => {
+          setChromeVisible(false)
+          setSettingsOpen(true)
+        }}
         onCommitFraction={(fraction) => {
           if (!instance) return
           pushActiveHistory()
@@ -473,13 +476,15 @@ function MobileReaderOverlayContent({
         <SheetContent
           side="bottom"
           showCloseButton={false}
+          blurOverlay={false}
+          overlayClassName="bg-transparent"
           finalFocus={false}
           style={{
             ...(compiledStyle.viewportCssVars as React.CSSProperties),
             colorScheme: compiledStyle.isDarkSurface ? "dark" : "light",
           }}
           data-dark-surface={compiledStyle.isDarkSurface ? "true" : "false"}
-          className="max-h-[82dvh] gap-0 overflow-hidden rounded-t-2xl pb-[max(0.75rem,var(--shiro-safe-bottom,env(safe-area-inset-bottom,0px)))]"
+          className="max-h-[45dvh] gap-0 overflow-hidden rounded-t-2xl pb-[max(0.75rem,var(--shiro-safe-bottom,env(safe-area-inset-bottom,0px)))]"
         >
           <div
             aria-hidden="true"

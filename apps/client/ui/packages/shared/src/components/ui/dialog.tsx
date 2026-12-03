@@ -63,10 +63,25 @@ function Dialog({ onOpenChange, ...props }: DialogPrimitive.Root.Props) {
   )
 }
 
-function DialogContent({ className, ...props }: DialogPrimitive.Popup.Props) {
+function DialogContent({
+  className,
+  overlayClassName,
+  blurOverlay = true,
+  ...props
+}: DialogPrimitive.Popup.Props & {
+  overlayClassName?: string | undefined
+  blurOverlay?: boolean | undefined
+}) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-black/10 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 supports-backdrop-filter:backdrop-blur-xs" />
+      <DialogPrimitive.Backdrop
+        data-slot="dialog-overlay"
+        className={cn(
+          "fixed inset-0 z-50 bg-black/10 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0",
+          blurOverlay && "supports-backdrop-filter:backdrop-blur-xs",
+          overlayClassName
+        )}
+      />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(

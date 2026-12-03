@@ -565,4 +565,119 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
       document.documentElement.style.removeProperty("--shiro-safe-left")
     }
   })
+
+  it("caps mobile reader settings and font modal height without backdrop blur and hides reader chrome for live preview", async () => {
+    const { opened } = setupMockReaderEngine()
+    const book = makeBook({
+      id: "m-settings-preview",
+      title: "Preview Book",
+      book_type: "EPUB",
+    })
+    const { user } = renderWithProviders(<MobileReaderOverlay />)
+
+    act(() => {
+      mobileReaderStore.openBook(book)
+    })
+    await waitFor(() => {
+      expect(opened).toHaveLength(1)
+    })
+
+    // Reveal chrome, then open TOC first to confirm default sheet blur & height remain intact
+    act(() => {
+      opened[0]!.params.events.onViewportTap(0.5, 0.5)
+    })
+    expect(
+      document.querySelector('[data-reader-chrome="top"]')
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: /Contents|目录/i }))
+
+    const tocContent = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-slot="sheet-content"]')
+      expect(el).not.toBeNull()
+      return el!
+    })
+    const tocOverlay = document.querySelector<HTMLElement>(
+      '[data-slot="sheet-overlay"]'
+    )
+    expect(tocContent.className).toContain("max-h-[82dvh]")
+    expect(tocOverlay?.className).toContain("backdrop-blur-xs")
+
+    // Close TOC sheet
+    act(() => {
+      expect(dispatchBack()).toBe(true)
+    })
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-slot="sheet-content"]')
+      ).not.toBeInTheDocument()
+    })
+
+    // Open Reader Settings: chrome hides immediately, sheet caps to 45dvh, overlay is transparent & unblurred
+    await user.click(
+      screen.getByRole("button", { name: /Reader Settings|阅读设置/i })
+    )
+    await screen.findByText(/Global Defaults|全局默认/i)
+
+    expect(
+      document.querySelector('[data-reader-chrome="top"]')
+    ).not.toBeInTheDocument()
+    expect(
+      document.querySelector('[data-reader-chrome="bottom"]')
+    ).not.toBeInTheDocument()
+
+    const settingsContent = document.querySelector<HTMLElement>(
+      '[data-slot="sheet-content"]'
+    )
+    const settingsOverlay = document.querySelector<HTMLElement>(
+      '[data-slot="sheet-overlay"]'
+    )
+    expect(settingsContent?.className).toContain("max-h-[45dvh]")
+    expect(settingsOverlay?.className).toContain("bg-transparent")
+    expect(settingsOverlay?.className).not.toContain("backdrop-blur")
+
+    // Open nested FontPickerModal: also unblurred, transparent, and capped to 45dvh on mobile
+    await user.click(
+      screen.getByRole("button", { name: /Publisher Default|书籍默认/i })
+    )
+    await screen.findByRole("button", { name: /Import Font|导入字体/i })
+
+    const fontDialog = document.querySelector<HTMLElement>(
+      '[data-slot="dialog-content"]'
+    )
+    expect(fontDialog?.className).toContain("max-sm:max-h-[45dvh]")
+    const activeOverlays = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-slot="sheet-overlay"], [data-slot="dialog-overlay"]'
+      )
+    )
+    expect(activeOverlays.length).toBeGreaterThan(0)
+    for (const overlay of activeOverlays) {
+      expect(overlay.className).toContain("bg-transparent")
+      expect(overlay.className).not.toContain("backdrop-blur")
+    }
+
+    // Closing FontPickerModal and then Settings returns directly to clean reading (chrome stays hidden)
+    act(() => {
+      expect(dispatchBack()).toBe(true)
+    })
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-slot="dialog-content"]')
+      ).not.toBeInTheDocument()
+    })
+    act(() => {
+      expect(dispatchBack()).toBe(true)
+    })
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-slot="sheet-content"]')
+      ).not.toBeInTheDocument()
+    })
+    expect(
+      document.querySelector('[data-reader-chrome="top"]')
+    ).not.toBeInTheDocument()
+    expect(
+      document.querySelector('[data-reader-chrome="bottom"]')
+    ).not.toBeInTheDocument()
+  })
 })

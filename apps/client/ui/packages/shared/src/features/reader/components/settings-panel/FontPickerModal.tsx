@@ -123,11 +123,13 @@ export function FontPickerModal({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        blurOverlay={false}
+        overlayClassName="bg-transparent"
         style={dialogStyle}
         data-dark-surface={
           isDarkSurface === undefined ? undefined : isDarkSurface ? "true" : "false"
         }
-        className="flex max-h-[82dvh] flex-col gap-3 overflow-hidden sm:max-w-md"
+        className="flex max-h-[82dvh] flex-col gap-3 overflow-hidden shadow-lg max-sm:max-h-[45dvh] max-sm:overflow-hidden sm:max-w-md"
       >
         <DialogHeader>
           <DialogTitle>{t("local.reader.settings.font.label")}</DialogTitle>

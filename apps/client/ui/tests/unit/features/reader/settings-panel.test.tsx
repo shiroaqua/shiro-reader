@@ -346,6 +346,12 @@ describe("ReaderSettingsPanel", () => {
     expect(screen.getByText("SysFont-000")).toBeInTheDocument()
     expect(screen.queryByText("SysFont-199")).not.toBeInTheDocument()
 
+    const fontOverlay = document.querySelector<HTMLElement>(
+      '[data-slot="dialog-overlay"]'
+    )
+    expect(fontOverlay?.className).toContain("bg-transparent")
+    expect(fontOverlay?.className).not.toContain("backdrop-blur")
+
     const scrollContainer = screen.getByText("SysFont-000").closest(".overflow-y-auto")!
     scrollContainer.scrollTop = 6400
     fireEvent.scroll(scrollContainer)
