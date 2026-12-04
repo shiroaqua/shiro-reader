@@ -10,7 +10,7 @@ import {
 } from "@shiro/ui-shared/context/app-runtime-context"
 import { applyImportSnapshot } from "@shiro/ui-shared/features/books/book-import-store"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
-import { booksQueryKey } from "@shiro/ui-shared/lib/query-keys"
+import { getRegionSnapshot, subscribeRegion } from "@shiro/ui-shared/region"
 import {
   makeBook,
   makeImportSnapshot,
@@ -154,18 +154,18 @@ describe("App runtime routing and event synchronization", () => {
       ).not.toBeInTheDocument()
     })
 
-    it("clears React Query cache and resets active import when runtime-state leaves ready", async () => {
-      const library = new FakeLibrary().seedBooks([
+    it("resets RegionStore and active import state when runtime-state leaves ready or switches library root", async () => {
+      const library1 = new FakeLibrary().seedBooks([
         makeBook({ id: "b1", title: "Local Book" }),
       ])
 
-      const { queryClient } = renderDesktopApp({
-        bootstrap: readyLocalState(),
-        library,
+      renderDesktopApp({
+        bootstrap: readyLocalState({ configuredLibraryRoot: "/lib/one" }),
+        library: library1,
       })
 
       expect(await screen.findByText("Local Book")).toBeInTheDocument()
-      expect(queryClient.getQueryData(booksQueryKey)).toBeDefined()
+      expect(getRegionSnapshot({ kind: "bookshelf" })).toHaveLength(1)
 
       // Populate an active import snapshot so leaving ready must reset and hide the import panel.
       act(() => {
@@ -193,15 +193,47 @@ describe("App runtime routing and event synchronization", () => {
       })
       expect(await screen.findByText("in-flight.epub")).toBeInTheDocument()
 
-      // Leaving ready -> transitions to StartupErrorScreen and clears query cache + import panel
+      // Leaving ready -> transitions to StartupErrorScreen and resets RegionStore + import panel
       act(() => {
-        tauriTestHost.emitRuntimeState(startupFailedState())
+        tauriTestHost.emitRuntimeState(
+          startupFailedState({ configuredLibraryRoot: "/lib/one" })
+        )
       })
       expect(
         await screen.findByRole("heading", { name: "Library Startup Failed" })
       ).toBeInTheDocument()
-      expect(queryClient.getQueryData(booksQueryKey)).toBeUndefined()
+      expect(getRegionSnapshot({ kind: "bookshelf" })).toBeUndefined()
       expect(screen.queryByText("in-flight.epub")).not.toBeInTheDocument()
+
+      // Returning to ready on a new library root reconnects RegionStore cleanly to the new library
+      const library2 = new FakeLibrary().seedBooks([
+        makeBook({ id: "b2", title: "Switched Library Book" }),
+      ])
+      tauriTestHost.attachLibrary(library2)
+      tauriTestHost.onInvoke("get_bootstrap_state", () =>
+        readyLocalState({ configuredLibraryRoot: "/lib/two" })
+      )
+      act(() => {
+        tauriTestHost.emitRuntimeState(
+          readyLocalState({ configuredLibraryRoot: "/lib/two" })
+        )
+      })
+      expect(
+        await screen.findByText("Switched Library Book")
+      ).toBeInTheDocument()
+
+      // Live runtime-state root switch while staying in ready also triggers resetRegionStore() & reconnect
+      const library3 = new FakeLibrary().seedBooks([
+        makeBook({ id: "b3", title: "Third Root Book" }),
+      ])
+      tauriTestHost.attachLibrary(library3)
+      act(() => {
+        tauriTestHost.emitRuntimeState(
+          readyLocalState({ configuredLibraryRoot: "/lib/three" })
+        )
+      })
+      expect(await screen.findByText("Third Root Book")).toBeInTheDocument()
+      expect(screen.queryByText("Switched Library Book")).not.toBeInTheDocument()
     })
 
     it("surfaces live shiro://error events in ApiErrorAlerts", async () => {
@@ -279,7 +311,7 @@ describe("App runtime routing and event synchronization", () => {
         )
       }
 
-      const { user, queryClient } = renderWithProviders(<RuntimeProbe />, {
+      const { user } = renderWithProviders(<RuntimeProbe />, {
         withRuntime: true,
       })
 
@@ -303,15 +335,142 @@ describe("App runtime routing and event synchronization", () => {
       expect(tauriTestHost.invokeCalls("get_bootstrap_state")).toHaveLength(2)
       expect(tauriTestHost.invokeCalls("retry_startup")).toHaveLength(0)
 
-      // Once bootstrap is populated, retryStartup calls retry_startup IPC and clears query cache
-      queryClient.setQueryData(booksQueryKey, [makeBook({ id: "stale" })])
+      // Subscribe a region on an initial FakeLibrary, then verify retryStartup resets and reconnects RegionStore
+      const staleLib = new FakeLibrary().seedBooks([
+        makeBook({ id: "stale", title: "Stale Book" }),
+      ])
+      tauriTestHost.attachLibrary(staleLib)
+      tauriTestHost.onInvoke("retry_startup", () =>
+        readyLocalState({ configuredLibraryRoot: "/recovered" })
+      )
+      const unsubscribe = subscribeRegion({ kind: "bookshelf" }, () => {})
+      await waitFor(() => {
+        expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe("stale")
+      })
+
+      const recoveredLib = new FakeLibrary().seedBooks([
+        makeBook({ id: "fresh", title: "Recovered Book" }),
+      ])
+      tauriTestHost.attachLibrary(recoveredLib)
+      tauriTestHost.onInvoke("retry_startup", () =>
+        readyLocalState({ configuredLibraryRoot: "/recovered" })
+      )
+
       await user.click(screen.getByRole("button", { name: "Retry Runtime" }))
 
       await waitFor(() => {
         expect(screen.getByTestId("phase")).toHaveTextContent("ready")
+        expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe("fresh")
       })
+      unsubscribe()
       expect(tauriTestHost.invokeCalls("retry_startup")).toHaveLength(1)
-      expect(queryClient.getQueryData(booksQueryKey)).toBeUndefined()
+    })
+
+    it("resets RegionStore once when retry_startup emits runtime-state before resolving and skips reset on pendingRestart updateSettings", async () => {
+      const staleLib = new FakeLibrary().seedBooks([
+        makeBook({ id: "stale", title: "Stale Book" }),
+      ])
+      tauriTestHost.attachLibrary(staleLib)
+      tauriTestHost.onInvoke("get_bootstrap_state", () =>
+        startupFailedState({
+          configuredLibraryRoot: "/broken",
+          startupError: makeStartupDiagnostic({ errorId: "err-broken" }),
+        })
+      )
+
+      const recoveredLib = new FakeLibrary().seedBooks([
+        makeBook({ id: "recovered", title: "Recovered Book" }),
+      ])
+      const recoveredState = readyLocalState({
+        configuredLibraryRoot: "/recovered",
+        canPickLibraryDir: true,
+      })
+      tauriTestHost.onInvoke("retry_startup", () => {
+        tauriTestHost.attachLibrary(recoveredLib)
+        tauriTestHost.emitRuntimeState(recoveredState)
+        return recoveredState
+      })
+
+      const pendingRestartState = readyLocalState({
+        configuredLibraryRoot: "/next-after-restart",
+        canPickLibraryDir: true,
+        pendingRestart: true,
+      })
+      tauriTestHost.onInvoke("update_settings", () => {
+        tauriTestHost.emitRuntimeState(pendingRestartState)
+        return pendingRestartState
+      })
+
+      function Probe() {
+        const runtime = useAppRuntime()
+        return (
+          <div>
+            <span data-testid="phase">
+              {runtime.bootstrap?.phase ?? "null"}
+            </span>
+            <span data-testid="pending-restart">
+              {String(runtime.bootstrap?.pendingRestart ?? false)}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                void runtime.retryStartup()
+              }}
+            >
+              Retry Runtime
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void runtime.updateSettings({
+                  locale: null,
+                  localLibraryRoot: "/next-after-restart",
+                })
+              }}
+            >
+              Update Pending Root
+            </button>
+          </div>
+        )
+      }
+
+      const { user } = renderWithProviders(<Probe />, { withRuntime: true })
+      await waitFor(() => {
+        expect(screen.getByTestId("phase")).toHaveTextContent("startup_failed")
+      })
+
+      const unsubscribe = subscribeRegion({ kind: "bookshelf" }, () => {})
+      await waitFor(() => {
+        expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe("stale")
+      })
+
+      tauriTestHost.clearInvokeCalls()
+      await user.click(screen.getByRole("button", { name: "Retry Runtime" }))
+
+      await waitFor(() => {
+        expect(screen.getByTestId("phase")).toHaveTextContent("ready")
+        expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe(
+          "recovered"
+        )
+      })
+      expect(
+        tauriTestHost.invokeCalls("library_session_connect")
+      ).toHaveLength(1)
+
+      await user.click(
+        screen.getByRole("button", { name: "Update Pending Root" })
+      )
+      await waitFor(() => {
+        expect(screen.getByTestId("pending-restart")).toHaveTextContent("true")
+      })
+      expect(
+        tauriTestHost.invokeCalls("library_session_connect")
+      ).toHaveLength(1)
+      expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe(
+        "recovered"
+      )
+
+      unsubscribe()
     })
 
     it("throws from useAppRuntime outside provider while useOptionalAppRuntime returns null", () => {

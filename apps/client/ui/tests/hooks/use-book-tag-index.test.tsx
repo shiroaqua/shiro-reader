@@ -1,48 +1,36 @@
-import type { ReactNode } from "react"
-import { QueryClientProvider } from "@tanstack/react-query"
 import { act, renderHook, waitFor } from "@testing-library/react"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it } from "vitest"
+import { library } from "@shiro/ui-shared/api/library"
 import { useBookTagIndex } from "@shiro/ui-shared/features/books/use-book-tag-index"
 import { makeBook, makeBookTag, makeTagNode } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
 import { tauriTestHost } from "../support/mock-tauri"
-import { createTestQueryClient } from "../support/render"
-
-function createWrapper() {
-  const queryClient = createTestQueryClient()
-  return {
-    queryClient,
-    wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-    ),
-  }
-}
 
 describe("useBookTagIndex", () => {
-  it("defers tag and binding fetches until enabled turns true", async () => {
+  it("defers tag_tree and bookshelf_tag_index region subscriptions until enabled turns true", async () => {
     const book = makeBook({ id: "b1", title: "Dune" })
     const tag = makeTagNode({ id: "t1", name: "SciFi" })
     const fakeLibrary = new FakeLibrary()
       .seedBooks([book])
       .seedTags([tag])
       .seedBindings("b1", [makeBookTag("t1")])
-
-    const tagsSpy = vi.spyOn(fakeLibrary, "tagsList")
-    const bindingsSpy = vi.spyOn(fakeLibrary, "bookTagsList")
     tauriTestHost.attachLibrary(fakeLibrary)
 
-    const { wrapper } = createWrapper()
     const { result, rerender } = renderHook(
-      ({ enabled }) => useBookTagIndex(enabled),
-      { initialProps: { enabled: false }, wrapper }
+      ({ enabled }: { enabled: boolean }) => useBookTagIndex(enabled),
+      { initialProps: { enabled: false } }
     )
 
     await waitFor(() => {
       expect(result.current.books).toHaveLength(1)
     })
-    expect(tagsSpy).not.toHaveBeenCalled()
-    expect(bindingsSpy).not.toHaveBeenCalled()
+
+    const initialSubscribedKinds = tauriTestHost
+      .invokeCalls("library_subscribe")
+      .map((call) => (call.args?.region as { kind: string }).kind)
+    expect(initialSubscribedKinds).toEqual(["bookshelf"])
     expect(result.current.index).toBeNull()
+    expect(result.current.isLoading).toBe(false)
 
     rerender({ enabled: true })
 
@@ -50,98 +38,76 @@ describe("useBookTagIndex", () => {
       expect(result.current.isLoading).toBe(false)
       expect(result.current.index).not.toBeNull()
     })
-    expect(tagsSpy).toHaveBeenCalledTimes(1)
-    expect(bindingsSpy).toHaveBeenCalledTimes(1)
+
+    const subscribedKinds = tauriTestHost
+      .invokeCalls("library_subscribe")
+      .map((call) => (call.args?.region as { kind: string }).kind)
+    expect(subscribedKinds).toContain("tag_tree")
+    expect(subscribedKinds).toContain("bookshelf_tag_index")
     expect(result.current.loaded).toBe(1)
+    expect(result.current.total).toBe(1)
     expect(result.current.index?.bookCountByTag.get("t1")).toBe(1)
   })
 
-  it("caps concurrent per-book tag binding requests to 6", async () => {
-    const books = Array.from({ length: 10 }, (_, idx) =>
-      makeBook({ id: `book-${idx}` })
+  it("indexes large bookshelves via single bookshelf_tag_index region without N+1 per-book queries", async () => {
+    const books = Array.from({ length: 15 }, (_, idx) =>
+      makeBook({ id: `book-${idx}`, title: `Book ${idx}` })
     )
-    const fakeLibrary = new FakeLibrary()
-      .seedBooks(books)
-      .seedTags([makeTagNode({ id: "t1", name: "Tag" })])
-
-    let active = 0
-    let maxActive = 0
-    const pendingResolvers: (() => void)[] = []
-
-    vi.spyOn(fakeLibrary, "bookTagsList").mockImplementation(() => {
-      active += 1
-      maxActive = Math.max(maxActive, active)
-      return new Promise((resolve) => {
-        pendingResolvers.push(() => {
-          active -= 1
-          resolve([])
-        })
-      })
-    })
-    tauriTestHost.attachLibrary(fakeLibrary)
-
-    const { wrapper } = createWrapper()
-    const { result } = renderHook(() => useBookTagIndex(true), { wrapper })
-
-    await waitFor(() => {
-      expect(pendingResolvers.length).toBe(6)
-    })
-    expect(maxActive).toBe(6)
-
-    // Drain all 10 pending requests so the module-level concurrency counter returns to 0
-    while (result.current.loaded < 10) {
-      const nextBatch = pendingResolvers.splice(0, pendingResolvers.length)
-      if (nextBatch.length === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 10))
-        continue
-      }
-      act(() => {
-        for (const resolve of nextBatch) resolve()
-      })
-      await waitFor(() => {
-        expect(
-          pendingResolvers.length > 0 || result.current.loaded === 10
-        ).toBe(true)
-      })
+    const tag = makeTagNode({ id: "t-series", name: "Series", value_type: "text" })
+    const fakeLibrary = new FakeLibrary().seedBooks(books).seedTags([tag])
+    for (let idx = 0; idx < 10; idx += 1) {
+      fakeLibrary.seedBindings(`book-${idx}`, [makeBookTag("t-series", "Foundation")])
     }
-
-    await waitFor(() => {
-      expect(result.current.isLoading).toBe(false)
-    })
-    expect(maxActive).toBe(6)
-    expect(result.current.loaded).toBe(10)
-  })
-
-  it("reports tag/binding errors and retries failed queries cleanly", async () => {
-    const book = makeBook({ id: "b1", title: "Retry Book" })
-    const tag = makeTagNode({ id: "t1", name: "Fiction" })
-    const fakeLibrary = new FakeLibrary()
-      .seedBooks([book])
-      .seedTags([tag])
-      .seedBindings("b1", [makeBookTag("t1")])
-
-    const tagsSpy = vi
-      .spyOn(fakeLibrary, "tagsList")
-      .mockRejectedValueOnce(new Error("Temporary tag error"))
     tauriTestHost.attachLibrary(fakeLibrary)
 
-    const { wrapper } = createWrapper()
-    const { result } = renderHook(() => useBookTagIndex(true), { wrapper })
+    const { result } = renderHook(() => useBookTagIndex(true))
 
     await waitFor(() => {
-      expect(result.current.isTagsError).toBe(true)
-      expect(result.current.isError).toBe(true)
-    })
-
-    act(() => {
-      result.current.retry()
-    })
-
-    await waitFor(() => {
-      expect(result.current.isError).toBe(false)
       expect(result.current.isLoading).toBe(false)
       expect(result.current.index).not.toBeNull()
     })
-    expect(tagsSpy).toHaveBeenCalledTimes(2)
+
+    expect(tauriTestHost.invokeCalls("library_subscribe")).toHaveLength(3)
+    expect(result.current.loaded).toBe(15)
+    expect(result.current.total).toBe(15)
+    expect(result.current.index?.bookCountByTag.get("t-series")).toBe(10)
+    expect(
+      result.current.index?.valuesByTag.get("t-series")?.get("Foundation")
+    ).toBe(10)
+  })
+
+  it("reactively updates tag counts and tag names when bindings and tags change", async () => {
+    const b1 = makeBook({ id: "b1", title: "Book One" })
+    const b2 = makeBook({ id: "b2", title: "Book Two" })
+    const tag = makeTagNode({ id: "t1", name: "DraftName" })
+    const fakeLibrary = new FakeLibrary()
+      .seedBooks([b1, b2])
+      .seedTags([tag])
+      .seedBindings("b1", [makeBookTag("t1")])
+    tauriTestHost.attachLibrary(fakeLibrary)
+
+    const { result } = renderHook(() => useBookTagIndex(true))
+
+    await waitFor(() => {
+      expect(result.current.index?.bookCountByTag.get("t1")).toBe(1)
+    })
+
+    await act(async () => {
+      await library.bookshelf.book.bindTag("b2", { tag_id: "t1", value: null })
+      await library.tag.rename("t1", "FinalName")
+    })
+
+    await waitFor(() => {
+      expect(result.current.index?.bookCountByTag.get("t1")).toBe(2)
+      expect(result.current.index?.tagsByName.has("FinalName")).toBe(true)
+    })
+
+    await act(async () => {
+      await library.bookshelf.book.unbindTag("b1", "t1")
+    })
+
+    await waitFor(() => {
+      expect(result.current.index?.bookCountByTag.get("t1")).toBe(1)
+    })
   })
 })

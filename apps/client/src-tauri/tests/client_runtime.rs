@@ -16,9 +16,11 @@ use shiro_reader_client_lib::{
 };
 use support::{
     RecordingSink, android_caps, desktop_caps, sample_document_epub, smoke_cover_epub,
-    smoke_pattern_pdf,
+    smoke_pattern_pdf, snapshot_archived_books, snapshot_book_bookmarks, snapshot_book_detail,
+    snapshot_bookshelf, snapshot_tag_tree,
 };
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 #[tokio::test]
 async fn first_launch_settings_theme_persistence_and_restart_isolation() {
@@ -69,8 +71,9 @@ async fn first_launch_settings_theme_persistence_and_restart_isolation() {
         .await
         .expect("import epub");
     assert_eq!(imported.title, "My Local Book");
-    assert_eq!(imported.book_type, "EPUB");
-    assert_eq!(runtime.list_books().await.unwrap().len(), 1);
+    let initial_books = snapshot_bookshelf(&runtime).await;
+    assert_eq!(initial_books.len(), 1);
+    assert_eq!(initial_books[0].book_type, "EPUB");
     assert_eq!(
         runtime.set_theme(AppTheme::Yellow).expect("set theme").theme,
         AppTheme::Yellow
@@ -95,7 +98,7 @@ async fn first_launch_settings_theme_persistence_and_restart_isolation() {
         custom_root.to_string_lossy().as_ref()
     );
     assert!(!custom_root.exists());
-    assert_eq!(runtime.list_books().await.unwrap().len(), 1);
+    assert_eq!(snapshot_bookshelf(&runtime).await.len(), 1);
 
     runtime.shutdown().await;
     drop(runtime);
@@ -119,7 +122,7 @@ async fn first_launch_settings_theme_persistence_and_restart_isolation() {
         custom_root.to_string_lossy().as_ref()
     );
     assert!(custom_root.join("library.db").is_file());
-    assert!(restarted_custom.list_books().await.unwrap().is_empty());
+    assert!(snapshot_bookshelf(&restarted_custom).await.is_empty());
 
     // 5. Resetting local_library_root back to default ("") marks pending_restart and, after
     //    restart, restores access to the original book and extracted PNG cover in default_root.
@@ -150,7 +153,7 @@ async fn first_launch_settings_theme_persistence_and_restart_isolation() {
         default_boot.configured_library_root,
         default_root.to_string_lossy().as_ref()
     );
-    let books = restarted_default.list_books().await.unwrap();
+    let books = snapshot_bookshelf(&restarted_default).await;
     assert_eq!(books.len(), 1);
     assert_eq!(books[0].id, imported.id);
     let (mut stream, mime) = restarted_default
@@ -237,7 +240,7 @@ async fn broken_library_path_and_corrupted_db_never_create_empty_library_and_can
     );
     assert!(repaired_root.join("library.db").is_file());
     assert!(repaired.buffered_errors.is_empty());
-    assert!(runtime.list_books().await.unwrap().is_empty());
+    assert!(snapshot_bookshelf(&runtime).await.is_empty());
 
     let repair_again_err = runtime
         .repair_local_library_root(tmp.path().join("another_lib"))
@@ -385,13 +388,23 @@ async fn streaming_import_cancellation_restore_pairing_and_tag_value_adapter() {
     assert_eq!(fs::read_dir(lib_root.join("books/.temp")).unwrap().count(), 0);
 
     // 4. Client TagValueType adapter maps preset rules and surfaces ErrorSink pairing on mismatch.
-    let number_tag = runtime
-        .define_tag("Volume".into(), None, "#224466".into(), TagValueType::Number)
+    let number_tag_id = Uuid::now_v7().to_string();
+    runtime
+        .define_tag(
+            number_tag_id.clone(),
+            "Volume".into(),
+            None,
+            "#224466".into(),
+            TagValueType::Number,
+        )
         .await
         .expect("define preset tag");
-    assert_eq!(number_tag.value_type, TagValueType::Number);
+    let tag_tree = snapshot_tag_tree(&runtime).await;
+    assert_eq!(tag_tree.len(), 1);
+    assert_eq!(tag_tree[0].tag.id, number_tag_id);
+    assert_eq!(tag_tree[0].tag.value_type, TagValueType::Number);
     assert_eq!(
-        number_tag.value_regex.as_deref(),
+        tag_tree[0].tag.value_regex.as_deref(),
         TagValueType::Number.default_regex()
     );
 
@@ -399,7 +412,7 @@ async fn streaming_import_cancellation_restore_pairing_and_tag_value_adapter() {
     let invalid_bind = runtime
         .bind_book_tag(
             book1.id.clone(),
-            number_tag.id.clone(),
+            number_tag_id,
             Some("not-a-number".into()),
         )
         .await
@@ -408,7 +421,7 @@ async fn streaming_import_cancellation_restore_pairing_and_tag_value_adapter() {
     assert_eq!(sink.errors().len(), 1);
     assert_eq!(sink.errors()[0].error_id, invalid_bind.error_id);
 
-    // 5. Archive & item-by-item restore with paired error ID for failed item (no skippedIds field).
+    // 5. Archive & best-effort item-by-item restore returning Ok(()) while emitting per-item shiro://error.
     runtime
         .archive_books(vec![book1.id.clone(), book2.id.clone()])
         .await
@@ -416,28 +429,22 @@ async fn streaming_import_cancellation_restore_pairing_and_tag_value_adapter() {
 
     sink.clear();
     let missing_id = "00000000-0000-0000-0000-000000000000".to_owned();
-    let restore = runtime
-        .restore_books(vec![book1.id.clone(), missing_id.clone()])
+    runtime
+        .restore_books(vec![missing_id.clone(), book1.id.clone()])
         .await
-        .expect("item-by-item restore");
-    let restore_json = serde_json::to_value(&restore).unwrap();
-    assert!(restore_json.get("skippedIds").is_none());
-    assert_eq!(restore.restored_ids, vec![book1.id.clone()]);
-    assert_eq!(restore.failed.len(), 1);
-    let item_err = restore.failed[0].error.as_ref().unwrap();
-    assert_eq!(item_err.code, ErrorCode::BookNotFound.code());
-    assert_eq!(item_err.operation_id, restore.operation_id);
-    assert_eq!(item_err.item_id.as_deref(), Some(missing_id.as_str()));
+        .expect("item-by-item restore returns Ok(())");
     let emitted = sink.errors();
     assert_eq!(emitted.len(), 1);
-    assert_eq!(emitted[0].error_id, item_err.error_id);
+    assert_eq!(emitted[0].code, ErrorCode::BookNotFound.code());
     assert_eq!(emitted[0].item_id.as_deref(), Some(missing_id.as_str()));
+    assert_eq!(snapshot_bookshelf(&runtime).await.len(), 1);
+    assert_eq!(snapshot_archived_books(&runtime).await.len(), 1);
 
     runtime
         .purge_archived_books(vec![book2.id])
         .await
         .unwrap();
-    assert!(runtime.list_archived_books().await.unwrap().is_empty());
+    assert!(snapshot_archived_books(&runtime).await.is_empty());
 }
 
 #[tokio::test]
@@ -649,7 +656,10 @@ async fn editable_metadata_empty_string_conversion_and_error_sink_pairing() {
         .await
         .expect("clear editable metadata via empty strings");
 
-    let cleared = runtime.get_book_metadata(epub.id.clone()).await.unwrap();
+    let cleared = snapshot_book_detail(&runtime, epub.id.clone())
+        .await
+        .expect("book detail")
+        .metadata;
     assert_eq!(cleared.subtitle, None);
     assert!(cleared.authors.is_empty());
     assert_eq!(cleared.publisher, None);
@@ -659,8 +669,10 @@ async fn editable_metadata_empty_string_conversion_and_error_sink_pairing() {
     assert_eq!(cleared.identifier, None);
 
     // Bookmark & highlight runtime adapter smoke + ErrorSink pairing on invalid locator.
-    let bm = runtime
+    let bm_id = Uuid::now_v7().to_string();
+    runtime
         .add_bookmark(
+            bm_id.clone(),
             epub.id.clone(),
             BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
@@ -672,19 +684,21 @@ async fn editable_metadata_empty_string_conversion_and_error_sink_pairing() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        runtime
-            .clear_bookmark_label(epub.id.clone(), bm.id.clone())
-            .await
-            .unwrap()
-            .label,
-        None
-    );
-    runtime.remove_bookmark(epub.id.clone(), bm.id).await.unwrap();
+    runtime
+        .clear_bookmark_label(epub.id.clone(), bm_id.clone())
+        .await
+        .unwrap();
+    let bms = snapshot_book_bookmarks(&runtime, epub.id.clone()).await;
+    assert_eq!(bms.len(), 1);
+    assert_eq!(bms[0].id, bm_id);
+    assert_eq!(bms[0].label, None);
+    runtime.remove_bookmark(epub.id.clone(), bm_id).await.unwrap();
+    assert!(snapshot_book_bookmarks(&runtime, epub.id.clone()).await.is_empty());
 
     sink.clear();
     let cfi_err = runtime
         .add_highlight(
+            Uuid::now_v7().to_string(),
             epub.id,
             HighlightLocatorDto::Epub {
                 spine_index: Some(0),

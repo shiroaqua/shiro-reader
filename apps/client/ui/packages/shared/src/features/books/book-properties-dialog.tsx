@@ -1,15 +1,19 @@
-import { useId, useMemo, useRef, useState, type CSSProperties } from "react"
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react"
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Calendar,
   ChevronLeft,
-  CircleAlert,
   Hash,
   LoaderCircle,
   Pencil,
   Plus,
-  RotateCcw,
   X,
 } from "lucide-react"
 import { library } from "@shiro/ui-shared/api/library"
@@ -38,19 +42,18 @@ import {
   formatByteSize,
 } from "@shiro/ui-shared/lib/format"
 import { translateTagName, useTranslation } from "@shiro/ui-shared/lib/i18n"
-import {
-  bookMetadataQueryKey,
-  booksQueryKey,
-  bookTagsQueryKey,
-  tagsQueryKey,
-} from "@shiro/ui-shared/lib/query-keys"
 import { LANGUAGE_OPTIONS } from "@shiro/ui-shared/lib/tag-value-patterns"
 import type {
   Book,
+  BookDetail,
   BookMetadata,
   Tag,
   TagTreeNode,
 } from "@shiro/ui-shared/lib/types"
+import {
+  useLibraryRegion,
+  type LibraryRegionState,
+} from "@shiro/ui-shared/region"
 import { cn } from "cn"
 
 type AuthorDraftRow = {
@@ -174,6 +177,20 @@ export function BookPropertiesDialog({
     }
   }
 
+  const detailRegion = useLibraryRegion(
+    open && book.id ? { kind: "book_detail", bookId: book.id } : null
+  )
+  const tagTreeRegion = useLibraryRegion(open ? { kind: "tag_tree" } : null)
+  const isDetailMissing =
+    open && detailRegion.status === "ready" && detailRegion.data === null
+
+  useEffect(() => {
+    if (isDetailMissing) {
+      onBookArchived?.()
+      onOpenChange(false)
+    }
+  }, [isDetailMissing, onBookArchived, onOpenChange])
+
   const isMobile = isMobilePlatform()
   const labelTitle =
     mode === "edit"
@@ -213,10 +230,12 @@ export function BookPropertiesDialog({
               : "max-sm:inset-0 sm:top-1/2 sm:left-1/2 sm:max-h-[min(44rem,calc(100dvh-2rem))] sm:w-full sm:max-w-lg sm:-translate-x-1/2 sm:-translate-y-1/2 sm:overflow-hidden sm:rounded-2xl sm:bg-popover sm:text-popover-foreground sm:shadow-xl sm:ring-1 sm:ring-foreground/10"
           )}
         >
-          {open && (
+          {open && !isDetailMissing && (
             <BookPropertiesBody
               key={book.id}
               book={book}
+              detailRegion={detailRegion}
+              tagTreeRegion={tagTreeRegion}
               mode={mode}
               isMobile={isMobile}
               onModeChange={setMode}
@@ -234,6 +253,8 @@ export function BookPropertiesDialog({
 
 function BookPropertiesBody({
   book,
+  detailRegion,
+  tagTreeRegion,
   mode,
   isMobile,
   onModeChange,
@@ -243,6 +264,8 @@ function BookPropertiesBody({
   onSearchTag,
 }: {
   book: Book
+  detailRegion: LibraryRegionState<BookDetail | null>
+  tagTreeRegion: LibraryRegionState<TagTreeNode[]>
   mode: "view" | "edit"
   isMobile: boolean
   onModeChange: (mode: "view" | "edit") => void
@@ -252,15 +275,21 @@ function BookPropertiesBody({
   onSearchTag?: ((query: string) => void) | undefined
 }) {
   const { t, locale } = useTranslation()
-  const queryClient = useQueryClient()
   const formIdPrefix = useId()
 
   const nextAuthorKeyRef = useRef(0)
   const pendingFocusAuthorKeyRef = useRef<number | null>(null)
   const authorInputRefs = useRef(new Map<number, HTMLInputElement>())
 
+  const detail = detailRegion.data ?? null
+  const displayTitle = detail?.title ?? book.title
+  const hasLocalFile = detail ? detail.has_local_file : book.has_local_file
+  const metadata = detail?.metadata
+  const isDetailLoading = detailRegion.status !== "ready"
+  const [isSaving, setIsSaving] = useState(false)
+
   const [draft, setDraft] = useState<MetadataFormDraft>(() => ({
-    title: book.title,
+    title: displayTitle,
     subtitle: "",
     authors: [],
     publisher: "",
@@ -270,7 +299,7 @@ function BookPropertiesBody({
     description: "",
   }))
   const [baseline, setBaseline] = useState<MetadataFormBaseline>(() => ({
-    title: book.title,
+    title: displayTitle,
     subtitle: "",
     authors: [],
     publisher: "",
@@ -282,45 +311,16 @@ function BookPropertiesBody({
   const baselineRef = useRef<MetadataFormBaseline>(baseline)
 
   const handleUnavailableBook = () => {
-    queryClient.setQueryData<Book[]>(
-      booksQueryKey,
-      (books) => books?.filter((item) => item.id !== book.id)
-    )
     onBookArchived?.()
     onClose()
   }
 
-  const metadataQuery = useQuery({
-    queryKey: bookMetadataQueryKey(book.id),
-    queryFn: async () => {
-      try {
-        return await library.bookshelf.book.getMetadata(book.id)
-      } catch (error) {
-        if (isBookUnavailableError(error)) {
-          handleUnavailableBook()
-        }
-        throw error
-      }
-    },
-    staleTime: 0,
-  })
-
-  const tagsQuery = useQuery({
-    queryKey: tagsQueryKey,
-    queryFn: () => library.tag.list(),
-  })
-
-  const bookTagsQuery = useQuery({
-    queryKey: bookTagsQueryKey(book.id),
-    queryFn: () => library.bookshelf.book.getTags(book.id),
-    staleTime: 0,
-  })
-
+  const detailTags = detail?.tags
   const resolvedTags = useMemo(() => {
-    if (!tagsQuery.data || !bookTagsQuery.data) return []
+    if (!tagTreeRegion.data || !detailTags) return []
     const tagById = new Map<string, Tag>()
-    flattenTagTree(tagsQuery.data, tagById)
-    return bookTagsQuery.data.flatMap((binding) => {
+    flattenTagTree(tagTreeRegion.data, tagById)
+    return detailTags.flatMap((binding) => {
       const tag = tagById.get(binding.tag_id)
       if (!tag) return []
       const displayName = translateTagName(tag.name, locale)
@@ -335,10 +335,13 @@ function BookPropertiesBody({
         },
       ]
     })
-  }, [tagsQuery.data, bookTagsQuery.data, locale])
+  }, [tagTreeRegion.data, detailTags, locale])
 
-  const saveMutation = useMutation({
-    mutationFn: async (submitted: MetadataFormDraft) => {
+  const submitSave = async (submitted: MetadataFormDraft) => {
+    if (isSaving) return
+    setIsSaving(true)
+    onSavingChange(true)
+    try {
       const nextDraft = normalizeDraftValues(submitted)
       const currentBaseline: MetadataFormBaseline = {
         ...baselineRef.current,
@@ -358,13 +361,6 @@ function BookPropertiesBody({
         await library.bookshelf.book.rename(book.id, nextDraft.title)
         currentBaseline.title = nextDraft.title
         commitBaseline()
-        queryClient.setQueryData<Book[]>(
-          booksQueryKey,
-          (books) =>
-            books?.map((item) =>
-              item.id === book.id ? { ...item, title: nextDraft.title } : item
-            )
-        )
       }
 
       await library.bookshelf.book.editMetadata(book.id, {
@@ -378,32 +374,17 @@ function BookPropertiesBody({
       })
       Object.assign(currentBaseline, nextDraft)
       commitBaseline()
-    },
-    onMutate: () => {
-      onSavingChange(true)
-    },
-    onSuccess: () => {
       onModeChange("view")
-    },
-    onError: (error) => {
+    } catch (error) {
       if (isBookUnavailableError(error)) {
         handleUnavailableBook()
       }
-    },
-    onSettled: async () => {
+    } finally {
+      setIsSaving(false)
       onSavingChange(false)
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: bookMetadataQueryKey(book.id),
-          refetchType: "all",
-        }),
-        queryClient.invalidateQueries({ queryKey: booksQueryKey }),
-      ])
-    },
-  })
+    }
+  }
 
-  const metadata = metadataQuery.data
-  const isSaving = saveMutation.isPending
   const normalizedDraft = normalizeDraftValues(draft)
   const isDirty = !formsEqual(normalizedDraft, baseline)
   const isTitleMissing = normalizedDraft.title === ""
@@ -417,7 +398,7 @@ function BookPropertiesBody({
 
   const enterEditMode = () => {
     if (!metadata || isSaving) return
-    const initial = toBaselineValues(book.title, metadata)
+    const initial = toBaselineValues(displayTitle, metadata)
     const authorRows: AuthorDraftRow[] = initial.authors.map((value) => {
       const key = nextAuthorKeyRef.current
       nextAuthorKeyRef.current += 1
@@ -426,7 +407,7 @@ function BookPropertiesBody({
     baselineRef.current = { ...initial, authors: [...initial.authors] }
     setBaseline({ ...initial, authors: [...initial.authors] })
     setDraft({
-      title: book.title,
+      title: displayTitle,
       subtitle: metadata.subtitle ?? "",
       authors: authorRows,
       publisher: metadata.publisher ?? "",
@@ -495,7 +476,7 @@ function BookPropertiesBody({
                 variant="ghost"
                 size="sm"
                 aria-label={t("local.book.metadata.edit")}
-                disabled={!metadata || metadataQuery.isPending}
+                disabled={!metadata || isDetailLoading}
                 onClick={enterEditMode}
               >
                 <Pencil aria-hidden="true" />
@@ -522,7 +503,9 @@ function BookPropertiesBody({
               type="button"
               size="sm"
               disabled={isSaving || !isDirty || isTitleMissing}
-              onClick={() => saveMutation.mutate(draft)}
+              onClick={() => {
+                void submitSave(draft)
+              }}
             >
               {isSaving && (
                 <LoaderCircle className="animate-spin" aria-hidden="true" />
@@ -548,11 +531,12 @@ function BookPropertiesBody({
             <div className="flex items-start gap-4">
               <BookCover
                 bookId={book.id}
+                hasLocalFile={hasLocalFile}
                 className="aspect-[5/7] w-24 shrink-0 rounded-xl shadow-sm sm:w-28"
               />
               <div className="flex min-w-0 flex-1 flex-col gap-1 pt-1">
                 <p className="text-base leading-snug font-semibold wrap-break-word text-foreground">
-                  {book.title}
+                  {displayTitle}
                 </p>
                 {metadata?.subtitle && (
                   <p className="text-sm leading-snug wrap-break-word text-foreground/85">
@@ -567,7 +551,7 @@ function BookPropertiesBody({
               </div>
             </div>
 
-            {metadataQuery.isPending ? (
+            {isDetailLoading || !metadata ? (
               <div
                 aria-busy="true"
                 aria-label={t("local.common.loading")}
@@ -579,25 +563,6 @@ function BookPropertiesBody({
                     <Skeleton className="h-4 flex-1" />
                   </div>
                 ))}
-              </div>
-            ) : metadataQuery.isError || !metadata ? (
-              <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed px-4 py-8 text-center">
-                <CircleAlert
-                  aria-hidden="true"
-                  className="size-6 text-muted-foreground"
-                />
-                <p className="text-sm text-muted-foreground">
-                  {t("local.book.metadata.load_failed")}
-                </p>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void metadataQuery.refetch()}
-                >
-                  <RotateCcw aria-hidden="true" />
-                  {t("local.common.retry")}
-                </Button>
               </div>
             ) : (
               <dl className="grid grid-cols-[max-content_minmax(0,1fr)] items-baseline gap-x-4 gap-y-3 text-sm">
@@ -709,13 +674,14 @@ function BookPropertiesBody({
             onSubmit={(event) => {
               event.preventDefault()
               if (!isSaving && isDirty && !isTitleMissing) {
-                saveMutation.mutate(draft)
+                void submitSave(draft)
               }
             }}
           >
             <div className="flex items-start gap-4">
               <BookCover
                 bookId={book.id}
+                hasLocalFile={hasLocalFile}
                 className="aspect-[5/7] w-24 shrink-0 rounded-xl shadow-sm sm:w-28"
               />
               <div className="flex min-w-0 flex-1 flex-col gap-3">

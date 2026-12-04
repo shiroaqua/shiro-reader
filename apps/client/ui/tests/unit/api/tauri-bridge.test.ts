@@ -1,4 +1,6 @@
+import { Channel } from "@tauri-apps/api/core"
 import { describe, expect, it } from "vitest"
+import { library } from "@shiro/ui-shared/api/library"
 import {
   CommandError,
   getBookCoverProtocolUrl,
@@ -10,20 +12,30 @@ import {
   tauriBridge,
 } from "@shiro/ui-shared/api/tauri-bridge"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
+import { enLocal } from "@shiro/ui-shared/lib/locales/en/local"
+import { zhLocal } from "@shiro/ui-shared/lib/locales/zh/local"
+import type {
+  LibraryRegion,
+  LibraryRegionFrame,
+} from "@shiro/ui-shared/region/types"
 import {
-  makeArchivedBook,
-  makeBook,
+  buildArchivedBook,
+  buildBook,
+  buildBookDetail,
+  buildBookTagIndexEntry,
   makeCommandErrorPayload,
   makeImportSnapshot,
   makeImportTask,
   makeRustErrorEvent,
-  makeTagNode,
   readyLocalState,
 } from "../../support/builders"
 import { tauriTestHost } from "../../support/mock-tauri"
 
+const UUID_V4_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
 describe("tauri-bridge", () => {
-  describe("cover URL helpers", () => {
+  describe("cover URL helpers and builders/locales", () => {
     it("normalizes trailing slashes, ignores blank bases, and encodes book IDs", () => {
       setCoverUrlBase("http://127.0.0.1:8080/covers")
       expect(getBookCoverProtocolUrl("book/1?a=1")).toBe(
@@ -34,6 +46,64 @@ describe("tauri-bridge", () => {
       expect(getBookCoverProtocolUrl("abc")).toBe(
         "http://127.0.0.1:8080/covers/abc"
       )
+    })
+
+    it("provides symmetric not-downloaded locales and upgraded DTO builders", () => {
+      expect(zhLocal["local.book.not_downloaded"]).toBe("未下载")
+      expect(enLocal["local.book.not_downloaded"]).toBe("Not downloaded")
+      expect(zhLocal["local.reader.error.book_file_not_downloaded"]).toBe(
+        "书籍文件尚未下载到本地。"
+      )
+      expect(enLocal["local.reader.error.book_file_not_downloaded"]).toBe(
+        "The book file has not been downloaded to this device."
+      )
+
+      const localBook = buildBook({ id: "b-local" })
+      expect(localBook.file_size).toBe(1_048_576)
+      expect(localBook.sync_state).toBe("local_only")
+      expect(localBook.has_local_file).toBe(true)
+
+      const cloudArchived = buildArchivedBook({
+        id: "b-cloud",
+        sync_state: "cloud_synced",
+        has_local_file: false,
+      })
+      expect(cloudArchived.sync_state).toBe("cloud_synced")
+      expect(cloudArchived.has_local_file).toBe(false)
+
+      const detail = buildBookDetail({
+        book_id: "b-local",
+        sync_state: "cloud_synced",
+        has_local_file: false,
+      })
+      expect(detail.metadata.book_id).toBe("b-local")
+      expect(detail.sync_state).toBe("cloud_synced")
+      expect(detail.has_local_file).toBe(false)
+
+      const tagIndex = buildBookTagIndexEntry({
+        book_id: "b-local",
+        tags: [{ tag_id: "t-1", value: null }],
+      })
+      expect(tagIndex).toEqual({
+        book_id: "b-local",
+        tags: [{ tag_id: "t-1", value: null }],
+      })
+    })
+  })
+
+  describe("removed pull methods", () => {
+    it("removes all 5 library pull commands from tauriBridge and library facade", () => {
+      expect("booksList" in tauriBridge).toBe(false)
+      expect("archivedBooksList" in tauriBridge).toBe(false)
+      expect("bookMetadataGet" in tauriBridge).toBe(false)
+      expect("tagsList" in tauriBridge).toBe(false)
+      expect("bookTagsList" in tauriBridge).toBe(false)
+
+      expect("list" in library.bookshelf.book).toBe(false)
+      expect("getMetadata" in library.bookshelf.book).toBe(false)
+      expect("getTags" in library.bookshelf.book).toBe(false)
+      expect("list" in library.bookshelf.archive).toBe(false)
+      expect("list" in library.tag).toBe(false)
     })
   })
 
@@ -58,21 +128,27 @@ describe("tauri-bridge", () => {
 
     it("wraps structured command errors into CommandError without emitting duplicate local notifications", async () => {
       const payload = makeCommandErrorPayload({ key: "library.book.not_found" })
-      tauriTestHost.onInvoke("books_list", () => {
+      tauriTestHost.onInvoke("book_rename", () => {
         throw payload
       })
 
-      await expect(tauriBridge.booksList()).rejects.toThrow(CommandError)
-      await expect(tauriBridge.booksList()).rejects.toMatchObject({ payload })
+      await expect(tauriBridge.bookRename("b1", "Next")).rejects.toThrow(
+        CommandError
+      )
+      await expect(tauriBridge.bookRename("b1", "Next")).rejects.toMatchObject({
+        payload,
+      })
       expect(getErrorNotifications()).toHaveLength(0)
     })
 
     it("notifies unknown local error when invoke rejects with an unstructured error", async () => {
-      tauriTestHost.onInvoke("books_list", () => {
+      tauriTestHost.onInvoke("book_rename", () => {
         throw new Error("IPC pipe closed")
       })
 
-      await expect(tauriBridge.booksList()).rejects.toThrow("IPC pipe closed")
+      await expect(tauriBridge.bookRename("b1", "Next")).rejects.toThrow(
+        "IPC pipe closed"
+      )
       expect(getErrorNotifications()).toHaveLength(1)
       expect(getErrorNotifications()[0]!.translation).toEqual({
         source: "local",
@@ -82,6 +158,52 @@ describe("tauri-bridge", () => {
   })
 
   describe("command argument mapping and event listeners", () => {
+    it("invokes library region session commands with exact wire payloads", async () => {
+      tauriTestHost.onInvoke("library_session_connect", () => undefined)
+      tauriTestHost.onInvoke("library_subscribe", () => undefined)
+      tauriTestHost.onInvoke("library_unsubscribe", () => undefined)
+
+      const receivedFrames: LibraryRegionFrame[] = []
+      const channel = new Channel<LibraryRegionFrame>((frame) => {
+        receivedFrames.push(frame)
+      })
+
+      await tauriBridge.librarySessionConnect(channel)
+      expect(
+        tauriTestHost.invokeCalls("library_session_connect")[0]!.args
+      ).toEqual({ channel })
+
+      const allRegions: readonly LibraryRegion[] = [
+        { kind: "bookshelf" },
+        { kind: "archived_books" },
+        { kind: "tag_tree" },
+        { kind: "bookshelf_tag_index" },
+        { kind: "book_detail", bookId: "book-42" },
+        { kind: "book_bookmarks", bookId: "book-42" },
+        { kind: "book_highlights", bookId: "book-42" },
+      ]
+
+      for (const region of allRegions) {
+        await tauriBridge.librarySubscribe(region)
+        await tauriBridge.libraryUnsubscribe(region)
+      }
+
+      expect(
+        tauriTestHost.invokeCalls("library_subscribe").map((c) => c.args)
+      ).toEqual(allRegions.map((region) => ({ region })))
+      expect(
+        tauriTestHost.invokeCalls("library_unsubscribe").map((c) => c.args)
+      ).toEqual(allRegions.map((region) => ({ region })))
+
+      tauriTestHost.pushRegionFrame({
+        frame: "snapshot",
+        region: { kind: "bookshelf" },
+        rev: 1,
+        data: [],
+      })
+      expect(receivedFrames).toHaveLength(1)
+    })
+
     it("invokes lifecycle, settings, and platform commands with exact IPC arguments", async () => {
       const boot = readyLocalState()
       tauriTestHost.onInvoke("get_bootstrap_state", () => boot)
@@ -135,29 +257,7 @@ describe("tauri-bridge", () => {
       ).toHaveLength(1)
     })
 
-    it("invokes bookshelf, metadata, and archive commands with exact IPC arguments", async () => {
-      const sampleBook = makeBook({ id: "b1", title: "Dune" })
-      const sampleArchived = makeArchivedBook({ id: "b2", title: "Old" })
-      const restoreResult = {
-        operationId: "op-restore",
-        restoredIds: ["b2"],
-        failed: [],
-      }
-      const metaPayload = {
-        book_id: "b1",
-        subtitle: "Annotated Edition",
-        authors: ["Alice", "Bob"],
-        publisher: "Shiro Press",
-        published_date: "2025-08",
-        language: "zh-TW",
-        description: "Summary",
-        identifier: "9780306406157",
-        book_type: "EPUB",
-        file_size: 1024,
-        page_count: null,
-        created_at: "2026-01-15T10:00:00.000Z",
-        updated_at: "2026-01-15T10:00:00.000Z",
-      }
+    it("invokes bookshelf, metadata, and archive write commands returning Promise<void>", async () => {
       const editable = {
         subtitle: "Annotated Edition",
         authors: ["Alice", "Bob"],
@@ -168,32 +268,25 @@ describe("tauri-bridge", () => {
         identifier: "9780306406157",
       }
 
-      tauriTestHost.onInvoke("books_list", () => [sampleBook])
       tauriTestHost.onInvoke("book_rename", () => undefined)
-      tauriTestHost.onInvoke("book_metadata_get", () => metaPayload)
       tauriTestHost.onInvoke("book_metadata_edit", () => undefined)
       tauriTestHost.onInvoke("books_archive", () => undefined)
-      tauriTestHost.onInvoke("archived_books_list", () => [sampleArchived])
-      tauriTestHost.onInvoke("archived_books_restore", () => restoreResult)
+      tauriTestHost.onInvoke("archived_books_restore", () => undefined)
       tauriTestHost.onInvoke("archived_books_purge", () => undefined)
 
-      expect(await tauriBridge.booksList()).toEqual([sampleBook])
-      await tauriBridge.bookRename("b1", "Dune Messiah")
-      expect(await tauriBridge.bookMetadataGet("b1")).toEqual(metaPayload)
-      await tauriBridge.bookMetadataEdit("b1", editable)
-      await tauriBridge.booksArchive(["b1"])
-      expect(await tauriBridge.archivedBooksList()).toEqual([sampleArchived])
-      expect(await tauriBridge.archivedBooksRestore(["b2"])).toEqual(
-        restoreResult
-      )
-      await tauriBridge.archivedBooksPurge(["b2"])
+      expect(await library.bookshelf.book.rename("b1", "Dune Messiah")).toBeUndefined()
+      expect(
+        await library.bookshelf.book.editMetadata("b1", editable)
+      ).toBeUndefined()
+      expect(await library.bookshelf.book.archive("b1")).toBeUndefined()
+      expect(
+        await library.bookshelf.archive.restoreBatch(["b2"])
+      ).toBeUndefined()
+      expect(await library.bookshelf.archive.purgeBatch(["b2"])).toBeUndefined()
 
       expect(tauriTestHost.invokeCalls("book_rename")[0]!.args).toEqual({
         id: "b1",
         title: "Dune Messiah",
-      })
-      expect(tauriTestHost.invokeCalls("book_metadata_get")[0]!.args).toEqual({
-        id: "b1",
       })
       expect(tauriTestHost.invokeCalls("book_metadata_edit")[0]!.args).toEqual({
         id: "b1",
@@ -210,52 +303,59 @@ describe("tauri-bridge", () => {
       ).toEqual({ ids: ["b2"] })
     })
 
-    it("maps snake_case tag and binding commands to camelCase Tauri arguments", async () => {
-      const tree = [makeTagNode({ id: "t1", name: "Author" })]
-      tauriTestHost.onInvoke("tags_list", () => tree)
-      tauriTestHost.onInvoke("tag_define", () => ({
-        id: "t1",
-        name: "Author",
-        parent_id: "root",
-        color: "#000000",
-        value_type: "text",
-        value_regex: null,
-        created_at: "2026-01-15T10:00:00.000Z",
-        updated_at: "2026-01-15T10:00:00.000Z",
-      }))
+    it("maps tag and binding write commands with pre-generated UUIDs and camelCase Tauri arguments", async () => {
+      tauriTestHost.onInvoke("tag_define", () => undefined)
       tauriTestHost.onInvoke("tag_rename", () => undefined)
       tauriTestHost.onInvoke("tag_recolor", () => undefined)
       tauriTestHost.onInvoke("tag_move", () => undefined)
       tauriTestHost.onInvoke("tag_undefine", () => undefined)
-      tauriTestHost.onInvoke("book_tags_list", () => [
-        { tag_id: "t1", value: "Alice" },
-      ])
       tauriTestHost.onInvoke("book_tag_bind", () => undefined)
       tauriTestHost.onInvoke("book_tag_unbind", () => undefined)
 
-      expect(await tauriBridge.tagsList()).toEqual(tree)
-      await tauriBridge.tagDefine({
-        name: "Author",
-        parent_id: "root",
-        color: "#000000",
-        value_type: "text",
+      expect(
+        await library.tag.define({
+          name: "Author",
+          parent_id: "root",
+          color: "#000000",
+          value_type: "text",
+        })
+      ).toBeUndefined()
+      expect(
+        await library.tag.define({
+          id: "preset-tag-id",
+          name: "Genre",
+          parent_id: null,
+          color: "#112233",
+          value_type: "none",
+        })
+      ).toBeUndefined()
+      await library.tag.rename("t1", "Creator")
+      await library.tag.recolor("t1", "#75a9cc")
+      await library.tag.move("t1", null)
+      await library.tag.undefine("t1", "PROMOTE")
+      await library.bookshelf.book.bindTag("b1", {
+        tag_id: "t1",
+        value: "Alice",
       })
-      await tauriBridge.tagRename("t1", "Creator")
-      await tauriBridge.tagRecolor("t1", "#75a9cc")
-      await tauriBridge.tagMove("t1", null)
-      await tauriBridge.tagUndefine("t1", "PROMOTE")
-      expect(await tauriBridge.bookTagsList("b1")).toEqual([
-        { tag_id: "t1", value: "Alice" },
-      ])
-      await tauriBridge.bookTagBind("b1", { tag_id: "t1", value: "Alice" })
-      await tauriBridge.bookTagUnbind("b1", "t1")
+      await library.bookshelf.book.unbindTag("b1", "t1")
 
-      expect(tauriTestHost.invokeCalls("tag_define")[0]!.args).toEqual({
+      const defineCalls = tauriTestHost.invokeCalls("tag_define")
+      expect(defineCalls).toHaveLength(2)
+      expect(defineCalls[0]!.args?.["id"]).toMatch(UUID_V4_REGEX)
+      expect(defineCalls[0]!.args).toMatchObject({
         name: "Author",
         parentId: "root",
         color: "#000000",
         valueType: "text",
       })
+      expect(defineCalls[1]!.args).toEqual({
+        id: "preset-tag-id",
+        name: "Genre",
+        parentId: null,
+        color: "#112233",
+        valueType: "none",
+      })
+
       expect(tauriTestHost.invokeCalls("tag_rename")[0]!.args).toEqual({
         id: "t1",
         name: "Creator",
@@ -271,9 +371,6 @@ describe("tauri-bridge", () => {
       expect(tauriTestHost.invokeCalls("tag_undefine")[0]!.args).toEqual({
         id: "t1",
         strategy: "PROMOTE",
-      })
-      expect(tauriTestHost.invokeCalls("book_tags_list")[0]!.args).toEqual({
-        bookId: "b1",
       })
       expect(tauriTestHost.invokeCalls("book_tag_bind")[0]!.args).toEqual({
         bookId: "b1",

@@ -74,9 +74,6 @@ pub enum BookApplicationError {
     #[error("invalid pdf selection target")]
     InvalidPdfSelection,
 
-    #[error("href and page_index filters are mutually exclusive")]
-    ConflictingSectionFilter,
-
     #[error("locator format does not match book type")]
     LocatorFormatMismatch,
 

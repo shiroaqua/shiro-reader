@@ -8,6 +8,9 @@ CREATE TABLE IF NOT EXISTS books (
     id BLOB NOT NULL PRIMARY KEY,
     title TEXT NOT NULL,
     file_hash TEXT NOT NULL,
+    book_type TEXT NOT NULL CHECK (book_type IN ('EPUB', 'PDF')),
+    file_size INTEGER NOT NULL CHECK (file_size >= 0),
+    sync_state TEXT NOT NULL CHECK (sync_state IN ('local_only', 'cloud_synced')),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     archived_at TEXT

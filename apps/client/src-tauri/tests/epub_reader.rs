@@ -399,3 +399,108 @@ async fn validate_reader_open_target_checks_readiness_uuid_and_normalizes_hash()
     );
     rt.shutdown().await;
 }
+
+#[tokio::test]
+async fn missing_local_book_file_distinguishes_2109_not_downloaded_vs_2105_not_found() {
+    use shiro_core::{
+        application::library::book::commands::{
+            MarkBookLocalOnlyCommand, RegisterCloudBookCommand,
+        },
+        domain::library::book::value_objects::BookType,
+    };
+
+    let app_root = tempfile::tempdir().unwrap();
+    let config_dir = app_root.path().join("config");
+    let lib_dir = app_root.path().join("library");
+    let sink = Arc::new(RecordingSink::default());
+
+    let rt = ClientRuntime::initialize(
+        &config_dir,
+        PlatformCapabilities::current_host(lib_dir),
+        AppLocale::En,
+        None,
+        sink.clone(),
+    )
+    .await;
+    let lib = rt.debug_ready_library().expect("ready library");
+
+    let cloud_id = uuid::Uuid::now_v7().to_string();
+    let epub_bytes = smoke_cover_epub();
+    let epub_hash = blake3::hash(&epub_bytes).to_hex().to_string();
+    lib.book_command_service()
+        .register_cloud_book(RegisterCloudBookCommand::with_id(
+            cloud_id.clone(),
+            "Cloud Only EPUB".to_owned(),
+            epub_hash.clone(),
+            BookType::EPUB,
+            epub_bytes.len() as u64,
+            None,
+        ))
+        .await
+        .unwrap();
+
+    // 1. Undownloaded CloudSynced book returns 2109 (BookFileNotDownloaded) across open_epub,
+    //    attach_or_open_epub, and archive_books.
+    for err in [
+        rt.open_epub(cloud_id.clone()).await.unwrap_err(),
+        rt.attach_or_open_epub(cloud_id.clone(), None)
+            .await
+            .unwrap_err(),
+        rt.archive_books(vec![cloud_id.clone()]).await.unwrap_err(),
+    ] {
+        assert_eq!(err.code, 2109);
+        assert_eq!(err.code, ErrorCode::BookFileNotDownloaded.code());
+    }
+
+    // 2. LocalOnly book missing physical file returns 2105 (BookFileNotFound).
+    let local_missing_id = uuid::Uuid::now_v7().to_string();
+    let other_hash = blake3::hash(b"missing-local-epub").to_hex().to_string();
+    lib.book_command_service()
+        .register_cloud_book(RegisterCloudBookCommand::with_id(
+            local_missing_id.clone(),
+            "Broken Local EPUB".to_owned(),
+            other_hash,
+            BookType::EPUB,
+            1024,
+            None,
+        ))
+        .await
+        .unwrap();
+    lib.book_command_service()
+        .mark_book_local_only(MarkBookLocalOnlyCommand {
+            id: local_missing_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    for err in [
+        rt.open_epub(local_missing_id.clone()).await.unwrap_err(),
+        rt.attach_or_open_epub(local_missing_id.clone(), None)
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(err.code, 2105);
+        assert_eq!(err.code, ErrorCode::BookFileNotFound.code());
+    }
+
+    // 3. Uploading the physical .book file flips cloud_id to downloaded so open_epub succeeds.
+    lib.book_file_service()
+        .upload_book_file(
+            epub_hash,
+            epub_bytes.len() as u64,
+            Cursor::new(epub_bytes),
+        )
+        .await
+        .unwrap();
+    let opened = rt.open_epub(cloud_id).await.unwrap();
+    assert_eq!(
+        rt.read_epub_entry(opened.session_id, "mimetype")
+            .await
+            .unwrap()
+            .as_ref(),
+        b"application/epub+zip"
+    );
+    rt.close_epub(opened.session_id).await.unwrap();
+    drop(lib);
+    rt.shutdown().await;
+}

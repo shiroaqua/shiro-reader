@@ -1,6 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { afterEach, describe, expect, it, vi } from "vitest"
-import { READER_ERROR_CODES } from "@shiro/ui-shared/api/reader-bridge"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import {
+  BOOK_FILE_ERROR_CODES,
+  READER_ERROR_CODES,
+  setReaderBridgeForTest,
+} from "@shiro/ui-shared/api/reader-bridge"
 import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
 import { ReaderViewport } from "@shiro/ui-shared/features/reader/components/reader-viewport"
 import type {
@@ -17,6 +21,7 @@ import {
 } from "@shiro/ui-shared/features/reader/workspace/input-commands"
 import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
 import { makeCommandErrorPayload } from "../../../support/builders"
+import { createMockReaderBridge } from "../../../support/fake-reader"
 
 function makeCompiledStyle() {
   return compileReaderStyle(
@@ -62,6 +67,10 @@ function makeFakeInstance(title: string): ReaderDocumentInstance {
 }
 
 describe("input-commands and ReaderViewport states", () => {
+  beforeEach(() => {
+    setReaderBridgeForTest(createMockReaderBridge())
+  })
+
   afterEach(() => {
     setAppLocaleOverride("en")
     vi.restoreAllMocks()
@@ -234,7 +243,65 @@ describe("input-commands and ReaderViewport states", () => {
     expect(alert3105).toHaveTextContent("书籍内部条目或目录体积超过安全限制。")
     expect(alert3105).not.toHaveTextContent("client.reader.entry_too_large")
 
-    // 3. Unmapped CommandError (e.g. 9002 common.internal_server_error) -> open_failed fallback without leaking dot-key
+    // 3. 2109 BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED -> localized en & zh not-downloaded copy
+    setAppLocaleOverride("en")
+    openSpy.mockRejectedValueOnce(
+      new CommandError(
+        makeCommandErrorPayload({
+          code: BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED,
+          key: "library.book.file.not_downloaded",
+        })
+      )
+    )
+    rerender(
+      <ReaderViewport
+        tabId="vp-err-2109"
+        bookId="book-err-2109"
+        bookHash={"d".repeat(64)}
+        format="EPUB"
+        title="Cloud Book Not Downloaded"
+        compiledStyle={makeCompiledStyle()}
+      />
+    )
+    const alert2109 = await screen.findByRole("alert")
+    expect(alert2109).toHaveTextContent(
+      "The book file has not been downloaded to this device."
+    )
+    expect(alert2109).not.toHaveTextContent("library.book.file.not_downloaded")
+    act(() => {
+      setAppLocaleOverride("zh")
+    })
+    expect(alert2109).toHaveTextContent("书籍文件尚未下载到本地。")
+
+    // 4. 2105 BOOK_FILE_ERROR_CODES.NOT_FOUND -> preserves existing file-not-found copy
+    setAppLocaleOverride("en")
+    openSpy.mockRejectedValueOnce(
+      new CommandError(
+        makeCommandErrorPayload({
+          code: BOOK_FILE_ERROR_CODES.NOT_FOUND,
+          key: "library.book.file.not_found",
+        })
+      )
+    )
+    rerender(
+      <ReaderViewport
+        tabId="vp-err-2105"
+        bookId="book-err-2105"
+        bookHash={"e".repeat(64)}
+        format="EPUB"
+        title="Missing Local File"
+        compiledStyle={makeCompiledStyle()}
+      />
+    )
+    const alert2105 = await screen.findByRole("alert")
+    expect(alert2105).toHaveTextContent("Book file not found.")
+    expect(alert2105).not.toHaveTextContent("library.book.file.not_found")
+    act(() => {
+      setAppLocaleOverride("zh")
+    })
+    expect(alert2105).toHaveTextContent("书籍文件不存在。")
+
+    // 5. Unmapped CommandError (e.g. 9002 common.internal_server_error) -> open_failed fallback without leaking dot-key
     setAppLocaleOverride("en")
     openSpy.mockRejectedValueOnce(
       new CommandError(

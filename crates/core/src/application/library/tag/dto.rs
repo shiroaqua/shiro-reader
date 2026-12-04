@@ -1,10 +1,16 @@
 use serde::{Deserialize, Serialize};
-use crate::domain::library::tag::entity::TagDefinition;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BookTagOutput {
     pub tag_id: String,
     pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BookTagIndexEntryDto {
+    pub book_id: String,
+    pub tags: Vec<BookTagOutput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,23 +23,6 @@ pub struct TagDefinitionOutput {
     pub value_regex: Option<String>,
     pub created_at: String,
     pub updated_at: String,
-}
-
-impl From<TagDefinition> for TagDefinitionOutput {
-    fn from(definition: TagDefinition) -> Self {
-        let definition = definition.into_inner();
-        let (allows_value, value_regex) = definition.value_rule.into_inner();
-        Self {
-            id: definition.id.to_string(),
-            name: definition.name.into_inner(),
-            parent_id: definition.parent_id.map(|id| id.to_string()),
-            color: definition.color.into_inner(),
-            allows_value,
-            value_regex,
-            created_at: definition.created_at.to_string(),
-            updated_at: definition.updated_at.to_string(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

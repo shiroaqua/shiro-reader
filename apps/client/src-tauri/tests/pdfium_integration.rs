@@ -14,13 +14,13 @@ use std::{
 };
 
 use pdfium_render::prelude::Pdfium;
-use shiro_core::application::library::book::dto::{BookAnchorDto, GetBookOutput, PdfDestDto};
+use shiro_core::application::library::book::dto::{BookAnchorDto, PdfDestDto};
 use shiro_error_catalog::AppLocale;
 use shiro_reader_client_lib::{
     config::PlatformCapabilities, cover::handle_cover_request, error_sink::NoopErrorSink,
-    runtime::ClientRuntime,
+    local_import::ImportedBookInfo, runtime::ClientRuntime,
 };
-use support::workspace_root;
+use support::{snapshot_book_detail, workspace_root};
 
 const STAGING_ENV: &str = "SHIRO_PDFIUM_STAGING_DIR";
 const FALLBACK_STAGING_DIR: &str =
@@ -90,7 +90,7 @@ async fn import_fixture(
     runtime: &ClientRuntime,
     relative: &str,
     file_name: &str,
-) -> (GetBookOutput, u64) {
+) -> (ImportedBookInfo, u64) {
     let bytes = std::fs::read(workspace_root().join(relative))
         .unwrap_or_else(|err| panic!("read fixture {relative}: {err}"));
     let size = bytes.len() as u64;
@@ -104,7 +104,15 @@ async fn import_fixture(
         )
         .await
         .unwrap_or_else(|err| panic!("import {file_name}: {err:?}"));
-    assert_eq!(book.book_type, "PDF", "imported book type for {file_name}");
+    let desc = runtime
+        .get_book_file_descriptor(&book.id)
+        .await
+        .expect("file descriptor");
+    assert_eq!(
+        desc.book_type.as_str(),
+        "PDF",
+        "imported book type for {file_name}"
+    );
     (book, size)
 }
 
@@ -334,10 +342,10 @@ async fn smoke_pattern_pdf_renders_real_cover_with_metadata_and_flat_navigation(
     );
 
     // Metadata: the fixture has no Info dictionary, only a single page.
-    let meta = runtime
-        .get_book_metadata(id.clone())
+    let detail = snapshot_book_detail(runtime, id.clone())
         .await
-        .expect("metadata");
+        .expect("book detail snapshot");
+    let meta = detail.metadata;
     eprintln!("pdfium: smoke_pattern metadata: {meta:?}");
     assert_eq!(meta.book_id, id);
     assert_eq!(meta.book_type, "PDF");
@@ -388,10 +396,10 @@ async fn sample_document_pdf_exposes_real_metadata_cover_and_outline() {
     fetch_cover(runtime, &id).await;
 
     // Metadata from the PDF Info dictionary (/Author, /Subject, /CreationDate) plus page count.
-    let meta = runtime
-        .get_book_metadata(id.clone())
+    let detail = snapshot_book_detail(runtime, id.clone())
         .await
-        .expect("metadata");
+        .expect("book detail snapshot");
+    let meta = detail.metadata;
     eprintln!("pdfium: sample_document metadata: {meta:?}");
     assert_eq!(meta.book_id, id);
     assert_eq!(meta.book_type, "PDF");

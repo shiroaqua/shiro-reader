@@ -1,4 +1,5 @@
 import {
+  BOOK_FILE_ERROR_CODES,
   BOOKMARK_ERROR_CODES,
   HIGHLIGHT_ERROR_CODES,
   LOCATOR_ERROR_CODES,
@@ -10,7 +11,6 @@ import {
   type ReaderBridge,
   type ReaderWindowSnapshot,
   type ReaderWindowTabDto,
-  type SectionFilterParams,
   type TabDropPreviewEvent,
 } from "@shiro/ui-shared/api/reader-bridge"
 import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
@@ -27,6 +27,7 @@ import type {
   SystemFontFamily,
 } from "@shiro/ui-shared/features/reader/contracts/settings"
 import { getDefaultReaderProfile } from "@shiro/ui-shared/features/reader/settings/defaults"
+import { tauriTestHost } from "./mock-tauri"
 
 const MAX_MOCK_OPEN_SESSIONS = 8
 
@@ -553,53 +554,6 @@ function appearancesEqual(
   return a.style === b.style && (a.color ?? null) === (b.color ?? null)
 }
 
-type MockSectionFilter =
-  | { readonly kind: "epub"; readonly href: string }
-  | { readonly kind: "pdf"; readonly pageIndex: number }
-  | null
-
-function parseSectionFilter(filter?: SectionFilterParams): MockSectionFilter {
-  const hasHref = filter?.href !== undefined
-  const hasPage = filter?.pageIndex !== undefined
-  if (hasHref && hasPage) {
-    throw createReaderCommandError(
-      LOCATOR_ERROR_CODES.CONFLICTING_SECTION_FILTER,
-      "library.book.conflicting_section_filter"
-    )
-  }
-  if (filter?.href !== undefined) {
-    return { kind: "epub", href: normalizeEpubResourcePath(filter.href) }
-  }
-  if (filter?.pageIndex !== undefined) {
-    return { kind: "pdf", pageIndex: filter.pageIndex }
-  }
-  return null
-}
-
-function locatorMatchesSection(
-  locator: BookmarkLocator | HighlightLocator,
-  section: MockSectionFilter
-): boolean {
-  if (section === null) {
-    return true
-  }
-  if (section.kind === "epub") {
-    return locator.kind === "epub" && locator.href === section.href
-  }
-  if (locator.kind !== "pdf") {
-    return false
-  }
-  if (locator.page_index === section.pageIndex) {
-    return true
-  }
-  return (
-    "extra_pages" in locator.target &&
-    locator.target.extra_pages.some(
-      (page) => page.page_index === section.pageIndex
-    )
-  )
-}
-
 function stableLocatorKey(locator: BookmarkLocator | HighlightLocator): string {
   return JSON.stringify(locator)
 }
@@ -619,12 +573,18 @@ function isPatchEmpty(patch: ReaderProfilePatch): boolean {
 
 export interface MockReaderBridgeOptions {
   readonly isMobile?: boolean | undefined
+  readonly notDownloadedBookIds?: Iterable<string> | undefined
+  readonly missingLocalFileBookIds?: Iterable<string> | undefined
 }
 
 export function createMockReaderBridge(
   options?: MockReaderBridgeOptions
 ): ReaderBridge {
   const isMobile = options?.isMobile ?? false
+  const notDownloadedBookIds = new Set(options?.notDownloadedBookIds ?? [])
+  const missingLocalFileBookIds = new Set(
+    options?.missingLocalFileBookIds ?? []
+  )
   const sample = createSampleMockEpub()
   const sessions = new Map<
     string,
@@ -660,6 +620,45 @@ export function createMockReaderBridge(
   let annotationTick = 1
   const nextMockTimestamp = (): string =>
     new Date(Date.UTC(2026, 0, 1, 0, 0, annotationTick++)).toISOString()
+
+  tauriTestHost.attachReaderAnnotations({
+    projectBookBookmarks: (bookId) =>
+      bookmarks
+        .filter((item) => item.book_id === bookId)
+        .map((item) => structuredClone(item)),
+    projectBookHighlights: (bookId) =>
+      highlights
+        .filter((item) => item.book_id === bookId)
+        .map((item) => structuredClone(item)),
+  })
+
+  const assertBookFileAvailable = (bookId: string) => {
+    if (notDownloadedBookIds.has(bookId)) {
+      throw createReaderCommandError(
+        BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED,
+        "library.book.file.not_downloaded"
+      )
+    }
+    if (missingLocalFileBookIds.has(bookId)) {
+      throw createReaderCommandError(
+        BOOK_FILE_ERROR_CODES.NOT_FOUND,
+        "library.book.file.not_found"
+      )
+    }
+    const hostState = tauriTestHost.getBookFileState(bookId)
+    if (hostState && !hostState.hasLocalFile) {
+      if (hostState.syncState === "cloud_synced") {
+        throw createReaderCommandError(
+          BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED,
+          "library.book.file.not_downloaded"
+        )
+      }
+      throw createReaderCommandError(
+        BOOK_FILE_ERROR_CODES.NOT_FOUND,
+        "library.book.file.not_found"
+      )
+    }
+  }
 
   const buildWindowSnapshot = (win: MockWindowEntry): ReaderWindowSnapshot => {
     const otherWindows = Array.from(mockWindows.values())
@@ -706,6 +705,7 @@ export function createMockReaderBridge(
   }
 
   const openSession = (bookId: string): OpenEpubResponse => {
+    assertBookFileAvailable(bookId)
     if (sessions.size >= MAX_MOCK_OPEN_SESSIONS) {
       let oldestId: string | null = null
       let oldestTick = Number.POSITIVE_INFINITY
@@ -735,6 +735,7 @@ export function createMockReaderBridge(
     },
 
     async epubAttachOrOpen(bookId, sessionId) {
+      assertBookFileAvailable(bookId)
       if (sessionId !== null) {
         const existing = sessions.get(sessionId)
         if (existing && existing.bookId === bookId) {
@@ -773,19 +774,9 @@ export function createMockReaderBridge(
       sessions.delete(sessionId)
     },
 
-    async bookNavigation() {
+    async bookNavigation(bookId) {
+      assertBookFileAvailable(bookId)
       return structuredClone(sample.navigation)
-    },
-
-    async bookBookmarksList(bookId, filter) {
-      const section = parseSectionFilter(filter)
-      return bookmarks
-        .filter(
-          (item) =>
-            item.book_id === bookId &&
-            locatorMatchesSection(item.locator, section)
-        )
-        .map((item) => structuredClone(item))
     },
 
     async bookBookmarkAdd(input) {
@@ -805,9 +796,16 @@ export function createMockReaderBridge(
           "library.bookmark.already_exists"
         )
       }
+      const id = input.id ?? crypto.randomUUID()
+      if (bookmarks.some((entry) => entry.id === id)) {
+        throw createReaderCommandError(
+          BOOKMARK_ERROR_CODES.ALREADY_EXISTS,
+          "library.bookmark.already_exists"
+        )
+      }
       const now = nextMockTimestamp()
       const created: BookmarkItem = {
-        id: crypto.randomUUID(),
+        id,
         book_id: input.bookId,
         locator,
         progression,
@@ -816,7 +814,9 @@ export function createMockReaderBridge(
         updated_at: now,
       }
       bookmarks.push(created)
-      return structuredClone(created)
+      tauriTestHost.invalidateRegions([
+        { kind: "book_bookmarks", bookId: input.bookId },
+      ])
     },
 
     async bookBookmarkLabelChange(bookId, bookmarkId, label) {
@@ -843,7 +843,7 @@ export function createMockReaderBridge(
         updated_at: nextMockTimestamp(),
       }
       bookmarks[idx] = updated
-      return structuredClone(updated)
+      tauriTestHost.invalidateRegions([{ kind: "book_bookmarks", bookId }])
     },
 
     async bookBookmarkLabelClear(bookId, bookmarkId) {
@@ -869,7 +869,7 @@ export function createMockReaderBridge(
         updated_at: nextMockTimestamp(),
       }
       bookmarks[idx] = updated
-      return structuredClone(updated)
+      tauriTestHost.invalidateRegions([{ kind: "book_bookmarks", bookId }])
     },
 
     async bookBookmarkRemove(bookId, bookmarkId) {
@@ -883,17 +883,7 @@ export function createMockReaderBridge(
         )
       }
       bookmarks.splice(idx, 1)
-    },
-
-    async bookHighlightsList(bookId, filter) {
-      const section = parseSectionFilter(filter)
-      return highlights
-        .filter(
-          (item) =>
-            item.book_id === bookId &&
-            locatorMatchesSection(item.locator, section)
-        )
-        .map((item) => structuredClone(item))
+      tauriTestHost.invalidateRegions([{ kind: "book_bookmarks", bookId }])
     },
 
     async bookHighlightAdd(input) {
@@ -909,11 +899,12 @@ export function createMockReaderBridge(
           appearancesEqual(entry.appearance, appearance)
       )
       if (matched) {
-        return structuredClone(matched)
+        return
       }
+      const id = input.id ?? crypto.randomUUID()
       const now = nextMockTimestamp()
       const created: HighlightItem = {
-        id: crypto.randomUUID(),
+        id,
         book_id: input.bookId,
         locator,
         progression,
@@ -923,7 +914,9 @@ export function createMockReaderBridge(
         updated_at: now,
       }
       highlights.push(created)
-      return structuredClone(created)
+      tauriTestHost.invalidateRegions([
+        { kind: "book_highlights", bookId: input.bookId },
+      ])
     },
 
     async bookHighlightRestyle(bookId, highlightId, appearance) {
@@ -945,24 +938,27 @@ export function createMockReaderBridge(
         )
       }
       const existingKey = stableLocatorKey(existing.locator)
-      const target = highlights.find(
+      const duplicateIdx = highlights.findIndex(
         (other) =>
           other.id !== existing.id &&
           other.book_id === bookId &&
           stableLocatorKey(other.locator) === existingKey &&
           appearancesEqual(other.appearance, nextAppearance)
       )
-      if (target) {
-        highlights.splice(idx, 1)
-        return structuredClone(target)
+      if (duplicateIdx >= 0) {
+        highlights.splice(duplicateIdx, 1)
       }
-      const updated: HighlightItem = {
-        ...existing,
-        appearance: nextAppearance,
-        updated_at: nextMockTimestamp(),
+      const retainedIdx = highlights.findIndex(
+        (entry) => entry.id === highlightId && entry.book_id === bookId
+      )
+      if (retainedIdx >= 0) {
+        highlights[retainedIdx] = {
+          ...existing,
+          appearance: nextAppearance,
+          updated_at: nextMockTimestamp(),
+        }
       }
-      highlights[idx] = updated
-      return structuredClone(updated)
+      tauriTestHost.invalidateRegions([{ kind: "book_highlights", bookId }])
     },
 
     async bookHighlightRemove(bookId, highlightId) {
@@ -976,6 +972,7 @@ export function createMockReaderBridge(
         )
       }
       highlights.splice(idx, 1)
+      tauriTestHost.invalidateRegions([{ kind: "book_highlights", bookId }])
     },
 
     async readerGetSettings() {
@@ -1074,6 +1071,7 @@ export function createMockReaderBridge(
     },
 
     async readerOpenBook(req) {
+      assertBookFileAvailable(req.bookId)
       if (req.format && req.format.trim().toUpperCase() !== "EPUB") {
         throw createReaderCommandError(
           READER_ERROR_CODES.UNSUPPORTED_FORMAT,

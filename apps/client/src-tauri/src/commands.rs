@@ -1,12 +1,8 @@
 use std::{io, path::PathBuf};
 
-use shiro_core::application::library::{
-    book::dto::{
-        ArchivedBookOutput, BookMetadataOutput, BookNavigationOutput, BookmarkLocatorDto,
-        BookmarkOutput, GetBookOutput, HighlightAppearanceDto, HighlightLocatorDto,
-        HighlightOutput, NavigationLocatorDto,
-    },
-    tag::dto::BookTagOutput,
+use shiro_core::application::library::book::dto::{
+    BookNavigationOutput, BookmarkLocatorDto, HighlightAppearanceDto, HighlightLocatorDto,
+    NavigationLocatorDto,
 };
 use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorCode};
 #[cfg(target_os = "android")]
@@ -21,8 +17,7 @@ use crate::{
     ClientAppState,
     config::AppTheme,
     dto::{
-        BootstrapStateDto, ImportPanelSnapshotDto, RestoreBooksResult, TagDefinitionDto,
-        TagTreeNodeDto, UndefineTagStrategyDto, UpdateSettingsRequest,
+        BootstrapStateDto, ImportPanelSnapshotDto, UndefineTagStrategyDto, UpdateSettingsRequest,
     },
     epub_reader::{EpubSessionId, OpenEpubResponseDto},
     import_manager::{EnqueueImportItem, ImportSourceLocator},
@@ -30,6 +25,7 @@ use crate::{
     reader_fonts::SystemFontFamilyDto,
     reader_windows::{ReaderWindowHost, ReaderWindowSnapshotDto, TabStateUpdate},
     runtime::EditableBookMetadata,
+    session_bridge::{SharedWireFrame, WireLibraryRegion},
     tag_value::TagValueType,
 };
 
@@ -312,14 +308,43 @@ fn perform_android_long_press_haptic(app: &AppHandle) {
 fn perform_android_long_press_haptic(_app: &AppHandle) {}
 
 // -----------------------------------------------------------------------------
-// Bookshelf & Trash Commands
+// Reactive Library Session & Bookshelf/Trash Write Commands
 // -----------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn books_list(
+pub async fn library_session_connect(
+    window: tauri::WebviewWindow,
     state: State<'_, ClientAppState>,
-) -> Result<Vec<GetBookOutput>, CommandErrorPayload> {
-    state.runtime.list_books().await
+    channel: tauri::ipc::Channel<SharedWireFrame>,
+) -> Result<(), CommandErrorPayload> {
+    state
+        .runtime
+        .connect_library_session(window.label(), channel)
+        .await
+}
+
+#[tauri::command]
+pub async fn library_subscribe(
+    window: tauri::WebviewWindow,
+    state: State<'_, ClientAppState>,
+    region: WireLibraryRegion,
+) -> Result<(), CommandErrorPayload> {
+    state
+        .runtime
+        .subscribe_library_region(window.label(), region)
+        .await
+}
+
+#[tauri::command]
+pub async fn library_unsubscribe(
+    window: tauri::WebviewWindow,
+    state: State<'_, ClientAppState>,
+    region: WireLibraryRegion,
+) -> Result<(), CommandErrorPayload> {
+    state
+        .runtime
+        .unsubscribe_library_region(window.label(), region)
+        .await
 }
 
 #[tauri::command]
@@ -354,17 +379,10 @@ pub(crate) async fn books_archive_with_host<H: ReaderWindowHost>(
 }
 
 #[tauri::command]
-pub async fn archived_books_list(
-    state: State<'_, ClientAppState>,
-) -> Result<Vec<ArchivedBookOutput>, CommandErrorPayload> {
-    state.runtime.list_archived_books().await
-}
-
-#[tauri::command]
 pub async fn archived_books_restore(
     state: State<'_, ClientAppState>,
     ids: Vec<String>,
-) -> Result<RestoreBooksResult, CommandErrorPayload> {
+) -> Result<(), CommandErrorPayload> {
     state.runtime.restore_books(ids).await
 }
 
@@ -399,14 +417,6 @@ pub async fn book_navigation(
 }
 
 #[tauri::command]
-pub async fn book_metadata_get(
-    state: State<'_, ClientAppState>,
-    id: String,
-) -> Result<BookMetadataOutput, CommandErrorPayload> {
-    state.runtime.get_book_metadata(id).await
-}
-
-#[tauri::command]
 pub async fn book_metadata_edit(
     state: State<'_, ClientAppState>,
     id: String,
@@ -420,29 +430,17 @@ pub async fn book_metadata_edit(
 // -----------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn book_bookmarks_list(
-    state: State<'_, ClientAppState>,
-    book_id: String,
-    href: Option<String>,
-    page_index: Option<u32>,
-) -> Result<Vec<BookmarkOutput>, CommandErrorPayload> {
-    state
-        .runtime
-        .list_bookmarks(book_id, href, page_index)
-        .await
-}
-
-#[tauri::command]
 pub async fn book_bookmark_add(
     state: State<'_, ClientAppState>,
+    id: String,
     book_id: String,
     locator: BookmarkLocatorDto,
     progression: Option<f64>,
     label: Option<String>,
-) -> Result<BookmarkOutput, CommandErrorPayload> {
+) -> Result<(), CommandErrorPayload> {
     state
         .runtime
-        .add_bookmark(book_id, locator, progression, label)
+        .add_bookmark(id, book_id, locator, progression, label)
         .await
 }
 
@@ -452,7 +450,7 @@ pub async fn book_bookmark_label_change(
     book_id: String,
     bookmark_id: String,
     label: String,
-) -> Result<BookmarkOutput, CommandErrorPayload> {
+) -> Result<(), CommandErrorPayload> {
     state
         .runtime
         .change_bookmark_label(book_id, bookmark_id, label)
@@ -464,7 +462,7 @@ pub async fn book_bookmark_label_clear(
     state: State<'_, ClientAppState>,
     book_id: String,
     bookmark_id: String,
-) -> Result<BookmarkOutput, CommandErrorPayload> {
+) -> Result<(), CommandErrorPayload> {
     state
         .runtime
         .clear_bookmark_label(book_id, bookmark_id)
@@ -481,30 +479,18 @@ pub async fn book_bookmark_remove(
 }
 
 #[tauri::command]
-pub async fn book_highlights_list(
-    state: State<'_, ClientAppState>,
-    book_id: String,
-    href: Option<String>,
-    page_index: Option<u32>,
-) -> Result<Vec<HighlightOutput>, CommandErrorPayload> {
-    state
-        .runtime
-        .list_highlights(book_id, href, page_index)
-        .await
-}
-
-#[tauri::command]
 pub async fn book_highlight_add(
     state: State<'_, ClientAppState>,
+    id: String,
     book_id: String,
     locator: HighlightLocatorDto,
     progression: Option<f64>,
     quote: String,
     appearance: HighlightAppearanceDto,
-) -> Result<HighlightOutput, CommandErrorPayload> {
+) -> Result<(), CommandErrorPayload> {
     state
         .runtime
-        .add_highlight(book_id, locator, progression, quote, appearance)
+        .add_highlight(id, book_id, locator, progression, quote, appearance)
         .await
 }
 
@@ -514,7 +500,7 @@ pub async fn book_highlight_restyle(
     book_id: String,
     highlight_id: String,
     appearance: HighlightAppearanceDto,
-) -> Result<HighlightOutput, CommandErrorPayload> {
+) -> Result<(), CommandErrorPayload> {
     state
         .runtime
         .restyle_highlight(book_id, highlight_id, appearance)
@@ -928,27 +914,21 @@ pub fn reader_drag_cancel(
 }
 
 // -----------------------------------------------------------------------------
-// Tag Tree & Book-Tag Binding Commands
+// Tag Tree & Book-Tag Binding Write Commands
 // -----------------------------------------------------------------------------
-
-#[tauri::command]
-pub async fn tags_list(
-    state: State<'_, ClientAppState>,
-) -> Result<Vec<TagTreeNodeDto>, CommandErrorPayload> {
-    state.runtime.get_tag_tree().await
-}
 
 #[tauri::command]
 pub async fn tag_define(
     state: State<'_, ClientAppState>,
+    id: String,
     name: String,
     parent_id: Option<String>,
     color: String,
     value_type: TagValueType,
-) -> Result<TagDefinitionDto, CommandErrorPayload> {
+) -> Result<(), CommandErrorPayload> {
     state
         .runtime
-        .define_tag(name, parent_id, color, value_type)
+        .define_tag(id, name, parent_id, color, value_type)
         .await
 }
 
@@ -986,14 +966,6 @@ pub async fn tag_undefine(
     strategy: UndefineTagStrategyDto,
 ) -> Result<(), CommandErrorPayload> {
     state.runtime.undefine_tag(id, strategy).await
-}
-
-#[tauri::command]
-pub async fn book_tags_list(
-    state: State<'_, ClientAppState>,
-    book_id: String,
-) -> Result<Vec<BookTagOutput>, CommandErrorPayload> {
-    state.runtime.get_book_tags(book_id).await
 }
 
 #[tauri::command]
@@ -1886,7 +1858,110 @@ mod tests {
                 .unwrap_err();
             assert_eq!(pdf_explicit_err.code, 3103);
 
-            // 3. Metadata fallback resolves book_hash, title, and "EPUB" from list_books() and emits shiro://reader-window-state.
+            // 3. Metadata fallback resolves book_hash, title, and "EPUB" via O(1) get_book_file_descriptor
+            //    and emits shiro://reader-window-state; archived -> 2006, undownloaded cloud -> 2109, missing local -> 2105.
+            {
+                use shiro_core::{
+                    application::library::book::commands::{
+                        MarkBookLocalOnlyCommand, RegisterCloudBookCommand,
+                    },
+                    domain::library::book::value_objects::BookType,
+                };
+
+                use uuid::Uuid;
+
+                let lib = state.runtime.debug_ready_library().unwrap();
+                let cloud_id = Uuid::now_v7().to_string();
+                let cloud_hash = "e".repeat(64);
+                lib.book_command_service()
+                    .register_cloud_book(RegisterCloudBookCommand::with_id(
+                        cloud_id.clone(),
+                        "Cloud Reader Book".to_owned(),
+                        cloud_hash.clone(),
+                        BookType::EPUB,
+                        2048,
+                        None,
+                    ))
+                    .await
+                    .unwrap();
+
+                let cloud_fallback_err = state
+                    .reader_windows
+                    .open_book_with_host(&host, &state.runtime, cloud_id.clone(), None, None, None, false)
+                    .await
+                    .unwrap_err();
+                assert_eq!(cloud_fallback_err.code, 2109);
+                assert_eq!(cloud_fallback_err.code, ErrorCode::BookFileNotDownloaded.code());
+
+                let cloud_explicit_err = state
+                    .reader_windows
+                    .open_book_with_host(
+                        &host,
+                        &state.runtime,
+                        cloud_id,
+                        Some(cloud_hash),
+                        Some("Cloud Reader Book".to_owned()),
+                        Some("EPUB".to_owned()),
+                        true,
+                    )
+                    .await
+                    .unwrap_err();
+                assert_eq!(cloud_explicit_err.code, 2109);
+
+                let local_missing_id = Uuid::now_v7().to_string();
+                lib.book_command_service()
+                    .register_cloud_book(RegisterCloudBookCommand::with_id(
+                        local_missing_id.clone(),
+                        "Missing Local Book".to_owned(),
+                        "f".repeat(64),
+                        BookType::EPUB,
+                        2048,
+                        None,
+                    ))
+                    .await
+                    .unwrap();
+                lib.book_command_service()
+                    .mark_book_local_only(MarkBookLocalOnlyCommand {
+                        id: local_missing_id.clone(),
+                    })
+                    .await
+                    .unwrap();
+                let local_missing_err = state
+                    .reader_windows
+                    .open_book_with_host(
+                        &host,
+                        &state.runtime,
+                        local_missing_id,
+                        None,
+                        None,
+                        None,
+                        false,
+                    )
+                    .await
+                    .unwrap_err();
+                assert_eq!(local_missing_err.code, 2105);
+                assert_eq!(local_missing_err.code, ErrorCode::BookFileNotFound.code());
+
+                // Archived book returns 2006 (BookNotFound) in reader_open_book.
+                state
+                    .runtime
+                    .archive_books(vec![epub.id.clone()])
+                    .await
+                    .unwrap();
+                let archived_open_err = state
+                    .reader_windows
+                    .open_book_with_host(&host, &state.runtime, epub.id.clone(), None, None, None, false)
+                    .await
+                    .unwrap_err();
+                assert_eq!(archived_open_err.code, ErrorCode::BookNotFound.code());
+                state
+                    .runtime
+                    .restore_books(vec![epub.id.clone()])
+                    .await
+                    .unwrap();
+                host.clear_events();
+            }
+
             let opened = state
                 .reader_windows
                 .open_book_with_host(

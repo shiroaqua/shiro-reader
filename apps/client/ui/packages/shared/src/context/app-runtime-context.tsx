@@ -8,7 +8,6 @@ import {
   useState,
   type ReactNode,
 } from "react"
-import { useQueryClient } from "@tanstack/react-query"
 import {
   listenRuntimeState,
   listenRustErrors,
@@ -26,6 +25,7 @@ import {
 } from "@shiro/ui-shared/lib/error-notifications"
 import { setAppLocaleOverride, type Locale } from "@shiro/ui-shared/lib/i18n"
 import { applyAppTheme, type AppTheme } from "@shiro/ui-shared/lib/theme"
+import { resetRegionStore } from "@shiro/ui-shared/region"
 
 interface AppRuntimeContextValue {
   isLoading: boolean
@@ -55,11 +55,11 @@ export function AppRuntimeProvider({
   listenGlobalErrors?: boolean | undefined
   errorFilter?: ((event: RustErrorEvent) => boolean) | undefined
 }) {
-  const queryClient = useQueryClient()
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [bootAttempt, setBootAttempt] = useState(0)
   const lastPhaseRef = useRef<BootstrapState["phase"] | null>(null)
+  const lastLibraryRootRef = useRef<string | null>(null)
   const errorFilterRef = useRef(errorFilter)
   useLayoutEffect(() => {
     errorFilterRef.current = errorFilter
@@ -71,14 +71,24 @@ export function AppRuntimeProvider({
       applyAppTheme(next.theme)
       setCoverUrlBase(next.coverUrlBase)
 
-      // Clear cached React Query library data whenever leaving ready state.
-      const leavingReady =
-        lastPhaseRef.current === "ready" && next.phase !== "ready"
-      if (leavingReady) {
-        queryClient.clear()
+      const prevPhase = lastPhaseRef.current
+      const prevRoot = lastLibraryRootRef.current
+      const leavingReady = prevPhase === "ready" && next.phase !== "ready"
+      const enteringReady =
+        prevPhase !== null && prevPhase !== "ready" && next.phase === "ready"
+      const activeLibrarySwitched =
+        prevRoot !== null &&
+        prevRoot !== next.configuredLibraryRoot &&
+        !next.pendingRestart
+
+      if (leavingReady || enteringReady || activeLibrarySwitched) {
+        resetRegionStore()
+      }
+      if (leavingReady || activeLibrarySwitched) {
         resetBookImportState()
       }
       lastPhaseRef.current = next.phase
+      lastLibraryRootRef.current = next.configuredLibraryRoot
 
       if (shouldReplayBuffered) {
         if (next.phase === "startup_failed" && next.startupError) {
@@ -90,7 +100,7 @@ export function AppRuntimeProvider({
       }
       setBootstrap(next)
     },
-    [queryClient]
+    []
   )
 
   useEffect(() => {
@@ -181,19 +191,17 @@ export function AppRuntimeProvider({
   const repairLibraryRoot = useCallback(
     async (path: string) => {
       const next = await tauriBridge.repairLocalLibraryRoot(path)
-      queryClient.clear()
       applyBootstrap(next)
       return next
     },
-    [applyBootstrap, queryClient]
+    [applyBootstrap]
   )
 
   const resetCorruptedSettings = useCallback(async () => {
     const next = await tauriBridge.resetCorruptedSettings()
-    queryClient.clear()
     applyBootstrap(next)
     return next
-  }, [applyBootstrap, queryClient])
+  }, [applyBootstrap])
 
   const retryStartup = useCallback(async () => {
     if (!bootstrap) {
@@ -202,10 +210,9 @@ export function AppRuntimeProvider({
       return
     }
     const next = await tauriBridge.retryStartup()
-    queryClient.clear()
     applyBootstrap(next)
     return next
-  }, [applyBootstrap, bootstrap, queryClient])
+  }, [applyBootstrap, bootstrap])
 
   const exitApp = useCallback(() => tauriBridge.exitApp(), [])
 

@@ -31,7 +31,8 @@ use crate::domain::identity::{
 };
 
 use super::scalars::{
-    DbBookAuthors, DbBookmarkLocator, DbHighlightLocator, DbTagValueRule, DbTimestamp,
+    DbBookAuthors, DbBookSyncState, DbBookType, DbBookmarkLocator, DbFileSize, DbHighlightLocator,
+    DbPageCount, DbTagValueRule, DbTimestamp,
 };
 
 #[derive(Debug, Clone, toasty::Model)]
@@ -42,6 +43,9 @@ pub struct BookRecord {
     #[unique]
     pub title: String,
     pub file_hash: String,
+    pub book_type: DbBookType,
+    pub file_size: DbFileSize,
+    pub sync_state: DbBookSyncState,
     pub created_at: DbTimestamp,
     pub updated_at: DbTimestamp,
     pub archived_at: Option<DbTimestamp>,
@@ -53,6 +57,9 @@ impl BookRecord {
             .id(self.id)
             .title(self.title)
             .file_hash(self.file_hash)
+            .book_type(self.book_type)
+            .file_size(self.file_size)
+            .sync_state(self.sync_state)
             .created_at(self.created_at)
             .updated_at(self.updated_at)
             .archived_at(self.archived_at)
@@ -71,6 +78,7 @@ pub struct BookMetadataRecord {
     pub language: Option<String>,
     pub description: Option<String>,
     pub identifier: Option<String>,
+    pub page_count: Option<DbPageCount>,
     pub created_at: DbTimestamp,
     pub updated_at: DbTimestamp,
     pub archived_at: Option<DbTimestamp>,
@@ -87,6 +95,7 @@ impl BookMetadataRecord {
             .language(self.language)
             .description(self.description)
             .identifier(self.identifier)
+            .page_count(self.page_count)
             .created_at(self.created_at)
             .updated_at(self.updated_at)
             .archived_at(self.archived_at)
@@ -302,16 +311,19 @@ impl AuthAccessTokenRecord {
     }
 }
 
-pub(in crate::infrastructure) fn book_to_record(book: Book) -> BookRecord {
+pub(in crate::infrastructure) fn book_to_record(book: Book) -> anyhow::Result<BookRecord> {
     let inner = book.into_inner();
-    BookRecord {
+    Ok(BookRecord {
         id: inner.id.as_uuid(),
         title: inner.title.into_inner(),
         file_hash: inner.hash.as_hash().to_hex().to_string(),
+        book_type: DbBookType(inner.book_type),
+        file_size: DbFileSize::try_new(inner.file_size)?,
+        sync_state: DbBookSyncState(inner.sync_state),
         created_at: DbTimestamp(inner.created_at),
         updated_at: DbTimestamp(inner.updated_at),
         archived_at: inner.archived_at.map(DbTimestamp),
-    }
+    })
 }
 
 pub(in crate::infrastructure) fn record_to_book(record: BookRecord) -> anyhow::Result<Book> {
@@ -322,6 +334,9 @@ pub(in crate::infrastructure) fn record_to_book(record: BookRecord) -> anyhow::R
         BookId::from_uuid(record.id),
         title,
         BookHash::new(file_hash),
+        record.book_type.0,
+        record.file_size.0,
+        record.sync_state.0,
         record.created_at.0,
         record.updated_at.0,
         record.archived_at.map(|ts| ts.0),
@@ -339,6 +354,7 @@ pub(in crate::infrastructure) fn metadata_to_record(metadata: BookMetadata) -> B
         language: inner.language.map(Into::into),
         description: inner.description.map(Into::into),
         identifier: inner.identifier.map(Into::into),
+        page_count: inner.page_count.map(DbPageCount),
         created_at: DbTimestamp(inner.created_at),
         updated_at: DbTimestamp(inner.updated_at),
         archived_at: inner.archived_at.map(DbTimestamp),
@@ -374,6 +390,7 @@ pub(in crate::infrastructure) fn record_to_metadata(
             .as_deref()
             .map(BookIdentifier::parse)
             .transpose()?,
+        record.page_count.map(|pc| pc.0),
         record.created_at.0,
         record.updated_at.0,
         record.archived_at.map(|ts| ts.0),

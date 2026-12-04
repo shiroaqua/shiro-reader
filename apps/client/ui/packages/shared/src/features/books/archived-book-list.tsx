@@ -1,7 +1,5 @@
 import { useMemo, useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  CircleAlert,
   LoaderCircle,
   RotateCcw,
   Trash,
@@ -26,11 +24,8 @@ import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
 import { BookCover } from "@shiro/ui-shared/features/books/book-cover"
 import { formatBookDate } from "@shiro/ui-shared/lib/format"
 import { formatCountMessage, useTranslation } from "@shiro/ui-shared/lib/i18n"
-import {
-  archivedBooksQueryKey,
-  booksQueryKey,
-} from "@shiro/ui-shared/lib/query-keys"
 import type { ArchivedBook } from "@shiro/ui-shared/lib/types"
+import { useLibraryRegion } from "@shiro/ui-shared/region"
 import { cn } from "cn"
 
 type SortField = "title" | "archived_at"
@@ -70,7 +65,6 @@ export function ArchivedBookList({
   onBooksPurged,
 }: ArchivedBookListProps = {}) {
   const { t, locale } = useTranslation()
-  const queryClient = useQueryClient()
   const [selectedDraft, setSelectedDraft] = useState<ReadonlySet<string>>(
     () => new Set()
   )
@@ -78,17 +72,12 @@ export function ArchivedBookList({
   const [purgeConfirmOpen, setPurgeConfirmOpen] = useState(false)
   const [itemToPurge, setItemToPurge] = useState<ArchivedBook | null>(null)
   const [idsToPurge, setIdsToPurge] = useState<string[]>([])
+  const [isRestoring, setIsRestoring] = useState(false)
+  const [isPurging, setIsPurging] = useState(false)
 
-  const {
-    data: archivedBooks,
-    isPending,
-    isError,
-    isFetching,
-    refetch,
-  } = useQuery<ArchivedBook[]>({
-    queryKey: archivedBooksQueryKey,
-    queryFn: () => library.bookshelf.archive.list(),
-  })
+  const archivedRegion = useLibraryRegion({ kind: "archived_books" })
+  const archivedBooks = archivedRegion.data
+  const isPending = archivedRegion.isLoading
 
   const sortedArchivedBooks = useMemo(
     () => (archivedBooks ? sortArchivedBooks(archivedBooks, sort, locale) : []),
@@ -102,52 +91,41 @@ export function ArchivedBookList({
     () => new Set([...selectedDraft].filter((id) => validArchivedIds.has(id))),
     [selectedDraft, validArchivedIds]
   )
+  if (archivedRegion.isReady && selectedIds.size !== selectedDraft.size) {
+    setSelectedDraft(selectedIds)
+  }
 
-  const updateArchive = (
-    update: (books: ArchivedBook[]) => ArchivedBook[]
-  ) =>
-    queryClient.setQueryData<ArchivedBook[]>(
-      archivedBooksQueryKey,
-      (books) => books && update(books)
-    )
+  const runRestore = async (ids: string[]) => {
+    if (ids.length === 0 || isRestoring || isPurging) return
+    setIsRestoring(true)
+    try {
+      await library.bookshelf.archive.restoreBatch(ids)
+    } catch {
+      // Error notification handled by global shiro://error stream.
+    } finally {
+      setIsRestoring(false)
+    }
+  }
 
-  const restoreMutation = useMutation({
-    mutationFn: (ids: string[]) => library.bookshelf.archive.restoreBatch(ids),
-    onSuccess: ({ restoredIds }) => {
-      if (restoredIds.length === 0) return
-      const restored = new Set(restoredIds)
-      updateArchive((current) =>
-        current.filter((item) => !restored.has(item.id))
-      )
-      setSelectedDraft(
-        (selected) => new Set([...selected].filter((id) => !restored.has(id)))
-      )
-    },
-    onSettled: () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: archivedBooksQueryKey }),
-        queryClient.invalidateQueries({ queryKey: booksQueryKey }),
-      ]),
-  })
-
-  const purgeMutation = useMutation({
-    mutationFn: (ids: string[]) => library.bookshelf.archive.purgeBatch(ids),
-    onSuccess: (_, ids) => {
+  const runPurge = async (ids: string[]) => {
+    if (ids.length === 0 || isPurging || isRestoring) return
+    setIsPurging(true)
+    try {
+      await library.bookshelf.archive.purgeBatch(ids)
       onBooksPurged?.(ids)
       const purged = new Set(ids)
-      updateArchive((current) =>
-        current.filter((item) => !purged.has(item.id))
-      )
       setSelectedDraft(
         (selected) => new Set([...selected].filter((id) => !purged.has(id)))
       )
       setPurgeConfirmOpen(false)
       setItemToPurge(null)
       setIdsToPurge([])
-    },
-    onSettled: () =>
-      queryClient.invalidateQueries({ queryKey: archivedBooksQueryKey }),
-  })
+    } catch {
+      // Error notification handled by global shiro://error stream.
+    } finally {
+      setIsPurging(false)
+    }
+  }
 
   const handleSelectAll = (checked: boolean) => {
     if (checked && archivedBooks) {
@@ -169,7 +147,7 @@ export function ArchivedBookList({
 
   const handleRestoreSelected = () => {
     if (selectedIds.size > 0) {
-      restoreMutation.mutate(Array.from(selectedIds))
+      void runRestore(Array.from(selectedIds))
     }
   }
 
@@ -198,7 +176,7 @@ export function ArchivedBookList({
 
   const confirmPurge = () => {
     if (idsToPurge.length > 0) {
-      purgeMutation.mutate(idsToPurge)
+      void runPurge(idsToPurge)
     }
   }
 
@@ -246,10 +224,10 @@ export function ArchivedBookList({
                   variant="outline"
                   size="sm"
                   onClick={handleRestoreSelected}
-                  disabled={restoreMutation.isPending || purgeMutation.isPending}
-                  aria-busy={restoreMutation.isPending}
+                  disabled={isRestoring || isPurging}
+                  aria-busy={isRestoring}
                 >
-                  {restoreMutation.isPending ? (
+                  {isRestoring ? (
                     <LoaderCircle aria-hidden="true" className="animate-spin" />
                   ) : (
                     <RotateCcw aria-hidden="true" />
@@ -261,7 +239,7 @@ export function ArchivedBookList({
                   variant="destructive"
                   size="sm"
                   onClick={handlePurgeSelected}
-                  disabled={purgeMutation.isPending || restoreMutation.isPending}
+                  disabled={isPurging || isRestoring}
                 >
                   <Trash2 aria-hidden="true" />
                   {t("local.trash.permanently_delete_selected")}
@@ -298,25 +276,7 @@ export function ArchivedBookList({
             </div>
           ))}
         </div>
-      ) : isError ? (
-        <EmptyState
-          tone="destructive"
-          icon={<CircleAlert aria-hidden="true" />}
-          title={t("local.trash.load_failed")}
-          action={
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={isFetching}
-              onClick={() => void refetch()}
-            >
-              <RotateCcw aria-hidden="true" />
-              {t("local.common.retry")}
-            </Button>
-          }
-        />
-      ) : archivedBooks.length === 0 ? (
+      ) : !archivedBooks || archivedBooks.length === 0 ? (
         <EmptyState
           icon={<Trash aria-hidden="true" />}
           title={t("local.trash.empty")}
@@ -330,9 +290,11 @@ export function ArchivedBookList({
               item={item}
               selected={selectedIds.has(item.id)}
               onSelectChange={(checked) => handleSelectItem(item.id, checked)}
-              onRestore={() => restoreMutation.mutate([item.id])}
+              onRestore={() => {
+                void runRestore([item.id])
+              }}
               onPurge={() => handlePurge(item)}
-              disabled={restoreMutation.isPending || purgeMutation.isPending}
+              disabled={isRestoring || isPurging}
             />
           ))}
         </ul>
@@ -341,7 +303,7 @@ export function ArchivedBookList({
       <AlertDialog
         open={purgeConfirmOpen}
         onOpenChange={(open) => {
-          if (!purgeMutation.isPending) {
+          if (!isPurging) {
             setPurgeConfirmOpen(open)
             if (!open) setItemToPurge(null)
             if (!open) setIdsToPurge([])
@@ -369,18 +331,18 @@ export function ArchivedBookList({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose
-              disabled={purgeMutation.isPending}
+              disabled={isPurging}
               render={<Button variant="outline" />}
             >
               {t("local.common.cancel")}
             </AlertDialogClose>
             <Button
               variant="destructive"
-              disabled={purgeMutation.isPending}
-              aria-busy={purgeMutation.isPending}
+              disabled={isPurging}
+              aria-busy={isPurging}
               onClick={confirmPurge}
             >
-              {purgeMutation.isPending && (
+              {isPurging && (
                 <LoaderCircle aria-hidden="true" className="animate-spin" />
               )}
               {t("local.trash.permanently_delete")}
@@ -432,6 +394,7 @@ function ArchivedBookListItem({
 
       <BookCover
         bookId={item.id}
+        hasLocalFile={item.has_local_file}
         className="h-14 w-[42px] shrink-0 rounded-md"
         iconClassName="size-5"
       />

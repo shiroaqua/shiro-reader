@@ -7,8 +7,8 @@ use crate::domain::library::book::{
     locator::{BookProgression, BookmarkLocator},
     value_objects::{
         BookAuthor, BookDescription, BookHash, BookId, BookIdentifier, BookLanguage,
-        BookPublishedDate, BookPublisher, BookStatus, BookSubtitle, BookTitle, BookmarkId,
-        BookmarkLabel,
+        BookPublishedDate, BookPublisher, BookStatus, BookSubtitle, BookSyncState, BookTitle,
+        BookType, BookmarkId, BookmarkLabel,
     },
 };
 
@@ -18,28 +18,79 @@ pub struct Book {
     id: BookId,
     title: BookTitle,
     hash: BookHash,
+    book_type: BookType,
+    file_size: u64,
+    sync_state: BookSyncState,
     created_at: Timestamp,
     updated_at: Timestamp,
     archived_at: Option<Timestamp>,
 }
 
 impl Book {
-    pub fn new(id: BookId, title: BookTitle, hash: BookHash) -> Self {
+    pub fn new(
+        id: BookId,
+        title: BookTitle,
+        hash: BookHash,
+        book_type: BookType,
+        file_size: u64,
+        sync_state: BookSyncState,
+    ) -> Self {
         let created_at = Timestamp::now();
         Self {
             id,
             title,
             hash,
+            book_type,
+            file_size,
+            sync_state,
             created_at,
             updated_at: created_at,
             archived_at: None,
         }
     }
 
+    pub fn new_local(
+        id: BookId,
+        title: BookTitle,
+        hash: BookHash,
+        book_type: BookType,
+        file_size: u64,
+    ) -> Self {
+        Self::new(
+            id,
+            title,
+            hash,
+            book_type,
+            file_size,
+            BookSyncState::LocalOnly,
+        )
+    }
+
+    pub fn new_cloud_synced(
+        id: BookId,
+        title: BookTitle,
+        hash: BookHash,
+        book_type: BookType,
+        file_size: u64,
+    ) -> Self {
+        Self::new(
+            id,
+            title,
+            hash,
+            book_type,
+            file_size,
+            BookSyncState::CloudSynced,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub const fn reconstruct(
         id: BookId,
         title: BookTitle,
         hash: BookHash,
+        book_type: BookType,
+        file_size: u64,
+        sync_state: BookSyncState,
         created_at: Timestamp,
         updated_at: Timestamp,
         archived_at: Option<Timestamp>,
@@ -48,6 +99,9 @@ impl Book {
             id,
             title,
             hash,
+            book_type,
+            file_size,
+            sync_state,
             created_at,
             updated_at,
             archived_at,
@@ -70,6 +124,18 @@ impl Book {
         &self.hash
     }
 
+    pub const fn book_type(&self) -> BookType {
+        self.book_type
+    }
+
+    pub const fn file_size(&self) -> u64 {
+        self.file_size
+    }
+
+    pub const fn sync_state(&self) -> BookSyncState {
+        self.sync_state
+    }
+
     pub fn created_at(&self) -> Timestamp {
         self.created_at
     }
@@ -87,6 +153,30 @@ impl Book {
             Some(archived_at) => BookStatus::Archived { archived_at },
             None => BookStatus::Active,
         }
+    }
+
+    pub fn mark_cloud_synced(&mut self) -> Result<BookChange<'_>, BookDomainError> {
+        if self.status() != BookStatus::Active {
+            return Err(BookDomainError::AlreadyArchived);
+        }
+        if self.sync_state == BookSyncState::CloudSynced {
+            return Ok(BookChange::new(self, BookFields::empty()));
+        }
+        self.sync_state = BookSyncState::CloudSynced;
+        self.updated_at = Timestamp::now();
+        Ok(BookChange::new(
+            self,
+            BookFields::SYNC_STATE | BookFields::UPDATED_AT,
+        ))
+    }
+
+    pub fn mark_local_only(&mut self) -> BookChange<'_> {
+        if self.sync_state == BookSyncState::LocalOnly {
+            return BookChange::new(self, BookFields::empty());
+        }
+        self.sync_state = BookSyncState::LocalOnly;
+        self.updated_at = Timestamp::now();
+        BookChange::new(self, BookFields::SYNC_STATE | BookFields::UPDATED_AT)
     }
 
     pub fn archive(&mut self) -> Result<BookChange<'_>, BookDomainError> {
@@ -144,6 +234,7 @@ pub struct BookMetadata {
     language: Option<BookLanguage>,
     description: Option<BookDescription>,
     identifier: Option<BookIdentifier>,
+    page_count: Option<u32>,
     created_at: Timestamp,
     updated_at: Timestamp,
     archived_at: Option<Timestamp>,
@@ -160,6 +251,7 @@ impl BookMetadata {
         language: Option<BookLanguage>,
         description: Option<BookDescription>,
         identifier: Option<BookIdentifier>,
+        page_count: Option<u32>,
     ) -> Self {
         let created_at = Timestamp::now();
         Self {
@@ -171,6 +263,7 @@ impl BookMetadata {
             language,
             description,
             identifier,
+            page_count,
             created_at,
             updated_at: created_at,
             archived_at: None,
@@ -178,7 +271,17 @@ impl BookMetadata {
     }
 
     pub fn empty(book_id: BookId) -> Self {
-        Self::new(book_id, None, Vec::new(), None, None, None, None, None)
+        Self::new(
+            book_id,
+            None,
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -191,6 +294,7 @@ impl BookMetadata {
         language: Option<BookLanguage>,
         description: Option<BookDescription>,
         identifier: Option<BookIdentifier>,
+        page_count: Option<u32>,
         created_at: Timestamp,
         updated_at: Timestamp,
         archived_at: Option<Timestamp>,
@@ -204,6 +308,7 @@ impl BookMetadata {
             language,
             description,
             identifier,
+            page_count,
             created_at,
             updated_at,
             archived_at,
@@ -240,6 +345,10 @@ impl BookMetadata {
 
     pub fn identifier(&self) -> Option<&BookIdentifier> {
         self.identifier.as_ref()
+    }
+
+    pub const fn page_count(&self) -> Option<u32> {
+        self.page_count
     }
 
     pub fn created_at(&self) -> Timestamp {

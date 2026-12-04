@@ -12,11 +12,9 @@ import {
 import {
   Asterisk,
   BookOpen,
-  CircleAlert,
   CornerDownLeft,
   Hash,
   LoaderCircle,
-  RotateCcw,
   Search,
   SearchX,
   Tags,
@@ -80,7 +78,7 @@ export function BookSearch({
   const [activeKey, setActiveKey] = useState<string | null>(null)
   const [indexRequested, setIndexRequested] = useState(false)
 
-  const { books, index, loaded, total, isLoading, isTagsError, retry } =
+  const { books, index, loaded, total, isLoading } =
     useBookTagIndex(indexRequested || value.includes("#"))
   const { chips, draft, prefixLength } = useMemo(
     () => partitionSearchChips(value, index, focused, editingTagStart),
@@ -503,7 +501,6 @@ export function BookSearch({
             context={context}
             activeKey={activeItem?.key ?? null}
             isLoading={isLoading}
-            isTagsError={isTagsError}
             loaded={loaded}
             total={total}
             onHover={setActiveKey}
@@ -512,7 +509,6 @@ export function BookSearch({
             }}
             onChoose={choose}
             onInsertHash={insertHash}
-            onRetry={retry}
           />
         )}
       </div>
@@ -618,28 +614,24 @@ function SuggestionPanel({
   context,
   activeKey,
   isLoading,
-  isTagsError,
   loaded,
   total,
   onHover,
   onLeave,
   onChoose,
   onInsertHash,
-  onRetry,
 }: {
   listboxId: string
   groups: SuggestionGroup[]
   context: SearchContext
   activeKey: string | null
   isLoading: boolean
-  isTagsError: boolean
   loaded: number
   total: number
   onHover: (key: string) => void
   onLeave: () => void
   onChoose: (suggestion: SearchSuggestion) => void
   onInsertHash: () => void
-  onRetry: () => void
 }) {
   const { t } = useTranslation()
   const keyword =
@@ -676,18 +668,9 @@ function SuggestionPanel({
       >
         {groups.length === 0 ? (
           <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
-            <div
-              className={cn(
-                "flex size-10 items-center justify-center rounded-xl",
-                !isLoading && isTagsError
-                  ? "bg-destructive/10 text-destructive"
-                  : "bg-muted text-muted-foreground"
-              )}
-            >
+            <div className="flex size-10 items-center justify-center rounded-xl bg-muted text-muted-foreground">
               {isLoading ? (
                 <LoaderCircle aria-hidden="true" className="size-5 animate-spin" />
-              ) : isTagsError ? (
-                <CircleAlert aria-hidden="true" className="size-5" />
               ) : (
                 <SearchX aria-hidden="true" className="size-5" />
               )}
@@ -695,20 +678,8 @@ function SuggestionPanel({
             <p className="text-sm text-muted-foreground">
               {isLoading
                 ? t("local.common.loading")
-                : isTagsError
-                  ? t("local.tag.load_failed")
-                  : t("local.search.no_suggestions")}
+                : t("local.search.no_suggestions")}
             </p>
-            {!isLoading && isTagsError && (
-              <button
-                type="button"
-                onClick={onRetry}
-                className="mt-1 inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-              >
-                <RotateCcw aria-hidden="true" className="size-3" />
-                {t("local.common.retry")}
-              </button>
-            )}
           </div>
         ) : (
           groups.map((group) => (
@@ -850,6 +821,7 @@ function SuggestionRow({
     leading = (
       <BookCover
         bookId={item.book.id}
+        hasLocalFile={item.book.has_local_file}
         className="h-10 w-7 shrink-0 rounded-[5px] shadow-xs"
         iconClassName="size-3.5"
       />

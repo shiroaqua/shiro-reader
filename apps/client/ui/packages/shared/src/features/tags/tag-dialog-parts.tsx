@@ -4,7 +4,6 @@ import {
   type PointerEventHandler,
   type ReactNode,
 } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ChevronRight,
   Hash,
@@ -26,8 +25,7 @@ import {
 import { Input } from "@shiro/ui-shared/components/ui/input"
 import { NativeSelect } from "@shiro/ui-shared/components/ui/native-select"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
-import { tagsQueryKey } from "@shiro/ui-shared/lib/query-keys"
-import { collectBranchIds } from "@shiro/ui-shared/lib/tag-tree"
+import { collectBranchIds, collectSubtreeIds } from "@shiro/ui-shared/lib/tag-tree"
 import { filterTagTree } from "@shiro/ui-shared/lib/tag-filter"
 import {
   VALUE_TYPES,
@@ -36,6 +34,7 @@ import {
   type ValueType,
 } from "@shiro/ui-shared/lib/tag-value-patterns"
 import type { TagDefinitionInput, TagTreeNode } from "@shiro/ui-shared/lib/types"
+import { useLibraryRegion } from "@shiro/ui-shared/region"
 import { cn } from "cn"
 import {
   DEFAULT_TAG_COLOR,
@@ -70,14 +69,82 @@ export function useTagTreeExpansion(visibleTree: TagTreeNode[]) {
   return { expanded, toggleExpand, expand, resetExpanded }
 }
 
-/** Tag tree query plus the search and expand state shared by the bind and manage dialogs. */
-export function useTagTreeView() {
-  const { locale } = useTranslation()
-  const tagsQuery = useQuery({
-    queryKey: tagsQueryKey,
-    queryFn: () => library.tag.list(),
+const EMPTY_TAG_TREE: TagTreeNode[] = []
+
+function mergePendingCreatedTags(
+  nodes: readonly TagTreeNode[],
+  pendingCreatedTags: ReadonlyMap<string, TagTreeNode>
+): TagTreeNode[] {
+  if (pendingCreatedTags.size === 0) {
+    return nodes as TagTreeNode[]
+  }
+  const existingIds = new Set(nodes.flatMap(collectSubtreeIds))
+  const pendingToInsert = [...pendingCreatedTags.values()].filter(
+    (node) => !existingIds.has(node.id)
+  )
+  if (pendingToInsert.length === 0) {
+    return nodes as TagTreeNode[]
+  }
+  const byId = new Map<string, TagTreeNode>()
+  const cloneNodes = (items: readonly TagTreeNode[]): TagTreeNode[] =>
+    items.map((node) => {
+      const clone: TagTreeNode = { ...node, children: [] }
+      byId.set(clone.id, clone)
+      clone.children = cloneNodes(node.children)
+      return clone
+    })
+  const cloned = cloneNodes(nodes)
+  for (const pending of pendingToInsert) {
+    const clone: TagTreeNode = { ...pending, children: [] }
+    const parent = pending.parent_id ? byId.get(pending.parent_id) : undefined
+    if (parent) {
+      parent.children.push(clone)
+    } else {
+      cloned.push(clone)
+    }
+    byId.set(clone.id, clone)
+  }
+  return cloned
+}
+
+function applyOptimisticColors(
+  nodes: readonly TagTreeNode[],
+  optimisticColors: ReadonlyMap<string, string>
+): TagTreeNode[] {
+  if (optimisticColors.size === 0) {
+    return nodes as TagTreeNode[]
+  }
+  return nodes.map((node) => {
+    const override = optimisticColors.get(node.id)
+    const children = applyOptimisticColors(node.children, optimisticColors)
+    if (override === undefined && children === node.children) {
+      return node
+    }
+    return {
+      ...node,
+      color: override ?? node.color,
+      children,
+    }
   })
-  const tree = useMemo(() => tagsQuery.data ?? [], [tagsQuery.data])
+}
+
+/** Tag tree region subscription plus the search and expand state shared by the bind dialogs. */
+export function useTagTreeView(
+  optimisticColors?: ReadonlyMap<string, string> | undefined,
+  pendingCreatedTags?: ReadonlyMap<string, TagTreeNode> | undefined
+) {
+  const { locale } = useTranslation()
+  const tagTreeRegion = useLibraryRegion({ kind: "tag_tree" })
+  const rawTree = tagTreeRegion.data ?? EMPTY_TAG_TREE
+  const tree = useMemo(() => {
+    const withPending =
+      pendingCreatedTags && pendingCreatedTags.size > 0
+        ? mergePendingCreatedTags(rawTree, pendingCreatedTags)
+        : rawTree
+    return optimisticColors && optimisticColors.size > 0
+      ? applyOptimisticColors(withPending, optimisticColors)
+      : withPending
+  }, [rawTree, pendingCreatedTags, optimisticColors])
   const [query, setQueryState] = useState("")
   const visibleTree = useMemo(
     () => filterTagTree(tree, query, locale),
@@ -93,8 +160,10 @@ export function useTagTreeView() {
   }
 
   return {
-    tagsQuery,
+    tagTreeRegion,
     tree,
+    isLoading: tagTreeRegion.isLoading,
+    isReady: tagTreeRegion.isReady,
     query,
     setQuery,
     visibleTree,
@@ -175,20 +244,12 @@ export function TagTreeBox({
   tree,
   visibleTree,
   isLoading,
-  isError,
-  errorMessage,
-  isRetrying,
-  onRetry,
   multiselectable,
   renderRow,
 }: {
   tree: TagTreeNode[]
   visibleTree: TagTreeNode[]
   isLoading: boolean
-  isError: boolean
-  errorMessage: string
-  isRetrying: boolean
-  onRetry: () => void
   multiselectable: boolean
   renderRow: (node: TagTreeNode) => ReactNode
 }) {
@@ -208,27 +269,6 @@ export function TagTreeBox({
       >
         <LoaderCircle aria-hidden="true" className="size-4 animate-spin" />
         {t("local.tag.loading")}
-      </div>
-    )
-
-  if (isError)
-    return (
-      <div
-        role="status"
-        className={cn(
-          boxClassName,
-          "flex flex-col items-center justify-center gap-2 text-sm text-muted-foreground"
-        )}
-      >
-        <p>{errorMessage}</p>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={isRetrying}
-          onClick={onRetry}
-        >
-          {t("local.common.retry")}
-        </Button>
       </div>
     )
 
@@ -336,37 +376,25 @@ export function CreateTagDialog({
   parentId,
   onClose,
   onStage,
+  onCreated,
 }: {
   parentId: string | null
   onClose: () => void
-  onStage?: (definition: TagDefinitionInput) => void
+  onStage?: ((definition: TagDefinitionInput) => void) | undefined
+  onCreated?: ((tagId: string, definition: TagDefinitionInput) => void) | undefined
 }) {
   const { t } = useTranslation()
   const [name, setName] = useState("")
   const [valueType, setValueType] = useState<ValueType>("none")
   const [color, setColor] = useState(DEFAULT_TAG_COLOR)
+  const [isCreating, setIsCreating] = useState(false)
   const trimmedName = name.trim()
   const isNameInvalid = trimmedName !== "" && !isValidTagName(trimmedName)
-  const queryClient = useQueryClient()
-  const createMutation = useMutation({
-    mutationFn: () =>
-      library.tag.define({
-        name: trimmedName,
-        parent_id: parentId,
-        color,
-        value_type: valueType,
-      }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: tagsQueryKey })
-      onClose()
-    },
-  })
-  const canSubmit =
-    trimmedName !== "" && !isNameInvalid && !createMutation.isPending
+  const canSubmit = trimmedName !== "" && !isNameInvalid && !isCreating
 
-  const submit = () => {
+  const submit = async () => {
     if (!canSubmit) return
-    const definition = {
+    const definition: TagDefinitionInput = {
       name: trimmedName,
       parent_id: parentId,
       color,
@@ -377,14 +405,27 @@ export function CreateTagDialog({
       onClose()
       return
     }
-    createMutation.mutate()
+    const newTagId = crypto.randomUUID()
+    setIsCreating(true)
+    try {
+      await library.tag.define({
+        ...definition,
+        id: newTagId,
+      })
+      onCreated?.(newTagId, { ...definition, id: newTagId })
+      onClose()
+    } catch {
+      // Error notification handled by global shiro://error stream.
+    } finally {
+      setIsCreating(false)
+    }
   }
 
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !createMutation.isPending) onClose()
+        if (!open && !isCreating) onClose()
       }}
     >
       <DialogContent>
@@ -399,7 +440,7 @@ export function CreateTagDialog({
             <Input
               autoFocus
               value={name}
-              disabled={createMutation.isPending}
+              disabled={isCreating}
               aria-invalid={isNameInvalid || undefined}
               placeholder={t("local.tag.name_placeholder")}
               onChange={(event) => setName(event.target.value)}
@@ -407,7 +448,7 @@ export function CreateTagDialog({
                 if (event.nativeEvent.isComposing) return
                 if (event.key === "Enter") {
                   event.preventDefault()
-                  submit()
+                  void submit()
                 }
               }}
             />
@@ -421,13 +462,13 @@ export function CreateTagDialog({
             <span>{t("local.tag.color")}</span>
             <TagColorPopover
               color={color}
-              disabled={createMutation.isPending}
+              disabled={isCreating}
               onSelect={setColor}
               trigger={
                 <button
                   type="button"
                   aria-label={t("local.tag.color.choose")}
-                  disabled={createMutation.isPending}
+                  disabled={isCreating}
                   className="flex h-8 items-center gap-2 rounded-lg border border-input px-2.5 text-sm font-normal transition-colors outline-none hover:bg-muted/60 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
                 >
                   <Hash
@@ -447,7 +488,7 @@ export function CreateTagDialog({
             <NativeSelect
               value={valueType}
               aria-label={t("local.tag.value_type")}
-              disabled={createMutation.isPending}
+              disabled={isCreating}
               onChange={(event) =>
                 setValueType(event.target.value as ValueType)
               }
@@ -465,17 +506,19 @@ export function CreateTagDialog({
         </div>
         <DialogFooter>
           <DialogClose
-            disabled={createMutation.isPending}
+            disabled={isCreating}
             render={<Button variant="outline" />}
           >
             {t("local.common.cancel")}
           </DialogClose>
           <Button
             disabled={!canSubmit}
-            aria-busy={createMutation.isPending}
-            onClick={submit}
+            aria-busy={isCreating}
+            onClick={() => {
+              void submit()
+            }}
           >
-            {createMutation.isPending && (
+            {isCreating && (
               <LoaderCircle aria-hidden="true" className="animate-spin" />
             )}
             {t("local.tag.create")}

@@ -1,12 +1,8 @@
 import { useEffect, useRef, useSyncExternalStore } from "react"
-import type { QueryClient } from "@tanstack/react-query"
 import {
   tauriBridge,
   type ImportPanelSnapshot,
 } from "@shiro/ui-shared/api/tauri-bridge"
-import { booksQueryKey } from "@shiro/ui-shared/lib/query-keys"
-
-const INVALIDATE_THROTTLE_MS = 150
 
 export const INITIAL_IMPORT_SNAPSHOT: ImportPanelSnapshot = {
   revision: 0,
@@ -204,14 +200,10 @@ export async function setImportConcurrency(concurrency: number): Promise<void> {
 }
 
 /**
- * Subscribes to `tauriBridge.listenImportState`,
- * hydrates initial state, and invalidates bookshelf queries with 150ms throttling whenever
- * the monotonic `completedCounter` advances (flushing immediately once `remaining === 0`).
+ * Subscribes to `tauriBridge.listenImportState` and hydrates initial local
+ * import panel state while local importing is active.
  */
-export function useImportQueueSync(
-  queryClient: QueryClient,
-  enabled: boolean
-) {
+export function useImportPanelState(enabled: boolean) {
   const wasEnabledRef = useRef(enabled)
 
   useEffect(() => {
@@ -225,43 +217,10 @@ export function useImportQueueSync(
     }
     let active = true
     let unlisten: (() => void) | undefined
-    let lastCompleted = state.importQueue.completedCounter
-    let pendingTimer: ReturnType<typeof setTimeout> | null = null
-    let needsInvalidate = false
-
-    const flushInvalidation = () => {
-      if (pendingTimer !== null) {
-        clearTimeout(pendingTimer)
-        pendingTimer = null
-      }
-      if (!needsInvalidate) return
-      needsInvalidate = false
-      void queryClient.invalidateQueries({ queryKey: booksQueryKey })
-    }
-
-    const checkCompletedCounter = (next: ImportPanelSnapshot) => {
-      if (!active) return
-      if (next.completedCounter > lastCompleted) {
-        lastCompleted = next.completedCounter
-        needsInvalidate = true
-        if (next.stats.remaining === 0) {
-          flushInvalidation()
-        } else if (pendingTimer === null) {
-          pendingTimer = setTimeout(flushInvalidation, INVALIDATE_THROTTLE_MS)
-        }
-      } else if (needsInvalidate && next.stats.remaining === 0) {
-        flushInvalidation()
-      }
-    }
-
-    const unsubscribeStore = subscribe(() => {
-      checkCompletedCounter(state.importQueue)
-    })
 
     const handleSnapshot = (next: ImportPanelSnapshot) => {
       if (!active) return
       applyImportSnapshot(next)
-      checkCompletedCounter(state.importQueue)
     }
 
     const init = async () => {
@@ -284,9 +243,7 @@ export function useImportQueueSync(
 
     return () => {
       active = false
-      unsubscribeStore()
-      flushInvalidation()
       unlisten?.()
     }
-  }, [queryClient, enabled])
+  }, [enabled])
 }

@@ -1,7 +1,5 @@
 import { useMemo, useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { LoaderCircle, Trash2 } from "lucide-react"
-import { library } from "@shiro/ui-shared/api/library"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Dialog, DialogClose, DialogContent } from "@shiro/ui-shared/components/ui/dialog"
 import {
@@ -33,7 +31,6 @@ import {
 import { MoveTagDialog } from "@shiro/ui-shared/features/tags/move-tag-dialog"
 import { useTagTreeDrag } from "@shiro/ui-shared/features/tags/use-tag-tree-drag"
 import { formatCountMessage, translateTagName, useTranslation } from "@shiro/ui-shared/lib/i18n"
-import { booksQueryKey, tagsQueryKey } from "@shiro/ui-shared/lib/query-keys"
 import { collectSubtreeIds, findTag } from "@shiro/ui-shared/lib/tag-tree"
 import { filterTagTree } from "@shiro/ui-shared/lib/tag-filter"
 import type {
@@ -41,6 +38,12 @@ import type {
   TagTreeNode,
   UndefineTagStrategy,
 } from "@shiro/ui-shared/lib/types"
+import {
+  useLibraryRegion,
+  type LibraryRegionState,
+} from "@shiro/ui-shared/region"
+
+const EMPTY_TAG_TREE: TagTreeNode[] = []
 
 type ActiveDialog =
   | { kind: "create"; parentId: string | null }
@@ -57,6 +60,7 @@ export function TagManageDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const [isSaving, setIsSaving] = useState(false)
+  const tagTreeRegion = useLibraryRegion(open ? { kind: "tag_tree" } : null)
 
   return (
     <Dialog
@@ -68,6 +72,7 @@ export function TagManageDialog({
       <DialogContent className={TAG_DIALOG_CONTENT_CLASS_NAME}>
         {open && (
           <TagManageForm
+            tagTreeRegion={tagTreeRegion}
             onClose={() => onOpenChange(false)}
             onSavingChange={setIsSaving}
           />
@@ -78,18 +83,21 @@ export function TagManageDialog({
 }
 
 function TagManageForm({
+  tagTreeRegion,
   onClose,
   onSavingChange,
 }: {
+  tagTreeRegion: LibraryRegionState<TagTreeNode[]>
   onClose: () => void
   onSavingChange: (isSaving: boolean) => void
 }) {
   const { locale, t } = useTranslation()
-  const tagsQuery = useQuery({
-    queryKey: tagsQueryKey,
-    queryFn: () => library.tag.list(),
-  })
-  const serverTree = useMemo(() => tagsQuery.data ?? [], [tagsQuery.data])
+  const [isSaving, setIsSaving] = useState(false)
+  const [frozenServerTree, setFrozenServerTree] = useState<
+    TagTreeNode[] | null
+  >(null)
+  const liveServerTree = tagTreeRegion.data ?? EMPTY_TAG_TREE
+  const serverTree = frozenServerTree ?? liveServerTree
   const [query, setQueryState] = useState("")
   const [active, setActive] = useState<ActiveDialog | null>(null)
   const [pendingCreates, setPendingCreates] = useState<PendingCreate[]>([])
@@ -168,118 +176,13 @@ function TagManageForm({
     ]
   )
   const pendingCount = countTagChanges(preparedChanges)
-  const queryClient = useQueryClient()
-  const saveMutation = useMutation({
-    mutationFn: commitTagChanges,
-    onMutate: () => onSavingChange(true),
-    onError: (error, changes) => {
-      if (!(error instanceof TagManageCommitError)) return
-      const createdDraftIds = new Set(error.progress.createdIds.keys())
-      const movedIds = new Set(error.progress.movedIds)
-      const renamedIds = new Set(error.progress.renamedIds)
-      const recoloredIds = new Set(error.progress.recoloredIds)
-      const deletedIds = new Set(error.progress.deletedIds)
-      const removedIds = new Set<string>()
-      for (const [id, strategy] of [
-        ...changes.earlyDeletes,
-        ...changes.lateDeletes,
-      ]) {
-        if (!deletedIds.has(id)) continue
-        const tag = findTag(tree, id)
-        if (strategy === "CASCADE" && tag) {
-          for (const descendantId of collectSubtreeIds(tag)) {
-            removedIds.add(descendantId)
-          }
-        } else {
-          removedIds.add(id)
-        }
-      }
-      setPendingRenames(
-        (current) =>
-          new Map(
-            [...current].filter(
-              ([id]) => !renamedIds.has(id) && !removedIds.has(id)
-            )
-          )
-      )
-      setPendingRecolors(
-        (current) =>
-          new Map(
-            [...current].filter(
-              ([id]) => !recoloredIds.has(id) && !removedIds.has(id)
-            )
-          )
-      )
-      setPendingMoves(
-        (current) =>
-          new Map(
-            [...current]
-              .filter(([id]) => !movedIds.has(id) && !removedIds.has(id))
-              .map(([id, parentId]) => {
-                const resolvedParentId = resolveParentAfterPartialCommit(
-                  parentId,
-                  deletedIds,
-                  pendingDeletes,
-                  pendingCreates,
-                  tree
-                )
-                return [
-                  id,
-                  resolvedParentId
-                    ? (error.progress.createdIds.get(resolvedParentId) ??
-                      resolvedParentId)
-                    : null,
-                ]
-              })
-          )
-      )
-      setPendingDeletes(
-        (current) => new Map([...current].filter(([id]) => !removedIds.has(id)))
-      )
-      setPendingCreates((current) =>
-        current
-          .filter(
-            (create) =>
-              !createdDraftIds.has(create.draftId) &&
-              !removedIds.has(create.draftId)
-          )
-          .map((create) => {
-            const committedParentId = resolveParentAfterPartialCommit(
-              create.parent_id,
-              deletedIds,
-              pendingDeletes,
-              pendingCreates,
-              tree
-            )
-            return {
-              ...create,
-              parent_id: committedParentId
-                ? (error.progress.createdIds.get(committedParentId) ??
-                  committedParentId)
-                : null,
-            }
-          })
-      )
-    },
-    onSettled: async (_data, error) => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: tagsQueryKey }),
-        queryClient.invalidateQueries({
-          predicate: (cachedQuery) =>
-            cachedQuery.queryKey[0] === booksQueryKey[0] &&
-            cachedQuery.queryKey[2] === "tags",
-        }),
-      ])
-      onSavingChange(false)
-      if (!error) onClose()
-    },
-  })
 
   const stageCreate = (definition: TagDefinitionInput) => {
+    const id = definition.id ?? crypto.randomUUID()
     if (definition.parent_id) expand(definition.parent_id)
     setPendingCreates((current) => [
       ...current,
-      { ...definition, draftId: `draft:${crypto.randomUUID()}` },
+      { ...definition, id, draftId: `draft:${id}` },
     ])
   }
 
@@ -416,7 +319,7 @@ function TagManageForm({
   }
 
   const { isDragging, startDrag } = useTagTreeDrag({
-    isSaving: saveMutation.isPending,
+    isSaving,
     pendingDeletes,
     cascadeDeletedIds,
     pendingRenames,
@@ -424,13 +327,123 @@ function TagManageForm({
     onMove: stageMove,
   })
 
-  const submit = () => {
-    if (saveMutation.isPending) return
+  const submit = async () => {
+    if (isSaving) return
     if (pendingCount === 0) {
       onClose()
       return
     }
-    saveMutation.mutate(preparedChanges)
+
+    const preCommitTree = tree
+    const changesToCommit = preparedChanges
+    const snapshotDeletes = pendingDeletes
+    const snapshotCreates = pendingCreates
+
+    setFrozenServerTree(serverTree)
+    setIsSaving(true)
+    onSavingChange(true)
+    let failed = false
+    try {
+      await commitTagChanges(changesToCommit)
+    } catch (error) {
+      failed = true
+      if (error instanceof TagManageCommitError) {
+        const createdDraftIds = new Set(error.progress.createdIds.keys())
+        const movedIds = new Set(error.progress.movedIds)
+        const renamedIds = new Set(error.progress.renamedIds)
+        const recoloredIds = new Set(error.progress.recoloredIds)
+        const deletedIds = new Set(error.progress.deletedIds)
+        const removedIds = new Set<string>()
+        for (const [id, strategy] of [
+          ...changesToCommit.earlyDeletes,
+          ...changesToCommit.lateDeletes,
+        ]) {
+          if (!deletedIds.has(id)) continue
+          const tag = findTag(preCommitTree, id)
+          if (strategy === "CASCADE" && tag) {
+            for (const descendantId of collectSubtreeIds(tag)) {
+              removedIds.add(descendantId)
+            }
+          } else {
+            removedIds.add(id)
+          }
+        }
+        setPendingRenames(
+          (current) =>
+            new Map(
+              [...current].filter(
+                ([id]) => !renamedIds.has(id) && !removedIds.has(id)
+              )
+            )
+        )
+        setPendingRecolors(
+          (current) =>
+            new Map(
+              [...current].filter(
+                ([id]) => !recoloredIds.has(id) && !removedIds.has(id)
+              )
+            )
+        )
+        setPendingMoves(
+          (current) =>
+            new Map(
+              [...current]
+                .filter(([id]) => !movedIds.has(id) && !removedIds.has(id))
+                .map(([id, parentId]) => {
+                  const resolvedParentId = resolveParentAfterPartialCommit(
+                    parentId,
+                    deletedIds,
+                    snapshotDeletes,
+                    snapshotCreates,
+                    preCommitTree
+                  )
+                  return [
+                    id,
+                    resolvedParentId
+                      ? (error.progress.createdIds.get(resolvedParentId) ??
+                        resolvedParentId)
+                      : null,
+                  ]
+                })
+            )
+        )
+        setPendingDeletes(
+          (current) =>
+            new Map([...current].filter(([id]) => !removedIds.has(id)))
+        )
+        setPendingCreates((current) =>
+          current
+            .filter(
+              (create) =>
+                !createdDraftIds.has(create.draftId) &&
+                !removedIds.has(create.draftId)
+            )
+            .map((create) => {
+              const committedParentId = resolveParentAfterPartialCommit(
+                create.parent_id,
+                deletedIds,
+                snapshotDeletes,
+                snapshotCreates,
+                preCommitTree
+              )
+              return {
+                ...create,
+                parent_id: committedParentId
+                  ? (error.progress.createdIds.get(committedParentId) ??
+                    committedParentId)
+                  : null,
+              }
+            })
+        )
+      }
+    } finally {
+      setFrozenServerTree(null)
+      setIsSaving(false)
+      onSavingChange(false)
+    }
+    if (!failed) {
+      onClose()
+    }
   }
 
   const toggleSelect = (node: TagTreeNode, checked: boolean) =>
@@ -464,7 +477,7 @@ function TagManageForm({
       coveredByCascade={
         cascadeDeletedIds.has(node.id) && !pendingDeletes.has(node.id)
       }
-      disabled={saveMutation.isPending}
+      disabled={isSaving}
       dragging={isDragging}
       onStageRename={stageRename}
       onStageRecolor={stageRecolor}
@@ -485,7 +498,7 @@ function TagManageForm({
         title={t("local.tag.manage")}
         start={
           <DialogClose
-            disabled={saveMutation.isPending}
+            disabled={isSaving}
             render={<Button variant="ghost" size="sm" />}
           >
             {t("local.common.cancel")}
@@ -494,11 +507,13 @@ function TagManageForm({
         end={
           <Button
             size="sm"
-            disabled={saveMutation.isPending}
-            aria-busy={saveMutation.isPending}
-            onClick={submit}
+            disabled={isSaving || tagTreeRegion.status !== "ready"}
+            aria-busy={isSaving}
+            onClick={() => {
+              void submit()
+            }}
           >
-            {saveMutation.isPending && (
+            {isSaving && (
               <LoaderCircle aria-hidden="true" className="animate-spin" />
             )}
             {t("local.common.done")}
@@ -508,7 +523,7 @@ function TagManageForm({
 
       <TagSearchBar
         query={query}
-        disabled={saveMutation.isPending}
+        disabled={isSaving}
         onQueryChange={setQuery}
         onDefine={() => setActive({ kind: "create", parentId: null })}
       />
@@ -516,11 +531,7 @@ function TagManageForm({
       <TagTreeBox
         tree={tree}
         visibleTree={visibleTree}
-        isLoading={tagsQuery.isPending}
-        isError={tagsQuery.isError}
-        errorMessage={t("local.tag.load_failed")}
-        isRetrying={tagsQuery.isFetching}
-        onRetry={() => void tagsQuery.refetch()}
+        isLoading={tagTreeRegion.status !== "ready" && frozenServerTree === null}
         multiselectable
         renderRow={(node) => renderRow(node, 0)}
       />
@@ -545,7 +556,7 @@ function TagManageForm({
         <Button
           type="button"
           variant="outline"
-          disabled={selectedRoots.length === 0 || saveMutation.isPending}
+          disabled={selectedRoots.length === 0 || isSaving}
           className="text-destructive hover:text-destructive"
           onClick={() =>
             setActive({

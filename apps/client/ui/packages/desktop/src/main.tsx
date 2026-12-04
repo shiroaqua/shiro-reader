@@ -1,6 +1,5 @@
 import { StrictMode, Suspense, lazy } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ErrorBoundary } from "@shiro/ui-shared/components/error-boundary"
 import { setAppLocaleOverride, type Locale } from "@shiro/ui-shared/lib/i18n"
 import "./index.css"
@@ -12,16 +11,6 @@ const LazyDesktopReaderApp = lazy(() =>
     default: mod.DesktopReaderApp,
   }))
 )
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 30_000,
-      refetchOnWindowFocus: false,
-      retry: false,
-    },
-  },
-})
 
 export function resolveReaderWindowId(
   search: string | undefined = typeof window !== "undefined"
@@ -60,15 +49,13 @@ export function renderDesktopEntrypoint(
   root.render(
     <StrictMode>
       <ErrorBoundary>
-        <QueryClientProvider client={queryClient}>
-          <Suspense fallback={null}>
-            {readerWindowId ? (
-              <LazyDesktopReaderApp windowId={readerWindowId} />
-            ) : (
-              <LazyDesktopApp />
-            )}
-          </Suspense>
-        </QueryClientProvider>
+        <Suspense fallback={null}>
+          {readerWindowId ? (
+            <LazyDesktopReaderApp windowId={readerWindowId} />
+          ) : (
+            <LazyDesktopApp />
+          )}
+        </Suspense>
       </ErrorBoundary>
     </StrictMode>
   )

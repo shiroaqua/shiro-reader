@@ -7,15 +7,15 @@ import type {
 } from "@shiro/ui-shared/api/tauri-bridge"
 import type { RustErrorEvent } from "@shiro/ui-shared/lib/error-notifications"
 import type { Locale } from "@shiro/ui-shared/lib/i18n"
-import { LANGUAGE_OPTIONS } from "@shiro/ui-shared/lib/tag-value-patterns"
 import type {
   ArchivedBook,
   Book,
+  BookDetail,
   BookMetadata,
   BookTag,
+  BookTagIndexEntry,
   Tag,
   TagTreeNode,
-  TagValueType,
 } from "@shiro/ui-shared/lib/types"
 
 let idCounter = 0
@@ -29,25 +29,16 @@ export function resetBuilderIds() {
   idCounter = 0
 }
 
-export const LANGUAGE_VALUE_REGEX = `^(?:${LANGUAGE_OPTIONS.map(({ code }) => code).join("|")})$`
+import {
+  LANGUAGE_VALUE_REGEX,
+  PRESET_TAG_VALUE_REGEXES,
+  presetTagValueRegex,
+} from "@shiro/ui-shared/lib/tag-value-patterns"
 
-export const PRESET_TAG_VALUE_REGEXES: Readonly<
-  Record<TagValueType, string | null>
-> = {
-  none: null,
-  number: "^-?[0-9]+([.][0-9]+)?$",
-  text: null,
-  date: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
-  language: LANGUAGE_VALUE_REGEX,
-  issn_isbn:
-    "^(?:97[89](-?[0-9]){10}|([0-9]-?){9}[0-9Xx]|[0-9]{4}-?[0-9]{3}[0-9Xx])$",
-  clc: "^[A-Z][A-Z0-9]*([.][A-Z0-9]+)*$",
-  ddc: "^[0-9]{3}([.][0-9]+)*$",
-  lcc: "^[A-Z]{1,3}[0-9]{0,4}([.][A-Z0-9]+)*$",
-}
-
-export function presetTagValueRegex(valueType: TagValueType): string | null {
-  return PRESET_TAG_VALUE_REGEXES[valueType]
+export {
+  LANGUAGE_VALUE_REGEX,
+  PRESET_TAG_VALUE_REGEXES,
+  presetTagValueRegex,
 }
 
 export interface CatalogErrorSpec {
@@ -132,10 +123,20 @@ const ERROR_CATALOG_DEFAULTS: Readonly<Record<string, CatalogErrorSpec>> = {
     zh: "作者格式无效。",
     en: "Invalid book author format.",
   },
+  "library.book.file.not_found": {
+    code: 2105,
+    zh: "书籍文件不存在。",
+    en: "Book file not found.",
+  },
   "library.book.file.unsupported": {
     code: 2106,
     zh: "不支持此书籍文件格式。",
     en: "This book file format is not supported.",
+  },
+  "library.book.file.not_downloaded": {
+    code: 2109,
+    zh: "书籍文件尚未下载到本地。",
+    en: "The book file has not been downloaded to this device.",
   },
   "library.tag.missing_name": {
     code: 2202,
@@ -235,7 +236,7 @@ const ERROR_CATALOG_DEFAULTS: Readonly<Record<string, CatalogErrorSpec>> = {
   "common.unknown_error": {
     code: 9999,
     zh: "发生未知错误，请重试。",
-    en: "An unknown error occurred. Please try again.",
+    en: "An unknown error occurred. Please try again later.",
   },
 }
 
@@ -261,11 +262,16 @@ export function makeBook(overrides: Partial<Book> = {}): Book {
     title: `Book ${id}`,
     file_hash: `hash-${id}`,
     book_type: "EPUB",
+    file_size: 1_048_576,
+    sync_state: "local_only",
+    has_local_file: true,
     created_at: overrides.created_at ?? timestamp,
     updated_at: timestamp,
     ...overrides,
   }
 }
+
+export const buildBook = makeBook
 
 export function makeBookMetadata(
   overrides: Partial<BookMetadata> = {}
@@ -290,6 +296,8 @@ export function makeBookMetadata(
   }
 }
 
+export const buildBookMetadata = makeBookMetadata
+
 export function makeArchivedBook(
   overrides: Partial<ArchivedBook> = {}
 ): ArchivedBook {
@@ -300,6 +308,43 @@ export function makeArchivedBook(
     ...overrides,
   }
 }
+
+export const buildArchivedBook = makeArchivedBook
+
+export function makeBookDetail(
+  overrides: Partial<BookDetail> & { readonly book_id?: string | undefined } = {}
+): BookDetail {
+  const { book_id, metadata: metadataOverride, tags, ...rest } = overrides
+  const resolvedBookId =
+    metadataOverride?.book_id ?? book_id ?? nextId("book")
+  const metadata = makeBookMetadata({
+    book_id: resolvedBookId,
+    ...metadataOverride,
+  })
+  return {
+    title: `Book ${resolvedBookId}`,
+    file_hash: `hash-${resolvedBookId}`,
+    metadata,
+    tags: tags ? tags.map((tag) => ({ ...tag })) : [],
+    sync_state: "local_only",
+    has_local_file: true,
+    ...rest,
+  }
+}
+
+export const buildBookDetail = makeBookDetail
+
+export function makeBookTagIndexEntry(
+  overrides: Partial<BookTagIndexEntry> = {}
+): BookTagIndexEntry {
+  const bookId = overrides.book_id ?? nextId("book")
+  return {
+    book_id: bookId,
+    tags: overrides.tags ? overrides.tags.map((tag) => ({ ...tag })) : [],
+  }
+}
+
+export const buildBookTagIndexEntry = makeBookTagIndexEntry
 
 export function makeTag(overrides: Partial<Tag> = {}): Tag {
   const id = overrides.id ?? nextId("tag")
@@ -321,6 +366,8 @@ export function makeTag(overrides: Partial<Tag> = {}): Tag {
   }
 }
 
+export const buildTag = makeTag
+
 export function makeTagNode(overrides: Partial<TagTreeNode> = {}): TagTreeNode {
   const { children = [], ...tagOverrides } = overrides
   const tag = makeTag(tagOverrides)
@@ -333,12 +380,16 @@ export function makeTagNode(overrides: Partial<TagTreeNode> = {}): TagTreeNode {
   }
 }
 
+export const buildTagNode = makeTagNode
+
 export function makeBookTag(
   tagId: string,
   value: string | null = null
 ): BookTag {
   return { tag_id: tagId, value }
 }
+
+export const buildBookTag = makeBookTag
 
 export function makeCommandErrorPayload(
   overrides: Partial<CommandErrorPayload> = {}

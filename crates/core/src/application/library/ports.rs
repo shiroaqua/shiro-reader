@@ -26,6 +26,58 @@ use tokio::io::AsyncRead;
 
 pub type CoverByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send + 'static>>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LibraryInvalidation {
+    BookAdded {
+        book_id: BookId,
+        has_tags: bool,
+    },
+    BookRenamed {
+        book_id: BookId,
+    },
+    BookMetadataEdited {
+        book_id: BookId,
+    },
+    BookSyncStateChanged {
+        book_id: BookId,
+    },
+    BooksArchived {
+        book_ids: Vec<BookId>,
+    },
+    BookRestored {
+        book_id: BookId,
+    },
+    ArchivedBooksPurged {
+        book_ids: Vec<BookId>,
+    },
+    BookBookmarksChanged {
+        book_id: BookId,
+    },
+    BookHighlightsChanged {
+        book_id: BookId,
+    },
+    TagTreeChanged,
+    TagUndefined,
+    BookTagBindingsChanged {
+        book_id: BookId,
+    },
+    BookFileStored {
+        file_hash: Hash,
+    },
+}
+
+pub trait InvalidationSink: Send + Sync {
+    fn invalidate(&self, invalidation: LibraryInvalidation);
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct NoopInvalidationSink;
+
+impl InvalidationSink for NoopInvalidationSink {
+    #[inline]
+    fn invalidate(&self, _invalidation: LibraryInvalidation) {}
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum BookRepositoryError {
     #[error("book not found")]
@@ -50,6 +102,8 @@ pub enum BookRepositoryError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BookWriteGuard {
     pub file_hash: Hash,
+    pub book_type: BookType,
+    pub page_count: Option<u32>,
     pub is_archived: bool,
 }
 
@@ -67,12 +121,12 @@ pub trait BookTransaction: Send {
     fn create_book(
         &mut self,
         book: Book,
-    ) -> impl Future<Output = Result<Book, BookRepositoryError>> + Send;
+    ) -> impl Future<Output = Result<(), BookRepositoryError>> + Send;
 
     fn create_metadata(
         &mut self,
         metadata: BookMetadata,
-    ) -> impl Future<Output = Result<BookMetadata, BookRepositoryError>> + Send;
+    ) -> impl Future<Output = Result<(), BookRepositoryError>> + Send;
 
     fn find_book_write_guard(
         &mut self,
@@ -142,7 +196,7 @@ pub trait BookTransaction: Send {
     fn create_bookmark(
         &mut self,
         bookmark: Bookmark,
-    ) -> impl Future<Output = Result<Bookmark, BookRepositoryError>> + Send;
+    ) -> impl Future<Output = Result<(), BookRepositoryError>> + Send;
 
     fn apply_bookmark_change(
         &mut self,
@@ -168,7 +222,7 @@ pub trait BookTransaction: Send {
     fn create_span(
         &mut self,
         span: BookSpan,
-    ) -> impl Future<Output = Result<BookSpan, BookRepositoryError>> + Send;
+    ) -> impl Future<Output = Result<(), BookRepositoryError>> + Send;
 
     fn apply_span_change(
         &mut self,
@@ -204,9 +258,9 @@ pub trait TagRepository: Clone + Send + Sync + 'static {
         Self: 'a;
 
     fn create(
-        &mut self,
+        &self,
         definition: TagDefinition,
-    ) -> impl Future<Output = Result<TagDefinition, TagRepositoryError>> + Send;
+    ) -> impl Future<Output = Result<(), TagRepositoryError>> + Send;
 
     fn begin_transaction(
         &mut self,
@@ -379,4 +433,14 @@ pub trait BookFileStore: Send + Sync + 'static {
         &self,
         hash: &Hash,
     ) -> impl Future<Output = BookNavigation> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noop_invalidation_sink_is_zero_sized() {
+        assert_eq!(std::mem::size_of::<NoopInvalidationSink>(), 0);
+    }
 }

@@ -9,10 +9,10 @@ pub struct RegisterUserCommand {
 
 impl RegisterUserCommand {
     pub fn new(name: String, password: String) -> Self {
-        Self::new_with_id(Uuid::now_v7().to_string(), name, password)
+        Self::with_id(Uuid::now_v7().to_string(), name, password)
     }
 
-    pub fn new_with_id(id: String, name: String, password: String) -> Self {
+    pub fn with_id(id: String, name: String, password: String) -> Self {
         Self { id, name, password }
     }
 

@@ -3,30 +3,47 @@ import {
   isCommandErrorPayload,
   type CommandErrorPayload,
   type ImportPanelSnapshot,
-  type RestoreBooksResult,
 } from "@shiro/ui-shared/api/tauri-bridge"
+import type {
+  BookmarkItem,
+  HighlightItem,
+} from "@shiro/ui-shared/features/reader/contracts/annotations"
 import type { RustErrorEvent } from "@shiro/ui-shared/lib/error-notifications"
 import type { Locale } from "@shiro/ui-shared/lib/i18n"
 import { isValueValid } from "@shiro/ui-shared/lib/tag-value-patterns"
 import type {
   ArchivedBook,
   Book,
+  BookDetail,
   BookMetadata,
-  EditableBookMetadata,
+  BookSyncState,
   BookTag,
+  BookTagIndexEntry,
+  EditableBookMetadata,
   Tag,
   TagDefinitionInput,
   TagTreeNode,
   TagValueType,
   UndefineTagStrategy,
 } from "@shiro/ui-shared/lib/types"
+import type {
+  LibraryRegion,
+  LibraryRegionFrame,
+} from "@shiro/ui-shared/region/types"
 import {
+  makeBook,
   makeCommandErrorPayload,
   makeImportSnapshot,
   makeRustErrorEvent,
   nextId,
   presetTagValueRegex,
 } from "./builders"
+import type {
+  ChannelSink,
+  LibraryRegionProvider,
+  RegionHostController,
+  RegionInvalidationOptions,
+} from "./mock-tauri"
 
 type ImportListener = (snapshot: ImportPanelSnapshot) => void
 type RustErrorListener = (event: RustErrorEvent) => void
@@ -37,12 +54,29 @@ function normalizeBookFormat(bookType: string): BookFormat {
   return bookType.toUpperCase() === "PDF" ? "PDF" : "EPUB"
 }
 
-export class FakeLibrary {
+export interface RegisterCloudBookInput {
+  readonly id?: string | undefined
+  readonly title?: string | undefined
+  readonly file_hash?: string | undefined
+  readonly book_type?: BookFormat | undefined
+  readonly file_size?: number | undefined
+  readonly page_count?: number | null | undefined
+  readonly created_at?: string | undefined
+  readonly updated_at?: string | undefined
+  readonly metadata?: Partial<BookMetadata> | undefined
+  readonly tags?: readonly BookTag[] | undefined
+}
+
+export class FakeLibrary implements LibraryRegionProvider {
   private books = new Map<string, Book>()
   private metadata = new Map<string, BookMetadata>()
   private archive = new Map<string, ArchivedBook>()
   private tags = new Map<string, Tag>()
   private bindings = new Map<string, Map<string, BookTag>>()
+  private bookmarks = new Map<string, BookmarkItem[]>()
+  private highlights = new Map<string, HighlightItem[]>()
+  private localFileHashes = new Set<string>()
+  private regionHost: RegionHostController | null = null
   private importListeners = new Set<ImportListener>()
   private errorListeners = new Set<RustErrorListener>()
   private emittedErrorIds = new Set<string>()
@@ -58,18 +92,42 @@ export class FakeLibrary {
   ) => Promise<ImportPanelSnapshot>
   private coverBaseUrl = "shiro-cover://localhost/book/"
 
+  bindRegionHost(host: RegionHostController) {
+    this.regionHost = host
+  }
+
+  unbindRegionHost(host: RegionHostController) {
+    if (this.regionHost === host) {
+      this.regionHost = null
+    }
+  }
+
   setLocale(locale: Locale): this {
     this.locale = locale
     return this
   }
 
   seedBooks(items: readonly Book[]): this {
+    const affectedRegions: LibraryRegion[] = [{ kind: "bookshelf" }]
     for (const book of items) {
       const bookType = normalizeBookFormat(book.book_type)
-      this.books.set(book.id, { ...book, book_type: bookType })
-      if (!this.metadata.has(book.id)) {
-        this.metadata.set(book.id, {
-          book_id: book.id,
+      const hasLocalFile = book.has_local_file ?? true
+      const normalized: Book = {
+        ...book,
+        book_type: bookType,
+        file_size: book.file_size ?? 1_048_576,
+        sync_state: book.sync_state ?? "local_only",
+        has_local_file: hasLocalFile,
+      }
+      if (hasLocalFile) {
+        this.localFileHashes.add(normalized.file_hash)
+      } else {
+        this.localFileHashes.delete(normalized.file_hash)
+      }
+      this.books.set(normalized.id, normalized)
+      if (!this.metadata.has(normalized.id)) {
+        this.metadata.set(normalized.id, {
+          book_id: normalized.id,
           subtitle: null,
           authors: [],
           publisher: null,
@@ -78,34 +136,52 @@ export class FakeLibrary {
           description: null,
           identifier: null,
           book_type: bookType,
-          file_size: 1_048_576,
+          file_size: normalized.file_size,
           page_count: bookType === "PDF" ? 10 : null,
-          created_at: book.created_at,
-          updated_at: book.updated_at,
+          created_at: normalized.created_at,
+          updated_at: normalized.updated_at,
         })
       }
+      affectedRegions.push({ kind: "book_detail", bookId: normalized.id })
     }
+    this.notifyInvalidation(affectedRegions)
     return this
   }
 
   seedMetadata(items: readonly BookMetadata[]): this {
+    const affectedRegions: LibraryRegion[] = []
     for (const item of items) {
       this.metadata.set(item.book_id, {
         ...item,
         book_type: normalizeBookFormat(item.book_type),
         authors: [...item.authors],
       })
+      affectedRegions.push({ kind: "book_detail", bookId: item.book_id })
     }
+    this.notifyInvalidation(affectedRegions)
     return this
   }
 
   seedArchive(items: readonly ArchivedBook[]): this {
+    const affectedRegions: LibraryRegion[] = [{ kind: "archived_books" }]
     for (const item of items) {
-      this.archive.set(item.id, {
+      const hasLocalFile = item.has_local_file ?? true
+      const normalized: ArchivedBook = {
         ...item,
         book_type: normalizeBookFormat(item.book_type),
-      })
+        file_size: item.file_size ?? 1_048_576,
+        sync_state: item.sync_state ?? "local_only",
+        has_local_file: hasLocalFile,
+      }
+      if (hasLocalFile) {
+        this.localFileHashes.add(normalized.file_hash)
+      } else {
+        this.localFileHashes.delete(normalized.file_hash)
+      }
+      this.archive.set(normalized.id, normalized)
+      affectedRegions.push({ kind: "book_detail", bookId: normalized.id })
     }
+    this.notifyInvalidation(affectedRegions)
     return this
   }
 
@@ -118,6 +194,9 @@ export class FakeLibrary {
       }
     }
     insert(nodes, null)
+    this.notifyInvalidation([{ kind: "tag_tree" }], {
+      includeAllActiveBookDetails: true,
+    })
     return this
   }
 
@@ -127,7 +206,233 @@ export class FakeLibrary {
       map.set(binding.tag_id, { ...binding })
     }
     this.bindings.set(bookId, map)
+    this.notifyInvalidation([
+      { kind: "bookshelf_tag_index" },
+      { kind: "book_detail", bookId },
+    ])
     return this
+  }
+
+  seedBookmarks(bookId: string, items: readonly BookmarkItem[]): this {
+    this.bookmarks.set(
+      bookId,
+      items.map((item) => structuredClone(item))
+    )
+    this.notifyInvalidation([{ kind: "book_bookmarks", bookId }])
+    return this
+  }
+
+  seedHighlights(bookId: string, items: readonly HighlightItem[]): this {
+    this.highlights.set(
+      bookId,
+      items.map((item) => structuredClone(item))
+    )
+    this.notifyInvalidation([{ kind: "book_highlights", bookId }])
+    return this
+  }
+
+  completeLocalImport(
+    bookOverrides: Partial<Book> = {},
+    metadataOverrides?: Partial<BookMetadata>
+  ): Book {
+    const imported = makeBook({
+      sync_state: "local_only",
+      has_local_file: true,
+      ...bookOverrides,
+    })
+    this.localFileHashes.add(imported.file_hash)
+    const normalized: Book = {
+      ...imported,
+      book_type: normalizeBookFormat(imported.book_type),
+      has_local_file: true,
+      sync_state: "local_only",
+    }
+    this.books.set(normalized.id, normalized)
+    this.metadata.set(normalized.id, {
+      book_id: normalized.id,
+      subtitle: null,
+      authors: [],
+      publisher: null,
+      published_date: null,
+      language: null,
+      description: null,
+      identifier: null,
+      book_type: normalized.book_type,
+      file_size: normalized.file_size,
+      page_count: normalized.book_type === "PDF" ? 10 : null,
+      created_at: normalized.created_at,
+      updated_at: normalized.updated_at,
+      ...metadataOverrides,
+    })
+    this.notifyInvalidation([
+      { kind: "bookshelf" },
+      { kind: "book_detail", bookId: normalized.id },
+    ])
+    return { ...normalized }
+  }
+
+  registerCloudBook(input: RegisterCloudBookInput = {}): Book {
+    const id = input.id ?? nextId("cloud-book")
+    const timestamp = input.updated_at ?? "2026-01-15T10:00:00.000Z"
+    const fileHash = input.file_hash ?? `cloud-hash-${id}`
+    const bookType = input.book_type ?? "EPUB"
+    const fileSize = input.file_size ?? 1_048_576
+    const hasLocalFile = this.localFileHashes.has(fileHash)
+    const created: Book = {
+      id,
+      title: input.title ?? `Cloud Book ${id}`,
+      file_hash: fileHash,
+      book_type: bookType,
+      file_size: fileSize,
+      sync_state: "cloud_synced",
+      has_local_file: hasLocalFile,
+      created_at: input.created_at ?? timestamp,
+      updated_at: timestamp,
+    }
+    this.books.set(id, created)
+    this.metadata.set(id, {
+      book_id: id,
+      subtitle: null,
+      authors: [],
+      publisher: null,
+      published_date: null,
+      language: null,
+      description: null,
+      identifier: null,
+      book_type: bookType,
+      file_size: fileSize,
+      page_count:
+        input.page_count !== undefined
+          ? input.page_count
+          : bookType === "PDF"
+            ? 10
+            : null,
+      created_at: created.created_at,
+      updated_at: created.updated_at,
+      ...input.metadata,
+    })
+
+    const regions: LibraryRegion[] = [
+      { kind: "bookshelf" },
+      { kind: "book_detail", bookId: id },
+    ]
+    if (input.tags && input.tags.length > 0) {
+      const map = new Map<string, BookTag>()
+      for (const tag of input.tags) {
+        map.set(tag.tag_id, { ...tag })
+      }
+      this.bindings.set(id, map)
+      regions.push({ kind: "bookshelf_tag_index" })
+    }
+    this.notifyInvalidation(regions)
+    return { ...created }
+  }
+
+  uploadBookFile(fileHash: string): this {
+    this.localFileHashes.add(fileHash)
+    for (const [id, book] of this.books.entries()) {
+      if (book.file_hash === fileHash && !book.has_local_file) {
+        this.books.set(id, { ...book, has_local_file: true })
+      }
+    }
+    for (const [id, archived] of this.archive.entries()) {
+      if (archived.file_hash === fileHash && !archived.has_local_file) {
+        this.archive.set(id, { ...archived, has_local_file: true })
+      }
+    }
+    this.notifyInvalidation(
+      [{ kind: "bookshelf" }, { kind: "archived_books" }],
+      { includeAllActiveBookDetails: true }
+    )
+    return this
+  }
+
+  removeLocalBookFile(fileHash: string): this {
+    this.localFileHashes.delete(fileHash)
+    for (const [id, book] of this.books.entries()) {
+      if (book.file_hash === fileHash && book.has_local_file) {
+        this.books.set(id, { ...book, has_local_file: false })
+      }
+    }
+    for (const [id, archived] of this.archive.entries()) {
+      if (archived.file_hash === fileHash && archived.has_local_file) {
+        this.archive.set(id, { ...archived, has_local_file: false })
+      }
+    }
+    this.notifyInvalidation(
+      [{ kind: "bookshelf" }, { kind: "archived_books" }],
+      { includeAllActiveBookDetails: true }
+    )
+    return this
+  }
+
+  markBookCloudSynced(id: string): void {
+    if (this.archive.has(id)) {
+      throw this.dispatchCommandError({
+        key: "library.book.already_archived",
+        itemId: id,
+      })
+    }
+    const current = this.requireBook(id)
+    if (current.sync_state === "cloud_synced") {
+      return
+    }
+    const updatedAt = new Date().toISOString()
+    this.books.set(id, {
+      ...current,
+      sync_state: "cloud_synced",
+      updated_at: updatedAt,
+    })
+    this.notifyInvalidation([
+      { kind: "bookshelf" },
+      { kind: "archived_books" },
+      { kind: "book_detail", bookId: id },
+    ])
+  }
+
+  markBookLocalOnly(id: string): void {
+    const active = this.books.get(id)
+    if (active) {
+      if (active.sync_state === "local_only") {
+        return
+      }
+      const updatedAt = new Date().toISOString()
+      this.books.set(id, {
+        ...active,
+        sync_state: "local_only",
+        updated_at: updatedAt,
+      })
+      this.notifyInvalidation([
+        { kind: "bookshelf" },
+        { kind: "archived_books" },
+        { kind: "book_detail", bookId: id },
+      ])
+      return
+    }
+
+    const archived = this.archive.get(id)
+    if (archived) {
+      if (archived.sync_state === "local_only") {
+        return
+      }
+      const updatedAt = new Date().toISOString()
+      this.archive.set(id, {
+        ...archived,
+        sync_state: "local_only",
+        updated_at: updatedAt,
+      })
+      this.notifyInvalidation([
+        { kind: "bookshelf" },
+        { kind: "archived_books" },
+        { kind: "book_detail", bookId: id },
+      ])
+      return
+    }
+
+    throw this.dispatchCommandError({
+      key: "library.book.not_found",
+      itemId: id,
+    })
   }
 
   setImportSnapshot(snapshot: ImportPanelSnapshot): this {
@@ -166,7 +471,9 @@ export class FakeLibrary {
    * `shiro://error`, and returns a `CommandError` ready to throw.
    */
   dispatchCommandError(
-    overrides: Partial<CommandErrorPayload> & { message?: string } = {}
+    overrides: Partial<CommandErrorPayload> & {
+      message?: string | undefined
+    } = {}
   ): CommandError {
     const { message, ...payloadOverrides } = overrides
     const payload = makeCommandErrorPayload(payloadOverrides)
@@ -207,13 +514,123 @@ export class FakeLibrary {
     return [...this.tags.values()].map((tag) => ({ ...tag }))
   }
 
+  getTagTree(): TagTreeNode[] {
+    return this.buildTagTree(null)
+  }
+
   getBookTags(bookId: string): BookTag[] {
     return [...(this.bindings.get(bookId)?.values() ?? [])].map((item) => ({
       ...item,
     }))
   }
 
-  booksList = async (): Promise<Book[]> => this.getBooks()
+  getBookMetadata(id: string): BookMetadata | null {
+    const book = this.books.get(id)
+    if (!book) return null
+    return this.ensureMetadataForBook(book)
+  }
+
+  getBookDetail(id: string): BookDetail | null {
+    return this.projectBookDetail(id)
+  }
+
+  projectBookshelf(): Book[] {
+    return this.getBooks()
+  }
+
+  projectArchivedBooks(): ArchivedBook[] {
+    return this.getArchive()
+  }
+
+  projectTagTree(): TagTreeNode[] {
+    return this.buildTagTree(null)
+  }
+
+  projectBookshelfTagIndex(): BookTagIndexEntry[] {
+    const entries: BookTagIndexEntry[] = []
+    for (const book of this.books.values()) {
+      const tags = this.getBookTags(book.id)
+      if (tags.length > 0) {
+        entries.push({
+          book_id: book.id,
+          tags,
+        })
+      }
+    }
+    return entries
+  }
+
+  projectBookDetail(bookId: string): BookDetail | null {
+    const book = this.books.get(bookId)
+    if (!book) {
+      return null
+    }
+    return {
+      title: book.title,
+      file_hash: book.file_hash,
+      metadata: this.ensureMetadataForBook(book),
+      tags: this.getBookTags(bookId),
+      sync_state: book.sync_state,
+      has_local_file: book.has_local_file,
+    }
+  }
+
+  projectBookBookmarks(bookId: string): BookmarkItem[] {
+    if (this.archive.has(bookId)) {
+      return []
+    }
+    return (this.bookmarks.get(bookId) ?? []).map((item) =>
+      structuredClone(item)
+    )
+  }
+
+  projectBookHighlights(bookId: string): HighlightItem[] {
+    if (this.archive.has(bookId)) {
+      return []
+    }
+    return (this.highlights.get(bookId) ?? []).map((item) =>
+      structuredClone(item)
+    )
+  }
+
+  isBookArchived(bookId: string): boolean {
+    return this.archive.has(bookId)
+  }
+
+  getBookFileState(bookId: string): {
+    readonly syncState: BookSyncState
+    readonly hasLocalFile: boolean
+  } | null {
+    const active = this.books.get(bookId)
+    if (active) {
+      return {
+        syncState: active.sync_state,
+        hasLocalFile: active.has_local_file,
+      }
+    }
+    const archived = this.archive.get(bookId)
+    if (archived) {
+      return {
+        syncState: archived.sync_state,
+        hasLocalFile: archived.has_local_file,
+      }
+    }
+    return null
+  }
+
+  librarySessionConnect = async (
+    channel: ChannelSink<LibraryRegionFrame>
+  ): Promise<void> => {
+    this.regionHost?.connectSession(channel)
+  }
+
+  librarySubscribe = async (region: LibraryRegion): Promise<void> => {
+    this.regionHost?.subscribeRegion(region)
+  }
+
+  libraryUnsubscribe = async (region: LibraryRegion): Promise<void> => {
+    this.regionHost?.unsubscribeRegion(region)
+  }
 
   bookRename = async (id: string, title: string): Promise<void> => {
     const current = this.requireBook(id)
@@ -234,39 +651,19 @@ export class FakeLibrary {
     if (meta) {
       this.metadata.set(id, { ...meta, updated_at: updatedAt })
     }
-  }
-
-  bookMetadataGet = async (id: string): Promise<BookMetadata> => {
-    const book = this.requireBook(id)
-    const existing = this.metadata.get(id)
-    if (existing) {
-      return { ...existing, authors: [...existing.authors] }
-    }
-    const bookType = normalizeBookFormat(book.book_type)
-    const fallback: BookMetadata = {
-      book_id: book.id,
-      subtitle: null,
-      authors: [],
-      publisher: null,
-      published_date: null,
-      language: null,
-      description: null,
-      identifier: null,
-      book_type: bookType,
-      file_size: 1_048_576,
-      page_count: bookType === "PDF" ? 10 : null,
-      created_at: book.created_at,
-      updated_at: book.updated_at,
-    }
-    this.metadata.set(id, fallback)
-    return { ...fallback, authors: [] }
+    this.notifyInvalidation([
+      { kind: "bookshelf" },
+      { kind: "archived_books" },
+      { kind: "book_detail", bookId: id },
+    ])
   }
 
   bookMetadataEdit = async (
     id: string,
     metadata: EditableBookMetadata
   ): Promise<void> => {
-    const current = await this.bookMetadataGet(id)
+    const book = this.requireBook(id)
+    const current = this.ensureMetadataForBook(book)
     this.metadata.set(id, {
       ...current,
       subtitle: metadata.subtitle || null,
@@ -278,38 +675,50 @@ export class FakeLibrary {
       identifier: metadata.identifier || null,
       updated_at: new Date().toISOString(),
     })
+    this.notifyInvalidation([{ kind: "book_detail", bookId: id }])
   }
 
   booksArchive = async (ids: string[]): Promise<void> => {
     const selected = ids.map((id) => this.requireBook(id))
+    for (const book of selected) {
+      if (book.sync_state === "cloud_synced" && !book.has_local_file) {
+        throw this.dispatchCommandError({
+          code: 2109,
+          key: "library.book.file.not_downloaded",
+          itemId: book.id,
+        })
+      }
+    }
     const archivedAt = new Date().toISOString()
+    const affectedRegions: LibraryRegion[] = [
+      { kind: "bookshelf" },
+      { kind: "archived_books" },
+      { kind: "bookshelf_tag_index" },
+    ]
     for (const book of selected) {
       this.books.delete(book.id)
       this.archive.set(book.id, { ...book, archived_at: archivedAt })
+      affectedRegions.push(
+        { kind: "book_detail", bookId: book.id },
+        { kind: "book_bookmarks", bookId: book.id },
+        { kind: "book_highlights", bookId: book.id }
+      )
     }
+    this.notifyInvalidation(affectedRegions)
   }
 
-  archivedBooksList = async (): Promise<ArchivedBook[]> => this.getArchive()
-
-  archivedBooksRestore = async (ids: string[]): Promise<RestoreBooksResult> => {
+  archivedBooksRestore = async (ids: string[]): Promise<void> => {
     const operationId = nextId("op")
-    const restoredIds: string[] = []
-    const failed: RestoreBooksResult["failed"] = []
     for (const id of ids) {
       const archived = this.archive.get(id)
       if (!archived) {
         const key = this.books.has(id)
           ? "library.book.not_archived"
           : "library.book.not_found"
-        const commandError = this.dispatchCommandError({
+        this.dispatchCommandError({
           operationId,
           key,
           itemId: id,
-        })
-        failed.push({
-          bookId: id,
-          restored: false,
-          error: commandError.payload,
         })
         continue
       }
@@ -318,11 +727,6 @@ export class FakeLibrary {
         restoredTitle = this.resolveRestoreTitle(archived.title, operationId, id)
       } catch (error) {
         if (error instanceof CommandError) {
-          failed.push({
-            bookId: id,
-            restored: false,
-            error: error.payload,
-          })
           continue
         }
         throw error
@@ -334,9 +738,15 @@ export class FakeLibrary {
         title: restoredTitle,
         updated_at: archivedAt,
       })
-      restoredIds.push(id)
+      this.notifyInvalidation([
+        { kind: "bookshelf" },
+        { kind: "archived_books" },
+        { kind: "bookshelf_tag_index" },
+        { kind: "book_detail", bookId: id },
+        { kind: "book_bookmarks", bookId: id },
+        { kind: "book_highlights", bookId: id },
+      ])
     }
-    return { operationId, restoredIds, failed }
   }
 
   archivedBooksPurge = async (ids: string[]): Promise<void> => {
@@ -347,12 +757,13 @@ export class FakeLibrary {
       this.archive.delete(id)
       this.metadata.delete(id)
       this.bindings.delete(id)
+      this.bookmarks.delete(id)
+      this.highlights.delete(id)
     }
+    this.notifyInvalidation([{ kind: "archived_books" }])
   }
 
-  tagsList = async (): Promise<TagTreeNode[]> => this.buildTagTree(null)
-
-  tagDefine = async (definition: TagDefinitionInput): Promise<Tag> => {
+  tagDefine = async (definition: TagDefinitionInput): Promise<void> => {
     if (definition.parent_id && !this.tags.has(definition.parent_id)) {
       throw this.dispatchCommandError({
         key: "library.tag.parent_not_found",
@@ -362,14 +773,17 @@ export class FakeLibrary {
     this.ensureNoSiblingConflict(definition.parent_id, definition.name, null)
     const now = new Date().toISOString()
     const created: Tag = {
-      ...definition,
+      id: definition.id ?? nextId("tag"),
+      name: definition.name,
+      parent_id: definition.parent_id,
+      color: definition.color,
+      value_type: definition.value_type,
       value_regex: presetTagValueRegex(definition.value_type),
-      id: nextId("tag"),
       created_at: now,
       updated_at: now,
     }
     this.tags.set(created.id, created)
-    return { ...created }
+    this.notifyInvalidation([{ kind: "tag_tree" }])
   }
 
   tagRename = async (id: string, name: string): Promise<void> => {
@@ -380,6 +794,9 @@ export class FakeLibrary {
       name,
       updated_at: new Date().toISOString(),
     })
+    this.notifyInvalidation([{ kind: "tag_tree" }], {
+      includeAllActiveBookDetails: true,
+    })
   }
 
   tagRecolor = async (id: string, color: string): Promise<void> => {
@@ -388,6 +805,9 @@ export class FakeLibrary {
       ...current,
       color,
       updated_at: new Date().toISOString(),
+    })
+    this.notifyInvalidation([{ kind: "tag_tree" }], {
+      includeAllActiveBookDetails: true,
     })
   }
 
@@ -410,6 +830,9 @@ export class FakeLibrary {
       parent_id: parentId,
       updated_at: new Date().toISOString(),
     })
+    this.notifyInvalidation([{ kind: "tag_tree" }], {
+      includeAllActiveBookDetails: true,
+    })
   }
 
   tagUndefine = async (
@@ -417,11 +840,10 @@ export class FakeLibrary {
     strategy: UndefineTagStrategy
   ): Promise<void> => {
     this.removeTag(id, strategy === "CASCADE")
-  }
-
-  bookTagsList = async (bookId: string): Promise<BookTag[]> => {
-    this.requireBook(bookId)
-    return this.getBookTags(bookId)
+    this.notifyInvalidation(
+      [{ kind: "tag_tree" }, { kind: "bookshelf_tag_index" }],
+      { includeAllActiveBookDetails: true }
+    )
   }
 
   bookTagBind = async (bookId: string, binding: BookTag): Promise<void> => {
@@ -451,11 +873,19 @@ export class FakeLibrary {
       value: tag.value_type === "none" ? null : binding.value,
     })
     this.bindings.set(bookId, map)
+    this.notifyInvalidation([
+      { kind: "bookshelf_tag_index" },
+      { kind: "book_detail", bookId },
+    ])
   }
 
   bookTagUnbind = async (bookId: string, tagId: string): Promise<void> => {
     this.requireBook(bookId)
     this.bindings.get(bookId)?.delete(tagId)
+    this.notifyInvalidation([
+      { kind: "bookshelf_tag_index" },
+      { kind: "book_detail", bookId },
+    ])
   }
 
   listenImportState = async (
@@ -623,11 +1053,20 @@ export class FakeLibrary {
       }
 
     return {
-      books_list: wrap(() => this.booksList()),
+      library_session_connect: wrap((args) =>
+        this.librarySessionConnect(
+          args?.channel as ChannelSink<LibraryRegionFrame>
+        )
+      ),
+      library_subscribe: wrap((args) =>
+        this.librarySubscribe(args?.region as LibraryRegion)
+      ),
+      library_unsubscribe: wrap((args) =>
+        this.libraryUnsubscribe(args?.region as LibraryRegion)
+      ),
       book_rename: wrap((args) =>
         this.bookRename(String(args?.id), String(args?.title))
       ),
-      book_metadata_get: wrap((args) => this.bookMetadataGet(String(args?.id))),
       book_metadata_edit: wrap((args) =>
         this.bookMetadataEdit(
           String(args?.id),
@@ -637,16 +1076,15 @@ export class FakeLibrary {
       books_archive: wrap((args) =>
         this.booksArchive((args?.ids as string[] | undefined) ?? [])
       ),
-      archived_books_list: wrap(() => this.archivedBooksList()),
       archived_books_restore: wrap((args) =>
         this.archivedBooksRestore((args?.ids as string[] | undefined) ?? [])
       ),
       archived_books_purge: wrap((args) =>
         this.archivedBooksPurge((args?.ids as string[] | undefined) ?? [])
       ),
-      tags_list: wrap(() => this.tagsList()),
       tag_define: wrap((args) =>
         this.tagDefine({
+          id: typeof args?.id === "string" ? args.id : undefined,
           name: String(args?.name),
           parent_id: (args?.parentId as string | null | undefined) ?? null,
           color: String(args?.color),
@@ -670,9 +1108,6 @@ export class FakeLibrary {
           String(args?.id),
           args?.strategy as UndefineTagStrategy
         )
-      ),
-      book_tags_list: wrap((args) =>
-        this.bookTagsList(String(args?.bookId))
       ),
       book_tag_bind: wrap((args) =>
         this.bookTagBind(String(args?.bookId), {
@@ -704,6 +1139,38 @@ export class FakeLibrary {
         this.importSetConcurrency(Number(args?.concurrency))
       ),
     }
+  }
+
+  private notifyInvalidation(
+    regions: readonly LibraryRegion[],
+    options?: RegionInvalidationOptions
+  ) {
+    this.regionHost?.invalidateRegions(regions, options)
+  }
+
+  private ensureMetadataForBook(book: Book): BookMetadata {
+    const existing = this.metadata.get(book.id)
+    if (existing) {
+      return { ...existing, authors: [...existing.authors] }
+    }
+    const bookType = normalizeBookFormat(book.book_type)
+    const fallback: BookMetadata = {
+      book_id: book.id,
+      subtitle: null,
+      authors: [],
+      publisher: null,
+      published_date: null,
+      language: null,
+      description: null,
+      identifier: null,
+      book_type: bookType,
+      file_size: book.file_size,
+      page_count: bookType === "PDF" ? 10 : null,
+      created_at: book.created_at,
+      updated_at: book.updated_at,
+    }
+    this.metadata.set(book.id, fallback)
+    return { ...fallback, authors: [] }
   }
 
   private emitPairedErrorIfNeeded(

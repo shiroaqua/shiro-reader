@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react"
+import { act, renderHook, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import {
   applyImportSnapshot,
@@ -16,9 +16,8 @@ import {
   setImportPanelExpanded,
   toggleImportOptions,
   useBookImportState,
-  useImportQueueSync,
+  useImportPanelState,
 } from "@shiro/ui-shared/features/books/book-import-store"
-import { booksQueryKey } from "@shiro/ui-shared/lib/query-keys"
 import {
   makeImportSnapshot,
   makeImportTask,
@@ -26,7 +25,6 @@ import {
 } from "../../support/builders"
 import { FakeLibrary } from "../../support/fake-library"
 import { tauriTestHost } from "../../support/mock-tauri"
-import { createTestQueryClient } from "../../support/render"
 
 describe("book-import-store", () => {
   it("filters out stale revisions and preserves monotonic snapshots", () => {
@@ -74,88 +72,40 @@ describe("book-import-store", () => {
     expect(result.current.importQueue.visible).toBe(false)
   })
 
-  it("throttles bookshelf invalidation across bursts and refreshes reliably across batches via completedCounter", async () => {
-    vi.useFakeTimers()
-    const queryClient = createTestQueryClient()
-    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
-    const fakeLibrary = new FakeLibrary()
+  it("hydrates initial import snapshot and receives live shiro://import-state events without bookshelf polling", async () => {
+    const fakeLibrary = new FakeLibrary().setImportSnapshot(
+      makeImportSnapshot({
+        revision: 1,
+        visible: true,
+        tasks: [makeImportTask({ id: 1, fileName: "initial.epub" })],
+      })
+    )
     tauriTestHost.attachLibrary(fakeLibrary)
 
-    renderHook(() => useImportQueueSync(queryClient, true))
-    await act(async () => {
-      await Promise.resolve()
+    const { result } = renderHook(() => {
+      useImportPanelState(true)
+      return useBookImportState()
     })
 
-    // Batch 1: 2 books finish while 1 remains -> throttled to 1 invalidation after 150ms.
+    await waitFor(() => {
+      expect(result.current.importQueue.revision).toBe(1)
+    })
+    expect(result.current.importQueue.tasks[0]?.fileName).toBe("initial.epub")
+    expect(tauriTestHost.invokeCalls("library_subscribe")).toHaveLength(0)
+
     act(() => {
-      fakeLibrary.emitImportSnapshot(
-        makeImportSnapshot({
-          revision: 1,
-          visible: true,
-          completedCounter: 1,
-          stats: { total: 3, remaining: 2, active: 1, succeeded: 1, failed: 0 },
-          tasks: [makeImportTask({ id: 1 })],
-        })
-      )
       fakeLibrary.emitImportSnapshot(
         makeImportSnapshot({
           revision: 2,
           visible: true,
-          completedCounter: 2,
-          stats: { total: 3, remaining: 1, active: 1, succeeded: 2, failed: 0 },
-          tasks: [makeImportTask({ id: 2 })],
-        })
-      )
-    })
-    expect(invalidateSpy).toHaveBeenCalledTimes(0)
-
-    act(() => {
-      vi.advanceTimersByTime(150)
-    })
-    expect(invalidateSpy).toHaveBeenCalledTimes(1)
-    expect(invalidateSpy).toHaveBeenLastCalledWith({ queryKey: booksQueryKey })
-
-    // Last item of Batch 1 completes (remaining === 0) -> flushes IMMEDIATELY without waiting 150ms.
-    act(() => {
-      fakeLibrary.emitImportSnapshot(
-        makeImportSnapshot({
-          revision: 3,
-          visible: true,
-          completedCounter: 3,
-          stats: { total: 3, remaining: 0, active: 0, succeeded: 3, failed: 0 },
-          tasks: [],
-        })
-      )
-    })
-    expect(invalidateSpy).toHaveBeenCalledTimes(2)
-
-    // Panel hides & resets batch stats (succeeded returns to 0), keeping completedCounter = 3.
-    act(() => {
-      fakeLibrary.emitImportSnapshot(
-        makeImportSnapshot({
-          revision: 4,
-          visible: false,
-          completedCounter: 3,
-          stats: { total: 0, remaining: 0, active: 0, succeeded: 0, failed: 0 },
-          tasks: [],
-        })
-      )
-    })
-    expect(invalidateSpy).toHaveBeenCalledTimes(2)
-
-    // Batch 2: single book completes -> completedCounter advances 3 -> 4 and immediately refreshes!
-    act(() => {
-      fakeLibrary.emitImportSnapshot(
-        makeImportSnapshot({
-          revision: 5,
-          visible: true,
-          completedCounter: 4,
+          completedCounter: 1,
           stats: { total: 1, remaining: 0, active: 0, succeeded: 1, failed: 0 },
           tasks: [],
         })
       )
     })
-    expect(invalidateSpy).toHaveBeenCalledTimes(3)
+    expect(result.current.importQueue.revision).toBe(2)
+    expect(result.current.importQueue.completedCounter).toBe(1)
   })
 
   it("guards picker re-entrancy only while dialog is open and forwards task/queue actions", async () => {
@@ -237,14 +187,13 @@ describe("book-import-store", () => {
     expect(result.current.importQueue.visible).toBe(false)
   })
 
-  it("resets import state when useImportQueueSync transitions from enabled to disabled", async () => {
-    const queryClient = createTestQueryClient()
+  it("resets import state when useImportPanelState transitions from enabled to disabled", async () => {
     const fakeLibrary = new FakeLibrary()
     tauriTestHost.attachLibrary(fakeLibrary)
 
     const { result, rerender } = renderHook(
       ({ enabled }: { enabled: boolean }) => {
-        useImportQueueSync(queryClient, enabled)
+        useImportPanelState(enabled)
         return useBookImportState()
       },
       { initialProps: { enabled: true } }
@@ -256,7 +205,7 @@ describe("book-import-store", () => {
     act(() => {
       fakeLibrary.emitImportSnapshot(
         makeImportSnapshot({
-          revision: 3,
+          revision: 7,
           visible: true,
           tasks: [makeImportTask({ id: 7, fileName: "stale.epub" })],
         })
@@ -269,60 +218,6 @@ describe("book-import-store", () => {
     expect(result.current.importQueue.visible).toBe(false)
     expect(result.current.importQueue.tasks).toHaveLength(0)
     expect(result.current.importQueue.revision).toBe(0)
-  })
-
-  it("invalidates bookshelf when initial hydration already reflects a newly completed import", async () => {
-    const queryClient = createTestQueryClient()
-    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
-    const fakeLibrary = new FakeLibrary().setImportSnapshot(
-      makeImportSnapshot({
-        revision: 1,
-        visible: false,
-        completedCounter: 1,
-        stats: { total: 0, remaining: 0, active: 0, succeeded: 0, failed: 0 },
-        tasks: [],
-      })
-    )
-    tauriTestHost.attachLibrary(fakeLibrary)
-
-    renderHook(() => useImportQueueSync(queryClient, true))
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-
-    expect(invalidateSpy).toHaveBeenCalledTimes(1)
-    expect(invalidateSpy).toHaveBeenLastCalledWith({ queryKey: booksQueryKey })
-  })
-
-  it("flushes pending throttled bookshelf invalidation on unmount", async () => {
-    vi.useFakeTimers()
-    const queryClient = createTestQueryClient()
-    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
-    const fakeLibrary = new FakeLibrary()
-    tauriTestHost.attachLibrary(fakeLibrary)
-
-    const { unmount } = renderHook(() => useImportQueueSync(queryClient, true))
-    await act(async () => {
-      await Promise.resolve()
-    })
-
-    act(() => {
-      fakeLibrary.emitImportSnapshot(
-        makeImportSnapshot({
-          revision: 1,
-          visible: true,
-          completedCounter: 1,
-          stats: { total: 2, remaining: 1, active: 1, succeeded: 1, failed: 0 },
-          tasks: [makeImportTask({ id: 2 })],
-        })
-      )
-    })
-    expect(invalidateSpy).toHaveBeenCalledTimes(0)
-
-    unmount()
-    expect(invalidateSpy).toHaveBeenCalledTimes(1)
-    expect(invalidateSpy).toHaveBeenLastCalledWith({ queryKey: booksQueryKey })
   })
 
   it("keeps mobileOpen closed on snapshot updates and keeps it open when queue becomes empty", async () => {
@@ -381,14 +276,13 @@ describe("book-import-store", () => {
     expect(result.current.optionsOpen).toBe(true)
   })
 
-  it("resets mobileOpen when useImportQueueSync disables while mobileOpen is true", async () => {
-    const queryClient = createTestQueryClient()
+  it("resets mobileOpen when useImportPanelState disables while mobileOpen is true", async () => {
     const fakeLibrary = new FakeLibrary()
     tauriTestHost.attachLibrary(fakeLibrary)
 
     const { result, rerender } = renderHook(
       ({ enabled }: { enabled: boolean }) => {
-        useImportQueueSync(queryClient, enabled)
+        useImportPanelState(enabled)
         return useBookImportState()
       },
       { initialProps: { enabled: true } }

@@ -23,7 +23,10 @@ use crate::{
     application::library::{
         book::file::errors::BookFileApplicationError,
         errors::LibraryApplicationError,
-        ports::{BookFileStorageError, BookFileStore, CoverByteStream, OpenedBookFile},
+        ports::{
+            BookFileStorageError, BookFileStore, CoverByteStream, InvalidationSink,
+            LibraryInvalidation, NoopInvalidationSink, OpenedBookFile,
+        },
     },
     domain::library::book::{navigation::BookNavigation, value_objects::BookType},
 };
@@ -111,24 +114,40 @@ impl fmt::Display for SizeMismatchError {
 
 impl std::error::Error for SizeMismatchError {}
 
-pub struct BookFileService<S> {
-    storage: S,
+pub struct BookFileService<F, S = NoopInvalidationSink> {
+    storage: F,
     uploading: Arc<DashMap<Hash, UploadLease>>,
     next_lease_id: AtomicU64,
     timeout_policy: UploadTimeoutPolicy,
+    invalidation_sink: S,
 }
 
-impl<S: BookFileStore> BookFileService<S> {
-    pub fn new(storage: S) -> Self {
+impl<F: BookFileStore> BookFileService<F, NoopInvalidationSink> {
+    pub fn new(storage: F) -> Self {
         Self::with_timeout_policy(storage, UploadTimeoutPolicy::default())
     }
 
-    pub fn with_timeout_policy(storage: S, timeout_policy: UploadTimeoutPolicy) -> Self {
+    pub fn with_timeout_policy(storage: F, timeout_policy: UploadTimeoutPolicy) -> Self {
+        Self::with_options(storage, timeout_policy, NoopInvalidationSink)
+    }
+}
+
+impl<F: BookFileStore, S: InvalidationSink> BookFileService<F, S> {
+    pub fn with_invalidation_sink(storage: F, invalidation_sink: S) -> Self {
+        Self::with_options(storage, UploadTimeoutPolicy::default(), invalidation_sink)
+    }
+
+    pub fn with_options(
+        storage: F,
+        timeout_policy: UploadTimeoutPolicy,
+        invalidation_sink: S,
+    ) -> Self {
         Self {
             storage,
             uploading: Arc::new(DashMap::new()),
             next_lease_id: AtomicU64::new(1),
             timeout_policy,
+            invalidation_sink,
         }
     }
 
@@ -170,7 +189,13 @@ impl<S: BookFileStore> BookFileService<S> {
         );
 
         match self.storage.import(&guard.hash, exact_reader).await {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                let file_hash = guard.hash;
+                drop(guard);
+                self.invalidation_sink
+                    .invalidate(LibraryInvalidation::BookFileStored { file_hash });
+                Ok(())
+            }
             Err(BookFileStorageError::Io(err)) => {
                 if err
                     .get_ref()
@@ -189,8 +214,14 @@ impl<S: BookFileStore> BookFileService<S> {
             Err(err) => Err(err.into()),
         }
     }
+}
 
-    pub fn get_book_file_metadata(&self, hash: &Hash) -> Option<S::Metadata> {
+impl<F: BookFileStore, S> BookFileService<F, S> {
+    pub fn has_book_file(&self, hash: &Hash) -> bool {
+        self.storage.contains(hash)
+    }
+
+    pub fn get_book_file_metadata(&self, hash: &Hash) -> Option<F::Metadata> {
         self.storage.get_metadata(hash)
     }
 
@@ -199,7 +230,7 @@ impl<S: BookFileStore> BookFileService<S> {
         hash: &Hash,
         offset: u64,
         length: Option<u64>,
-    ) -> Result<OpenedBookFile<S::Reader>, LibraryApplicationError> {
+    ) -> Result<OpenedBookFile<F::Reader>, LibraryApplicationError> {
         self.storage
             .open_range(hash, offset, length)
             .await

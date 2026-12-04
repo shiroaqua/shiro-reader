@@ -5,7 +5,10 @@ import type {
   NavigationLocator,
   RelocationSnapshot,
 } from "@shiro/ui-shared/features/reader/contracts/engine"
-import { assertBookSupportedInReader } from "@shiro/ui-shared/features/reader/workspace/book-launch"
+import {
+  assertBookSupportedInReader,
+  isUndownloadedCloudBook,
+} from "@shiro/ui-shared/features/reader/workspace/book-launch"
 import {
   InWindowTabStore,
   type NavigationHistoryEntry,
@@ -62,6 +65,7 @@ class MobileReaderStoreController {
   }
 
   openBook(book: Book): boolean {
+    if (isUndownloadedCloudBook(book)) return false
     if (!assertBookSupportedInReader(book)) return false
     const result = this.tabStore.openOrActivate(book)
     if (!result.tab) return false

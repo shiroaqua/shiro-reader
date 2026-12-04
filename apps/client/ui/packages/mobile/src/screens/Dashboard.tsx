@@ -29,6 +29,7 @@ import {
 } from "@shiro/ui-shared/features/books/book-import-store"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
 import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-list"
+import { isUndownloadedCloudBook } from "@shiro/ui-shared/features/reader/workspace/book-launch"
 import { SettingsDialog } from "@shiro/ui-shared/features/settings/settings-dialog"
 import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
 import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
@@ -168,6 +169,7 @@ export function MobileDashboardScreen() {
               setSearchOpen(true)
             }}
             onOpenBook={(book) => {
+              if (isUndownloadedCloudBook(book)) return
               mobileReaderStore.openBook(book)
             }}
             onBooksArchived={(ids) => {

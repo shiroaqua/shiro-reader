@@ -1,5 +1,4 @@
 import { useState } from "react"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
   Check,
   ExternalLink,
@@ -21,13 +20,15 @@ import { Input } from "@shiro/ui-shared/components/ui/input"
 import { Separator } from "@shiro/ui-shared/components/ui/separator"
 import { BookCover } from "@shiro/ui-shared/features/books/book-cover"
 import { BookPropertiesDialog } from "@shiro/ui-shared/features/books/book-properties-dialog"
-import { assertBookSupportedInReader } from "@shiro/ui-shared/features/reader/workspace/book-launch"
+import {
+  assertBookSupportedInReader,
+  isUndownloadedCloudBook,
+} from "@shiro/ui-shared/features/reader/workspace/book-launch"
 import { useLongPress } from "@shiro/ui-shared/hooks/use-long-press"
 import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
 import { useIsTouch } from "@shiro/ui-shared/hooks/use-touch"
 import { BookTagDialog } from "@shiro/ui-shared/features/tags/book-tag-dialog"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
-import { archivedBooksQueryKey, booksQueryKey } from "@shiro/ui-shared/lib/query-keys"
 import type { Book } from "@shiro/ui-shared/lib/types"
 import { cn } from "cn"
 
@@ -57,8 +58,9 @@ export function BookCard({
   onSearchTag?: ((query: string) => void) | undefined
 }) {
   const { t } = useTranslation()
-  const queryClient = useQueryClient()
   const [renaming, setRenaming] = useState(false)
+  const [isRenamingPending, setIsRenamingPending] = useState(false)
+  const [isDeletingPending, setIsDeletingPending] = useState(false)
   const [tagsOpen, setTagsOpen] = useState(false)
   const [propertiesOpen, setPropertiesOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
@@ -75,6 +77,7 @@ export function BookCard({
     }
   }
   const isRenaming = renaming && !isSelectionMode
+  const isUndownloaded = isUndownloadedCloudBook(book)
   // Touch / mobile: long press opens the book action menu when not in selection mode.
   const longPress = useLongPress(() => {
     setActionsOpen(true)
@@ -82,55 +85,46 @@ export function BookCard({
   const willSelect = !selected && selectionPreview === "select"
   const willDeselect = selected && selectionPreview === "deselect"
 
-  const updateBooks = (update: (books: Book[]) => Book[]) =>
-    queryClient.setQueryData<Book[]>(
-      booksQueryKey,
-      (books) => books && update(books)
-    )
-
-  const handleMutationError = (error: Error) => {
-    if (error instanceof CommandError && error.payload.key === "library.book.not_found") {
+  const handleMutationError = (error: unknown) => {
+    if (
+      error instanceof CommandError &&
+      error.payload.key === "library.book.not_found"
+    ) {
       setRenaming(false)
-      updateBooks((books) => books.filter((item) => item.id !== book.id))
       onBooksArchived?.([book.id])
     }
   }
 
-  const renameMutation = useMutation({
-    mutationFn: (title: string) =>
-      library.bookshelf.book.rename(book.id, title),
-    onSuccess: (_, title) => {
-      updateBooks((books) =>
-        books.map((item) => (item.id === book.id ? { ...item, title } : item))
-      )
-      setRenaming(false)
-    },
-    onError: handleMutationError,
-    onSettled: () => queryClient.invalidateQueries({ queryKey: booksQueryKey }),
-  })
-
-  const deleteMutation = useMutation({
-    mutationFn: () => library.bookshelf.book.archive(book.id),
-    onSuccess: () => {
-      updateBooks((books) => books.filter((item) => item.id !== book.id))
-      onBooksArchived?.([book.id])
-    },
-    onError: handleMutationError,
-    onSettled: () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: booksQueryKey }),
-        queryClient.invalidateQueries({ queryKey: archivedBooksQueryKey }),
-      ]),
-  })
-
-  const submitRename = (value: string) => {
+  const submitRename = async (value: string) => {
     const title = value.trim()
     // Nothing to send for an empty or unchanged title; just leave edit mode.
     if (title === "" || title === book.title) {
       setRenaming(false)
       return
     }
-    renameMutation.mutate(title)
+    if (isRenamingPending) return
+    setIsRenamingPending(true)
+    try {
+      await library.bookshelf.book.rename(book.id, title)
+      setRenaming(false)
+    } catch (error) {
+      handleMutationError(error)
+    } finally {
+      setIsRenamingPending(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (isUndownloaded || isDeletingPending) return
+    setIsDeletingPending(true)
+    try {
+      await library.bookshelf.book.archive(book.id)
+      onBooksArchived?.([book.id])
+    } catch (error) {
+      handleMutationError(error)
+    } finally {
+      setIsDeletingPending(false)
+    }
   }
 
   return (
@@ -155,13 +149,18 @@ export function BookCard({
             onToggleSelect(event.shiftKey)
             return
           }
+          if (isUndownloaded) return
           if (onOpenBook && assertBookSupportedInReader(book)) {
             onOpenBook(book)
           }
         }}
         className={cn(
           "group/card flex min-w-0 flex-col gap-1",
-          Boolean(onOpenBook) && !isSelectionMode && !isRenaming && "cursor-pointer",
+          Boolean(onOpenBook) &&
+            !isUndownloaded &&
+            !isSelectionMode &&
+            !isRenaming &&
+            "cursor-pointer",
           isSelectionMode && "cursor-pointer select-none",
           isTouchMenu && "[-webkit-touch-callout:none] select-none"
         )}
@@ -180,6 +179,7 @@ export function BookCard({
         >
           <BookCover
             bookId={book.id}
+            hasLocalFile={book.has_local_file}
             className={cn(
               "aspect-[5/7] w-full rounded-xl shadow-sm transition-shadow duration-200",
               !selected &&
@@ -188,6 +188,14 @@ export function BookCard({
                 "group-hover/card:shadow-lg group-hover/card:shadow-black/[0.08]"
             )}
           />
+          {isUndownloaded && (
+            <span
+              data-slot="book-not-downloaded"
+              className="pointer-events-none absolute right-2 bottom-2 z-10 rounded-md bg-background/90 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground shadow-xs ring-1 ring-border/60 backdrop-blur-[2px]"
+            >
+              {t("local.book.not_downloaded")}
+            </span>
+          )}
           {!isRenaming && (
             <>
               <button
@@ -255,7 +263,7 @@ export function BookCard({
             autoFocus
             defaultValue={book.title}
             aria-label={t("local.book.title")}
-            disabled={renameMutation.isPending}
+            disabled={isRenamingPending}
             enterKeyHint="done"
             className="mt-1.5 h-7 text-center"
             onFocus={(event) => event.currentTarget.select()}
@@ -263,14 +271,14 @@ export function BookCard({
               if (event.nativeEvent.isComposing) return
               if (event.key === "Enter") {
                 event.preventDefault()
-                submitRename(event.currentTarget.value)
+                void submitRename(event.currentTarget.value)
               } else if (event.key === "Escape") {
                 event.preventDefault()
                 setRenaming(false)
               }
             }}
             onBlur={() => {
-              if (!renameMutation.isPending) setRenaming(false)
+              if (!isRenamingPending) setRenaming(false)
             }}
           />
         ) : (
@@ -285,8 +293,9 @@ export function BookCard({
       <ContextMenuContent finalFocus={false}>
         {onOpenBookInNewWindow && (
           <ContextMenuItem
+            disabled={isUndownloaded}
             onClick={() => {
-              if (assertBookSupportedInReader(book)) {
+              if (!isUndownloaded && assertBookSupportedInReader(book)) {
                 onOpenBookInNewWindow(book)
               }
             }}
@@ -312,8 +321,10 @@ export function BookCard({
         </ContextMenuItem>
         <ContextMenuItem
           variant="destructive"
-          disabled={deleteMutation.isPending}
-          onClick={() => deleteMutation.mutate()}
+          disabled={isDeletingPending || isUndownloaded}
+          onClick={() => {
+            void handleDelete()
+          }}
         >
           <Trash2 aria-hidden="true" />
           {t("local.book.delete")}
@@ -331,8 +342,9 @@ export function BookCard({
                   key: "open-new-window",
                   label: t("local.reader.action.open_new_window"),
                   icon: <ExternalLink aria-hidden="true" />,
+                  disabled: isUndownloaded,
                   onSelect: () => {
-                    if (assertBookSupportedInReader(book)) {
+                    if (!isUndownloaded && assertBookSupportedInReader(book)) {
                       onOpenBookInNewWindow(book)
                     }
                   },
@@ -362,8 +374,10 @@ export function BookCard({
             label: t("local.book.delete"),
             icon: <Trash2 aria-hidden="true" />,
             destructive: true,
-            disabled: deleteMutation.isPending,
-            onSelect: () => deleteMutation.mutate(),
+            disabled: isDeletingPending || isUndownloaded,
+            onSelect: () => {
+              void handleDelete()
+            },
           },
         ]}
       />

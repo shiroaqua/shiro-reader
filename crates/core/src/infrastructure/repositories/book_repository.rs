@@ -29,7 +29,7 @@ use crate::{
             metadata_to_record, record_to_book, record_to_book_tag, record_to_bookmark,
             record_to_metadata, record_to_span, span_to_record,
         },
-        scalars::{DbBookAuthors, DbTimestamp},
+        scalars::{DbBookAuthors, DbBookSyncState, DbBookType, DbFileSize, DbPageCount, DbTimestamp},
         sqlite::sqlite_error,
     },
 };
@@ -61,25 +61,26 @@ pub struct SqliteBookTransaction<'a> {
 }
 
 impl BookTransaction for SqliteBookTransaction<'_> {
-    async fn create_book(&mut self, book: Book) -> Result<Book, BookRepositoryError> {
-        let record = book_to_record(book)
+    async fn create_book(&mut self, book: Book) -> Result<(), BookRepositoryError> {
+        let _ = book_to_record(book)
+            .map_err(BookRepositoryError::Storage)?
             .into_create()
             .exec(&mut self.tx)
             .await
             .map_err(map_book_db_error)?;
-        record_to_book(record).map_err(BookRepositoryError::Storage)
+        Ok(())
     }
 
     async fn create_metadata(
         &mut self,
         metadata: BookMetadata,
-    ) -> Result<BookMetadata, BookRepositoryError> {
-        let record = metadata_to_record(metadata)
+    ) -> Result<(), BookRepositoryError> {
+        let _ = metadata_to_record(metadata)
             .into_create()
             .exec(&mut self.tx)
             .await
             .map_err(map_book_db_error)?;
-        record_to_metadata(record).map_err(BookRepositoryError::Storage)
+        Ok(())
     }
 
     async fn find_by_id(&mut self, id: &BookId) -> Result<Book, BookRepositoryError> {
@@ -131,12 +132,10 @@ impl BookTransaction for SqliteBookTransaction<'_> {
         &mut self,
         id: &BookId,
     ) -> Result<BookWriteGuard, BookRepositoryError> {
-        let (raw_hash, archived_at) =
-            BookRecord::filter(BookRecord::fields().id().eq(id.as_uuid()))
-                .select((
-                    BookRecord::fields().file_hash(),
-                    BookRecord::fields().archived_at(),
-                ))
+        let bf = BookRecord::fields();
+        let (raw_hash, DbBookType(book_type), archived_at) =
+            BookRecord::filter(bf.id().eq(id.as_uuid()))
+                .select((bf.file_hash(), bf.book_type(), bf.archived_at()))
                 .first()
                 .exec(&mut self.tx)
                 .await
@@ -145,8 +144,18 @@ impl BookTransaction for SqliteBookTransaction<'_> {
         let file_hash = blake3::Hash::from_hex(&raw_hash).map_err(|_| {
             BookRepositoryError::Storage(anyhow::anyhow!("invalid persisted book file_hash"))
         })?;
+        let mf = BookMetadataRecord::fields();
+        let page_count = BookMetadataRecord::filter(mf.book_id().eq(id.as_uuid()))
+            .select((mf.book_id(), mf.page_count()))
+            .first()
+            .exec(&mut self.tx)
+            .await
+            .map_err(map_book_db_error)?
+            .and_then(|(_, pc)| pc.map(|v| v.0));
         Ok(BookWriteGuard {
             file_hash,
+            book_type,
+            page_count,
             is_archived: archived_at.is_some(),
         })
     }
@@ -176,6 +185,17 @@ impl BookTransaction for SqliteBookTransaction<'_> {
             BookRecord::filter(BookRecord::fields().id().eq(entity.id().as_uuid())).update();
         if fields.contains(BookFields::TITLE) {
             update.set_title(entity.title().as_str().to_owned());
+        }
+        if fields.contains(BookFields::BOOK_TYPE) {
+            update.set_book_type(DbBookType(entity.book_type()));
+        }
+        if fields.contains(BookFields::FILE_SIZE) {
+            update.set_file_size(
+                DbFileSize::try_new(entity.file_size()).map_err(BookRepositoryError::Storage)?,
+            );
+        }
+        if fields.contains(BookFields::SYNC_STATE) {
+            update.set_sync_state(DbBookSyncState(entity.sync_state()));
         }
         if fields.contains(BookFields::UPDATED_AT) {
             update.set_updated_at(DbTimestamp(entity.updated_at()));
@@ -227,6 +247,9 @@ impl BookTransaction for SqliteBookTransaction<'_> {
         }
         if fields.contains(BookMetadataFields::IDENTIFIER) {
             update.set_identifier(entity.identifier().map(|v| v.as_str().to_owned()));
+        }
+        if fields.contains(BookMetadataFields::PAGE_COUNT) {
+            update.set_page_count(entity.page_count().map(DbPageCount));
         }
         if fields.contains(BookMetadataFields::UPDATED_AT) {
             update.set_updated_at(DbTimestamp(entity.updated_at()));
@@ -303,13 +326,13 @@ impl BookTransaction for SqliteBookTransaction<'_> {
     async fn create_bookmark(
         &mut self,
         bookmark: Bookmark,
-    ) -> Result<Bookmark, BookRepositoryError> {
-        let record = bookmark_to_record(bookmark)
+    ) -> Result<(), BookRepositoryError> {
+        let _ = bookmark_to_record(bookmark)
             .into_create()
             .exec(&mut self.tx)
             .await
             .map_err(map_bookmark_db_error)?;
-        record_to_bookmark(record).map_err(BookRepositoryError::Storage)
+        Ok(())
     }
 
     async fn apply_bookmark_change(
@@ -360,7 +383,7 @@ impl BookTransaction for SqliteBookTransaction<'_> {
         list_spans_by_book_and_section(&mut self.tx, book_id, section).await
     }
 
-    async fn create_span(&mut self, span: BookSpan) -> Result<BookSpan, BookRepositoryError> {
+    async fn create_span(&mut self, span: BookSpan) -> Result<(), BookRepositoryError> {
         let covered_sections = span.locator().covered_section_keys();
         let record = span_to_record(span)
             .into_create()
@@ -378,7 +401,7 @@ impl BookTransaction for SqliteBookTransaction<'_> {
             .await
             .map_err(map_span_db_error)?;
         }
-        record_to_span(record).map_err(BookRepositoryError::Storage)
+        Ok(())
     }
 
     async fn apply_span_change(

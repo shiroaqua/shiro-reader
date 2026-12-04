@@ -16,6 +16,7 @@ import {
   type ReaderTocNode,
 } from "@shiro/ui-shared/features/reader/contracts/engine"
 import { InWindowTabStore } from "@shiro/ui-shared/features/reader/workspace/tab-session-store"
+import { makeBook } from "../../../support/builders"
 
 const SAMPLE_TOC: readonly ReaderTocNode[] = [
   {
@@ -82,14 +83,16 @@ const SAMPLE_TOC: readonly ReaderTocNode[] = [
 describe("TocTree flat Arena navigation", () => {
   it("respects DEFAULT_COLLAPSED, expands/collapses subtree via subtree_end, and records jump history on click", () => {
     const store = new InWindowTabStore()
-    const { tab } = store.openOrActivate({
-      id: "book-1",
-      title: "Book 1",
-      file_hash: "hash-1",
-      book_type: "EPUB",
-      created_at: "2026-01-01T00:00:00Z",
-      updated_at: "2026-01-01T00:00:00Z",
-    })
+    const { tab } = store.openOrActivate(
+      makeBook({
+        id: "book-1",
+        title: "Book 1",
+        file_hash: "hash-1",
+        book_type: "EPUB",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      })
+    )
     expect(tab).not.toBeNull()
 
     const goToLocator = vi.fn()

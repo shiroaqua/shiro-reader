@@ -2,9 +2,9 @@ use uuid::Uuid;
 
 use crate::domain::library::tag::value_objects::TagUndefineStrategy;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DefineTagCommand {
-    pub(crate) id: String,
+    pub id: String,
     pub name: String,
     pub parent_id: Option<String>,
     pub color: String,
@@ -20,7 +20,7 @@ impl DefineTagCommand {
         allows_value: bool,
         value_regex: Option<String>,
     ) -> Self {
-        Self::new_with_id(
+        Self::with_id(
             Uuid::now_v7().to_string(),
             name,
             parent_id,
@@ -30,7 +30,7 @@ impl DefineTagCommand {
         )
     }
 
-    pub fn new_with_id(
+    pub fn with_id(
         id: String,
         name: String,
         parent_id: Option<String>,

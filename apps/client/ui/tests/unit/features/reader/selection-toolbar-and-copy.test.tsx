@@ -1,6 +1,7 @@
 import { createElement, useState } from "react"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
 import { SelectionToolbar } from "@shiro/ui-shared/features/reader/components/selection-toolbar"
 import type { EngineCapabilities } from "@shiro/ui-shared/features/reader/contracts/engine"
 import type {
@@ -14,6 +15,7 @@ import {
   writeTextToClipboard,
 } from "@shiro/ui-shared/features/reader/selection/plugins/copy-action"
 import { SelectionObserver } from "@shiro/ui-shared/features/reader/selection/selection-observer"
+import { createMockReaderBridge } from "../../../support/fake-reader"
 
 const BASE_CAPS: EngineCapabilities = {
   supportsReflowTypography: true,
@@ -96,6 +98,10 @@ function createSelectionTestDoc(text: string): {
 }
 
 describe("SelectionObserver, SelectionToolbar, and copyActionPlugin", () => {
+  beforeEach(() => {
+    setReaderBridgeForTest(createMockReaderBridge())
+  })
+
   it("ignores collapsed carets, hides while dragging, renders Copy on release, preserves selection on mousedown, and copies text", async () => {
     const writeTextMock = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, "clipboard", {

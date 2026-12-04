@@ -6,6 +6,19 @@ import type {
   UndefineTagStrategy,
 } from "@shiro/ui-shared/lib/types"
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function resolvePendingCreateId(create: PendingCreate): string {
+  if (create.id && UUID_PATTERN.test(create.id)) {
+    return create.id
+  }
+  const stripped = create.draftId.startsWith("draft:")
+    ? create.draftId.slice("draft:".length)
+    : create.draftId
+  return UUID_PATTERN.test(stripped) ? stripped : crypto.randomUUID()
+}
+
 export async function commitTagChanges(changes: TagChanges) {
   const progress: CommitProgress = {
     createdIds: new Map(),
@@ -21,15 +34,17 @@ export async function commitTagChanges(changes: TagChanges) {
     }
     for (const create of changes.creates) {
       const { draftId, ...definition } = create
+      const createdId = resolvePendingCreateId(create)
       const parentId = definition.parent_id
         ? (progress.createdIds.get(definition.parent_id) ??
           definition.parent_id)
         : null
-      const savedTag = await library.tag.define({
+      await library.tag.define({
         ...definition,
+        id: createdId,
         parent_id: parentId,
       })
-      progress.createdIds.set(draftId, savedTag.id)
+      progress.createdIds.set(draftId, createdId)
     }
     for (const [id, parentId] of changes.moves) {
       await library.tag.move(

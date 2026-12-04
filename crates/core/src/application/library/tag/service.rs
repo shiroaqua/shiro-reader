@@ -6,15 +6,17 @@ use crate::{
     application::library::{
         book::errors::BookApplicationError,
         errors::LibraryApplicationError,
-        ports::{TagRepository, TagTransaction},
+        ports::{
+            InvalidationSink, LibraryInvalidation, NoopInvalidationSink, TagRepository,
+            TagTransaction,
+        },
         tag::{
             commands::{
                 BindBookTagCommand, DefineTagCommand, MoveTagCommand, RecolorTagCommand,
                 RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
             },
-            dto::{BookTagOutput, TagDefinitionOutput, TagTreeNodeOutput},
+            dto::{BookTagIndexEntryDto, BookTagOutput, TagDefinitionOutput, TagTreeNodeOutput},
             errors::TagApplicationError,
-            queries::GetBookTagsQuery,
         },
     },
     domain::library::{
@@ -27,45 +29,70 @@ use crate::{
         },
     },
     infrastructure::db::{
-        models::{BookRecord, BookTagRecord, TagDefinitionRecord},
+        models::{BookTagRecord, TagDefinitionRecord},
         scalars::{DbTagValueRule, DbTimestamp},
     },
 };
 
-#[derive(Clone)]
-pub struct TagCommandService<R> {
-    repository: R,
+pub struct TagCommandService<'a, R, S = NoopInvalidationSink> {
+    repository: &'a R,
+    invalidation_sink: &'a S,
 }
 
-impl<R> TagCommandService<R> {
-    pub fn new(repository: R) -> Self {
-        Self { repository }
+impl<R, S> Clone for TagCommandService<'_, R, S> {
+    fn clone(&self) -> Self {
+        *self
     }
 }
 
-impl<R: TagRepository> TagCommandService<R> {
+impl<R, S> Copy for TagCommandService<'_, R, S> {}
+
+impl<'a, R> TagCommandService<'a, R, NoopInvalidationSink> {
+    pub const fn new(repository: &'a R) -> Self {
+        Self {
+            repository,
+            invalidation_sink: &NoopInvalidationSink,
+        }
+    }
+}
+
+impl<'a, R, S> TagCommandService<'a, R, S> {
+    pub const fn with_invalidation_sink(repository: &'a R, invalidation_sink: &'a S) -> Self {
+        Self {
+            repository,
+            invalidation_sink,
+        }
+    }
+}
+
+impl<R, S> TagCommandService<'_, R, S>
+where
+    R: TagRepository,
+    S: InvalidationSink,
+{
     pub async fn define_tag(
-        &mut self,
+        &self,
         command: DefineTagCommand,
-    ) -> Result<TagDefinitionOutput, LibraryApplicationError> {
+    ) -> Result<(), LibraryApplicationError> {
         let id = TagId::parse(command.id)?;
         let name = TagName::parse(command.name)?;
         let parent_id = command.parent_id.map(TagId::parse).transpose()?;
         let color = TagColor::parse(command.color)?;
         let value_rule = TagValueRule::new(command.allows_value, command.value_regex)?;
-        let tag_def = self
-            .repository
-            .create(TagDefinition::new(id, name, parent_id, color, value_rule)?)
-            .await?;
-        Ok(tag_def.into())
+        let definition = TagDefinition::new(id, name, parent_id, color, value_rule)?;
+        self.repository.create(definition).await?;
+        self.invalidation_sink
+            .invalidate(LibraryInvalidation::TagTreeChanged);
+        Ok(())
     }
 
     pub async fn undefine_tag(
-        &mut self,
+        &self,
         command: UndefineTagCommand,
     ) -> Result<(), LibraryApplicationError> {
         let id = TagId::parse(command.id)?;
-        let mut tx = self.repository.begin_transaction().await?;
+        let mut repository = self.repository.clone();
+        let mut tx = repository.begin_transaction().await?;
         let mut tree = TagTree::new(tx.list_definitions().await?)?;
         let undefine_plan = tree.plan_undefine(&id, command.strategy)?;
         for (index, change) in undefine_plan.promoted_children().iter().enumerate() {
@@ -130,44 +157,53 @@ impl<R: TagRepository> TagCommandService<R> {
         let removed_definitions = tree.take_definitions(&removed_ids)?;
         tx.delete_definitions(removed_definitions).await?;
         tx.commit().await?;
+        self.invalidation_sink
+            .invalidate(LibraryInvalidation::TagUndefined);
         Ok(())
     }
 
     pub async fn rename_tag(
-        &mut self,
+        &self,
         command: RenameTagCommand,
     ) -> Result<(), LibraryApplicationError> {
         let id = TagId::parse(command.id)?;
         let name = TagName::parse(command.name)?;
-        let mut tx = self.repository.begin_transaction().await?;
+        let mut repository = self.repository.clone();
+        let mut tx = repository.begin_transaction().await?;
         let mut definition = tx.find_definition_by_id(&id).await?;
         let patch = definition.rename(name)?;
         tx.apply_definition_change(patch).await?;
         tx.commit().await?;
+        self.invalidation_sink
+            .invalidate(LibraryInvalidation::TagTreeChanged);
         Ok(())
     }
 
     pub async fn recolor_tag(
-        &mut self,
+        &self,
         command: RecolorTagCommand,
     ) -> Result<(), LibraryApplicationError> {
         let id = TagId::parse(command.id)?;
         let color = TagColor::parse(command.color)?;
-        let mut tx = self.repository.begin_transaction().await?;
+        let mut repository = self.repository.clone();
+        let mut tx = repository.begin_transaction().await?;
         let mut definition = tx.find_definition_by_id(&id).await?;
         let patch = definition.recolor(color)?;
         tx.apply_definition_change(patch).await?;
         tx.commit().await?;
+        self.invalidation_sink
+            .invalidate(LibraryInvalidation::TagTreeChanged);
         Ok(())
     }
 
     pub async fn move_tag(
-        &mut self,
+        &self,
         command: MoveTagCommand,
     ) -> Result<(), LibraryApplicationError> {
         let id = TagId::parse(command.id)?;
         let parent_id = command.parent_id.map(TagId::parse).transpose()?;
-        let mut tx = self.repository.begin_transaction().await?;
+        let mut repository = self.repository.clone();
+        let mut tx = repository.begin_transaction().await?;
         let mut tree = TagTree::new(tx.list_definitions().await?)?;
         let change = tree.plan_move(&id, parent_id.as_ref())?;
         let tag_name = tree.definition(&id).ok_or(TagDomainError::NotFound)?.name();
@@ -181,38 +217,52 @@ impl<R: TagRepository> TagCommandService<R> {
         let patch = definition.change_parent(new_parent_id)?;
         tx.apply_definition_change(patch).await?;
         tx.commit().await?;
+        self.invalidation_sink
+            .invalidate(LibraryInvalidation::TagTreeChanged);
         Ok(())
     }
 
     pub async fn bind_book_tag(
-        &mut self,
+        &self,
         command: BindBookTagCommand,
     ) -> Result<(), LibraryApplicationError> {
         let tag_id = TagId::parse(command.tag_id)?;
         let book_id = BookId::parse(command.book_id)?;
-        let mut tx = self.repository.begin_transaction().await?;
+        let mut repository = self.repository.clone();
+        let mut tx = repository.begin_transaction().await?;
         let definition = tx.find_definition_by_id(&tag_id).await?;
-        let binding = BookTag::new(&definition, book_id, command.value)?;
+        let binding = BookTag::new(&definition, book_id.clone(), command.value)?;
         if !tx.active_book_exists(binding.book_id()).await? {
             return Err(BookApplicationError::NotFound.into());
         }
+        let mut changed = true;
         if let Some(mut existing) = tx.find_binding(binding.book_id(), binding.tag_id()).await? {
             let patch = existing.rebind(&definition, binding.into_inner().value)?;
-            tx.apply_binding_change(patch).await?;
+            if patch.is_empty() {
+                changed = false;
+            } else {
+                tx.apply_binding_change(patch).await?;
+            }
         } else {
             tx.create_binding(binding).await?;
         }
         tx.commit().await?;
+        if changed {
+            self.invalidation_sink
+                .invalidate(LibraryInvalidation::BookTagBindingsChanged { book_id });
+        }
         Ok(())
     }
 
     pub async fn unbind_book_tag(
-        &mut self,
+        &self,
         command: UnbindBookTagCommand,
     ) -> Result<(), LibraryApplicationError> {
         let book_id = BookId::parse(command.book_id)?;
         let tag_id = TagId::parse(command.tag_id)?;
-        let mut tx = self.repository.begin_transaction().await?;
+        let mut repository = self.repository.clone();
+        let mut tx = repository.begin_transaction().await?;
+        let mut changed = false;
         if let Some(binding) = tx.find_binding(&book_id, &tag_id).await? {
             if binding.status() != BookTagStatus::Active {
                 if !tx.active_book_exists(&book_id).await? {
@@ -220,6 +270,7 @@ impl<R: TagRepository> TagCommandService<R> {
                 }
             } else {
                 tx.delete_binding(binding).await?;
+                changed = true;
             }
         } else {
             if !tx.definition_exists(&tag_id).await? {
@@ -230,6 +281,10 @@ impl<R: TagRepository> TagCommandService<R> {
             }
         }
         tx.commit().await?;
+        if changed {
+            self.invalidation_sink
+                .invalidate(LibraryInvalidation::BookTagBindingsChanged { book_id });
+        }
         Ok(())
     }
 }
@@ -244,7 +299,7 @@ impl TagQueryService {
         Self { db }
     }
 
-    pub async fn get_tree(&self) -> Result<Vec<TagTreeNodeOutput>, LibraryApplicationError> {
+    pub async fn project_tag_tree(&self) -> Result<Vec<TagTreeNodeOutput>, LibraryApplicationError> {
         type TagDefinitionRow = (
             Uuid,
             String,
@@ -319,66 +374,44 @@ impl TagQueryService {
         Ok(build_nodes(None, &mut children_by_parent))
     }
 
-    pub async fn get_book_tags(
+    pub async fn project_bookshelf_tag_index(
         &self,
-        query: GetBookTagsQuery,
-    ) -> Result<Vec<BookTagOutput>, LibraryApplicationError> {
-        self.query_book_tags(query, false).await
-    }
-
-    pub async fn get_archived_book_tags(
-        &self,
-        query: GetBookTagsQuery,
-    ) -> Result<Vec<BookTagOutput>, LibraryApplicationError> {
-        self.query_book_tags(query, true).await
-    }
-
-    async fn query_book_tags(
-        &self,
-        query: GetBookTagsQuery,
-        archived: bool,
-    ) -> Result<Vec<BookTagOutput>, LibraryApplicationError> {
-        let book_uuid =
-            Uuid::parse_str(&query.book_id).map_err(|_| BookApplicationError::InvalidId)?;
+    ) -> Result<Vec<BookTagIndexEntryDto>, LibraryApplicationError> {
         let mut db = self.db.clone();
-
-        let bf = BookRecord::fields();
-        let book_status_filter = if archived {
-            bf.archived_at().is_some()
-        } else {
-            bf.archived_at().is_none()
-        };
-        let book_exists: Option<Uuid> =
-            BookRecord::filter(bf.id().eq(book_uuid).and(book_status_filter))
-                .select(bf.id())
-                .first()
-                .exec(&mut db)
-                .await
-                .map_err(|e| TagApplicationError::Storage(e.into()))?;
-        if book_exists.is_none() {
-            return Err(BookApplicationError::NotFound.into());
-        }
-
         let tf = BookTagRecord::fields();
-        let tag_status_filter = if archived {
-            tf.archived_at().is_some()
-        } else {
-            tf.archived_at().is_none()
-        };
-        let rows: Vec<(Uuid, Option<String>)> =
-            BookTagRecord::filter(tf.book_id().eq(book_uuid).and(tag_status_filter))
+        let mut rows: Vec<(Uuid, Uuid, Option<String>)> =
+            BookTagRecord::filter(tf.archived_at().is_none())
+                .order_by(tf.book_id().asc())
                 .order_by(tf.tag_id().asc())
-                .select((tf.tag_id(), tf.value()))
+                .select((tf.book_id(), tf.tag_id(), tf.value()))
                 .exec(&mut db)
                 .await
                 .map_err(|e| TagApplicationError::Storage(e.into()))?;
 
-        Ok(rows
-            .into_iter()
-            .map(|(tag_id, value)| BookTagOutput {
+        rows.sort_by_key(|a| (a.0, a.1));
+
+        let mut entries: Vec<BookTagIndexEntryDto> = Vec::new();
+        let mut current_book_id: Option<Uuid> = None;
+        for (book_id, tag_id, value) in rows {
+            let tag_output = BookTagOutput {
                 tag_id: tag_id.to_string(),
                 value,
-            })
-            .collect())
+            };
+            if current_book_id == Some(book_id) {
+                entries
+                    .last_mut()
+                    .expect("current_book_id implies non-empty entries")
+                    .tags
+                    .push(tag_output);
+            } else {
+                current_book_id = Some(book_id);
+                entries.push(BookTagIndexEntryDto {
+                    book_id: book_id.to_string(),
+                    tags: vec![tag_output],
+                });
+            }
+        }
+
+        Ok(entries)
     }
 }

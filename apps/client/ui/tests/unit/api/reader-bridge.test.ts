@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import fakeReaderSource from "../../support/fake-reader.ts?raw"
 import {
+  BOOK_FILE_ERROR_CODES,
   BOOKMARK_ERROR_CODES,
   HIGHLIGHT_ERROR_CODES,
   LOCATOR_ERROR_CODES,
@@ -26,7 +27,11 @@ import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import { enLocal } from "@shiro/ui-shared/lib/locales/en/local"
 import { zhLocal } from "@shiro/ui-shared/lib/locales/zh/local"
 import { makeCommandErrorPayload } from "../../support/builders"
+import { createMockReaderBridge } from "../../support/fake-reader"
 import { tauriTestHost } from "../../support/mock-tauri"
+
+const UUID_V4_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 interface CatalogParsedEntry {
   readonly variant: string
@@ -81,7 +86,7 @@ function parseRustErrorCatalog(): ReadonlyMap<number, CatalogParsedEntry> {
 }
 
 describe("reader-bridge", () => {
-  it("normalizes ArrayBuffer and Uint8Array slices into standalone ArrayBuffers", () => {
+  it("normalizes ArrayBuffer and Uint8Array slices into standalone ArrayBuffers and removes annotation list methods", () => {
     const raw = new Uint8Array([10, 20, 30, 40, 50])
     const view = raw.subarray(1, 4)
     const buf = toArrayBuffer(view)
@@ -104,9 +109,17 @@ describe("reader-bridge", () => {
     expect(normalizeBookFormat("epub")).toBe("EPUB")
     expect(normalizeBookFormat(" PDF ")).toBe("PDF")
     expect(normalizeBookFormat("txt")).toBe("UNKNOWN")
+
+    expect("bookBookmarksList" in tauriReaderBridge).toBe(false)
+    expect("bookHighlightsList" in tauriReaderBridge).toBe(false)
+    expect("CONFLICTING_SECTION_FILTER" in LOCATOR_ERROR_CODES).toBe(false)
+    expect(BOOK_FILE_ERROR_CODES).toEqual({
+      NOT_FOUND: 2105,
+      NOT_DOWNLOADED: 2109,
+    })
   })
 
-  it("maps session, annotation CRUD, settings/fonts, and multi-window/tab/drag IPC commands accurately", async () => {
+  it("maps session, void annotation write commands with UUID pre-generation, settings/fonts, and multi-window/tab/drag IPC commands accurately", async () => {
     const emptyWindowSnap: ReaderWindowSnapshot = {
       windowId: "win-1",
       windowLabel: "reader-win-1",
@@ -122,34 +135,17 @@ describe("reader-bridge", () => {
       fontUrlBase: "shiro-font://localhost/font/",
       canEnumerateSystemFonts: true,
     }
-    const sampleBookmark = {
-      id: "bm-1",
-      book_id: "book-1",
-      locator: {
-        kind: "epub" as const,
-        spine_index: 0,
-        href: "OEBPS/ch1.xhtml",
-        target: { kind: "cfi" as const, cfi: "epubcfi(/6/2!/4/2/1:0)" },
-      },
-      progression: 0.25,
-      label: "Note",
-      created_at: "2026-01-01T00:00:00Z",
-      updated_at: "2026-01-01T00:00:00Z",
+    const sampleBookmarkLocator = {
+      kind: "epub" as const,
+      spine_index: 0,
+      href: "OEBPS/ch1.xhtml",
+      target: { kind: "cfi" as const, cfi: "epubcfi(/6/2!/4/2/1:0)" },
     }
-    const sampleHighlight = {
-      id: "hl-1",
-      book_id: "book-1",
-      locator: {
-        kind: "epub" as const,
-        spine_index: 0,
-        href: "OEBPS/ch1.xhtml",
-        target: { cfi: "epubcfi(/6/2!/4/2,/1:0,/1:5)" },
-      },
-      progression: 0.25,
-      quote: "Hello",
-      appearance: { style: "highlight" as const, color: "#F6C445FF" },
-      created_at: "2026-01-01T00:00:00Z",
-      updated_at: "2026-01-01T00:00:00Z",
+    const sampleHighlightLocator = {
+      kind: "epub" as const,
+      spine_index: 0,
+      href: "OEBPS/ch1.xhtml",
+      target: { cfi: "epubcfi(/6/2!/4/2,/1:0,/1:5)" },
     }
 
     // Register IPC handlers
@@ -172,17 +168,12 @@ describe("reader-bridge", () => {
       linear_units: [],
       total_weight: 0,
     }))
-    tauriTestHost.onInvoke("book_bookmarks_list", () => [sampleBookmark])
-    tauriTestHost.onInvoke("book_bookmark_add", () => sampleBookmark)
-    tauriTestHost.onInvoke("book_bookmark_label_change", () => sampleBookmark)
-    tauriTestHost.onInvoke("book_bookmark_label_clear", () => ({
-      ...sampleBookmark,
-      label: null,
-    }))
+    tauriTestHost.onInvoke("book_bookmark_add", () => undefined)
+    tauriTestHost.onInvoke("book_bookmark_label_change", () => undefined)
+    tauriTestHost.onInvoke("book_bookmark_label_clear", () => undefined)
     tauriTestHost.onInvoke("book_bookmark_remove", () => undefined)
-    tauriTestHost.onInvoke("book_highlights_list", () => [sampleHighlight])
-    tauriTestHost.onInvoke("book_highlight_add", () => sampleHighlight)
-    tauriTestHost.onInvoke("book_highlight_restyle", () => sampleHighlight)
+    tauriTestHost.onInvoke("book_highlight_add", () => undefined)
+    tauriTestHost.onInvoke("book_highlight_restyle", () => undefined)
     tauriTestHost.onInvoke("book_highlight_remove", () => undefined)
     tauriTestHost.onInvoke("reader_get_settings", () => defaultSettingsSnap)
     tauriTestHost.onInvoke(
@@ -234,7 +225,9 @@ describe("reader-bridge", () => {
 
     await tauriReaderBridge.epubAttachOrOpen("book-1", "sess-prev")
     await tauriReaderBridge.epubAttachOrOpen("book-1", null)
-    expect(tauriTestHost.invokeCalls("epub_attach_or_open").map((c) => c.args)).toEqual([
+    expect(
+      tauriTestHost.invokeCalls("epub_attach_or_open").map((c) => c.args)
+    ).toEqual([
       { bookId: "book-1", sessionId: "sess-prev" },
       { bookId: "book-1", sessionId: null },
     ])
@@ -250,52 +243,52 @@ describe("reader-bridge", () => {
       sessionId: "sess-1",
     })
 
-    // 2. Navigation, Bookmarks, and Highlights CRUD
+    // 2. Navigation, Bookmarks, and Highlights write commands
     await tauriReaderBridge.bookNavigation("book-1")
     expect(tauriTestHost.invokeCalls("book_navigation")[0]!.args).toEqual({
       id: "book-1",
     })
 
-    await tauriReaderBridge.bookBookmarksList("book-1")
-    await tauriReaderBridge.bookBookmarksList("book-1", {
-      href: "OEBPS/ch1.xhtml",
-      pageIndex: 3,
-    })
     expect(
-      tauriTestHost.invokeCalls("book_bookmarks_list").map((c) => c.args)
-    ).toEqual([
-      { bookId: "book-1", href: null, pageIndex: null },
-      { bookId: "book-1", href: "OEBPS/ch1.xhtml", pageIndex: 3 },
-    ])
+      await tauriReaderBridge.bookBookmarkAdd({
+        bookId: "book-1",
+        locator: sampleBookmarkLocator,
+      })
+    ).toBeUndefined()
+    expect(
+      await tauriReaderBridge.bookBookmarkAdd({
+        id: "custom-bm-id",
+        bookId: "book-1",
+        locator: sampleBookmarkLocator,
+        progression: 0.4,
+        label: "Chapter mark",
+      })
+    ).toBeUndefined()
 
-    await tauriReaderBridge.bookBookmarkAdd({
+    const bmAddCalls = tauriTestHost.invokeCalls("book_bookmark_add")
+    expect(bmAddCalls).toHaveLength(2)
+    expect(bmAddCalls[0]!.args?.["id"]).toMatch(UUID_V4_REGEX)
+    expect(bmAddCalls[0]!.args).toMatchObject({
       bookId: "book-1",
-      locator: sampleBookmark.locator,
+      locator: sampleBookmarkLocator,
+      progression: null,
+      label: null,
     })
-    await tauriReaderBridge.bookBookmarkAdd({
+    expect(bmAddCalls[1]!.args).toEqual({
+      id: "custom-bm-id",
       bookId: "book-1",
-      locator: sampleBookmark.locator,
+      locator: sampleBookmarkLocator,
       progression: 0.4,
       label: "Chapter mark",
     })
-    expect(
-      tauriTestHost.invokeCalls("book_bookmark_add").map((c) => c.args)
-    ).toEqual([
-      {
-        bookId: "book-1",
-        locator: sampleBookmark.locator,
-        progression: null,
-        label: null,
-      },
-      {
-        bookId: "book-1",
-        locator: sampleBookmark.locator,
-        progression: 0.4,
-        label: "Chapter mark",
-      },
-    ])
 
-    await tauriReaderBridge.bookBookmarkLabelChange("book-1", "bm-1", "Renamed")
+    expect(
+      await tauriReaderBridge.bookBookmarkLabelChange(
+        "book-1",
+        "bm-1",
+        "Renamed"
+      )
+    ).toBeUndefined()
     expect(
       tauriTestHost.invokeCalls("book_bookmark_label_change")[0]!.args
     ).toEqual({
@@ -304,7 +297,9 @@ describe("reader-bridge", () => {
       label: "Renamed",
     })
 
-    await tauriReaderBridge.bookBookmarkLabelClear("book-1", "bm-1")
+    expect(
+      await tauriReaderBridge.bookBookmarkLabelClear("book-1", "bm-1")
+    ).toBeUndefined()
     expect(
       tauriTestHost.invokeCalls("book_bookmark_label_clear")[0]!.args
     ).toEqual({
@@ -312,41 +307,58 @@ describe("reader-bridge", () => {
       bookmarkId: "bm-1",
     })
 
-    await tauriReaderBridge.bookBookmarkRemove("book-1", "bm-1")
+    expect(
+      await tauriReaderBridge.bookBookmarkRemove("book-1", "bm-1")
+    ).toBeUndefined()
     expect(tauriTestHost.invokeCalls("book_bookmark_remove")[0]!.args).toEqual({
       bookId: "book-1",
       bookmarkId: "bm-1",
     })
 
-    await tauriReaderBridge.bookHighlightsList("book-1")
-    await tauriReaderBridge.bookHighlightsList("book-1", {
-      href: "OEBPS/ch1.xhtml",
-    })
     expect(
-      tauriTestHost.invokeCalls("book_highlights_list").map((c) => c.args)
-    ).toEqual([
-      { bookId: "book-1", href: null, pageIndex: null },
-      { bookId: "book-1", href: "OEBPS/ch1.xhtml", pageIndex: null },
-    ])
+      await tauriReaderBridge.bookHighlightAdd({
+        bookId: "book-1",
+        locator: sampleHighlightLocator,
+        quote: "Hello",
+        appearance: { style: "highlight", color: "#F6C445" },
+      })
+    ).toBeUndefined()
+    expect(
+      await tauriReaderBridge.bookHighlightAdd({
+        id: "custom-hl-id",
+        bookId: "book-1",
+        locator: sampleHighlightLocator,
+        progression: 0.25,
+        quote: "World",
+        appearance: { style: "underline", color: "#E06C75" },
+      })
+    ).toBeUndefined()
 
-    await tauriReaderBridge.bookHighlightAdd({
+    const hlAddCalls = tauriTestHost.invokeCalls("book_highlight_add")
+    expect(hlAddCalls).toHaveLength(2)
+    expect(hlAddCalls[0]!.args?.["id"]).toMatch(UUID_V4_REGEX)
+    expect(hlAddCalls[0]!.args).toMatchObject({
       bookId: "book-1",
-      locator: sampleHighlight.locator,
-      quote: "Hello",
-      appearance: { style: "highlight", color: "#F6C445" },
-    })
-    expect(tauriTestHost.invokeCalls("book_highlight_add")[0]!.args).toEqual({
-      bookId: "book-1",
-      locator: sampleHighlight.locator,
+      locator: sampleHighlightLocator,
       progression: null,
       quote: "Hello",
       appearance: { style: "highlight", color: "#F6C445" },
     })
-
-    await tauriReaderBridge.bookHighlightRestyle("book-1", "hl-1", {
-      style: "underline",
-      color: "#E06C75",
+    expect(hlAddCalls[1]!.args).toEqual({
+      id: "custom-hl-id",
+      bookId: "book-1",
+      locator: sampleHighlightLocator,
+      progression: 0.25,
+      quote: "World",
+      appearance: { style: "underline", color: "#E06C75" },
     })
+
+    expect(
+      await tauriReaderBridge.bookHighlightRestyle("book-1", "hl-1", {
+        style: "underline",
+        color: "#E06C75",
+      })
+    ).toBeUndefined()
     expect(
       tauriTestHost.invokeCalls("book_highlight_restyle")[0]!.args
     ).toEqual({
@@ -355,7 +367,9 @@ describe("reader-bridge", () => {
       appearance: { style: "underline", color: "#E06C75" },
     })
 
-    await tauriReaderBridge.bookHighlightRemove("book-1", "hl-1")
+    expect(
+      await tauriReaderBridge.bookHighlightRemove("book-1", "hl-1")
+    ).toBeUndefined()
     expect(
       tauriTestHost.invokeCalls("book_highlight_remove")[0]!.args
     ).toEqual({
@@ -367,7 +381,9 @@ describe("reader-bridge", () => {
     await tauriReaderBridge.readerGetSettings()
     expect(tauriTestHost.invokeCalls("reader_get_settings")).toHaveLength(1)
 
-    await tauriReaderBridge.readerUpdateGlobalSettings(defaultSettingsSnap.global)
+    await tauriReaderBridge.readerUpdateGlobalSettings(
+      defaultSettingsSnap.global
+    )
     expect(
       tauriTestHost.invokeCalls("reader_update_global_settings")[0]!.args
     ).toEqual({ settings: defaultSettingsSnap.global })
@@ -541,6 +557,33 @@ describe("reader-bridge", () => {
     })
   })
 
+  it("rejects opening not-downloaded cloud books with 2109 and missing local-only files with 2105 in MockReaderBridge", async () => {
+    const bridge = createMockReaderBridge({
+      notDownloadedBookIds: ["cloud-1"],
+      missingLocalFileBookIds: ["local-missing-1"],
+    })
+
+    await expect(bridge.epubOpen("cloud-1")).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof CommandError &&
+        err.payload.code === BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED &&
+        err.payload.key === "library.book.file.not_downloaded"
+    )
+    await expect(
+      bridge.readerOpenBook({ bookId: "cloud-1", newWindow: false })
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof CommandError &&
+        err.payload.code === BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED
+    )
+    await expect(bridge.epubOpen("local-missing-1")).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof CommandError &&
+        err.payload.code === BOOK_FILE_ERROR_CODES.NOT_FOUND &&
+        err.payload.key === "library.book.file.not_found"
+    )
+  })
+
   it("wraps structured command errors without local notification and notifies local.common.error.unknown on unstructured exceptions", async () => {
     const payload = makeCommandErrorPayload({
       code: READER_ERROR_CODES.ENTRY_NOT_FOUND,
@@ -639,7 +682,9 @@ describe("reader-bridge", () => {
 
       await tauriReaderBridge.readerOpenExternalUrl("https://example.org")
       expect(openExternalUrl).toHaveBeenCalledWith("https://example.org")
-      expect(tauriTestHost.invokeCalls("reader_open_external_url")).toHaveLength(0)
+      expect(
+        tauriTestHost.invokeCalls("reader_open_external_url")
+      ).toHaveLength(0)
 
       await expect(
         tauriReaderBridge.readerOpenExternalUrl("javascript:alert(1)")
@@ -648,7 +693,9 @@ describe("reader-bridge", () => {
       delete window.__SHIRO_ANDROID_READER__
       tauriTestHost.onInvoke("reader_open_external_url", () => undefined)
       await tauriReaderBridge.readerOpenExternalUrl("mailto:hi@example.org")
-      expect(tauriTestHost.invokeCalls("reader_open_external_url")[0]!.args).toEqual({
+      expect(
+        tauriTestHost.invokeCalls("reader_open_external_url")[0]!.args
+      ).toEqual({
         url: "mailto:hi@example.org",
       })
     } finally {
@@ -681,8 +728,18 @@ describe("reader-bridge", () => {
       }
     }
 
-    assertCodeBlockMatchesPrefix(READER_ERROR_CODES, "client.reader.", 3101, 3108)
-    assertCodeBlockMatchesPrefix(LOCATOR_ERROR_CODES, "library.book.", 2301, 2310)
+    assertCodeBlockMatchesPrefix(
+      READER_ERROR_CODES,
+      "client.reader.",
+      3101,
+      3108
+    )
+    assertCodeBlockMatchesPrefix(
+      LOCATOR_ERROR_CODES,
+      "library.book.",
+      2301,
+      2310
+    )
     assertCodeBlockMatchesPrefix(
       BOOKMARK_ERROR_CODES,
       "library.bookmark.",
@@ -696,8 +753,17 @@ describe("reader-bridge", () => {
       2408
     )
 
+    for (const [name, code] of Object.entries(BOOK_FILE_ERROR_CODES)) {
+      const entry = catalog.get(code)
+      expect(entry, `Missing catalog entry for ${name}=${code}`).toBeDefined()
+      expect(entry!.key).toBe(`library.book.file.${name.toLowerCase()}`)
+    }
+
     // Verify every createReaderCommandError(code, key) in tests/support/fake-reader.ts matches catalog.rs
     const constLookup: Record<string, number> = {}
+    for (const [k, v] of Object.entries(BOOK_FILE_ERROR_CODES)) {
+      constLookup[`BOOK_FILE_ERROR_CODES.${k}`] = v
+    }
     for (const [k, v] of Object.entries(READER_ERROR_CODES)) {
       constLookup[`READER_ERROR_CODES.${k}`] = v
     }
@@ -733,7 +799,9 @@ describe("reader-bridge", () => {
     for (const codeValue of Object.values(READER_ERROR_CODES)) {
       expect(READER_COMMAND_ERROR_BY_CODE[codeValue]).toBeDefined()
     }
-    for (const [rawCode, localeKey] of Object.entries(READER_COMMAND_ERROR_BY_CODE)) {
+    for (const [rawCode, localeKey] of Object.entries(
+      READER_COMMAND_ERROR_BY_CODE
+    )) {
       const code = Number.parseInt(rawCode, 10)
       const entry = catalog.get(code)
       expect(entry, `Missing catalog entry for mapped code ${code}`).toBeDefined()

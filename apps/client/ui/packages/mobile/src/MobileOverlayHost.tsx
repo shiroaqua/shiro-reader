@@ -1,10 +1,9 @@
 import { Suspense, lazy, useEffect, useRef } from "react"
 import { createPortal } from "react-dom"
-import { useQueryClient } from "@tanstack/react-query"
 import type { BootstrapState } from "@shiro/ui-shared/api/tauri-bridge"
 import { ApiErrorAlerts } from "@shiro/ui-shared/components/api-error-alerts"
 import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
-import { useImportQueueSync } from "@shiro/ui-shared/features/books/book-import-store"
+import { useImportPanelState } from "@shiro/ui-shared/features/books/book-import-store"
 import {
   mobileReaderStore,
   useMobileReaderStore,
@@ -18,7 +17,6 @@ const LazyMobileReaderOverlay = lazy(() =>
 )
 
 export function MobileOverlayHost() {
-  const queryClient = useQueryClient()
   const runtime = useOptionalAppRuntime()
   const bootstrap = runtime?.bootstrap ?? null
   const readerState = useMobileReaderStore()
@@ -37,10 +35,10 @@ export function MobileOverlayHost() {
     prevPhaseRef.current = nextPhase
   }, [bootstrap?.phase])
 
-  const canSyncImports =
+  const canImportBooks =
     bootstrap?.canImportBooks === true && bootstrap.phase === "ready"
 
-  useImportQueueSync(queryClient, canSyncImports)
+  useImportPanelState(canImportBooks)
 
   const shouldMountReader = readerState.isOpen || readerState.tabs.length > 0
 

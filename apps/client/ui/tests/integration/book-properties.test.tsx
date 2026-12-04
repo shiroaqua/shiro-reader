@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+import { BookPropertiesDialog } from "@shiro/ui-shared/features/books/book-properties-dialog"
 import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
 import { MAX_BOOK_AUTHORS } from "@shiro/ui-shared/lib/book-metadata"
@@ -829,15 +830,40 @@ describe("BookPropertiesDialog integration", () => {
     })
   })
 
-  it("evicts unavailable books and closes dialog on not_found load or already_archived save", async () => {
-    const missingOnLoad = makeBook({ id: "b-gone", title: "Vanished Book" })
+  it("auto-closes dialog when book_detail pushes null on archive or missing book, and closes on already_archived save", async () => {
+    const activeThenArchived = makeBook({
+      id: "b-gone",
+      title: "Vanished Book",
+    })
     const archivedOnSave = makeBook({
       id: "b-archived",
       title: "Soon Archived",
     })
-    const library = new FakeLibrary().seedBooks([missingOnLoad, archivedOnSave])
+    const nonexistent = makeBook({
+      id: "b-nonexistent",
+      title: "Never Existed",
+    })
+    const library = new FakeLibrary().seedBooks([
+      activeThenArchived,
+      archivedOnSave,
+    ])
     tauriTestHost.attachLibrary(library)
 
+    // 1. Direct BookPropertiesDialog opened for a non-existent book receives BookDetail = null and auto-closes
+    const onDirectOpenChange = vi.fn()
+    const { unmount: unmountDirect } = renderWithProviders(
+      <BookPropertiesDialog
+        book={nonexistent}
+        open
+        onOpenChange={onDirectOpenChange}
+      />
+    )
+    await waitFor(() => {
+      expect(onDirectOpenChange).toHaveBeenCalledWith(false)
+    })
+    unmountDirect()
+
+    // 2. Open Properties for an active book, then archive it in the background -> BookDetail = null auto-closes dialog!
     const { user } = renderWithProviders(<BookshelfHarness />)
     expect(
       await screen.findByRole("heading", { name: "Vanished Book" })
@@ -846,10 +872,6 @@ describe("BookPropertiesDialog integration", () => {
       screen.getByRole("heading", { name: "Soon Archived" })
     ).toBeInTheDocument()
 
-    // Simulate external deletion before Properties opens -> bookMetadataGet throws 2006 library.book.not_found
-    await library.booksArchive([missingOnLoad.id])
-    await library.archivedBooksPurge([missingOnLoad.id])
-
     const goneCard = screen
       .getByRole("heading", { name: "Vanished Book" })
       .closest("li")!
@@ -857,6 +879,13 @@ describe("BookPropertiesDialog integration", () => {
     await user.click(
       await screen.findByRole("menuitem", { name: "Properties" })
     )
+    expect(
+      await screen.findByRole("dialog", { name: "Book Details" })
+    ).toBeInTheDocument()
+
+    await act(async () => {
+      await library.booksArchive([activeThenArchived.id])
+    })
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
@@ -865,7 +894,7 @@ describe("BookPropertiesDialog integration", () => {
       ).not.toBeInTheDocument()
     })
 
-    // Open Soon Archived, enter edit mode, then simulate book_metadata_edit returning 2009 library.book.already_archived
+    // 3. Open Soon Archived, enter edit mode, then simulate book_metadata_edit returning 2009 library.book.already_archived
     const archivedCard = screen
       .getByRole("heading", { name: "Soon Archived" })
       .closest("li")!
@@ -875,7 +904,11 @@ describe("BookPropertiesDialog integration", () => {
     )
 
     const dialog = await screen.findByRole("dialog", { name: "Book Details" })
-    await user.click(within(dialog).getByRole("button", { name: "Edit" }))
+    const editBtn = await within(dialog).findByRole("button", { name: "Edit" })
+    await waitFor(() => {
+      expect(editBtn).toBeEnabled()
+    })
+    await user.click(editBtn)
     await user.type(within(dialog).getByLabelText("Publisher"), "Archive Press")
 
     library.bookMetadataEdit = async () => {
@@ -896,46 +929,59 @@ describe("BookPropertiesDialog integration", () => {
     })
   })
 
-  it("displays metadata load error state with disabled Edit button and recovers on Retry", async () => {
-    const book = makeBook({ id: "b-flaky", title: "Flaky Metadata Book" })
-    const meta = makeBookMetadata({
-      book_id: book.id,
-      publisher: "Recovered Press",
+  it("disables Edit while book_detail snapshot is pending, skips cover request when !has_local_file, and loads cover once uploaded", async () => {
+    const library = new FakeLibrary()
+    const cloudBook = library.registerCloudBook({
+      id: "b-cloud-prop",
+      title: "Cloud Prop Book",
+      file_hash: "deadbeef".repeat(8),
+      metadata: {
+        publisher: "Cloud Press",
+      },
     })
-    const library = new FakeLibrary().seedBooks([book]).seedMetadata([meta])
-    let shouldFail = true
-    const originalGet = library.bookMetadataGet
-    library.bookMetadataGet = async (id) => {
-      if (shouldFail) {
-        throw library.dispatchCommandError({
-          code: 9002,
-          key: "common.internal_server_error",
-          itemId: id,
-        })
-      }
-      return originalGet(id)
-    }
     tauriTestHost.attachLibrary(library)
 
-    const { user } = renderWithProviders(<BookshelfHarness />)
-    const card = (
-      await screen.findByRole("heading", { name: "Flaky Metadata Book" })
-    ).closest("li")!
-    fireEvent.contextMenu(card)
-    await user.click(
-      await screen.findByRole("menuitem", { name: "Properties" })
+    // Hold initial book_detail subscription in-flight briefly to verify loading skeleton & disabled Edit button
+    let releaseDetailSubscribe!: () => void
+    const baseHandlers = library.createTauriInvokeHandlers()
+    tauriTestHost.onInvoke("library_subscribe", async (args) => {
+      const region = args?.region as { kind?: string } | undefined
+      if (region?.kind === "book_detail") {
+        await new Promise<void>((resolve) => {
+          releaseDetailSubscribe = resolve
+        })
+      }
+      return baseHandlers.library_subscribe!(args)
+    })
+
+    renderWithProviders(
+      <BookPropertiesDialog
+        book={cloudBook}
+        open
+        onOpenChange={() => {}}
+      />
     )
 
     const dialog = await screen.findByRole("dialog", { name: "Book Details" })
-    expect(
-      await within(dialog).findByText("Failed to load book metadata.")
-    ).toBeInTheDocument()
     expect(within(dialog).getByRole("button", { name: "Edit" })).toBeDisabled()
+    expect(dialog.querySelector("img")).toBeNull()
 
-    shouldFail = false
-    await user.click(within(dialog).getByRole("button", { name: "Retry" }))
-    expect(await within(dialog).findByText("Recovered Press")).toBeInTheDocument()
+    await act(async () => {
+      releaseDetailSubscribe()
+    })
+
+    expect(await within(dialog).findByText("Cloud Press")).toBeInTheDocument()
     expect(within(dialog).getByRole("button", { name: "Edit" })).toBeEnabled()
+    // Still !has_local_file -> no cover <img> rendered
+    expect(dialog.querySelector("img")).toBeNull()
+
+    // Simulate background file download completion -> cover <img> mounts automatically!
+    act(() => {
+      library.uploadBookFile(cloudBook.file_hash)
+    })
+    await waitFor(() => {
+      expect(dialog.querySelector("img")).not.toBeNull()
+    })
   })
 
   it("returns from Edit Metadata to Book Details on first Escape and closes on second Escape, and enforces the 64-author limit", async () => {

@@ -7,18 +7,21 @@ import {
   InWindowTabStore,
   MAX_NAVIGATION_HISTORY,
 } from "@shiro/ui-shared/features/reader/workspace/tab-session-store"
+import { makeBook } from "../../../support/builders"
 
 describe("ProgressScrubber and InWindowTabStore history", () => {
   it("caps InWindowTabStore history at MAX_NAVIGATION_HISTORY and pops in LIFO order", () => {
     const store = new InWindowTabStore()
-    const { tab } = store.openOrActivate({
-      id: "book-hist",
-      title: "History Book",
-      file_hash: "hash-hist",
-      book_type: "EPUB",
-      created_at: "2026-01-01T00:00:00Z",
-      updated_at: "2026-01-01T00:00:00Z",
-    })
+    const { tab } = store.openOrActivate(
+      makeBook({
+        id: "book-hist",
+        title: "History Book",
+        file_hash: "hash-hist",
+        book_type: "EPUB",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      })
+    )
     const tabId = tab!.tabId
 
     for (let i = 0; i < 20; i++) {
@@ -43,14 +46,16 @@ describe("ProgressScrubber and InWindowTabStore history", () => {
 
   it("previews slider changes while dragging, commits only on release, and restores exact locator via Back pill", () => {
     const store = new InWindowTabStore()
-    const { tab } = store.openOrActivate({
-      id: "book-1",
-      title: "Book 1",
-      file_hash: "hash-1",
-      book_type: "EPUB",
-      created_at: "2026-01-01T00:00:00Z",
-      updated_at: "2026-01-01T00:00:00Z",
-    })
+    const { tab } = store.openOrActivate(
+      makeBook({
+        id: "book-1",
+        title: "Book 1",
+        file_hash: "hash-1",
+        book_type: "EPUB",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      })
+    )
     const tabId = tab!.tabId
 
     const initialLocator: NavigationLocator = {

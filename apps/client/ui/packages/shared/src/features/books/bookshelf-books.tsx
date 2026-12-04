@@ -1,12 +1,9 @@
 import { useEffect, useMemo, useState } from "react"
 import { createPortal } from "react-dom"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   CheckCheck,
-  CircleAlert,
   LibraryBig,
   LoaderCircle,
-  RotateCcw,
   SearchX,
   Tag,
   Trash2,
@@ -31,6 +28,7 @@ import { BookCard } from "@shiro/ui-shared/features/books/book-card"
 import { ActiveSearchFilters } from "@shiro/ui-shared/features/books/book-search"
 import { ImportBookButton } from "@shiro/ui-shared/features/books/import-book-button"
 import { useBookTagIndex } from "@shiro/ui-shared/features/books/use-book-tag-index"
+import { isUndownloadedCloudBook } from "@shiro/ui-shared/features/reader/workspace/book-launch"
 import { BatchBookTagDialog } from "@shiro/ui-shared/features/tags/book-tag-dialog"
 import {
   matchesBookSearch,
@@ -40,7 +38,6 @@ import {
   tokenizeBookSearch,
   type TagSegment,
 } from "@shiro/ui-shared/lib/book-search"
-import { archivedBooksQueryKey, booksQueryKey } from "@shiro/ui-shared/lib/query-keys"
 import {
   loadBookSort,
   saveBookSort,
@@ -51,6 +48,7 @@ import { formatCountMessage, useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
 import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
 import type { Book } from "@shiro/ui-shared/lib/types"
+import { useLibraryRegion } from "@shiro/ui-shared/region"
 
 type SelectionAnchor = {
   id: string
@@ -75,17 +73,10 @@ export function BookshelfBooks({
   onBooksArchived?: ((bookIds: readonly string[]) => void) | undefined
 }) {
   const { t, locale } = useTranslation()
-  const queryClient = useQueryClient()
-  const {
-    data: books,
-    isPending,
-    isError,
-    isFetching,
-    refetch,
-  } = useQuery<Book[]>({
-    queryKey: booksQueryKey,
-    queryFn: () => library.bookshelf.book.list(),
-  })
+  const bookshelfRegion = useLibraryRegion({ kind: "bookshelf" })
+  useLibraryRegion({ kind: "tag_tree" })
+  const books = bookshelfRegion.data
+  const isPending = bookshelfRegion.isLoading
   const [sort, setSort] = useState<BookSort>(loadBookSort)
   const sortedBooks = useMemo(
     () => (books ? sortBooks(books, sort, locale) : []),
@@ -95,8 +86,6 @@ export function BookshelfBooks({
   const {
     index: tagIndex,
     isLoading: isTagIndexLoading,
-    isError: isTagIndexError,
-    retry: retryTagIndex,
   } = useBookTagIndex(parsedSearch.tagFilters.length > 0)
   const visibleBooks = useMemo(
     () =>
@@ -264,23 +253,26 @@ export function BookshelfBooks({
     }
   }, [isSelectionMode, batchTagOpen, batchDeleteOpen, visibleBooks, search])
 
-  const batchDeleteMutation = useMutation({
-    mutationFn: (ids: string[]) => library.bookshelf.book.archiveBatch(ids),
-    onSuccess: (_, ids) => {
-      const archived = new Set(ids)
-      queryClient.setQueryData<Book[]>(booksQueryKey, (current) =>
-        current?.filter((item) => !archived.has(item.id))
-      )
+  const [isBatchDeleting, setIsBatchDeleting] = useState(false)
+  const hasUndownloadedSelection = useMemo(
+    () => selectedBooks.some((book) => isUndownloadedCloudBook(book)),
+    [selectedBooks]
+  )
+
+  const handleBatchDelete = async (ids: string[]) => {
+    if (ids.length === 0 || isBatchDeleting || hasUndownloadedSelection) return
+    setIsBatchDeleting(true)
+    try {
+      await library.bookshelf.book.archiveBatch(ids)
       clearSelection()
       setBatchDeleteOpen(false)
       onBooksArchived?.(ids)
-    },
-    onSettled: () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: booksQueryKey }),
-        queryClient.invalidateQueries({ queryKey: archivedBooksQueryKey }),
-      ]),
-  })
+    } catch {
+      // Error notification handled by global shiro://error stream.
+    } finally {
+      setIsBatchDeleting(false)
+    }
+  }
 
   const changeSort = (next: BookSort) => {
     setSort(next)
@@ -295,13 +287,15 @@ export function BookshelfBooks({
           <BookshelfSelectionBar
             selectedCount={selectedIds.size}
             isAllSelected={isAllSelected}
-            disabled={batchDeleteMutation.isPending}
+            disabled={isBatchDeleting}
+            deleteDisabled={hasUndownloadedSelection}
             onClear={clearSelection}
             onToggleSelectAll={toggleSelectAll}
             onTag={() => setBatchTagOpen(true)}
             onDelete={() => {
+              if (hasUndownloadedSelection) return
               if (selectedBookIds.length === 1) {
-                batchDeleteMutation.mutate(selectedBookIds)
+                void handleBatchDelete(selectedBookIds)
               } else {
                 setBatchDeleteOpen(true)
               }
@@ -374,25 +368,7 @@ export function BookshelfBooks({
             </div>
           ))}
         </div>
-      ) : isError ? (
-        <EmptyState
-          tone="destructive"
-          icon={<CircleAlert aria-hidden="true" />}
-          title={t("local.book.load_failed")}
-          action={
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={isFetching}
-              onClick={() => void refetch()}
-            >
-              <RotateCcw aria-hidden="true" />
-              {t("local.common.retry")}
-            </Button>
-          }
-        />
-      ) : books.length === 0 ? (
+      ) : !books || books.length === 0 ? (
         <EmptyState
           icon={<LibraryBig aria-hidden="true" />}
           title={t("local.book.empty")}
@@ -401,12 +377,9 @@ export function BookshelfBooks({
         />
       ) : visibleBooks.length === 0 ? (
         <EmptyState
-          tone={!isTagIndexLoading && isTagIndexError ? "destructive" : "default"}
           icon={
             isTagIndexLoading ? (
               <LoaderCircle aria-hidden="true" className="animate-spin" />
-            ) : isTagIndexError ? (
-              <CircleAlert aria-hidden="true" />
             ) : (
               <SearchX aria-hidden="true" />
             )
@@ -414,29 +387,14 @@ export function BookshelfBooks({
           title={
             isTagIndexLoading
               ? t("local.common.loading")
-              : isTagIndexError
-                ? t("local.tag.bind_load_failed")
-                : t("local.search.no_result")
+              : t("local.search.no_result")
           }
           description={
-            isTagIndexLoading || isTagIndexError
-              ? undefined
-              : t("local.search.no_result_hint")
+            isTagIndexLoading ? undefined : t("local.search.no_result_hint")
           }
           action={
             !isTagIndexLoading && (
               <div className="flex items-center gap-2">
-                {isTagIndexError && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={retryTagIndex}
-                  >
-                    <RotateCcw aria-hidden="true" />
-                    {t("local.common.retry")}
-                  </Button>
-                )}
                 <Button
                   type="button"
                   variant="outline"
@@ -490,9 +448,13 @@ export function BookshelfBooks({
       />
 
       <AlertDialog
-        open={batchDeleteOpen && selectedBookIds.length > 1}
+        open={
+          batchDeleteOpen &&
+          selectedBookIds.length > 1 &&
+          !hasUndownloadedSelection
+        }
         onOpenChange={(open) => {
-          if (!batchDeleteMutation.isPending) setBatchDeleteOpen(open)
+          if (!isBatchDeleting) setBatchDeleteOpen(open)
         }}
       >
         <AlertDialogContent>
@@ -509,7 +471,7 @@ export function BookshelfBooks({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose
-              disabled={batchDeleteMutation.isPending}
+              disabled={isBatchDeleting}
               render={<Button variant="outline" />}
             >
               {t("local.common.cancel")}
@@ -517,12 +479,16 @@ export function BookshelfBooks({
             <Button
               variant="destructive"
               disabled={
-                batchDeleteMutation.isPending || selectedBookIds.length === 0
+                isBatchDeleting ||
+                selectedBookIds.length === 0 ||
+                hasUndownloadedSelection
               }
-              aria-busy={batchDeleteMutation.isPending}
-              onClick={() => batchDeleteMutation.mutate(selectedBookIds)}
+              aria-busy={isBatchDeleting}
+              onClick={() => {
+                void handleBatchDelete(selectedBookIds)
+              }}
             >
-              {batchDeleteMutation.isPending && (
+              {isBatchDeleting && (
                 <LoaderCircle aria-hidden="true" className="animate-spin" />
               )}
               {t("local.book.delete")}
@@ -538,6 +504,7 @@ function BookshelfSelectionBar({
   selectedCount,
   isAllSelected,
   disabled,
+  deleteDisabled = false,
   onClear,
   onToggleSelectAll,
   onTag,
@@ -546,6 +513,7 @@ function BookshelfSelectionBar({
   selectedCount: number
   isAllSelected: boolean
   disabled: boolean
+  deleteDisabled?: boolean | undefined
   onClear: () => void
   onToggleSelectAll: () => void
   onTag: () => void
@@ -611,7 +579,7 @@ function BookshelfSelectionBar({
           type="button"
           variant="destructive"
           size="sm"
-          disabled={disabled}
+          disabled={disabled || deleteDisabled}
           aria-label={t("local.book.delete")}
           title={t("local.book.delete")}
           onClick={onDelete}

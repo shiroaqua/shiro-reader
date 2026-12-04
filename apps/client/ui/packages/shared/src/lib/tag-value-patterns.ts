@@ -203,6 +203,27 @@ export const LANGUAGE_OPTIONS = [
 
 type ValueRule = Pick<Tag, "value_type" | "value_regex">
 
+export const LANGUAGE_VALUE_REGEX = `^(?:${LANGUAGE_OPTIONS.map(({ code }) => code).join("|")})$`
+
+export const PRESET_TAG_VALUE_REGEXES: Readonly<
+  Record<ValueType, string | null>
+> = {
+  none: null,
+  number: "^-?[0-9]+([.][0-9]+)?$",
+  text: null,
+  date: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+  language: LANGUAGE_VALUE_REGEX,
+  issn_isbn:
+    "^(?:97[89](-?[0-9]){10}|([0-9]-?){9}[0-9Xx]|[0-9]{4}-?[0-9]{3}[0-9Xx])$",
+  clc: "^[A-Z][A-Z0-9]*([.][A-Z0-9]+)*$",
+  ddc: "^[0-9]{3}([.][0-9]+)*$",
+  lcc: "^[A-Z]{1,3}[0-9]{0,4}([.][A-Z0-9]+)*$",
+}
+
+export function presetTagValueRegex(valueType: ValueType): string | null {
+  return PRESET_TAG_VALUE_REGEXES[valueType]
+}
+
 /** Order of the options in the value type select. */
 export const VALUE_TYPES: readonly ValueType[] = [
   "none",

@@ -1,85 +1,67 @@
 use blake3::Hash;
 use serde::{Deserialize, Serialize};
-use crate::domain::library::{
-    book::{
-        entity::{Book, Bookmark},
-        errors::BookDomainError,
-        locator::{
-            BookAnchor, EpubFragment, EpubNavTarget, EpubPointCfi, EpubPointTarget, EpubRangeCfi,
-            EpubResourcePath, NormalizedRect, PdfDestination, PdfPageRects, PdfSelectionTarget,
-            ReadingUnitOffset, ValidateEpubTarget, ValidatePdfTarget,
+use crate::{
+    application::library::tag::dto::BookTagOutput,
+    domain::library::{
+        book::{
+            errors::BookDomainError,
+            locator::{
+                BookAnchor, EpubFragment, EpubNavTarget, EpubPointCfi, EpubPointTarget,
+                EpubRangeCfi, EpubResourcePath, NormalizedRect, PdfDestination, PdfPageRects,
+                PdfSelectionTarget, ReadingUnitOffset, ValidateEpubTarget, ValidatePdfTarget,
+            },
+            navigation::{BookNavigation, ReadingUnit, TocEntry},
+            value_objects::BookType,
         },
-        navigation::{BookNavigation, ReadingUnit, TocEntry},
-        value_objects::BookType,
-    },
-    span::{
-        entity::BookSpan,
-        errors::BookSpanDomainError,
-        value_objects::{HighlightAppearance, HighlightColor, HighlightStyle},
+        span::{
+            errors::BookSpanDomainError,
+            value_objects::{HighlightAppearance, HighlightColor, HighlightStyle},
+        },
     },
 };
 
+pub use crate::domain::library::book::value_objects::BookSyncState;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AddBookOutput {
+pub struct BookSummaryDto {
     pub id: String,
     pub title: String,
     pub file_hash: String,
     pub book_type: String,
+    pub file_size: u64,
+    pub sync_state: BookSyncState,
+    pub has_local_file: bool,
     pub created_at: String,
     pub updated_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GetBookOutput {
-    pub id: String,
-    pub title: String,
-    pub file_hash: String,
-    pub book_type: String,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
-impl From<AddBookOutput> for GetBookOutput {
-    fn from(value: AddBookOutput) -> Self {
-        Self {
-            id: value.id,
-            title: value.title,
-            file_hash: value.file_hash,
-            book_type: value.book_type,
-            created_at: value.created_at,
-            updated_at: value.updated_at,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ArchivedBookOutput {
+pub struct ArchivedBookDto {
     #[serde(flatten)]
-    pub book: GetBookOutput,
+    pub book: BookSummaryDto,
     pub archived_at: String,
 }
 
-impl From<(Book, BookType)> for AddBookOutput {
-    fn from((book, book_type): (Book, BookType)) -> Self {
-        let book = book.into_inner();
-        Self {
-            id: book.id.to_string(),
-            title: book.title.into_inner(),
-            file_hash: book.hash.as_hash().to_hex().to_string(),
-            book_type: book_type.to_string(),
-            created_at: book.created_at.to_string(),
-            updated_at: book.updated_at.to_string(),
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BookDetailDto {
+    pub title: String,
+    pub file_hash: String,
+    pub metadata: BookMetadataOutput,
+    pub tags: Vec<BookTagOutput>,
+    pub sync_state: BookSyncState,
+    pub has_local_file: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BookFileDescriptor {
+    pub title: String,
     pub file_hash: Hash,
     pub book_type: BookType,
     pub file_size: u64,
+    pub sync_state: BookSyncState,
+    pub is_archived: bool,
+    pub has_local_file: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -593,21 +575,6 @@ pub struct BookmarkOutput {
     pub updated_at: String,
 }
 
-impl From<Bookmark> for BookmarkOutput {
-    fn from(bookmark: Bookmark) -> Self {
-        let inner = bookmark.into_inner();
-        Self {
-            id: inner.id.to_string(),
-            book_id: inner.book_id.to_string(),
-            locator: inner.locator.into(),
-            progression: inner.progression.map(|p| p.value()),
-            label: inner.label.map(|l| l.into_inner()),
-            created_at: inner.created_at.to_string(),
-            updated_at: inner.updated_at.to_string(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HighlightStyleDto {
@@ -675,21 +642,4 @@ pub struct HighlightOutput {
     pub appearance: HighlightAppearanceDto,
     pub created_at: String,
     pub updated_at: String,
-}
-
-impl HighlightOutput {
-    pub fn try_from_span(span: BookSpan) -> Option<Self> {
-        let inner = span.into_inner();
-        let appearance = inner.appearance?;
-        Some(Self {
-            id: inner.id.to_string(),
-            book_id: inner.book_id.to_string(),
-            locator: inner.locator.into(),
-            progression: inner.progression.map(|p| p.value()),
-            quote: inner.quote.into_inner(),
-            appearance: appearance.into(),
-            created_at: inner.created_at.to_string(),
-            updated_at: inner.updated_at.to_string(),
-        })
-    }
 }

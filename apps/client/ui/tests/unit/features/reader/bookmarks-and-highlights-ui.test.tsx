@@ -67,7 +67,9 @@ import {
 import { getDefaultReaderProfile } from "@shiro/ui-shared/features/reader/settings/defaults"
 import { compileReaderStyle } from "@shiro/ui-shared/features/reader/settings/style-compiler"
 import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
+import { REGION_UNSUBSCRIBE_GRACE_MS } from "@shiro/ui-shared/region"
 import { makeBook, makeCommandErrorPayload } from "../../../support/builders"
+import { tauriTestHost } from "../../../support/mock-tauri"
 import { renderWithProviders } from "../../../support/render"
 
 const BASE_CAPS: EngineCapabilities = {
@@ -212,6 +214,7 @@ describe("Bookmarks & Highlights UI", () => {
     await waitFor(() => {
       expect(createSpy).toHaveBeenCalledTimes(1)
       expect(createSpy).toHaveBeenCalledWith({
+        id: expect.any(String),
         bookId: "book-hl-1",
         locator: originalSelection.locator,
         progression: 0.25,
@@ -257,6 +260,7 @@ describe("Bookmarks & Highlights UI", () => {
 
     const createdId =
       bookAnnotationStore.getSnapshot("book-hl-1").highlights[0]!.id
+    expect(createdId).toBe(createSpy.mock.calls[0]![0]!.id)
 
     // 3. Default style-to-color mapping across all 4 styles + idempotent re-click
     fireEvent.click(swatches[1]!)
@@ -332,6 +336,7 @@ describe("Bookmarks & Highlights UI", () => {
     await waitFor(() => {
       expect(createSpy).toHaveBeenCalledTimes(2)
       expect(createSpy).toHaveBeenLastCalledWith({
+        id: expect.any(String),
         bookId: "book-hl-1",
         locator: originalSelection.locator,
         progression: 0.25,
@@ -479,8 +484,12 @@ describe("Bookmarks & Highlights UI", () => {
     expect(cfi1).not.toBeNull()
     expect(cfi2).not.toBeNull()
 
-    // Pre-create one translucent highlight and one opaque underline in mock bridge
-    const h1 = await bridge.bookHighlightAdd({
+    // Pre-create one translucent highlight, one opaque underline in ch1, and one highlight in ch2
+    const h1Id = "00000000-0000-4000-8000-000000000101"
+    const h2Id = "00000000-0000-4000-8000-000000000102"
+    const hOtherSectionId = "00000000-0000-4000-8000-000000000103"
+    await bridge.bookHighlightAdd({
+      id: h1Id,
       bookId: "book-ov-1",
       locator: {
         kind: "epub",
@@ -492,7 +501,8 @@ describe("Bookmarks & Highlights UI", () => {
       quote: "Alpha",
       appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
     })
-    const h2 = await bridge.bookHighlightAdd({
+    await bridge.bookHighlightAdd({
+      id: h2Id,
       bookId: "book-ov-1",
       locator: {
         kind: "epub",
@@ -504,9 +514,21 @@ describe("Bookmarks & Highlights UI", () => {
       quote: "beta",
       appearance: { style: "underline", color: "#5896D2" },
     })
+    await bridge.bookHighlightAdd({
+      id: hOtherSectionId,
+      bookId: "book-ov-1",
+      locator: {
+        kind: "epub",
+        spine_index: 1,
+        href: "OEBPS/ch2.xhtml",
+        target: { cfi: "epubcfi(/6/4[ch2]!/4/2,/1:0,/1:4)" },
+      },
+      progression: 0.6,
+      quote: "other",
+      appearance: { style: "highlight", color: HIGHLIGHT_COLOR_GREEN },
+    })
     expect(textNode.textContent).toContain("Alpha")
 
-    const listSpy = vi.spyOn(bridge, "bookHighlightsList")
     const goToTargets: Array<{
       index: number
       anchor?: ((d: Document) => Range | Element | number | null) | undefined
@@ -636,9 +658,14 @@ describe("Bookmarks & Highlights UI", () => {
     })
 
     await waitFor(() => {
-      expect(listSpy).toHaveBeenCalledWith("book-ov-1", {
-        href: "OEBPS/ch1.xhtml",
-      })
+      expect(
+        bookAnnotationStore.getSnapshot("book-ov-1").highlights.map((h) => h.id)
+      ).toEqual([h1Id, h2Id, hOtherSectionId])
+      expect(
+        bookAnnotationStore
+          .getSectionHighlights("book-ov-1", { href: "OEBPS/ch1.xhtml" })
+          .map((h) => h.id)
+      ).toEqual([h1Id, h2Id])
       expect(overlayer.element.children.length).toBe(2)
     })
 
@@ -678,25 +705,25 @@ describe("Bookmarks & Highlights UI", () => {
 
     tapOverlap()
     expect(highlightTapEvents).toHaveLength(1)
-    expect(highlightTapEvents[0]?.highlightId).toBe(h2.id)
+    expect(highlightTapEvents[0]?.highlightId).toBe(h2Id)
     expect(tapEvents).toHaveLength(0)
 
     // Modifying h1 makes its updated_at newer than h2 -> tapping overlap now prioritizes h1
     await act(async () => {
       await bookAnnotationStore.restyleHighlight(
         "book-ov-1",
-        h1.id,
+        h1Id,
         { style: "highlight", color: HIGHLIGHT_PALETTE[1]!.hex },
         bridge
       )
     })
     tapOverlap()
     expect(highlightTapEvents).toHaveLength(2)
-    expect(highlightTapEvents[1]?.highlightId).toBe(h1.id)
+    expect(highlightTapEvents[1]?.highlightId).toBe(h1Id)
 
     // Deleting h1 immediately removes it from Overlayer via store subscription
     await act(async () => {
-      await bookAnnotationStore.removeHighlight("book-ov-1", h1.id, bridge)
+      await bookAnnotationStore.removeHighlight("book-ov-1", h1Id, bridge)
     })
     expect(overlayer.element.children.length).toBe(1)
 
@@ -745,7 +772,10 @@ describe("Bookmarks & Highlights UI", () => {
     const clearLabelSpy = vi.spyOn(bridge, "bookBookmarkLabelClear")
     setReaderBridgeForTest(bridge)
 
-    const bookmark = await bridge.bookBookmarkAdd({
+    const bookmarkId = "00000000-0000-4000-8000-000000000201"
+    const highlightId = "00000000-0000-4000-8000-000000000202"
+    await bridge.bookBookmarkAdd({
+      id: bookmarkId,
       bookId: "nav-book-1",
       locator: {
         kind: "epub",
@@ -756,7 +786,8 @@ describe("Bookmarks & Highlights UI", () => {
       progression: 0.35,
       label: null,
     })
-    const highlight = await bridge.bookHighlightAdd({
+    await bridge.bookHighlightAdd({
+      id: highlightId,
       bookId: "nav-book-1",
       locator: {
         kind: "epub",
@@ -819,7 +850,7 @@ describe("Bookmarks & Highlights UI", () => {
     const jumpBmBtn = await screen.findByRole("button", { name: /Chapter Two/i })
     fireEvent.click(jumpBmBtn)
     expect(onSelectBookmark).toHaveBeenCalledWith(
-      expect.objectContaining({ id: bookmark.id })
+      expect.objectContaining({ id: bookmarkId })
     )
 
     // Edit bookmark label inline
@@ -843,7 +874,7 @@ describe("Bookmarks & Highlights UI", () => {
     fireEvent.change(clearInput, { target: { value: "   " } })
     fireEvent.click(screen.getByRole("button", { name: /Save|保存/i }))
     await waitFor(() => {
-      expect(clearLabelSpy).toHaveBeenCalledWith("nav-book-1", bookmark.id)
+      expect(clearLabelSpy).toHaveBeenCalledWith("nav-book-1", bookmarkId)
       expect(screen.queryByText("Key Turning Point")).not.toBeInTheDocument()
       expect(screen.getByRole("button", { name: /Chapter Two/i })).toBeInTheDocument()
     })
@@ -855,7 +886,7 @@ describe("Bookmarks & Highlights UI", () => {
     })
     fireEvent.click(hlBtn)
     expect(onSelectHighlight).toHaveBeenCalledWith(
-      expect.objectContaining({ id: highlight.id })
+      expect.objectContaining({ id: highlightId })
     )
 
     fireEvent.click(screen.getByRole("button", { name: /Delete highlight|删除划线/i }))
@@ -1086,7 +1117,9 @@ describe("Bookmarks & Highlights UI", () => {
     const bridge = createMockReaderBridge()
     setReaderBridgeForTest(bridge)
 
-    const hl = await bridge.bookHighlightAdd({
+    const hlId = "00000000-0000-4000-8000-000000000301"
+    await bridge.bookHighlightAdd({
+      id: hlId,
       bookId: "noop-reloc-book",
       locator: {
         kind: "epub",
@@ -1150,6 +1183,9 @@ describe("Bookmarks & Highlights UI", () => {
 
     await waitFor(() => {
       expect(capturedEvents).toBeDefined()
+      expect(
+        bookAnnotationStore.getSnapshot("noop-reloc-book").highlights
+      ).toHaveLength(1)
     })
 
     const snap1: RelocationSnapshot = {
@@ -1169,7 +1205,7 @@ describe("Bookmarks & Highlights UI", () => {
     act(() => {
       capturedEvents.onRelocate(snap1)
       capturedEvents.onHighlightTap?.({
-        highlightId: hl.id,
+        highlightId: hlId,
         sectionIndex: 0,
         anchor: {
           preferredPlacement: "top",
@@ -2003,8 +2039,10 @@ describe("Bookmarks & Highlights UI", () => {
       pageStats: null,
     }
 
-    // 1. Server already has the bookmark while client store is still empty -> 2355 ALREADY_EXISTS reloads & returns server bookmark
-    const serverBookmark = await bridge.bookBookmarkAdd({
+    // 1. Server already has the bookmark while client store is still empty -> 2355 ALREADY_EXISTS syncs & returns server bookmark
+    const serverBookmarkId = "00000000-0000-4000-8000-000000000401"
+    await bridge.bookBookmarkAdd({
+      id: serverBookmarkId,
       bookId,
       locator: {
         kind: "epub",
@@ -2022,9 +2060,12 @@ describe("Bookmarks & Highlights UI", () => {
       reloc,
       bridge
     )
-    expect(recovered?.id).toBe(serverBookmark.id)
+    expect(recovered?.id).toBe(serverBookmarkId)
     expect(bookAnnotationStore.getSnapshot(bookId).bookmarks).toEqual([
-      serverBookmark,
+      expect.objectContaining({
+        id: serverBookmarkId,
+        label: "Synced From Server",
+      }),
     ])
 
     // 2. 2353 LABEL_UNCHANGED returns existing bookmark without mutating snapshot
@@ -2038,11 +2079,11 @@ describe("Bookmarks & Highlights UI", () => {
     )
     const unchangedBm = await bookAnnotationStore.updateBookmarkLabel(
       bookId,
-      serverBookmark.id,
+      serverBookmarkId,
       "Synced From Server",
       bridge
     )
-    expect(unchangedBm?.id).toBe(serverBookmark.id)
+    expect(unchangedBm?.id).toBe(serverBookmarkId)
 
     // 3. removeBookmark: 9002 failure rethrows and keeps bookmark; 2354 NOT_FOUND evicts locally without throwing
     vi.spyOn(bridge, "bookBookmarkRemove").mockRejectedValueOnce(
@@ -2054,7 +2095,7 @@ describe("Bookmarks & Highlights UI", () => {
       )
     )
     await expect(
-      bookAnnotationStore.removeBookmark(bookId, serverBookmark.id, bridge)
+      bookAnnotationStore.removeBookmark(bookId, serverBookmarkId, bridge)
     ).rejects.toThrow()
     expect(bookAnnotationStore.getSnapshot(bookId).bookmarks).toHaveLength(1)
 
@@ -2067,7 +2108,7 @@ describe("Bookmarks & Highlights UI", () => {
       )
     )
     await expect(
-      bookAnnotationStore.removeBookmark(bookId, serverBookmark.id, bridge)
+      bookAnnotationStore.removeBookmark(bookId, serverBookmarkId, bridge)
     ).resolves.toBeUndefined()
     expect(bookAnnotationStore.getSnapshot(bookId).bookmarks).toHaveLength(0)
 
@@ -2407,5 +2448,409 @@ describe("Bookmarks & Highlights UI", () => {
       { left: 200, top: 20, width: 22, height: 90 },
       { left: 160, top: 20, width: 22, height: 60 },
     ])
+  })
+
+  it("aligns SelectionToolbar to existing authoritative highlight ID on idempotent addHighlight, retains caller ID across overlapping restyleHighlight merges, and manages RegionStore subscriptions", async () => {
+    const bridge = createMockReaderBridge()
+    const addSpy = vi.spyOn(bridge, "bookHighlightAdd")
+    const restyleSpy = vi.spyOn(bridge, "bookHighlightRestyle")
+    const removeSpy = vi.spyOn(bridge, "bookHighlightRemove")
+    setReaderBridgeForTest(bridge)
+
+    const bookId = "book-region-sync-1"
+    const sharedLocator = {
+      kind: "epub" as const,
+      spine_index: 0,
+      href: "OEBPS/ch1.xhtml",
+      target: { cfi: "epubcfi(/6/2[ch1]!/4/2,/1:0,/1:10)" },
+    }
+
+    // 1. Pre-seed an authoritative yellow highlight on the backend
+    const existingYellowId = "00000000-0000-4000-8000-000000000501"
+    await bridge.bookHighlightAdd({
+      id: existingYellowId,
+      bookId,
+      locator: sharedLocator,
+      progression: 0.2,
+      quote: "Idempotent target",
+      appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
+    })
+    await bridge.bookHighlightAdd({
+      id: "00000000-0000-4000-8000-000000000599",
+      bookId,
+      locator: {
+        kind: "pdf",
+        page_index: 2,
+        target: {
+          rects: [{ left: 0.1, top: 0.2, width: 0.5, height: 0.05 }],
+          extra_pages: [
+            {
+              page_index: 3,
+              rects: [{ left: 0.1, top: 0.1, width: 0.4, height: 0.05 }],
+            },
+          ],
+        },
+      },
+      progression: 0.5,
+      quote: "PDF multi-page highlight",
+      appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
+    })
+
+    const selection: SelectionContext = {
+      tabId: "tab-idempotent-1",
+      bookId,
+      bookHash: "9".repeat(64),
+      format: "EPUB",
+      sectionIndex: 0,
+      locator: sharedLocator,
+      progression: 0.2,
+      text: "Idempotent target",
+      anchor: {
+        preferredPlacement: "top",
+        anchorX: 300,
+        topY: 200,
+        bottomY: 226,
+      },
+      clearSelection: vi.fn(),
+      clearNativeSelection: vi.fn(),
+    }
+
+    const { rerender, unmount } = render(
+      <SelectionToolbar selection={selection} capabilities={BASE_CAPS} />
+    )
+
+    // RegionStore is subscribed to both book_bookmarks & book_highlights while SelectionToolbar has an active selection
+    await waitFor(() => {
+      expect(
+        tauriTestHost.isRegionSubscribed({ kind: "book_bookmarks", bookId })
+      ).toBe(true)
+      expect(
+        tauriTestHost.isRegionSubscribed({ kind: "book_highlights", bookId })
+      ).toBe(true)
+      expect(bookAnnotationStore.getSnapshot(bookId).highlights).toHaveLength(2)
+    })
+
+    // In-memory section filtering works for both EPUB href and PDF pageIndex (including extra_pages)
+    expect(
+      bookAnnotationStore
+        .getSectionHighlights(bookId, { href: "OEBPS/ch1.xhtml" })
+        .map((h) => h.id)
+    ).toEqual([existingYellowId])
+    expect(
+      bookAnnotationStore
+        .getSectionHighlights(bookId, { pageIndex: 3 })
+        .map((h) => h.id)
+    ).toEqual(["00000000-0000-4000-8000-000000000599"])
+
+    addSpy.mockClear()
+    restyleSpy.mockClear()
+    removeSpy.mockClear()
+
+    // Clicking Highlight sends a newly generated UUID, hits backend idempotent void return,
+    // and aligns SelectionToolbar's committed highlight ID to existingYellowId!
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    await waitFor(() => {
+      expect(addSpy).toHaveBeenCalledTimes(1)
+      expect(addSpy.mock.calls[0]![0]!.id).not.toBe(existingYellowId)
+    })
+    expect(
+      bookAnnotationStore
+        .getSectionHighlights(bookId, { href: "OEBPS/ch1.xhtml" })
+        .map((h) => h.id)
+    ).toEqual([existingYellowId])
+
+    // Subsequent restyle in the same toolbar session targets existingYellowId without 2408 NOT_FOUND
+    const colorRow = screen.getByTestId("selection-toolbar-color-row")
+    fireEvent.click(within(colorRow).getAllByRole("button")[1]!)
+    await waitFor(() => {
+      expect(restyleSpy).toHaveBeenCalledWith(bookId, existingYellowId, {
+        style: "highlight",
+        color: HIGHLIGHT_PALETTE[1]!.hex,
+      })
+    })
+    highlightColorMemory.clearTab("tab-idempotent-1")
+
+    // 2. Overlapping restyleHighlight merge: restyling caller highlight into an existing sibling's appearance
+    // deletes the sibling and retains caller's highlightId across continuous subsequent edits & deletion!
+    const callerUnderlineId = "00000000-0000-4000-8000-000000000502"
+    await act(async () => {
+      await bridge.bookHighlightAdd({
+        id: callerUnderlineId,
+        bookId,
+        locator: sharedLocator,
+        progression: 0.2,
+        quote: "Idempotent target",
+        appearance: { style: "underline", color: HIGHLIGHT_COLOR_BLUE },
+      })
+    })
+    const callerInitial = bookAnnotationStore
+      .getSnapshot(bookId)
+      .highlights.find((h) => h.id === callerUnderlineId)!
+    expect(callerInitial).toBeDefined()
+
+    // Remember Coral Red for highlight style so switching style to highlight collides with existingYellowId (now Coral Red)
+    highlightColorMemory.rememberColor(
+      "tab-idempotent-1",
+      "highlight",
+      HIGHLIGHT_PALETTE[1]!.hex
+    )
+
+    restyleSpy.mockClear()
+    removeSpy.mockClear()
+
+    const tappedSelection: SelectionContext = {
+      ...selection,
+      clearSelection: vi.fn(),
+    }
+    rerender(
+      <SelectionToolbar
+        selection={tappedSelection}
+        initialHighlight={callerInitial}
+        capabilities={BASE_CAPS}
+      />
+    )
+
+    const styleRow = screen.getByTestId("selection-toolbar-style-row")
+    fireEvent.click(
+      within(styleRow).getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    await waitFor(() => {
+      expect(restyleSpy).toHaveBeenCalledWith(bookId, callerUnderlineId, {
+        style: "highlight",
+        color: HIGHLIGHT_PALETTE[1]!.hex,
+      })
+      // Sibling existingYellowId was merged & deleted; callerUnderlineId is retained!
+      expect(
+        bookAnnotationStore
+          .getSectionHighlights(bookId, { href: "OEBPS/ch1.xhtml" })
+          .map((h) => h.id)
+      ).toEqual([callerUnderlineId])
+    })
+
+    // Continuous follow-up color change and toggle-off delete still operate on callerUnderlineId cleanly
+    const mergedColorRow = screen.getByTestId("selection-toolbar-color-row")
+    fireEvent.click(within(mergedColorRow).getAllByRole("button")[3]!)
+    await waitFor(() => {
+      expect(restyleSpy).toHaveBeenLastCalledWith(bookId, callerUnderlineId, {
+        style: "highlight",
+        color: HIGHLIGHT_COLOR_GREEN,
+      })
+    })
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Remove highlight|取消高亮)$/i })
+    )
+    await waitFor(() => {
+      expect(removeSpy).toHaveBeenCalledWith(bookId, callerUnderlineId)
+      expect(
+        bookAnnotationStore.getSectionHighlights(bookId, {
+          href: "OEBPS/ch1.xhtml",
+        })
+      ).toHaveLength(0)
+    })
+
+    // 3. Unmounting releases RegionStore subscriptions after grace window
+    vi.useFakeTimers()
+    unmount()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REGION_UNSUBSCRIBE_GRACE_MS + 10)
+    })
+    vi.useRealTimers()
+    expect(
+      tauriTestHost.isRegionSubscribed({ kind: "book_bookmarks", bookId })
+    ).toBe(false)
+    expect(
+      tauriTestHost.isRegionSubscribed({ kind: "book_highlights", bookId })
+    ).toBe(false)
+  })
+
+  it("evicts idle bookAnnotationStore entries after grace period without stale flash and avoids rapid restyle intermediate flicker", async () => {
+    const bookId = "00000000-0000-4000-8000-000000000700"
+    const highlightId = "00000000-0000-4000-8000-000000000701"
+    const locator = {
+      kind: "epub" as const,
+      spine_index: 0,
+      href: "OEBPS/ch1.xhtml",
+      target: { cfi: "epubcfi(/6/2[ch1]!/4/2,/1:0,/1:10)" },
+    }
+    const bridge = createMockReaderBridge()
+    setReaderBridgeForTest(bridge)
+
+    await bridge.bookHighlightAdd({
+      id: highlightId,
+      bookId,
+      locator,
+      progression: 0.25,
+      quote: "Eviction and rapid restyle target",
+      appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
+    })
+
+    // 1. Subscribe, observe initial highlight, unsubscribe, and verify eviction after 50ms grace period
+    const unsubscribe1 = bookAnnotationStore.subscribe(bookId, () => {})
+    await waitFor(() => {
+      expect(bookAnnotationStore.getSnapshot(bookId).highlights).toHaveLength(1)
+    })
+
+    vi.useFakeTimers()
+    unsubscribe1()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REGION_UNSUBSCRIBE_GRACE_MS + 10)
+    })
+    vi.useRealTimers()
+
+    expect(bookAnnotationStore.getSnapshot(bookId).highlights).toHaveLength(0)
+    expect(
+      tauriTestHost.isRegionSubscribed({ kind: "book_highlights", bookId })
+    ).toBe(false)
+
+    // Delete on server while unsubscribed, then reopen -> must not flash deleted highlight
+    await bridge.bookHighlightRemove(bookId, highlightId)
+    const observedOnReopen: number[] = []
+    const unsubscribe2 = bookAnnotationStore.subscribe(bookId, () => {
+      observedOnReopen.push(
+        bookAnnotationStore.getSnapshot(bookId).highlights.length
+      )
+    })
+    expect(bookAnnotationStore.getSnapshot(bookId).highlights).toHaveLength(0)
+    await waitFor(() => {
+      expect(
+        tauriTestHost.isRegionSubscribed({ kind: "book_highlights", bookId })
+      ).toBe(true)
+    })
+    expect(observedOnReopen.every((count) => count === 0)).toBe(true)
+    unsubscribe2()
+
+    vi.useFakeTimers()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(REGION_UNSUBSCRIBE_GRACE_MS + 10)
+    })
+    vi.useRealTimers()
+
+    // 2. Rapid overlapping restyles across an intermediate keyed_diff frame do not flicker back
+    await bridge.bookHighlightAdd({
+      id: highlightId,
+      bookId,
+      locator,
+      progression: 0.25,
+      quote: "Eviction and rapid restyle target",
+      appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
+    })
+
+    const colorsSeen: (string | null)[] = []
+    const unsubscribe3 = bookAnnotationStore.subscribe(bookId, () => {
+      colorsSeen.push(
+        bookAnnotationStore.getSnapshot(bookId).highlights[0]?.appearance
+          .color ?? null
+      )
+    })
+    await waitFor(() => {
+      expect(
+        bookAnnotationStore.getSnapshot(bookId).highlights[0]?.appearance.color
+      ).toBe(`${DEFAULT_HIGHLIGHT_COLOR}FF`)
+    })
+    const seededItem = bookAnnotationStore.getSnapshot(bookId).highlights[0]!
+
+    // Stub bridge restyle to resolve immediately without emitting frames so we control keyed_diff delivery
+    vi.spyOn(bridge, "bookHighlightRestyle").mockResolvedValue(undefined)
+    colorsSeen.length = 0
+
+    await bookAnnotationStore.restyleHighlight(
+      bookId,
+      highlightId,
+      { style: "highlight", color: HIGHLIGHT_COLOR_BLUE },
+      bridge
+    )
+    expect(
+      bookAnnotationStore.getSnapshot(bookId).highlights[0]?.appearance.color
+    ).toBe(`${HIGHLIGHT_COLOR_BLUE}FF`)
+
+    await bookAnnotationStore.restyleHighlight(
+      bookId,
+      highlightId,
+      { style: "highlight", color: HIGHLIGHT_COLOR_GREEN },
+      bridge
+    )
+    expect(
+      bookAnnotationStore.getSnapshot(bookId).highlights[0]?.appearance.color
+    ).toBe(`${HIGHLIGHT_COLOR_GREEN}FF`)
+
+    colorsSeen.length = 0
+
+    // Intermediate flush from first restyle (Blue) arrives: must NOT flicker snapshot back to Blue
+    act(() => {
+      tauriTestHost.pushRegionFrame({
+        frame: "keyed_diff",
+        region: { kind: "book_highlights", bookId },
+        baseRev: 1,
+        rev: 2,
+        upserts: [
+          {
+            ...seededItem,
+            appearance: {
+              style: "highlight",
+              color: `${HIGHLIGHT_COLOR_BLUE}FF`,
+            },
+            updated_at: "2026-01-01T00:00:02Z",
+          },
+        ],
+        removed: [],
+      })
+    })
+    expect(
+      bookAnnotationStore.getSnapshot(bookId).highlights[0]?.appearance.color
+    ).toBe(`${HIGHLIGHT_COLOR_GREEN}FF`)
+    expect(colorsSeen).not.toContain(`${HIGHLIGHT_COLOR_BLUE}FF`)
+
+    // Final flush from second restyle (Green) arrives and settles patch cleanly
+    act(() => {
+      tauriTestHost.pushRegionFrame({
+        frame: "keyed_diff",
+        region: { kind: "book_highlights", bookId },
+        baseRev: 2,
+        rev: 3,
+        upserts: [
+          {
+            ...seededItem,
+            appearance: {
+              style: "highlight",
+              color: `${HIGHLIGHT_COLOR_GREEN}FF`,
+            },
+            updated_at: "2026-01-01T00:00:03Z",
+          },
+        ],
+        removed: [],
+      })
+    })
+    expect(
+      bookAnnotationStore.getSnapshot(bookId).highlights[0]?.appearance.color
+    ).toBe(`${HIGHLIGHT_COLOR_GREEN}FF`)
+
+    // Subsequent external update (Red) applies normally once settled patch was cleared
+    act(() => {
+      tauriTestHost.pushRegionFrame({
+        frame: "keyed_diff",
+        region: { kind: "book_highlights", bookId },
+        baseRev: 3,
+        rev: 4,
+        upserts: [
+          {
+            ...seededItem,
+            appearance: {
+              style: "highlight",
+              color: `${HIGHLIGHT_COLOR_RED}FF`,
+            },
+            updated_at: "2026-01-01T00:00:04Z",
+          },
+        ],
+        removed: [],
+      })
+    })
+    expect(
+      bookAnnotationStore.getSnapshot(bookId).highlights[0]?.appearance.color
+    ).toBe(`${HIGHLIGHT_COLOR_RED}FF`)
+
+    unsubscribe3()
   })
 })

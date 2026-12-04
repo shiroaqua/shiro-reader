@@ -4,7 +4,10 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use shiro_core::application::library::book::dto::NavigationLocatorDto;
+use shiro_core::{
+    application::library::book::dto::NavigationLocatorDto,
+    domain::library::book::value_objects::BookType,
+};
 use shiro_error_catalog::{CommandErrorPayload, ErrorCode};
 use tauri::{AppHandle, Emitter};
 #[cfg(desktop)]
@@ -1347,40 +1350,29 @@ impl ReaderWindowCoordinator {
         };
         let validated_hash =
             runtime.validate_reader_open_target(&book_id, book_hash.as_deref())?;
+        let descriptor = runtime.get_book_file_descriptor(&book_id).await?;
+        if descriptor.is_archived {
+            return Err(runtime
+                .error_dispatcher()
+                .dispatch_operation(ErrorCode::BookNotFound));
+        }
+        runtime.ensure_book_has_local_file(&descriptor)?;
 
-        let resolved = if let (Some(hash), Some(book_title), Some(fmt)) =
-            (validated_hash, title, format)
+        let effective_format = format.unwrap_or_else(|| descriptor.book_type.to_string());
+        if descriptor.book_type != BookType::EPUB
+            || !effective_format.trim().eq_ignore_ascii_case("EPUB")
         {
-            BookOpenSpec {
-                book_id,
-                book_hash: hash,
-                title: book_title,
-                format: fmt,
-            }
-        } else {
-            let books = runtime.list_books().await?;
-            let found = books.into_iter().find(|b| b.id == book_id).ok_or_else(|| {
-                runtime
-                    .error_dispatcher()
-                    .dispatch_operation(ErrorCode::BookNotFound)
-            })?;
-            BookOpenSpec {
-                book_id: found.id,
-                book_hash: found.file_hash,
-                title: found.title,
-                format: found.book_type,
-            }
-        };
-
-        if !resolved.format.trim().eq_ignore_ascii_case("EPUB") {
             return Err(runtime
                 .error_dispatcher()
                 .dispatch_operation(ErrorCode::ReaderUnsupportedFormat));
         }
 
         let resolved = BookOpenSpec {
+            book_id,
+            book_hash: validated_hash
+                .unwrap_or_else(|| descriptor.file_hash.to_hex().to_string()),
+            title: title.unwrap_or(descriptor.title),
             format: "EPUB".to_owned(),
-            ..resolved
         };
 
         let _open_guard = self.open_lock.lock().await;

@@ -12,11 +12,7 @@ use std::{
 
 use shiro_core::{
     application::library::{
-        book::{
-            commands::AddBookCommand,
-            dto::GetBookOutput,
-            file::errors::BookFileApplicationError,
-        },
+        book::{commands::AddBookCommand, file::errors::BookFileApplicationError},
         errors::LibraryApplicationError,
     },
     infrastructure::{
@@ -30,10 +26,18 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf},
 };
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
+use uuid::Uuid;
 
 pub(crate) const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 pub type ImportProgressCallback<'a> = &'a mut (dyn FnMut(u64) + Send);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedBookInfo {
+    pub id: String,
+    pub title: String,
+    pub file_hash: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileProbeStatus {
@@ -98,13 +102,22 @@ impl ImportTarget {
         &self,
         title: String,
         file_hash: String,
-    ) -> Result<GetBookOutput, ErrorCode> {
+    ) -> Result<ImportedBookInfo, ErrorCode> {
+        let id = Uuid::now_v7().to_string();
         self.0
             .book_command_service()
-            .add_book(AddBookCommand::new(title, file_hash))
+            .add_book(AddBookCommand::with_id(
+                id.clone(),
+                title.clone(),
+                file_hash.clone(),
+            ))
             .await
-            .map(Into::into)
-            .map_err(|err| ErrorCode::from(&err))
+            .map_err(|err| ErrorCode::from(&err))?;
+        Ok(ImportedBookInfo {
+            id,
+            title,
+            file_hash,
+        })
     }
 }
 
@@ -374,7 +387,7 @@ pub async fn import_reader_into_local<R>(
     reader: R,
     cancel: Option<&CancellationToken>,
     on_progress: Option<ImportProgressCallback<'_>>,
-) -> Result<shiro_core::application::library::book::dto::GetBookOutput, ErrorCode>
+) -> Result<ImportedBookInfo, ErrorCode>
 where
     R: AsyncRead + Unpin + Send,
 {
@@ -413,13 +426,22 @@ where
         return Err(ErrorCode::ImportCancelled);
     }
 
-    let created = library
+    let id = Uuid::now_v7().to_string();
+    library
         .book_command_service()
-        .add_book(AddBookCommand::new(title, file_hash))
+        .add_book(AddBookCommand::with_id(
+            id.clone(),
+            title.clone(),
+            file_hash.clone(),
+        ))
         .await
         .map_err(|err| ErrorCode::from(&err))?;
 
-    Ok(created.into())
+    Ok(ImportedBookInfo {
+        id,
+        title,
+        file_hash,
+    })
 }
 
 #[cfg(test)]
@@ -458,7 +480,17 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(created.title, "MultiChunkLocalBook");
-        assert_eq!(created.book_type, "PDF");
+        let desc = library
+            .book_query_service()
+            .get_book_file_descriptor(
+                shiro_core::application::library::book::queries::GetBookFileDescriptorQuery {
+                    id: created.id,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(desc.book_type.as_str(), "PDF");
+        library.close().await;
     }
 
     #[tokio::test]

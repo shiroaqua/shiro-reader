@@ -206,7 +206,7 @@ async fn parallel_multi_thread_execution_and_lock_free_append_while_running() {
     assert_eq!(hidden.stats.succeeded, 0);
     assert!(hidden.tasks.is_empty());
 
-    let books = runtime.list_books().await.unwrap();
+    let books = support::snapshot_bookshelf(&runtime).await;
     assert_eq!(books.len(), 3);
     // Verify revision monotonicity across every emitted snapshot.
     let snaps = sink.import_snapshots();
@@ -426,7 +426,7 @@ async fn local_single_flight_coalesces_duplicate_hashes_and_supports_leader_canc
     assert_eq!(coalesced_done.stats.failed, 0);
     assert!(sink.errors().is_empty());
 
-    let books_after_part1 = runtime.list_books().await.unwrap();
+    let books_after_part1 = support::snapshot_bookshelf(&runtime).await;
     assert_eq!(books_after_part1.len(), 3);
     assert!(
         books_after_part1
@@ -530,7 +530,7 @@ async fn local_single_flight_coalesces_duplicate_hashes_and_supports_leader_canc
     assert_eq!(takeover_done.stats.failed, 0);
     assert!(sink.errors().is_empty());
 
-    let final_books = runtime.list_books().await.unwrap();
+    let final_books = support::snapshot_bookshelf(&runtime).await;
     assert_eq!(final_books.len(), 4);
     assert!(
         !final_books.iter().any(|b| b.title == "Takeover Leader"),

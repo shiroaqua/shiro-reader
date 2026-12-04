@@ -35,13 +35,13 @@ impl UserRepository for SqliteUserRepository {
         }
     }
 
-    async fn create(&self, user: User) -> Result<User, UserRepositoryError> {
-        let record = user_to_record(user)
+    async fn create(&self, user: User) -> Result<(), UserRepositoryError> {
+        let _ = user_to_record(user)
             .into_create()
             .exec(&mut self.db.clone())
             .await
             .map_err(map_user_db_error)?;
-        record_to_user(record).map_err(UserRepositoryError::Storage)
+        Ok(())
     }
 
     async fn delete_by_id(&self, id: &UserId) -> Result<(), UserRepositoryError> {

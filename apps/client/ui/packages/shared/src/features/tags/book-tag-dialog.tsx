@@ -1,5 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { LoaderCircle, Settings2 } from "lucide-react"
 import { TagColorName } from "@shiro/ui-shared/features/tags/tag-color-picker"
 import { library } from "@shiro/ui-shared/api/library"
@@ -19,10 +18,35 @@ import {
 import { TagManageDialog } from "@shiro/ui-shared/features/tags/tag-manage-dialog"
 import { TagValueInput } from "@shiro/ui-shared/features/tags/tag-value-input"
 import { formatCountMessage, translateTagName, useTranslation } from "@shiro/ui-shared/lib/i18n"
-import { booksQueryKey, bookTagsQueryKey, tagsQueryKey } from "@shiro/ui-shared/lib/query-keys"
 import { collectSubtreeIds, findTag } from "@shiro/ui-shared/lib/tag-tree"
-import { isValueValid } from "@shiro/ui-shared/lib/tag-value-patterns"
-import type { Book, BookTag, TagTreeNode } from "@shiro/ui-shared/lib/types"
+import {
+  isValueValid,
+  presetTagValueRegex,
+} from "@shiro/ui-shared/lib/tag-value-patterns"
+import type {
+  Book,
+  BookDetail,
+  BookTag,
+  TagDefinitionInput,
+  TagTreeNode,
+} from "@shiro/ui-shared/lib/types"
+import {
+  getRegionSnapshot,
+  useLibraryRegion,
+  type LibraryRegionState,
+} from "@shiro/ui-shared/region"
+
+const EMPTY_BOOK_TAGS: BookTag[] = []
+const EMPTY_TAG_TREE: TagTreeNode[] = []
+const EMPTY_OPTIMISTIC_COLORS: ReadonlyMap<string, string> = new Map()
+
+function isBookUnavailableError(error: unknown): boolean {
+  return (
+    error instanceof CommandError &&
+    (error.payload.key === "library.book.not_found" ||
+      error.payload.key === "library.book.already_archived")
+  )
+}
 
 /** Picks which tags are bound to a book. Changes are saved only when "Done" is pressed. */
 export function BookTagDialog({
@@ -34,40 +58,60 @@ export function BookTagDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const queryClient = useQueryClient()
-  const saveMutation = useMutation({
-    mutationFn: async (changes: ReturnType<typeof diffBindings>) => {
+  const [isSaving, setIsSaving] = useState(false)
+  const detailRegion = useLibraryRegion(
+    open && book.id ? { kind: "book_detail", bookId: book.id } : null
+  )
+  useLibraryRegion(open ? { kind: "tag_tree" } : null)
+  const isDetailMissing =
+    open && detailRegion.status === "ready" && detailRegion.data === null
+
+  useEffect(() => {
+    if (isDetailMissing) {
+      onOpenChange(false)
+    }
+  }, [isDetailMissing, onOpenChange])
+
+  const handleSave = async (changes: ReturnType<typeof diffBindings>) => {
+    if (isSaving) return
+    setIsSaving(true)
+    let failed = false
+    try {
       for (const tagId of changes.unbind) {
         await library.bookshelf.book.unbindTag(book.id, tagId)
       }
       for (const binding of changes.bind) {
         await library.bookshelf.book.bindTag(book.id, binding)
       }
-    },
-    onSettled: async (_data, error) => {
-      // Reload even after a failure: earlier requests may already have succeeded.
-      await queryClient.invalidateQueries({
-        queryKey: bookTagsQueryKey(book.id),
-        refetchType: "all",
-      })
-      if (!error) onOpenChange(false)
-    },
-  })
+    } catch (error) {
+      failed = true
+      if (isBookUnavailableError(error)) {
+        onOpenChange(false)
+      }
+    } finally {
+      setIsSaving(false)
+    }
+    if (!failed) {
+      onOpenChange(false)
+    }
+  }
 
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!saveMutation.isPending) onOpenChange(next)
+        if (!isSaving) onOpenChange(next)
       }}
     >
       <DialogContent className={TAG_DIALOG_CONTENT_CLASS_NAME}>
-        {open && (
+        {open && !isDetailMissing && (
           <BookTagForm
             key={book.id}
-            bookId={book.id}
-            isSaving={saveMutation.isPending}
-            onSave={(changes) => saveMutation.mutate(changes)}
+            detailRegion={detailRegion}
+            isSaving={isSaving}
+            onSave={(changes) => {
+              void handleSave(changes)
+            }}
             onClose={() => onOpenChange(false)}
           />
         )}
@@ -77,24 +121,22 @@ export function BookTagDialog({
 }
 
 function BookTagForm({
-  bookId,
+  detailRegion,
   isSaving,
   onSave,
   onClose,
 }: {
-  bookId: string
+  detailRegion: LibraryRegionState<BookDetail | null>
   isSaving: boolean
   onSave: (changes: ReturnType<typeof diffBindings>) => void
   onClose: () => void
 }) {
   const { t } = useTranslation()
-  const view = useTagTreeView()
-  const { tagsQuery, tree, expanded, toggleExpand } = view
-  const bindingsQuery = useQuery({
-    queryKey: bookTagsQueryKey(bookId),
-    queryFn: () => library.bookshelf.book.getTags(bookId),
-    staleTime: 0,
-  })
+  const { pendingCreatedTags, addPendingCreatedTag } = usePendingCreatedTags()
+  const { optimisticColors, recolor } = useTagRecolor(pendingCreatedTags)
+  const view = useTagTreeView(optimisticColors, pendingCreatedTags)
+  const { tree, expanded, toggleExpand } = view
+  const bindings = detailRegion.data?.tags ?? EMPTY_BOOK_TAGS
   const existingIds = useMemo(
     () => new Set(tree.flatMap(collectSubtreeIds)),
     [tree]
@@ -105,12 +147,9 @@ function BookTagForm({
   const initialSelection = useMemo(
     () =>
       new Map(
-        bindingsQuery.data?.map((binding) => [
-          binding.tag_id,
-          binding.value ?? "",
-        ])
+        bindings.map((binding) => [binding.tag_id, binding.value ?? ""])
       ),
-    [bindingsQuery.data]
+    [bindings]
   )
   const [selectionDraft, setSelected] = useState<ReadonlyMap<
     string,
@@ -119,12 +158,12 @@ function BookTagForm({
   // Tags undefined in the manage dialog must not stay selected, or saving would try to bind them.
   const selected = useMemo(() => {
     const source = selectionDraft ?? initialSelection
-    if (tagsQuery.data === undefined) return source
+    if (!view.isReady) return source
     return new Map([...source].filter(([id]) => existingIds.has(id)))
-  }, [selectionDraft, initialSelection, tagsQuery.data, existingIds])
+  }, [selectionDraft, initialSelection, view.isReady, existingIds])
   const changes = useMemo(
-    () => diffBindings(bindingsQuery.data ?? [], selected),
-    [bindingsQuery.data, selected]
+    () => diffBindings(bindings, selected),
+    [bindings, selected]
   )
   const hasChanges = changes.bind.length + changes.unbind.length > 0
   const hasInvalidValue = useMemo(
@@ -135,18 +174,8 @@ function BookTagForm({
       }),
     [selected, tree]
   )
-  const isLoading =
-    tagsQuery.isPending ||
-    bindingsQuery.isPending ||
-    (bindingsQuery.isFetching && selectionDraft === null)
-  const isError = tagsQuery.isError || bindingsQuery.isError
-  const canSubmit =
-    !isSaving &&
-    !isLoading &&
-    !isError &&
-    !tagsQuery.isFetching &&
-    !bindingsQuery.isFetching &&
-    !hasInvalidValue
+  const isLoading = view.isLoading || detailRegion.status !== "ready"
+  const canSubmit = !isSaving && !isLoading && !hasInvalidValue
 
   // Each tag is bound on its own; checking a parent leaves its children alone.
   const toggleSelect = (node: TagTreeNode, checked: boolean) =>
@@ -168,9 +197,6 @@ function BookTagForm({
     if (hasChanges) onSave(changes)
     else onClose()
   }
-
-  // Unlike bindings, a color change is saved right away rather than on "Done".
-  const recolor = useTagRecolor()
 
   const renderRow = (node: TagTreeNode, depth: number): ReactNode => (
     <BindTreeRow
@@ -226,13 +252,6 @@ function BookTagForm({
         tree={tree}
         visibleTree={view.visibleTree}
         isLoading={isLoading}
-        isError={isError}
-        errorMessage={t("local.tag.bind_load_failed")}
-        isRetrying={tagsQuery.isFetching || bindingsQuery.isFetching}
-        onRetry={() => {
-          void tagsQuery.refetch()
-          void bindingsQuery.refetch()
-        }}
         multiselectable
         renderRow={(node) => renderRow(node, 0)}
       />
@@ -256,7 +275,16 @@ function BookTagForm({
       </div>
 
       {creating && (
-        <CreateTagDialog parentId={null} onClose={() => setCreating(false)} />
+        <CreateTagDialog
+          parentId={null}
+          onCreated={(newTagId, definition) => {
+            addPendingCreatedTag(newTagId, definition)
+            setSelected((current) =>
+              new Map(current ?? initialSelection).set(newTagId, "")
+            )
+          }}
+          onClose={() => setCreating(false)}
+        />
       )}
       <TagManageDialog open={managing} onOpenChange={setManaging} />
     </>
@@ -273,24 +301,25 @@ export function BatchBookTagDialog({
   bookIds: readonly string[]
   open: boolean
   onOpenChange: (open: boolean) => void
-  onSuccess?: () => void
+  onSuccess?: (() => void) | undefined
 }) {
-  const queryClient = useQueryClient()
-  const saveMutation = useMutation({
-    mutationFn: async ({
-      targetBookIds,
-      bindings,
-    }: {
-      targetBookIds: readonly string[]
-      bindings: BookTag[]
-    }) => {
+  const [isSaving, setIsSaving] = useState(false)
+  useLibraryRegion(open ? { kind: "tag_tree" } : null)
+
+  const handleSave = async (
+    targetBookIds: readonly string[],
+    bindings: BookTag[]
+  ) => {
+    if (isSaving) return
+    setIsSaving(true)
+    let firstError: unknown
+    try {
       const tasks: { bookId: string; binding: BookTag }[] = []
       for (const bookId of targetBookIds) {
         for (const binding of bindings) {
           tasks.push({ bookId, binding })
         }
       }
-      let firstError: unknown
       let aborted = false
       const concurrency = Math.min(4, tasks.length)
       let cursor = 0
@@ -309,43 +338,30 @@ export function BatchBookTagDialog({
           }
         })
       )
-      if (firstError !== undefined) throw firstError
-    },
-    onSettled: async (_data, error, variables) => {
-      // Reload even after a failure: earlier requests may already have succeeded.
-      await Promise.all([
-        ...variables.targetBookIds.map((bookId) =>
-          queryClient.invalidateQueries({
-            queryKey: bookTagsQueryKey(bookId),
-            refetchType: "all",
-          })
-        ),
-        ...(error instanceof CommandError && error.payload.key === "library.book.not_found"
-          ? [queryClient.invalidateQueries({ queryKey: booksQueryKey })]
-          : []),
-      ])
-      if (!error) {
-        onSuccess?.()
-        onOpenChange(false)
-      }
-    },
-  })
+    } finally {
+      setIsSaving(false)
+    }
+    if (firstError === undefined) {
+      onSuccess?.()
+      onOpenChange(false)
+    }
+  }
 
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!saveMutation.isPending) onOpenChange(next)
+        if (!isSaving) onOpenChange(next)
       }}
     >
       <DialogContent className={TAG_DIALOG_CONTENT_CLASS_NAME}>
         {open && (
           <BatchBookTagForm
             bookCount={bookIds.length}
-            isSaving={saveMutation.isPending}
-            onSave={(bindings) =>
-              saveMutation.mutate({ targetBookIds: [...bookIds], bindings })
-            }
+            isSaving={isSaving}
+            onSave={(bindings) => {
+              void handleSave([...bookIds], bindings)
+            }}
           />
         )}
       </DialogContent>
@@ -363,8 +379,10 @@ function BatchBookTagForm({
   onSave: (bindings: BookTag[]) => void
 }) {
   const { t } = useTranslation()
-  const view = useTagTreeView()
-  const { tagsQuery, tree, expanded, toggleExpand } = view
+  const { pendingCreatedTags, addPendingCreatedTag } = usePendingCreatedTags()
+  const { optimisticColors, recolor } = useTagRecolor(pendingCreatedTags)
+  const view = useTagTreeView(optimisticColors, pendingCreatedTags)
+  const { tree, expanded, toggleExpand } = view
   const existingIds = useMemo(
     () => new Set(tree.flatMap(collectSubtreeIds)),
     [tree]
@@ -389,9 +407,7 @@ function BatchBookTagForm({
   const canSubmit =
     bookCount > 0 &&
     !isSaving &&
-    !tagsQuery.isPending &&
-    !tagsQuery.isError &&
-    !tagsQuery.isFetching &&
+    !view.isLoading &&
     selected.size > 0 &&
     !hasInvalidValue
 
@@ -414,8 +430,6 @@ function BatchBookTagForm({
     }))
     onSave(bindings)
   }
-
-  const recolor = useTagRecolor()
 
   const renderRow = (node: TagTreeNode, depth: number): ReactNode => (
     <BindTreeRow
@@ -470,13 +484,7 @@ function BatchBookTagForm({
       <TagTreeBox
         tree={tree}
         visibleTree={view.visibleTree}
-        isLoading={tagsQuery.isPending}
-        isError={tagsQuery.isError}
-        errorMessage={t("local.tag.load_failed")}
-        isRetrying={tagsQuery.isFetching}
-        onRetry={() => {
-          void tagsQuery.refetch()
-        }}
+        isLoading={view.isLoading}
         multiselectable
         renderRow={(node) => renderRow(node, 0)}
       />
@@ -499,37 +507,171 @@ function BatchBookTagForm({
       </div>
 
       {creating && (
-        <CreateTagDialog parentId={null} onClose={() => setCreating(false)} />
+        <CreateTagDialog
+          parentId={null}
+          onCreated={(newTagId, definition) => {
+            addPendingCreatedTag(newTagId, definition)
+            setSelected((current) => new Map(current).set(newTagId, ""))
+          }}
+          onClose={() => setCreating(false)}
+        />
       )}
     </>
   )
 }
 
-function useTagRecolor() {
-  const queryClient = useQueryClient()
-  const recolorMutation = useMutation({
-    mutationFn: ({ id, color }: { id: string; color: string }) =>
-      library.tag.recolor(id, color),
-    onMutate: async ({ id, color }) => {
-      await queryClient.cancelQueries({ queryKey: tagsQueryKey })
-      const previous = queryClient.getQueryData<TagTreeNode[]>(tagsQueryKey)
-      queryClient.setQueryData<TagTreeNode[]>(
-        tagsQueryKey,
-        (current) => current && recolorNode(current, id, color)
-      )
-      return { previous }
-    },
-    onError: (_error, _variables, context) => {
-      if (context?.previous)
-        queryClient.setQueryData(tagsQueryKey, context.previous)
-    },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: tagsQueryKey }),
-  })
+function usePendingCreatedTags() {
+  const tagTreeRegion = useLibraryRegion({ kind: "tag_tree" })
+  const rawTree = tagTreeRegion.data ?? EMPTY_TAG_TREE
+  const [pendingCreatedTags, setPendingCreatedTags] = useState<
+    ReadonlyMap<string, TagTreeNode>
+  >(() => new Map())
+  const [prevRawTree, setPrevRawTree] = useState(rawTree)
 
-  return (node: TagTreeNode, color: string) => {
-    if (color.toLowerCase() === node.color.toLowerCase()) return
-    recolorMutation.mutate({ id: node.id, color })
+  if (rawTree !== prevRawTree) {
+    setPrevRawTree(rawTree)
+    if (pendingCreatedTags.size > 0) {
+      let changed = false
+      const next = new Map(pendingCreatedTags)
+      for (const id of next.keys()) {
+        if (findTag(rawTree, id)) {
+          next.delete(id)
+          changed = true
+        }
+      }
+      if (changed) {
+        setPendingCreatedTags(next)
+      }
+    }
   }
+
+  const addPendingCreatedTag = (
+    newTagId: string,
+    definition: TagDefinitionInput
+  ) => {
+    const snapshotTree = getRegionSnapshot({ kind: "tag_tree" })
+    if (snapshotTree && findTag(snapshotTree, newTagId)) {
+      return
+    }
+    const now = new Date().toISOString()
+    const optimisticNode: TagTreeNode = {
+      id: newTagId,
+      name: definition.name,
+      parent_id: definition.parent_id,
+      color: definition.color,
+      value_type: definition.value_type,
+      value_regex: presetTagValueRegex(definition.value_type),
+      created_at: now,
+      updated_at: now,
+      children: [],
+    }
+    setPendingCreatedTags((current) =>
+      new Map(current).set(newTagId, optimisticNode)
+    )
+  }
+
+  return { pendingCreatedTags, addPendingCreatedTag }
+}
+
+interface PendingRecolor {
+  readonly color: string
+  readonly opId: number
+  readonly settled: boolean
+}
+
+function useTagRecolor(
+  pendingCreatedTags?: ReadonlyMap<string, TagTreeNode> | undefined
+) {
+  const tagTreeRegion = useLibraryRegion({ kind: "tag_tree" })
+  const rawTree = tagTreeRegion.data ?? EMPTY_TAG_TREE
+  const nextOpIdRef = useRef(0)
+  const [pendingRecolors, setPendingRecolors] = useState<
+    ReadonlyMap<string, PendingRecolor>
+  >(() => new Map())
+  const [prevRawTree, setPrevRawTree] = useState(rawTree)
+
+  if (rawTree !== prevRawTree) {
+    setPrevRawTree(rawTree)
+    if (pendingRecolors.size > 0) {
+      let changed = false
+      const next = new Map(pendingRecolors)
+      for (const [id, entry] of next) {
+        if (!entry.settled) continue
+        const rawNode = findTag(rawTree, id)
+        if (
+          (!rawNode && !pendingCreatedTags?.has(id)) ||
+          rawNode?.color.toLowerCase() === entry.color.toLowerCase()
+        ) {
+          next.delete(id)
+          changed = true
+        }
+      }
+      if (changed) {
+        setPendingRecolors(next)
+      }
+    }
+  }
+
+  const optimisticColors = useMemo(() => {
+    if (pendingRecolors.size === 0) {
+      return EMPTY_OPTIMISTIC_COLORS
+    }
+    const next = new Map<string, string>()
+    for (const [id, entry] of pendingRecolors) {
+      if (entry.settled) {
+        const rawNode = findTag(rawTree, id)
+        if (
+          (!rawNode && !pendingCreatedTags?.has(id)) ||
+          rawNode?.color.toLowerCase() === entry.color.toLowerCase()
+        ) {
+          continue
+        }
+      }
+      next.set(id, entry.color)
+    }
+    return next
+  }, [pendingRecolors, pendingCreatedTags, rawTree])
+
+  const recolor = (node: TagTreeNode, color: string) => {
+    if (color.toLowerCase() === node.color.toLowerCase()) return
+    const opId = nextOpIdRef.current + 1
+    nextOpIdRef.current = opId
+    setPendingRecolors((current) =>
+      new Map(current).set(node.id, { color, opId, settled: false })
+    )
+    void library.tag
+      .recolor(node.id, color)
+      .then(() => {
+        const snapshotTree = getRegionSnapshot({ kind: "tag_tree" })
+        const rawNode = snapshotTree ? findTag(snapshotTree, node.id) : undefined
+        const alreadyApplied =
+          rawNode !== undefined &&
+          rawNode.color.toLowerCase() === color.toLowerCase()
+        setPendingRecolors((current) => {
+          const entry = current.get(node.id)
+          if (!entry || entry.opId !== opId) return current
+          const next = new Map(current)
+          if (alreadyApplied) {
+            next.delete(node.id)
+          } else {
+            next.set(node.id, { ...entry, settled: true })
+          }
+          return next
+        })
+      })
+      .catch(() => {
+        // Error notification handled by global shiro://error stream.
+        setPendingRecolors((current) => {
+          const entry = current.get(node.id)
+          if (!entry || entry.opId !== opId) return current
+          const next = new Map(current)
+          next.delete(node.id)
+          return next
+        })
+      })
+  }
+
+  return { optimisticColors, recolor }
 }
 
 function BindTreeRow({
@@ -617,17 +759,4 @@ function diffBindings(
   }
   const unbind = [...before.keys()].filter((tagId) => !selected.has(tagId))
   return { bind, unbind }
-}
-
-/** A copy of the tree with one tag's color replaced. */
-function recolorNode(
-  nodes: TagTreeNode[],
-  id: string,
-  color: string
-): TagTreeNode[] {
-  return nodes.map((node) =>
-    node.id === id
-      ? { ...node, color }
-      : { ...node, children: recolorNode(node.children, id, color) }
-  )
 }

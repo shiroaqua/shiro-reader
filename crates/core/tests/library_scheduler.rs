@@ -1,0 +1,1276 @@
+use std::{
+    fs,
+    io::Cursor,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use shiro_core::{
+    application::library::{
+        book::{
+            commands::{
+                AddBookCommand, AddBookmarkCommand, AddHighlightCommand, ArchiveBooksCommand,
+                ChangeBookmarkLabelCommand, EditBookMetadataCommand, MarkBookLocalOnlyCommand,
+                PurgeArchivedBooksCommand, RegisterCloudBookCommand, RemoveBookmarkCommand,
+                RemoveHighlightCommand, RenameBookCommand, RestoreBookCommand,
+                RestyleHighlightCommand,
+            },
+            dto::{
+                BookSyncState, BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto,
+                HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto, NormalizedRectDto,
+                PdfDestDto, PdfSelectionTargetDto,
+            },
+        },
+        scheduler::{
+            CoreRegionFrame, CoreRegionKeyedDiff, CoreRegionSnapshot, LibraryRegion, SessionId,
+        },
+        tag::commands::{
+            BindBookTagCommand, DefineTagCommand, RenameTagCommand, UnbindBookTagCommand,
+            UndefineTagCommand,
+        },
+    },
+    domain::library::{
+        book::value_objects::{BookId, BookType},
+        tag::value_objects::TagUndefineStrategy,
+    },
+    infrastructure::{db::pool::checkpoint_library_wal, library_runtime::LocalLibrary},
+};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+fn fixture_bytes(name: &str) -> Vec<u8> {
+    fs::read(workspace_root().join("scripts/packaging/fixtures").join(name))
+        .expect("read packaging fixture")
+}
+
+async fn upload_bytes(library: &LocalLibrary, bytes: &[u8]) -> String {
+    let hash = blake3::hash(bytes).to_hex().to_string();
+    library
+        .book_file_service()
+        .upload_book_file(hash.clone(), bytes.len() as u64, Cursor::new(bytes.to_vec()))
+        .await
+        .expect("upload book file");
+    hash
+}
+
+async fn add_book_returning_id(
+    library: &LocalLibrary,
+    title: impl Into<String>,
+    file_hash: impl Into<String>,
+) -> String {
+    let cmd = AddBookCommand::new(title.into(), file_hash.into());
+    let id = cmd.id().to_owned();
+    library
+        .book_command_service()
+        .add_book(cmd)
+        .await
+        .expect("add book");
+    id
+}
+
+async fn define_tag_returning_id(
+    library: &LocalLibrary,
+    name: impl Into<String>,
+    parent_id: Option<String>,
+    color: impl Into<String>,
+) -> String {
+    let cmd = DefineTagCommand::new(name.into(), parent_id, color.into(), false, None);
+    let id = cmd.id().to_owned();
+    library
+        .tag_command_service()
+        .define_tag(cmd)
+        .await
+        .expect("define tag");
+    id
+}
+
+async fn recv_frame(rx: &mut mpsc::UnboundedReceiver<Arc<CoreRegionFrame>>) -> Arc<CoreRegionFrame> {
+    tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("timed out waiting for CoreRegionFrame")
+        .expect("scheduler frame channel closed unexpectedly")
+}
+
+async fn assert_no_frame(
+    rx: &mut mpsc::UnboundedReceiver<Arc<CoreRegionFrame>>,
+    wait: Duration,
+) {
+    if let Ok(Some(unexpected)) = tokio::time::timeout(wait, rx.recv()).await {
+        panic!("expected no frame within {wait:?}, but got {unexpected:?}");
+    }
+}
+
+#[tokio::test]
+async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let epub_bytes = fixture_bytes("smoke_cover.epub");
+    let pdf_bytes = fixture_bytes("smoke_pattern.pdf");
+
+    let library = LocalLibrary::open(dir.path(), None).await.unwrap();
+    let scheduler = library.scheduler().clone();
+
+    // Unsubscribed writes perform zero projection queries and allocate zero caches.
+    let epub_hash = upload_bytes(&library, &epub_bytes).await;
+    let pdf_hash = upload_bytes(&library, &pdf_bytes).await;
+    let stats_before_sub = scheduler.diagnostics().await.unwrap();
+    assert_eq!(stats_before_sub.cached_regions, 0);
+    assert_eq!(stats_before_sub.dirty_regions, 0);
+    assert_eq!(stats_before_sub.projection_queries, 0);
+
+    let book_id_str = add_book_returning_id(&library, "Initial EPUB", &epub_hash).await;
+    let book_id = BookId::parse(&book_id_str).unwrap();
+
+    let stats_still_unsubscribed = scheduler.diagnostics().await.unwrap();
+    assert_eq!(stats_still_unsubscribed.projection_queries, 0);
+    assert_eq!(stats_still_unsubscribed.cached_regions, 0);
+
+    let mut rx_shelf = scheduler.connect_session("shelf");
+    let mut rx_archived = scheduler.connect_session("archived");
+    let mut rx_tags = scheduler.connect_session("tags");
+    let mut rx_tag_idx = scheduler.connect_session("tag-idx");
+    let mut rx_detail = scheduler.connect_session("detail");
+    let mut rx_bookmarks = scheduler.connect_session("bookmarks");
+    let mut rx_highlights = scheduler.connect_session("highlights");
+
+    scheduler.subscribe("shelf", LibraryRegion::Bookshelf);
+    scheduler.subscribe("archived", LibraryRegion::ArchivedBooks);
+    scheduler.subscribe("tags", LibraryRegion::TagTree);
+    scheduler.subscribe("tag-idx", LibraryRegion::BookshelfTagIndex);
+    scheduler.subscribe(
+        "detail",
+        LibraryRegion::BookDetail {
+            book_id: book_id.clone(),
+        },
+    );
+    scheduler.subscribe(
+        "bookmarks",
+        LibraryRegion::BookBookmarks {
+            book_id: book_id.clone(),
+        },
+    );
+    scheduler.subscribe(
+        "highlights",
+        LibraryRegion::BookHighlights {
+            book_id: book_id.clone(),
+        },
+    );
+
+    // 1. Verify initial snapshots (rev = 1) across all 7 regions.
+    match &*recv_frame(&mut rx_shelf).await {
+        CoreRegionFrame::Snapshot {
+            rev: 1,
+            payload: CoreRegionSnapshot::Bookshelf(books),
+        } => {
+            assert_eq!(books.len(), 1);
+            assert_eq!(books[0].id, book_id_str);
+            assert_eq!(books[0].title, "Initial EPUB");
+        }
+        other => panic!("unexpected bookshelf snapshot: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_archived).await {
+        CoreRegionFrame::Snapshot {
+            rev: 1,
+            payload: CoreRegionSnapshot::ArchivedBooks(books),
+        } => assert!(books.is_empty()),
+        other => panic!("unexpected archived snapshot: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_tags).await {
+        CoreRegionFrame::Snapshot {
+            rev: 1,
+            payload: CoreRegionSnapshot::TagTree(nodes),
+        } => assert!(nodes.is_empty()),
+        other => panic!("unexpected tag tree snapshot: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_tag_idx).await {
+        CoreRegionFrame::Snapshot {
+            rev: 1,
+            payload: CoreRegionSnapshot::BookshelfTagIndex(entries),
+        } => assert!(entries.is_empty()),
+        other => panic!("unexpected tag index snapshot: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_detail).await {
+        CoreRegionFrame::Snapshot {
+            rev: 1,
+            payload: CoreRegionSnapshot::BookDetail { data: Some(detail), .. },
+        } => assert_eq!(detail.title, "Initial EPUB"),
+        other => panic!("unexpected detail snapshot: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_bookmarks).await {
+        CoreRegionFrame::Snapshot {
+            rev: 1,
+            payload: CoreRegionSnapshot::BookBookmarks { data, .. },
+        } => assert!(data.is_empty()),
+        other => panic!("unexpected bookmarks snapshot: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_highlights).await {
+        CoreRegionFrame::Snapshot {
+            rev: 1,
+            payload: CoreRegionSnapshot::BookHighlights { data, .. },
+        } => assert!(data.is_empty()),
+        other => panic!("unexpected highlights snapshot: {other:?}"),
+    }
+
+    // 2. TagTree + BookshelfTagIndex + BookDetail updates.
+    let tag_id = define_tag_returning_id(&library, "SciFi", None, "#123456").await;
+    match &*recv_frame(&mut rx_tags).await {
+        CoreRegionFrame::Snapshot {
+            rev: 2,
+            payload: CoreRegionSnapshot::TagTree(nodes),
+        } => {
+            assert_eq!(nodes.len(), 1);
+            assert_eq!(nodes[0].tag.id, tag_id);
+            assert_eq!(nodes[0].tag.name, "SciFi");
+        }
+        other => panic!("unexpected tag tree update: {other:?}"),
+    }
+
+    library
+        .tag_command_service()
+        .rename_tag(RenameTagCommand {
+            id: tag_id.clone(),
+            name: "HardSciFi".into(),
+        })
+        .await
+        .unwrap();
+    match &*recv_frame(&mut rx_tags).await {
+        CoreRegionFrame::Snapshot {
+            rev: 3,
+            payload: CoreRegionSnapshot::TagTree(nodes),
+        } => assert_eq!(nodes[0].tag.name, "HardSciFi"),
+        other => panic!("unexpected tag rename snapshot: {other:?}"),
+    }
+
+    library
+        .tag_command_service()
+        .bind_book_tag(BindBookTagCommand {
+            book_id: book_id_str.clone(),
+            tag_id: tag_id.clone(),
+            value: None,
+        })
+        .await
+        .unwrap();
+    match &*recv_frame(&mut rx_tag_idx).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 1,
+            rev: 2,
+            payload: CoreRegionKeyedDiff::BookshelfTagIndex { upserts, removed },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].book_id, book_id_str);
+            assert_eq!(upserts[0].tags.len(), 1);
+            assert_eq!(upserts[0].tags[0].tag_id, tag_id);
+        }
+        other => panic!("unexpected tag index diff: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_detail).await {
+        CoreRegionFrame::Snapshot {
+            rev: 2,
+            payload: CoreRegionSnapshot::BookDetail { data: Some(detail), .. },
+        } => assert_eq!(detail.tags.len(), 1),
+        other => panic!("unexpected book detail snapshot after tag bind: {other:?}"),
+    }
+
+    // Unbinding the last tag removes the book_id from BookshelfTagIndex.
+    library
+        .tag_command_service()
+        .unbind_book_tag(UnbindBookTagCommand {
+            book_id: book_id_str.clone(),
+            tag_id: tag_id.clone(),
+        })
+        .await
+        .unwrap();
+    match &*recv_frame(&mut rx_tag_idx).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 2,
+            rev: 3,
+            payload: CoreRegionKeyedDiff::BookshelfTagIndex { upserts, removed },
+        } => {
+            assert!(upserts.is_empty());
+            assert_eq!(removed, &vec![book_id_str.clone()]);
+        }
+        other => panic!("unexpected tag index unbind diff: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_detail).await {
+        CoreRegionFrame::Snapshot {
+            rev: 3,
+            payload: CoreRegionSnapshot::BookDetail { data: Some(detail), .. },
+        } => assert!(detail.tags.is_empty()),
+        other => panic!("unexpected book detail snapshot after tag unbind: {other:?}"),
+    }
+
+    // 3. BookMetadataEdited updates BookDetail without disturbing Bookshelf.
+    library
+        .book_command_service()
+        .edit_book_metadata(EditBookMetadataCommand {
+            id: book_id_str.clone(),
+            subtitle: "Revised Edition".into(),
+            authors: vec!["Author A".into()],
+            publisher: String::new(),
+            published_date: String::new(),
+            language: "en".into(),
+            description: String::new(),
+            identifier: String::new(),
+        })
+        .await
+        .unwrap();
+    match &*recv_frame(&mut rx_detail).await {
+        CoreRegionFrame::Snapshot {
+            rev: 4,
+            payload: CoreRegionSnapshot::BookDetail { data: Some(detail), .. },
+        } => assert_eq!(detail.metadata.subtitle.as_deref(), Some("Revised Edition")),
+        other => panic!("unexpected book detail metadata snapshot: {other:?}"),
+    }
+    assert_no_frame(&mut rx_shelf, Duration::from_millis(30)).await;
+
+    // 4. Bookmarks & Highlights diffs (add -> modify -> remove).
+    let bm_cmd = AddBookmarkCommand::new(
+        book_id_str.clone(),
+        BookmarkLocatorDto::Epub {
+            spine_index: Some(0),
+            href: "OEBPS/ch1.xhtml".into(),
+            target: EpubPointTargetDto::Cfi {
+                cfi: "epubcfi(/6/4!/4/2:0)".into(),
+            },
+        },
+        Some(0.25),
+        Some("Intro".into()),
+    );
+    let bm_id = bm_cmd.id().to_owned();
+    library
+        .book_command_service()
+        .add_bookmark(bm_cmd)
+        .await
+        .unwrap();
+    match &*recv_frame(&mut rx_bookmarks).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 1,
+            rev: 2,
+            payload: CoreRegionKeyedDiff::BookBookmarks { upserts, removed, .. },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].id, bm_id);
+            assert_eq!(upserts[0].label.as_deref(), Some("Intro"));
+        }
+        other => panic!("unexpected bookmark add diff: {other:?}"),
+    }
+
+    library
+        .book_command_service()
+        .change_bookmark_label(ChangeBookmarkLabelCommand {
+            book_id: book_id_str.clone(),
+            bookmark_id: bm_id.clone(),
+            label: "Prologue".into(),
+        })
+        .await
+        .unwrap();
+    match &*recv_frame(&mut rx_bookmarks).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 2,
+            rev: 3,
+            payload: CoreRegionKeyedDiff::BookBookmarks { upserts, removed, .. },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts[0].label.as_deref(), Some("Prologue"));
+        }
+        other => panic!("unexpected bookmark label diff: {other:?}"),
+    }
+
+    library
+        .book_command_service()
+        .remove_bookmark(RemoveBookmarkCommand {
+            book_id: book_id_str.clone(),
+            bookmark_id: bm_id.clone(),
+        })
+        .await
+        .unwrap();
+    match &*recv_frame(&mut rx_bookmarks).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 3,
+            rev: 4,
+            payload: CoreRegionKeyedDiff::BookBookmarks { upserts, removed, .. },
+        } => {
+            assert!(upserts.is_empty());
+            assert_eq!(removed, &vec![bm_id]);
+        }
+        other => panic!("unexpected bookmark remove diff: {other:?}"),
+    }
+
+    let hl_cmd = AddHighlightCommand::new(
+        book_id_str.clone(),
+        HighlightLocatorDto::Epub {
+            spine_index: Some(0),
+            href: "OEBPS/ch1.xhtml".into(),
+            target: EpubRangeTargetDto {
+                cfi: "epubcfi(/6/4[ch1]!/4/2,/1:0,/3:15)".into(),
+            },
+        },
+        Some(0.3),
+        "Opening quote".into(),
+        HighlightAppearanceDto {
+            style: HighlightStyleDto::Highlight,
+            color: Some("#ffeb3b".into()),
+        },
+    );
+    let hl_id = hl_cmd.id().to_owned();
+    library
+        .book_command_service()
+        .add_highlight(hl_cmd)
+        .await
+        .unwrap();
+    match &*recv_frame(&mut rx_highlights).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 1,
+            rev: 2,
+            payload: CoreRegionKeyedDiff::BookHighlights { upserts, removed, .. },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].id, hl_id);
+        }
+        other => panic!("unexpected highlight add diff: {other:?}"),
+    }
+
+    library
+        .book_command_service()
+        .restyle_highlight(RestyleHighlightCommand {
+            book_id: book_id_str.clone(),
+            highlight_id: hl_id.clone(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Underline,
+                color: Some("#4caf50".into()),
+            },
+        })
+        .await
+        .unwrap();
+    match &*recv_frame(&mut rx_highlights).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 2,
+            rev: 3,
+            payload: CoreRegionKeyedDiff::BookHighlights { upserts, removed, .. },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts[0].appearance.style, HighlightStyleDto::Underline);
+        }
+        other => panic!("unexpected highlight restyle diff: {other:?}"),
+    }
+
+    library
+        .book_command_service()
+        .remove_highlight(RemoveHighlightCommand {
+            book_id: book_id_str.clone(),
+            highlight_id: hl_id.clone(),
+        })
+        .await
+        .unwrap();
+    match &*recv_frame(&mut rx_highlights).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 3,
+            rev: 4,
+            payload: CoreRegionKeyedDiff::BookHighlights { upserts, removed, .. },
+        } => {
+            assert!(upserts.is_empty());
+            assert_eq!(removed, &vec![hl_id]);
+        }
+        other => panic!("unexpected highlight remove diff: {other:?}"),
+    }
+
+    // 5. Add a second book, archive it, then purge it to verify Bookshelf & ArchivedBooks diffs.
+    let pdf_book_id = add_book_returning_id(&library, "Temp PDF", &pdf_hash).await;
+    match &*recv_frame(&mut rx_shelf).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 1,
+            rev: 2,
+            payload: CoreRegionKeyedDiff::Bookshelf { upserts, removed },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].id, pdf_book_id);
+        }
+        other => panic!("unexpected bookshelf add diff: {other:?}"),
+    }
+
+    library
+        .book_command_service()
+        .archive_books(ArchiveBooksCommand {
+            ids: vec![pdf_book_id.clone()],
+        })
+        .await
+        .unwrap();
+    match &*recv_frame(&mut rx_shelf).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 2,
+            rev: 3,
+            payload: CoreRegionKeyedDiff::Bookshelf { upserts, removed },
+        } => {
+            assert!(upserts.is_empty());
+            assert_eq!(removed, &vec![pdf_book_id.clone()]);
+        }
+        other => panic!("unexpected bookshelf archive diff: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_archived).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 1,
+            rev: 2,
+            payload: CoreRegionKeyedDiff::ArchivedBooks { upserts, removed },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].book.id, pdf_book_id);
+        }
+        other => panic!("unexpected archived books diff: {other:?}"),
+    }
+
+    library
+        .book_command_service()
+        .purge_archived_books(PurgeArchivedBooksCommand {
+            ids: vec![pdf_book_id.clone()],
+        })
+        .await
+        .unwrap();
+    match &*recv_frame(&mut rx_archived).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 2,
+            rev: 3,
+            payload: CoreRegionKeyedDiff::ArchivedBooks { upserts, removed },
+        } => {
+            assert!(upserts.is_empty());
+            assert_eq!(removed, &vec![pdf_book_id]);
+        }
+        other => panic!("unexpected archived books purge diff: {other:?}"),
+    }
+
+    library.close().await;
+}
+
+#[tokio::test]
+async fn rapid_writes_within_15ms_window_coalesce_into_single_diff_and_monotonic_revs() {
+    let dir = tempfile::tempdir().unwrap();
+    let epub_bytes = fixture_bytes("smoke_cover.epub");
+    let pdf_bytes = fixture_bytes("smoke_pattern.pdf");
+
+    let library = LocalLibrary::open(dir.path(), None).await.unwrap();
+    let epub_hash = upload_bytes(&library, &epub_bytes).await;
+    let pdf_hash = upload_bytes(&library, &pdf_bytes).await;
+
+    let scheduler = library.scheduler().clone();
+    let mut rx = scheduler.connect_session("main");
+    scheduler.subscribe("main", LibraryRegion::Bookshelf);
+
+    let first = recv_frame(&mut rx).await;
+    assert_eq!(first.rev(), 1);
+    assert!(first.is_snapshot());
+
+    let before_stats = scheduler.diagnostics().await.unwrap();
+    let queries_before = before_stats.projection_queries;
+
+    // Issue 3 consecutive mutations back-to-back inside the 15ms coalescing window.
+    let id_a = add_book_returning_id(&library, "Draft A", &epub_hash).await;
+    let id_b = add_book_returning_id(&library, "Draft B", &pdf_hash).await;
+    library
+        .book_command_service()
+        .rename_book(RenameBookCommand {
+            id: id_a.clone(),
+            title: "Final A".into(),
+        })
+        .await
+        .unwrap();
+
+    let coalesced = recv_frame(&mut rx).await;
+    match &*coalesced {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 1,
+            rev: 2,
+            payload: CoreRegionKeyedDiff::Bookshelf { upserts, removed },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 2);
+            let by_id: std::collections::HashMap<_, _> =
+                upserts.iter().map(|b| (b.id.as_str(), b.title.as_str())).collect();
+            assert_eq!(by_id.get(id_a.as_str()), Some(&"Final A"));
+            assert_eq!(by_id.get(id_b.as_str()), Some(&"Draft B"));
+        }
+        other => panic!("expected coalesced KeyedDiff(1 -> 2), got {other:?}"),
+    }
+
+    assert_no_frame(&mut rx, Duration::from_millis(25)).await;
+    let after_stats = scheduler.diagnostics().await.unwrap();
+    assert_eq!(
+        after_stats.projection_queries - queries_before,
+        1,
+        "multiple writes within 15ms must trigger only a single SQLite projection query"
+    );
+
+    // Subsequent write advances monotonically 2 -> 3.
+    library
+        .book_command_service()
+        .rename_book(RenameBookCommand {
+            id: id_b.clone(),
+            title: "Final B".into(),
+        })
+        .await
+        .unwrap();
+
+    let next_diff = recv_frame(&mut rx).await;
+    assert_eq!(next_diff.base_rev(), Some(2));
+    assert_eq!(next_diff.rev(), 3);
+
+    library.close().await;
+}
+
+#[tokio::test]
+async fn multi_session_warm_cache_hit_and_zero_copy_arc_frame_broadcast() {
+    let dir = tempfile::tempdir().unwrap();
+    let epub_bytes = fixture_bytes("smoke_cover.epub");
+
+    let library = LocalLibrary::open(dir.path(), None).await.unwrap();
+    let epub_hash = upload_bytes(&library, &epub_bytes).await;
+    let scheduler = library.scheduler().clone();
+
+    let mut rx_main = scheduler.connect_session("main");
+    let (tagged_tx, mut tagged_rx) = mpsc::unbounded_channel();
+    scheduler.connect_tagged_session("reader-1", tagged_tx);
+
+    // Session 1 subscribes -> populates cache via 1 SQL query.
+    scheduler.subscribe("main", LibraryRegion::Bookshelf);
+    let snap_main = recv_frame(&mut rx_main).await;
+    assert_eq!(snap_main.rev(), 1);
+    assert!(snap_main.is_snapshot());
+
+    let stats_after_first = scheduler.diagnostics().await.unwrap();
+    assert_eq!(stats_after_first.projection_queries, 1);
+
+    // Session 2 subscribes while non-dirty -> hits in-memory cache with 0 SQL queries!
+    scheduler.subscribe("reader-1", LibraryRegion::Bookshelf);
+    let (tagged_session, snap_reader) = tokio::time::timeout(Duration::from_secs(2), tagged_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tagged_session, SessionId::from("reader-1"));
+    assert_eq!(snap_reader.rev(), 1);
+    assert!(snap_reader.is_snapshot());
+
+    let stats_after_second = scheduler.diagnostics().await.unwrap();
+    assert_eq!(
+        stats_after_second.projection_queries, 1,
+        "warm non-dirty subscribe must serve snapshot from memory with zero SQL queries"
+    );
+
+    // Idempotent re-subscribe on an already-subscribed session re-pushes Snapshot with zero SQL queries.
+    scheduler.subscribe("main", LibraryRegion::Bookshelf);
+    let resync_snap = recv_frame(&mut rx_main).await;
+    assert_eq!(resync_snap.rev(), 1);
+    assert!(resync_snap.is_snapshot());
+    assert_eq!(scheduler.diagnostics().await.unwrap().projection_queries, 1);
+
+    // Single write broadcasts the exact same Arc<CoreRegionFrame> to both sessions via 1 SQL query.
+    let _book_id = add_book_returning_id(&library, "Shared Broadcast Book", &epub_hash).await;
+    let diff_main = recv_frame(&mut rx_main).await;
+    let (tagged_session_2, diff_reader) =
+        tokio::time::timeout(Duration::from_secs(2), tagged_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(tagged_session_2, SessionId::from("reader-1"));
+    assert_eq!(diff_main.base_rev(), Some(1));
+    assert_eq!(diff_main.rev(), 2);
+    assert!(
+        Arc::ptr_eq(&diff_main, &diff_reader),
+        "broadcast frame must be shared via Arc<CoreRegionFrame> across sessions without deep cloning"
+    );
+    assert_eq!(scheduler.diagnostics().await.unwrap().projection_queries, 2);
+
+    library.close().await;
+}
+
+#[tokio::test]
+async fn subscribe_during_dirty_window_early_flushes_without_base_rev_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let epub_bytes = fixture_bytes("smoke_cover.epub");
+    let pdf_bytes = fixture_bytes("smoke_pattern.pdf");
+
+    let library = LocalLibrary::open(dir.path(), None).await.unwrap();
+    let epub_hash = upload_bytes(&library, &epub_bytes).await;
+    let pdf_hash = upload_bytes(&library, &pdf_bytes).await;
+
+    let scheduler = library.scheduler().clone();
+    let mut rx_a = scheduler.connect_session("session-a");
+    let mut rx_b = scheduler.connect_session("session-b");
+
+    // Session A subscribes to Bookshelf (rev = 1).
+    scheduler.subscribe("session-a", LibraryRegion::Bookshelf);
+    let snap_a = recv_frame(&mut rx_a).await;
+    assert_eq!(snap_a.rev(), 1);
+
+    // Trigger a write entering the 15ms dirty coalescing window, then immediately subscribe Session B.
+    let book1_id = add_book_returning_id(&library, "Dirty Window Book 1", &epub_hash).await;
+    scheduler.subscribe("session-b", LibraryRegion::Bookshelf);
+
+    // Session A must immediately receive KeyedDiff { base_rev: 1, rev: 2 },
+    // and Session B must immediately receive Snapshot { rev: 2 }.
+    let frame_a_early = recv_frame(&mut rx_a).await;
+    match &*frame_a_early {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 1,
+            rev: 2,
+            payload: CoreRegionKeyedDiff::Bookshelf { upserts, removed },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].id, book1_id);
+        }
+        other => panic!("expected early-flushed KeyedDiff(1 -> 2) for session A, got {other:?}"),
+    }
+
+    let frame_b_early = recv_frame(&mut rx_b).await;
+    match &*frame_b_early {
+        CoreRegionFrame::Snapshot {
+            rev: 2,
+            payload: CoreRegionSnapshot::Bookshelf(books),
+        } => {
+            assert_eq!(books.len(), 1);
+            assert_eq!(books[0].id, book1_id);
+        }
+        other => panic!("expected early-flushed Snapshot(rev = 2) for session B, got {other:?}"),
+    }
+
+    // Original 15ms window must NOT fire a duplicate flush afterwards.
+    assert_no_frame(&mut rx_a, Duration::from_millis(30)).await;
+    assert_no_frame(&mut rx_b, Duration::from_millis(5)).await;
+
+    // Next write smoothly advances both Session A and Session B from base_rev: 2 -> rev: 3!
+    let book2_id = add_book_returning_id(&library, "Dirty Window Book 2", &pdf_hash).await;
+    let next_a = recv_frame(&mut rx_a).await;
+    let next_b = recv_frame(&mut rx_b).await;
+    assert!(Arc::ptr_eq(&next_a, &next_b));
+    match &*next_a {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 2,
+            rev: 3,
+            payload: CoreRegionKeyedDiff::Bookshelf { upserts, removed },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].id, book2_id);
+        }
+        other => panic!("expected seamless KeyedDiff(2 -> 3), got {other:?}"),
+    }
+
+    library.close().await;
+}
+
+#[tokio::test]
+async fn cloud_book_upload_archive_downgrade_and_restore_region_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf_bytes = fixture_bytes("smoke_pattern.pdf");
+    let pdf_hash = blake3::hash(&pdf_bytes).to_hex().to_string();
+
+    let library = LocalLibrary::open(dir.path(), None).await.unwrap();
+    let scheduler = library.scheduler().clone();
+
+    let cloud_id_str = Uuid::now_v7().to_string();
+    let cloud_id = BookId::parse(&cloud_id_str).unwrap();
+
+    let mut rx_shelf = scheduler.connect_session("shelf");
+    let mut rx_archived = scheduler.connect_session("archived");
+    let mut rx_detail = scheduler.connect_session("detail");
+    let mut rx_bookmarks = scheduler.connect_session("bookmarks");
+    let mut rx_highlights = scheduler.connect_session("highlights");
+
+    scheduler.subscribe("shelf", LibraryRegion::Bookshelf);
+    scheduler.subscribe("archived", LibraryRegion::ArchivedBooks);
+    scheduler.subscribe(
+        "detail",
+        LibraryRegion::BookDetail {
+            book_id: cloud_id.clone(),
+        },
+    );
+    scheduler.subscribe(
+        "bookmarks",
+        LibraryRegion::BookBookmarks {
+            book_id: cloud_id.clone(),
+        },
+    );
+    scheduler.subscribe(
+        "highlights",
+        LibraryRegion::BookHighlights {
+            book_id: cloud_id.clone(),
+        },
+    );
+
+    // Consume initial empty snapshots (rev = 1).
+    assert_eq!(recv_frame(&mut rx_shelf).await.rev(), 1);
+    assert_eq!(recv_frame(&mut rx_archived).await.rev(), 1);
+    match &*recv_frame(&mut rx_detail).await {
+        CoreRegionFrame::Snapshot {
+            rev: 1,
+            payload: CoreRegionSnapshot::BookDetail { data: None, .. },
+        } => {}
+        other => panic!("expected initial None BookDetail, got {other:?}"),
+    }
+    assert_eq!(recv_frame(&mut rx_bookmarks).await.rev(), 1);
+    assert_eq!(recv_frame(&mut rx_highlights).await.rev(), 1);
+
+    // 1. register_cloud_book -> has_local_file == false, sync_state == CloudSynced.
+    let reg_cmd = RegisterCloudBookCommand::with_id(
+        cloud_id_str.clone(),
+        "Cloud Book".into(),
+        pdf_hash.clone(),
+        BookType::PDF,
+        pdf_bytes.len() as u64,
+        Some(4),
+    );
+    library
+        .book_command_service()
+        .register_cloud_book(reg_cmd)
+        .await
+        .unwrap();
+
+    match &*recv_frame(&mut rx_shelf).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 1,
+            rev: 2,
+            payload: CoreRegionKeyedDiff::Bookshelf { upserts, .. },
+        } => {
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].id, cloud_id_str);
+            assert_eq!(upserts[0].sync_state, BookSyncState::CloudSynced);
+            assert!(!upserts[0].has_local_file);
+        }
+        other => panic!("unexpected shelf frame after register_cloud_book: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_detail).await {
+        CoreRegionFrame::Snapshot {
+            rev: 2,
+            payload: CoreRegionSnapshot::BookDetail { data: Some(detail), .. },
+        } => {
+            assert_eq!(detail.sync_state, BookSyncState::CloudSynced);
+            assert!(!detail.has_local_file);
+        }
+        other => panic!("unexpected detail frame after register_cloud_book: {other:?}"),
+    }
+
+    // Annotations can be added while cloud book is still undownloaded (page_count == 4 in DB).
+    let cloud_bm = AddBookmarkCommand::new(
+        cloud_id_str.clone(),
+        BookmarkLocatorDto::Pdf {
+            page_index: 1,
+            target: PdfDestDto::Xyz {
+                left: Some(0.0),
+                top: Some(80.0),
+                zoom: Some(1.0),
+                normalized_top: Some(0.2),
+            },
+        },
+        Some(0.25),
+        Some("Cloud Bookmark".into()),
+    );
+    let cloud_bm_id = cloud_bm.id().to_owned();
+    library
+        .book_command_service()
+        .add_bookmark(cloud_bm)
+        .await
+        .unwrap();
+    assert_eq!(recv_frame(&mut rx_bookmarks).await.rev(), 2);
+
+    let cloud_hl = AddHighlightCommand::new(
+        cloud_id_str.clone(),
+        HighlightLocatorDto::Pdf {
+            page_index: 1,
+            target: PdfSelectionTargetDto {
+                rects: vec![NormalizedRectDto {
+                    left: 0.1,
+                    top: 0.2,
+                    width: 0.5,
+                    height: 0.05,
+                }],
+                extra_pages: Vec::new(),
+            },
+        },
+        Some(0.25),
+        "Cloud quote".into(),
+        HighlightAppearanceDto {
+            style: HighlightStyleDto::Highlight,
+            color: Some("#ffeb3b".into()),
+        },
+    );
+    let cloud_hl_id = cloud_hl.id().to_owned();
+    library
+        .book_command_service()
+        .add_highlight(cloud_hl)
+        .await
+        .unwrap();
+    assert_eq!(recv_frame(&mut rx_highlights).await.rev(), 2);
+
+    // 2. upload_book_file emits BookFileStored -> refreshes Bookshelf and active BookDetail to has_local_file == true!
+    library
+        .book_file_service()
+        .upload_book_file(
+            pdf_hash.clone(),
+            pdf_bytes.len() as u64,
+            Cursor::new(pdf_bytes),
+        )
+        .await
+        .unwrap();
+
+    match &*recv_frame(&mut rx_shelf).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 2,
+            rev: 3,
+            payload: CoreRegionKeyedDiff::Bookshelf { upserts, .. },
+        } => {
+            assert_eq!(upserts.len(), 1);
+            assert!(upserts[0].has_local_file);
+            assert_eq!(upserts[0].sync_state, BookSyncState::CloudSynced);
+        }
+        other => panic!("unexpected shelf frame after upload_book_file: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_detail).await {
+        CoreRegionFrame::Snapshot {
+            rev: 3,
+            payload: CoreRegionSnapshot::BookDetail { data: Some(detail), .. },
+        } => {
+            assert!(detail.has_local_file);
+            assert_eq!(detail.sync_state, BookSyncState::CloudSynced);
+        }
+        other => panic!("unexpected detail frame after upload_book_file: {other:?}"),
+    }
+
+    // 3. archive_books -> removed from Bookshelf, added to ArchivedBooks (keeping CloudSynced), BookDetail becomes None.
+    library
+        .book_command_service()
+        .archive_books(ArchiveBooksCommand {
+            ids: vec![cloud_id_str.clone()],
+        })
+        .await
+        .unwrap();
+
+    match &*recv_frame(&mut rx_shelf).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 3,
+            rev: 4,
+            payload: CoreRegionKeyedDiff::Bookshelf { upserts, removed },
+        } => {
+            assert!(upserts.is_empty());
+            assert_eq!(removed, &vec![cloud_id_str.clone()]);
+        }
+        other => panic!("unexpected shelf frame after archive_books: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_archived).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 1,
+            rev: 2,
+            payload: CoreRegionKeyedDiff::ArchivedBooks { upserts, removed },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].book.id, cloud_id_str);
+            assert_eq!(upserts[0].book.sync_state, BookSyncState::CloudSynced);
+            assert!(upserts[0].book.has_local_file);
+        }
+        other => panic!("unexpected archived frame after archive_books: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_detail).await {
+        CoreRegionFrame::Snapshot {
+            rev: 4,
+            payload: CoreRegionSnapshot::BookDetail { data: None, .. },
+        } => {}
+        other => panic!("expected BookDetail None after archive_books, got {other:?}"),
+    }
+    match &*recv_frame(&mut rx_bookmarks).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 2,
+            rev: 3,
+            payload: CoreRegionKeyedDiff::BookBookmarks { upserts, removed, .. },
+        } => {
+            assert!(upserts.is_empty());
+            assert_eq!(removed, &vec![cloud_bm_id.clone()]);
+        }
+        other => panic!("expected bookmark removal diff on archive, got {other:?}"),
+    }
+    match &*recv_frame(&mut rx_highlights).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 2,
+            rev: 3,
+            payload: CoreRegionKeyedDiff::BookHighlights { upserts, removed, .. },
+        } => {
+            assert!(upserts.is_empty());
+            assert_eq!(removed, &vec![cloud_hl_id.clone()]);
+        }
+        other => panic!("expected highlight removal diff on archive, got {other:?}"),
+    }
+
+    // 4. mark_book_local_only while archived -> ArchivedBooks pushes KeyedDiff with LocalOnly.
+    library
+        .book_command_service()
+        .mark_book_local_only(MarkBookLocalOnlyCommand {
+            id: cloud_id_str.clone(),
+        })
+        .await
+        .unwrap();
+
+    match &*recv_frame(&mut rx_archived).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 2,
+            rev: 3,
+            payload: CoreRegionKeyedDiff::ArchivedBooks { upserts, removed },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].book.sync_state, BookSyncState::LocalOnly);
+        }
+        other => panic!("unexpected archived frame after mark_book_local_only: {other:?}"),
+    }
+
+    // 5. restore_book -> removed from ArchivedBooks, restored to Bookshelf & BookDetail as LocalOnly.
+    library
+        .book_command_service()
+        .restore_book(RestoreBookCommand {
+            id: cloud_id_str.clone(),
+        })
+        .await
+        .unwrap();
+
+    match &*recv_frame(&mut rx_shelf).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 4,
+            rev: 5,
+            payload: CoreRegionKeyedDiff::Bookshelf { upserts, removed },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].id, cloud_id_str);
+            assert_eq!(upserts[0].sync_state, BookSyncState::LocalOnly);
+            assert!(upserts[0].has_local_file);
+        }
+        other => panic!("unexpected shelf frame after restore_book: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_archived).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 3,
+            rev: 4,
+            payload: CoreRegionKeyedDiff::ArchivedBooks { upserts, removed },
+        } => {
+            assert!(upserts.is_empty());
+            assert_eq!(removed, &vec![cloud_id_str]);
+        }
+        other => panic!("unexpected archived frame after restore_book: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_detail).await {
+        CoreRegionFrame::Snapshot {
+            rev: 5,
+            payload: CoreRegionSnapshot::BookDetail { data: Some(detail), .. },
+        } => {
+            assert_eq!(detail.sync_state, BookSyncState::LocalOnly);
+            assert!(detail.has_local_file);
+        }
+        other => panic!("unexpected detail frame after restore_book: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_bookmarks).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 3,
+            rev: 4,
+            payload: CoreRegionKeyedDiff::BookBookmarks { upserts, removed, .. },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].id, cloud_bm_id);
+        }
+        other => panic!("expected bookmark restore diff on restore_book, got {other:?}"),
+    }
+    match &*recv_frame(&mut rx_highlights).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 3,
+            rev: 4,
+            payload: CoreRegionKeyedDiff::BookHighlights { upserts, removed, .. },
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].id, cloud_hl_id);
+        }
+        other => panic!("expected highlight restore diff on restore_book, got {other:?}"),
+    }
+
+    library.close().await;
+}
+
+#[tokio::test]
+async fn undefine_tag_cascade_refreshes_tag_tree_tag_index_and_active_book_details() {
+    let dir = tempfile::tempdir().unwrap();
+    let epub_bytes = fixture_bytes("smoke_cover.epub");
+
+    let library = LocalLibrary::open(dir.path(), None).await.unwrap();
+    let epub_hash = upload_bytes(&library, &epub_bytes).await;
+    let book_id_str = add_book_returning_id(&library, "Tagged Book", &epub_hash).await;
+    let book_id = BookId::parse(&book_id_str).unwrap();
+    let tag_id = define_tag_returning_id(&library, "CascadeTag", None, "#abcdef").await;
+
+    library
+        .tag_command_service()
+        .bind_book_tag(BindBookTagCommand {
+            book_id: book_id_str.clone(),
+            tag_id: tag_id.clone(),
+            value: None,
+        })
+        .await
+        .unwrap();
+
+    let scheduler = library.scheduler().clone();
+    let mut rx_tree = scheduler.connect_session("tree");
+    let mut rx_idx = scheduler.connect_session("idx");
+    let mut rx_detail = scheduler.connect_session("detail");
+
+    scheduler.subscribe("tree", LibraryRegion::TagTree);
+    scheduler.subscribe("idx", LibraryRegion::BookshelfTagIndex);
+    scheduler.subscribe(
+        "detail",
+        LibraryRegion::BookDetail {
+            book_id: book_id.clone(),
+        },
+    );
+
+    // Initial snapshots reflect the bound tag.
+    assert_eq!(recv_frame(&mut rx_tree).await.rev(), 1);
+    assert_eq!(recv_frame(&mut rx_idx).await.rev(), 1);
+    match &*recv_frame(&mut rx_detail).await {
+        CoreRegionFrame::Snapshot {
+            rev: 1,
+            payload: CoreRegionSnapshot::BookDetail { data: Some(detail), .. },
+        } => assert_eq!(detail.tags.len(), 1),
+        other => panic!("unexpected initial detail snapshot: {other:?}"),
+    }
+
+    // Undefine tag -> SQLite ON DELETE CASCADE removes book_tags; scheduler refreshes all 3 regions.
+    library
+        .tag_command_service()
+        .undefine_tag(UndefineTagCommand {
+            id: tag_id,
+            strategy: TagUndefineStrategy::Cascade,
+        })
+        .await
+        .unwrap();
+
+    match &*recv_frame(&mut rx_tree).await {
+        CoreRegionFrame::Snapshot {
+            rev: 2,
+            payload: CoreRegionSnapshot::TagTree(nodes),
+        } => assert!(nodes.is_empty()),
+        other => panic!("unexpected tag tree after undefine: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_idx).await {
+        CoreRegionFrame::KeyedDiff {
+            base_rev: 1,
+            rev: 2,
+            payload: CoreRegionKeyedDiff::BookshelfTagIndex { upserts, removed },
+        } => {
+            assert!(upserts.is_empty());
+            assert_eq!(removed, &vec![book_id_str]);
+        }
+        other => panic!("unexpected tag index diff after undefine: {other:?}"),
+    }
+    match &*recv_frame(&mut rx_detail).await {
+        CoreRegionFrame::Snapshot {
+            rev: 2,
+            payload: CoreRegionSnapshot::BookDetail { data: Some(detail), .. },
+        } => assert!(detail.tags.is_empty()),
+        other => panic!("unexpected book detail after undefine: {other:?}"),
+    }
+
+    library.close().await;
+}
+
+#[tokio::test]
+async fn cache_evicts_immediately_on_zero_subscribers_or_disconnect_and_wal_checkpoints_after_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let epub_bytes = fixture_bytes("smoke_cover.epub");
+    let pdf_bytes = fixture_bytes("smoke_pattern.pdf");
+
+    let library = LocalLibrary::open(dir.path(), None).await.unwrap();
+    let epub_hash = upload_bytes(&library, &epub_bytes).await;
+    let pdf_hash = upload_bytes(&library, &pdf_bytes).await;
+    let book1_id = add_book_returning_id(&library, "Book One", &epub_hash).await;
+
+    let scheduler = library.scheduler().clone();
+    let mut rx_a = scheduler.connect_session("win-a");
+    let mut rx_b = scheduler.connect_session("win-b");
+
+    scheduler.subscribe("win-a", LibraryRegion::Bookshelf);
+    scheduler.subscribe("win-b", LibraryRegion::Bookshelf);
+    assert_eq!(recv_frame(&mut rx_a).await.rev(), 1);
+    assert_eq!(recv_frame(&mut rx_b).await.rev(), 1);
+
+    // Advance rev to 2.
+    library
+        .book_command_service()
+        .rename_book(RenameBookCommand {
+            id: book1_id.clone(),
+            title: "Book One Renamed".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(recv_frame(&mut rx_a).await.rev(), 2);
+    assert_eq!(recv_frame(&mut rx_b).await.rev(), 2);
+
+    // Unsubscribe win-a: win-b remains subscribed so cache stays alive (cached_regions == 1).
+    scheduler.unsubscribe("win-a", LibraryRegion::Bookshelf);
+    assert_eq!(scheduler.diagnostics().await.unwrap().cached_regions, 1);
+
+    // Disconnect win-b: subscriber count hits 0 -> cache immediately evicted!
+    scheduler.disconnect_session("win-b");
+    let stats_evicted = scheduler.diagnostics().await.unwrap();
+    assert_eq!(stats_evicted.cached_regions, 0);
+    assert_eq!(stats_evicted.subscribed_regions, 0);
+    assert_eq!(stats_evicted.dirty_regions, 0);
+    let queries_at_evict = stats_evicted.projection_queries;
+
+    // Writes while zero subscribers exist perform zero projection queries.
+    let _book2_id = add_book_returning_id(&library, "Book Two While Unsubscribed", &pdf_hash).await;
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    assert_eq!(
+        scheduler.diagnostics().await.unwrap().projection_queries,
+        queries_at_evict
+    );
+
+    // Re-subscribing win-a starts cleanly from a fresh Snapshot at rev == 1 with both books!
+    scheduler.subscribe("win-a", LibraryRegion::Bookshelf);
+    match &*recv_frame(&mut rx_a).await {
+        CoreRegionFrame::Snapshot {
+            rev: 1,
+            payload: CoreRegionSnapshot::Bookshelf(books),
+        } => assert_eq!(books.len(), 2),
+        other => panic!("expected fresh Snapshot(rev = 1) after cache eviction, got {other:?}"),
+    }
+
+    // Reconnecting win-a (simulating Webview F5 reload) clears its old subscription & evicts cache.
+    let _rx_a_reloaded = scheduler.connect_session("win-a");
+    let stats_after_reload = scheduler.diagnostics().await.unwrap();
+    assert_eq!(stats_after_reload.cached_regions, 0);
+    assert_eq!(stats_after_reload.subscribed_regions, 0);
+
+    // Graceful close drains SchedulerActor and releases all SQLite connections for WAL checkpoint.
+    let db_path = library.db_path().to_path_buf();
+    library.close().await;
+
+    checkpoint_library_wal(&db_path)
+        .await
+        .expect("checkpoint_library_wal must succeed cleanly after LocalLibrary::close");
+
+    let reopened = LocalLibrary::open(dir.path(), None).await.unwrap();
+    let persisted = reopened
+        .book_query_service()
+        .project_bookshelf()
+        .await
+        .unwrap();
+    assert_eq!(persisted.len(), 2);
+    reopened.close().await;
+}

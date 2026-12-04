@@ -162,6 +162,27 @@ mod tests {
         }
         assert_eq!(ErrorCode::ALL.len(), 85);
         assert_eq!(ErrorCode::from_code(0), None);
+        assert_eq!(ErrorCode::from_code(2309), None);
+        assert_eq!(
+            ErrorCode::from_key("library.book.conflicting_section_filter"),
+            None
+        );
+        assert_eq!(
+            ErrorCode::from_code(2109),
+            Some(ErrorCode::BookFileNotDownloaded)
+        );
+        assert_eq!(
+            ErrorCode::BookFileNotDownloaded.key(),
+            "library.book.file.not_downloaded"
+        );
+        assert_eq!(
+            ErrorCode::BookFileNotDownloaded.localize(AppLocale::Zh),
+            "书籍文件尚未下载到本地。"
+        );
+        assert_eq!(
+            ErrorCode::BookFileNotDownloaded.localize(AppLocale::En),
+            "The book file has not been downloaded to this device."
+        );
         assert_eq!(ErrorCode::from_key("nonexistent.key"), None);
     }
 

@@ -1,19 +1,17 @@
 import { createPortal } from "react-dom"
-import { useQueryClient } from "@tanstack/react-query"
 import { ApiErrorAlerts } from "@shiro/ui-shared/components/api-error-alerts"
 import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
-import { useImportQueueSync } from "@shiro/ui-shared/features/books/book-import-store"
+import { useImportPanelState } from "@shiro/ui-shared/features/books/book-import-store"
 import { ImportPanel } from "./components/import-panel"
 
 export function DesktopOverlayDock() {
-  const queryClient = useQueryClient()
   const runtime = useOptionalAppRuntime()
   const bootstrap = runtime?.bootstrap ?? null
 
-  const canSyncImports =
+  const canImportBooks =
     bootstrap?.canImportBooks === true && bootstrap.phase === "ready"
 
-  useImportQueueSync(queryClient, canSyncImports)
+  useImportPanelState(canImportBooks)
 
   return createPortal(
     <div

@@ -54,7 +54,6 @@ impl From<&BookApplicationError> for ErrorCode {
             BookApplicationError::InvalidPdfDestination => Self::BookInvalidPdfDestination,
             BookApplicationError::InvalidNormalizedRect => Self::BookInvalidNormalizedRect,
             BookApplicationError::InvalidPdfSelection => Self::BookInvalidPdfSelection,
-            BookApplicationError::ConflictingSectionFilter => Self::BookConflictingSectionFilter,
             BookApplicationError::LocatorFormatMismatch => Self::BookLocatorFormatMismatch,
             BookApplicationError::Storage(_) => Self::CommonInternalServerError,
         }
@@ -67,6 +66,7 @@ impl From<&BookFileApplicationError> for ErrorCode {
             BookFileApplicationError::InvalidHashFormat => Self::BookFileInvalidHashFormat,
             BookFileApplicationError::HashMismatch => Self::BookFileHashMismatch,
             BookFileApplicationError::NotFound => Self::BookFileNotFound,
+            BookFileApplicationError::NotDownloaded => Self::BookFileNotDownloaded,
             BookFileApplicationError::AlreadyExists => Self::BookFileAlreadyExists,
             BookFileApplicationError::UploadConflict => Self::BookFileImportConflict,
             BookFileApplicationError::UploadTimeout => Self::BookFileImportTimeout,
@@ -180,6 +180,14 @@ mod tests {
             (
                 LibraryApplicationError::Book(BookApplicationError::Storage(storage_err())),
                 ErrorCode::CommonInternalServerError,
+            ),
+            (
+                LibraryApplicationError::BookFile(BookFileApplicationError::NotDownloaded),
+                ErrorCode::BookFileNotDownloaded,
+            ),
+            (
+                LibraryApplicationError::BookFile(BookFileApplicationError::NotFound),
+                ErrorCode::BookFileNotFound,
             ),
             (
                 LibraryApplicationError::BookFile(BookFileApplicationError::RangeNotSatisfiable {

@@ -1,19 +1,21 @@
-import { invoke } from "@tauri-apps/api/core"
+import { type Channel, invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
-import { notifyLocalError, type RustErrorEvent } from "@shiro/ui-shared/lib/error-notifications"
+import {
+  notifyLocalError,
+  type RustErrorEvent,
+} from "@shiro/ui-shared/lib/error-notifications"
 import type { Locale } from "@shiro/ui-shared/lib/i18n"
 import type { AppTheme } from "@shiro/ui-shared/lib/theme"
 import type {
-  ArchivedBook,
-  Book,
-  BookMetadata,
-  EditableBookMetadata,
   BookTag,
-  Tag,
+  EditableBookMetadata,
   TagDefinitionInput,
-  TagTreeNode,
   UndefineTagStrategy,
 } from "@shiro/ui-shared/lib/types"
+import type {
+  LibraryRegion,
+  LibraryRegionFrame,
+} from "@shiro/ui-shared/region/types"
 
 export const RUST_ERROR_EVENT = "shiro://error"
 export const RUST_RUNTIME_STATE_EVENT = "shiro://runtime-state"
@@ -55,18 +57,6 @@ export interface BootstrapState {
 export interface UpdateSettingsRequest {
   locale: Locale | null
   localLibraryRoot: string | null
-}
-
-export interface RestoreBooksItemResult {
-  bookId: string
-  restored: boolean
-  error: CommandErrorPayload | null
-}
-
-export interface RestoreBooksResult {
-  operationId: string
-  restoredIds: string[]
-  failed: RestoreBooksItemResult[]
 }
 
 export type ImportActiveStage = "staging" | "finalizing"
@@ -209,30 +199,36 @@ export const tauriBridge = {
   exitApp: () => invokeTauri<void>("exit_app"),
   triggerLongPressHaptic: () => invoke<void>("trigger_long_press_haptic"),
 
-  // Bookshelf & archive
-  booksList: () => invokeTauri<Book[]>("books_list"),
+  // Reactive library region subscription session
+  librarySessionConnect: (channel: Channel<LibraryRegionFrame>) =>
+    invokeTauri<void>("library_session_connect", { channel }),
+  librarySubscribe: (region: LibraryRegion) =>
+    invokeTauri<void>("library_subscribe", { region }),
+  libraryUnsubscribe: (region: LibraryRegion) =>
+    invokeTauri<void>("library_unsubscribe", { region }),
+
+  // Bookshelf & archive write commands
   bookRename: (id: string, title: string) =>
     invokeTauri<void>("book_rename", { id, title }),
-  bookMetadataGet: (id: string) =>
-    invokeTauri<BookMetadata>("book_metadata_get", { id }),
   bookMetadataEdit: (id: string, metadata: EditableBookMetadata) =>
     invokeTauri<void>("book_metadata_edit", { id, metadata }),
   booksArchive: (ids: string[]) => invokeTauri<void>("books_archive", { ids }),
-  archivedBooksList: () => invokeTauri<ArchivedBook[]>("archived_books_list"),
   archivedBooksRestore: (ids: string[]) =>
-    invokeTauri<RestoreBooksResult>("archived_books_restore", { ids }),
+    invokeTauri<void>("archived_books_restore", { ids }),
   archivedBooksPurge: (ids: string[]) =>
     invokeTauri<void>("archived_books_purge", { ids }),
 
-  // Tags & book-tag bindings
-  tagsList: () => invokeTauri<TagTreeNode[]>("tags_list"),
-  tagDefine: (definition: TagDefinitionInput) =>
-    invokeTauri<Tag>("tag_define", {
+  // Tags & book-tag binding write commands
+  tagDefine: (definition: TagDefinitionInput) => {
+    const id = definition.id ?? crypto.randomUUID()
+    return invokeTauri<void>("tag_define", {
+      id,
       name: definition.name,
       parentId: definition.parent_id,
       color: definition.color,
       valueType: definition.value_type,
-    }),
+    })
+  },
   tagRename: (id: string, name: string) =>
     invokeTauri<void>("tag_rename", { id, name }),
   tagRecolor: (id: string, color: string) =>
@@ -241,8 +237,6 @@ export const tauriBridge = {
     invokeTauri<void>("tag_move", { id, parentId }),
   tagUndefine: (id: string, strategy: UndefineTagStrategy) =>
     invokeTauri<void>("tag_undefine", { id, strategy }),
-  bookTagsList: (bookId: string) =>
-    invokeTauri<BookTag[]>("book_tags_list", { bookId }),
   bookTagBind: (bookId: string, binding: BookTag) =>
     invokeTauri<void>("book_tag_bind", {
       bookId,

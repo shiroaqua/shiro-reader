@@ -5,14 +5,16 @@ import { cn } from "cn"
 
 export function BookCover({
   bookId,
+  hasLocalFile = true,
   className,
   iconClassName,
   imageClassName,
 }: {
   bookId: string
-  className?: string
-  iconClassName?: string
-  imageClassName?: string
+  hasLocalFile?: boolean | undefined
+  className?: string | undefined
+  iconClassName?: string | undefined
+  imageClassName?: string | undefined
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(
@@ -35,7 +37,8 @@ export function BookCover({
     return () => observer.disconnect()
   }, [visible])
 
-  const coverUrl = visible ? getBookCoverProtocolUrl(bookId) : undefined
+  const coverUrl =
+    visible && hasLocalFile ? getBookCoverProtocolUrl(bookId) : undefined
 
   return (
     <div

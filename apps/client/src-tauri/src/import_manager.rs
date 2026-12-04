@@ -12,7 +12,6 @@ use std::{
     time::Duration,
 };
 
-use shiro_core::application::library::book::dto::GetBookOutput;
 use shiro_error_catalog::{
     AppLocale, CommandErrorPayload, ErrorCode, ErrorEventPayload, PairedClientError,
 };
@@ -34,8 +33,8 @@ use crate::{
     },
     error_sink::ErrorDispatcher,
     local_import::{
-        FileProbeStatus, ImportProgressCallback, ImportTarget, StagedBook, derive_book_title,
-        resolve_staged_book_title, stage_book,
+        FileProbeStatus, ImportProgressCallback, ImportTarget, ImportedBookInfo, StagedBook,
+        derive_book_title, resolve_staged_book_title, stage_book,
     },
 };
 
@@ -389,7 +388,7 @@ enum WorkerUpdate {
 
 struct WorkerOutcome {
     task_id: u64,
-    result: Result<GetBookOutput, ErrorCode>,
+    result: Result<ImportedBookInfo, ErrorCode>,
 }
 
 struct ActiveMetrics {
@@ -1206,7 +1205,7 @@ async fn run_import_worker(
     flight_map: Arc<ClientHashFlightMap>,
     cancel: CancellationToken,
     worker_tx: mpsc::UnboundedSender<WorkerUpdate>,
-) -> Result<GetBookOutput, ErrorCode> {
+) -> Result<ImportedBookInfo, ErrorCode> {
     if cancel.is_cancelled() {
         return Err(ErrorCode::ImportCancelled);
     }

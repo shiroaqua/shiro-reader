@@ -3,7 +3,7 @@ use shiro_core::{
     application::library::tag::dto::{TagDefinitionOutput, TagTreeNodeOutput},
     domain::library::tag::value_objects::TagUndefineStrategy,
 };
-use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorEventPayload};
+use shiro_error_catalog::{AppLocale, ErrorEventPayload};
 
 use crate::{config::AppTheme, tag_value::TagValueType};
 
@@ -21,22 +21,6 @@ impl From<UndefineTagStrategyDto> for TagUndefineStrategy {
             UndefineTagStrategyDto::Promote => Self::Promote,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RestoreBooksItemResult {
-    pub book_id: String,
-    pub restored: bool,
-    pub error: Option<CommandErrorPayload>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RestoreBooksResult {
-    pub operation_id: String,
-    pub restored_ids: Vec<String>,
-    pub failed: Vec<RestoreBooksItemResult>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

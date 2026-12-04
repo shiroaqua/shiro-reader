@@ -16,23 +16,16 @@ use shiro_core::{
                 RenameBookCommand, RestoreBookCommand, RestyleHighlightCommand,
             },
             dto::{
-                ArchivedBookOutput, BookMetadataOutput, BookmarkLocatorDto, BookmarkOutput,
-                GetBookOutput, HighlightAppearanceDto, HighlightLocatorDto, HighlightOutput,
+                BookFileDescriptor, BookNavigationOutput, BookSyncState, BookmarkLocatorDto,
+                HighlightAppearanceDto, HighlightLocatorDto,
             },
-            queries::{
-                GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookMetadataQuery,
-                GetBookNavigationQuery, GetBooksQuery, 
-                ListBookmarksQuery, ListHighlightsQuery,
-            },
+            queries::{GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookNavigationQuery},
         },
         ports::CoverByteStream,
-        tag::{
-            commands::{
-                BindBookTagCommand, DefineTagCommand, MoveTagCommand, RecolorTagCommand,
-                RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
-            },
-            dto::BookTagOutput,
-            queries::GetBookTagsQuery,
+        scheduler::LibraryRegion as CoreLibraryRegion,
+        tag::commands::{
+            BindBookTagCommand, DefineTagCommand, MoveTagCommand, RecolorTagCommand,
+            RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
         },
     },
     domain::library::book::value_objects::{BookId, BookType},
@@ -61,9 +54,8 @@ use crate::{
         AppTheme, ClientConfig, ConfigStore, PlatformCapabilities, clamp_import_concurrency,
     },
     dto::{
-        BootstrapStateDto, ImportPanelSnapshotDto, RestoreBooksItemResult, RestoreBooksResult,
-        StartupDiagnostic, StartupPhase, TagDefinitionDto, TagTreeNodeDto, UndefineTagStrategyDto,
-        UpdateSettingsRequest,
+        BootstrapStateDto, ImportPanelSnapshotDto, StartupDiagnostic, StartupPhase,
+        UndefineTagStrategyDto, UpdateSettingsRequest,
     },
     epub_reader::{
         EpubSessionId, OpenEpubResponseDto,
@@ -73,7 +65,7 @@ use crate::{
     },
     error_sink::{ErrorDispatcher, ErrorSink},
     import_manager::{EnqueueImportItem, ImportManager, ImportSourceOpener, StdFsSourceOpener},
-    local_import::{ImportProgressCallback, ImportTarget, import_reader_into_local},
+    local_import::{ImportProgressCallback, ImportTarget, ImportedBookInfo, import_reader_into_local},
     reader_config::{
         CustomFontFormat, ReaderConfigStore, ReaderProfileDto, ReaderProfilePatchDto,
         ReaderSettingsSnapshotDto,
@@ -85,6 +77,7 @@ use crate::{
         list_system_fonts as list_host_system_fonts,
         read_custom_font_bytes as read_stored_custom_font_bytes,
     },
+    session_bridge::{SessionBridgeHandle, SharedWireFrame, WireLibraryRegion},
     tag_value::TagValueType,
 };
 
@@ -113,6 +106,7 @@ pub struct ClientRuntime {
     lifecycle_lock: AsyncMutex<()>,
     inner: RwLock<RuntimeInner>,
     import_manager: OnceLock<ImportManager>,
+    session_bridge: SessionBridgeHandle,
     epub_sessions: EpubSessionManager,
 }
 
@@ -210,6 +204,11 @@ impl ClientRuntime {
         let initial_locale = error_dispatcher.locale();
         let can_import_books = capabilities.can_import_books;
         let retain_completed_imports = capabilities.retain_completed_imports;
+        let initial_scheduler = match &inner.state {
+            ActiveRuntimeState::Ready(lib) => Some(lib.scheduler().clone()),
+            ActiveRuntimeState::StartupFailed { .. } | ActiveRuntimeState::ShutDown => None,
+        };
+        let session_bridge = SessionBridgeHandle::new(initial_scheduler);
 
         let runtime = Arc::new(Self {
             config_store,
@@ -220,6 +219,7 @@ impl ClientRuntime {
             lifecycle_lock: AsyncMutex::new(()),
             inner: RwLock::new(inner),
             import_manager: OnceLock::new(),
+            session_bridge,
             epub_sessions: EpubSessionManager::new(),
         });
 
@@ -247,6 +247,46 @@ impl ClientRuntime {
         self.import_manager
             .get()
             .expect("import_manager initialized during ClientRuntime::initialize")
+    }
+
+    pub fn session_bridge(&self) -> &SessionBridgeHandle {
+        &self.session_bridge
+    }
+
+    #[doc(hidden)]
+    pub fn debug_ready_library(&self) -> Option<Arc<LocalLibrary>> {
+        self.ready_library().ok()
+    }
+
+    pub async fn connect_library_session(
+        &self,
+        window_label: impl Into<String>,
+        channel: tauri::ipc::Channel<SharedWireFrame>,
+    ) -> Result<(), CommandErrorPayload> {
+        self.session_bridge.connect(window_label, channel).await;
+        Ok(())
+    }
+
+    pub async fn subscribe_library_region(
+        &self,
+        window_label: impl Into<String>,
+        wire_region: WireLibraryRegion,
+    ) -> Result<(), CommandErrorPayload> {
+        let region = CoreLibraryRegion::try_from(wire_region)
+            .map_err(|code| self.error_dispatcher.dispatch_operation(code))?;
+        self.session_bridge.subscribe(window_label, region).await;
+        Ok(())
+    }
+
+    pub async fn unsubscribe_library_region(
+        &self,
+        window_label: impl Into<String>,
+        wire_region: WireLibraryRegion,
+    ) -> Result<(), CommandErrorPayload> {
+        let region = CoreLibraryRegion::try_from(wire_region)
+            .map_err(|code| self.error_dispatcher.dispatch_operation(code))?;
+        self.session_bridge.unsubscribe(window_label, region).await;
+        Ok(())
     }
 
     pub fn capabilities(&self) -> &PlatformCapabilities {
@@ -469,18 +509,28 @@ impl ClientRuntime {
 
         if let Err(err) = self.config_store.save_atomic(&next_config) {
             error!(error = %err, "failed to save reset client config");
+            Self::close_library_arc(library).await;
             return Err(self
                 .error_dispatcher
                 .dispatch_operation(ErrorCode::ConfigSaveFailed));
         }
 
         let applied_locale = next_config.locale;
-        {
+        let scheduler = library.scheduler().clone();
+        let prev_ready = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.config = next_config;
-            guard.state = ActiveRuntimeState::Ready(library);
+            let prev = std::mem::replace(&mut guard.state, ActiveRuntimeState::Ready(library));
             self.epub_sessions.clear_all();
+            match prev {
+                ActiveRuntimeState::Ready(old_lib) => Some(old_lib),
+                _ => None,
+            }
+        };
+        if let Some(old_lib) = prev_ready {
+            self.detach_and_close_ready_library(old_lib).await;
         }
+        self.session_bridge.attach_library(scheduler).await;
         self.error_dispatcher.set_locale(applied_locale);
         self.import_manager().relocalize_errors(applied_locale);
         self.error_dispatcher.clear_buffer();
@@ -528,17 +578,27 @@ impl ClientRuntime {
 
         if let Err(err) = self.config_store.save_atomic(&next_config) {
             error!(error = %err, "failed to save repaired library root");
+            Self::close_library_arc(library).await;
             return Err(self
                 .error_dispatcher
                 .dispatch_operation(ErrorCode::ConfigSaveFailed));
         }
 
-        {
+        let scheduler = library.scheduler().clone();
+        let prev_ready = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.config = next_config;
-            guard.state = ActiveRuntimeState::Ready(library);
+            let prev = std::mem::replace(&mut guard.state, ActiveRuntimeState::Ready(library));
             self.epub_sessions.clear_all();
+            match prev {
+                ActiveRuntimeState::Ready(old_lib) => Some(old_lib),
+                _ => None,
+            }
+        };
+        if let Some(old_lib) = prev_ready {
+            self.detach_and_close_ready_library(old_lib).await;
         }
+        self.session_bridge.attach_library(scheduler).await;
         self.error_dispatcher.clear_buffer();
 
         let state = self.bootstrap_state();
@@ -597,11 +657,23 @@ impl ClientRuntime {
                 if persist_recovered_default || !self.config_store.exists() {
                     let _ = self.config_store.save_atomic(&config_snapshot);
                 }
-                {
+                let scheduler = library.scheduler().clone();
+                let prev_ready = {
                     let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-                    guard.state = ActiveRuntimeState::Ready(Arc::new(library));
+                    let prev = std::mem::replace(
+                        &mut guard.state,
+                        ActiveRuntimeState::Ready(Arc::new(library)),
+                    );
                     self.epub_sessions.clear_all();
+                    match prev {
+                        ActiveRuntimeState::Ready(old_lib) => Some(old_lib),
+                        _ => None,
+                    }
+                };
+                if let Some(old_lib) = prev_ready {
+                    self.detach_and_close_ready_library(old_lib).await;
                 }
+                self.session_bridge.attach_library(scheduler).await;
                 self.error_dispatcher.clear_buffer();
                 let state = self.bootstrap_state();
                 self.error_dispatcher.emit_runtime_state(&state);
@@ -632,24 +704,46 @@ impl ClientRuntime {
     pub async fn shutdown(&self) {
         let _lifecycle = self.lifecycle_lock.lock().await;
         self.import_manager().abort_all_and_drain().await;
-        let db_path = {
+        let prev_ready = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             let prev = std::mem::replace(&mut guard.state, ActiveRuntimeState::ShutDown);
             self.epub_sessions.clear_all();
             match prev {
-                ActiveRuntimeState::Ready(lib) => {
-                    let path = lib.db_path().to_path_buf();
-                    drop(lib);
-                    Some(path)
-                }
+                ActiveRuntimeState::Ready(lib) => Some(lib),
                 _ => None,
             }
         };
-        if let Some(path) = db_path
-            && let Err(err) = checkpoint_library_wal(&path).await
-        {
-            warn!(error = %err, "WAL checkpoint on shutdown failed");
+        if let Some(old_lib) = prev_ready {
+            self.detach_and_close_ready_library(old_lib).await;
+        } else {
+            self.session_bridge.detach_library().await;
         }
+    }
+
+    async fn detach_and_close_ready_library(&self, old_lib: Arc<LocalLibrary>) {
+        self.session_bridge.detach_library().await;
+        let db_path = old_lib.db_path().to_path_buf();
+        Self::close_library_arc(old_lib).await;
+        if let Err(err) = checkpoint_library_wal(&db_path).await {
+            warn!(error = %err, "WAL checkpoint failed");
+        }
+    }
+
+    async fn close_library_arc(mut lib: Arc<LocalLibrary>) {
+        lib.scheduler().shutdown();
+        for _ in 0..50 {
+            match Arc::try_unwrap(lib) {
+                Ok(owned) => {
+                    owned.close().await;
+                    return;
+                }
+                Err(shared) => {
+                    lib = shared;
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                }
+            }
+        }
+        drop(lib);
     }
 
     fn require_ready_library(&self) -> Result<Arc<LocalLibrary>, CommandErrorPayload> {
@@ -695,39 +789,13 @@ impl ClientRuntime {
     // Bookshelf & Trash Operations
     // -------------------------------------------------------------------------
 
-    pub async fn list_books(&self) -> Result<Vec<GetBookOutput>, CommandErrorPayload> {
-        self.require_ready_library()?
-            .book_query_service()
-            .list_books(GetBooksQuery { ids: vec![] })
-            .await
-            .map_err(|err| {
-                self.error_dispatcher
-                    .dispatch_operation(ErrorCode::from(&err))
-            })
-    }
-
     pub async fn get_book_navigation(
         &self,
         id: String,
-    ) -> Result<shiro_core::application::library::book::dto::BookNavigationOutput, CommandErrorPayload>
-    {
+    ) -> Result<BookNavigationOutput, CommandErrorPayload> {
         self.require_ready_library()?
             .book_query_service()
             .get_book_navigation(GetBookNavigationQuery { id })
-            .await
-            .map_err(|err| {
-                self.error_dispatcher
-                    .dispatch_operation(ErrorCode::from(&err))
-            })
-    }
-
-    pub async fn get_book_metadata(
-        &self,
-        id: String,
-    ) -> Result<BookMetadataOutput, CommandErrorPayload> {
-        self.require_ready_library()?
-            .book_query_service()
-            .get_book_metadata(GetBookMetadataQuery { id })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -759,36 +827,18 @@ impl ClientRuntime {
             })
     }
 
-    pub async fn list_bookmarks(
-        &self,
-        book_id: String,
-        href: Option<String>,
-        page_index: Option<u32>,
-    ) -> Result<Vec<BookmarkOutput>, CommandErrorPayload> {
-        self.require_ready_library()?
-            .book_query_service()
-            .list_bookmarks(ListBookmarksQuery {
-                book_id,
-                href,
-                page_index,
-            })
-            .await
-            .map_err(|err| {
-                self.error_dispatcher
-                    .dispatch_operation(ErrorCode::from(&err))
-            })
-    }
-
     pub async fn add_bookmark(
         &self,
+        id: String,
         book_id: String,
         locator: BookmarkLocatorDto,
         progression: Option<f64>,
         label: Option<String>,
-    ) -> Result<BookmarkOutput, CommandErrorPayload> {
+    ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .add_bookmark(AddBookmarkCommand::new(
+            .add_bookmark(AddBookmarkCommand::with_id(
+                id,
                 book_id,
                 locator,
                 progression,
@@ -806,7 +856,7 @@ impl ClientRuntime {
         book_id: String,
         bookmark_id: String,
         label: String,
-    ) -> Result<BookmarkOutput, CommandErrorPayload> {
+    ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
             .change_bookmark_label(ChangeBookmarkLabelCommand {
@@ -825,7 +875,7 @@ impl ClientRuntime {
         &self,
         book_id: String,
         bookmark_id: String,
-    ) -> Result<BookmarkOutput, CommandErrorPayload> {
+    ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
             .clear_bookmark_label(ClearBookmarkLabelCommand {
@@ -857,37 +907,19 @@ impl ClientRuntime {
             })
     }
 
-    pub async fn list_highlights(
-        &self,
-        book_id: String,
-        href: Option<String>,
-        page_index: Option<u32>,
-    ) -> Result<Vec<HighlightOutput>, CommandErrorPayload> {
-        self.require_ready_library()?
-            .book_query_service()
-            .list_highlights(ListHighlightsQuery {
-                book_id,
-                href,
-                page_index,
-            })
-            .await
-            .map_err(|err| {
-                self.error_dispatcher
-                    .dispatch_operation(ErrorCode::from(&err))
-            })
-    }
-
     pub async fn add_highlight(
         &self,
+        id: String,
         book_id: String,
         locator: HighlightLocatorDto,
         progression: Option<f64>,
         quote: String,
         appearance: HighlightAppearanceDto,
-    ) -> Result<HighlightOutput, CommandErrorPayload> {
+    ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .add_highlight(AddHighlightCommand::new(
+            .add_highlight(AddHighlightCommand::with_id(
+                id,
                 book_id,
                 locator,
                 progression,
@@ -906,7 +938,7 @@ impl ClientRuntime {
         book_id: String,
         highlight_id: String,
         appearance: HighlightAppearanceDto,
-    ) -> Result<HighlightOutput, CommandErrorPayload> {
+    ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
             .restyle_highlight(RestyleHighlightCommand {
@@ -963,54 +995,25 @@ impl ClientRuntime {
         Ok(())
     }
 
-    pub async fn list_archived_books(
-        &self,
-    ) -> Result<Vec<ArchivedBookOutput>, CommandErrorPayload> {
-        self.require_ready_library()?
-            .book_query_service()
-            .list_archived_books()
-            .await
-            .map_err(|err| {
-                self.error_dispatcher
-                    .dispatch_operation(ErrorCode::from(&err))
-            })
-    }
-
-    /// Restores archived books one by one, returning per-item outcomes and emitting at most
-    /// one localized error event per failed item with matching `operation_id`/`item_id`.
-    pub async fn restore_books(
-        &self,
-        ids: Vec<String>,
-    ) -> Result<RestoreBooksResult, CommandErrorPayload> {
+    /// Restores archived books one by one on a best-effort basis, emitting one localized
+    /// `shiro://error` event per failed item with matching `operation_id`/`item_id`.
+    pub async fn restore_books(&self, ids: Vec<String>) -> Result<(), CommandErrorPayload> {
         let lib = self.require_ready_library()?;
         let op = Uuid::new_v4().to_string();
-        let mut service = lib.book_command_service();
-        let mut restored_ids = Vec::with_capacity(ids.len());
-        let mut failed = Vec::new();
+        let service = lib.book_command_service();
 
         for id in ids {
-            match service.restore_book(RestoreBookCommand { id: id.clone() }).await {
-                Ok(()) => restored_ids.push(id),
-                Err(err) => {
-                    let paired = self.error_dispatcher.dispatch(
-                        ErrorCode::from(&err),
-                        op.clone(),
-                        Some(id.clone()),
-                    );
-                    failed.push(RestoreBooksItemResult {
-                        book_id: id,
-                        restored: false,
-                        error: Some(paired.command),
-                    });
-                }
+            if let Err(err) = service
+                .restore_book(RestoreBookCommand { id: id.clone() })
+                .await
+            {
+                let _ = self
+                    .error_dispatcher
+                    .dispatch(ErrorCode::from(&err), op.clone(), Some(id));
             }
         }
 
-        Ok(RestoreBooksResult {
-            operation_id: op,
-            restored_ids,
-            failed,
-        })
+        Ok(())
     }
 
     pub async fn purge_archived_books(
@@ -1033,13 +1036,20 @@ impl ClientRuntime {
     // EPUB Reader Operations
     // -------------------------------------------------------------------------
 
-    async fn resolve_epub_byte_source(
+    pub async fn get_book_file_descriptor(
+        &self,
+        book_id: &str,
+    ) -> Result<BookFileDescriptor, CommandErrorPayload> {
+        let lib = self.require_ready_library()?;
+        self.resolve_book_file_descriptor(&lib, book_id).await
+    }
+
+    async fn resolve_book_file_descriptor(
         &self,
         lib: &LocalLibrary,
         book_id: &str,
-    ) -> Result<(BookByteSource, blake3::Hash, u64), CommandErrorPayload> {
-        let descriptor = lib
-            .book_query_service()
+    ) -> Result<BookFileDescriptor, CommandErrorPayload> {
+        lib.book_query_service()
             .get_book_file_descriptor(GetBookFileDescriptorQuery {
                 id: book_id.to_owned(),
             })
@@ -1047,7 +1057,30 @@ impl ClientRuntime {
             .map_err(|err| {
                 self.error_dispatcher
                     .dispatch_operation(ErrorCode::from(&err))
-            })?;
+            })
+    }
+
+    pub(crate) fn ensure_book_has_local_file(
+        &self,
+        descriptor: &BookFileDescriptor,
+    ) -> Result<(), CommandErrorPayload> {
+        if descriptor.has_local_file {
+            return Ok(());
+        }
+        let code = match descriptor.sync_state {
+            BookSyncState::CloudSynced => ErrorCode::BookFileNotDownloaded,
+            BookSyncState::LocalOnly => ErrorCode::BookFileNotFound,
+        };
+        Err(self.error_dispatcher.dispatch_operation(code))
+    }
+
+    async fn resolve_epub_byte_source(
+        &self,
+        lib: &LocalLibrary,
+        book_id: &str,
+    ) -> Result<(BookByteSource, blake3::Hash, u64), CommandErrorPayload> {
+        let descriptor = self.resolve_book_file_descriptor(lib, book_id).await?;
+        self.ensure_book_has_local_file(&descriptor)?;
         if descriptor.book_type != BookType::EPUB {
             return Err(self
                 .error_dispatcher
@@ -1057,6 +1090,7 @@ impl ClientRuntime {
             book_files: Arc::clone(lib.book_file_service()),
             hash: descriptor.file_hash,
             total_size: descriptor.file_size,
+            sync_state: descriptor.sync_state,
         };
         Ok((source, descriptor.file_hash, descriptor.file_size))
     }
@@ -1156,9 +1190,16 @@ impl ClientRuntime {
         book_id: String,
         session_id: Option<EpubSessionId>,
     ) -> Result<OpenEpubResponseDto, CommandErrorPayload> {
-        let _library = self.require_ready_library()?;
+        let library = self.require_ready_library()?;
         let _ = BookId::parse(&book_id)
             .map_err(|_| self.error_dispatcher.dispatch_operation(ErrorCode::BookInvalidId))?;
+        let descriptor = self.resolve_book_file_descriptor(&library, &book_id).await?;
+        self.ensure_book_has_local_file(&descriptor)?;
+        if descriptor.book_type != BookType::EPUB {
+            return Err(self
+                .error_dispatcher
+                .dispatch_operation(ErrorCode::ReaderUnsupportedFormat));
+        }
 
         if let Some(sid) = session_id
             && let Some(session) = self.epub_sessions.get(sid)
@@ -1410,7 +1451,7 @@ impl ClientRuntime {
         reader: R,
         cancel_flag: Option<&CancellationToken>,
         on_progress: Option<ImportProgressCallback<'_>>,
-    ) -> Result<GetBookOutput, CommandErrorPayload>
+    ) -> Result<ImportedBookInfo, CommandErrorPayload>
     where
         R: AsyncRead + Unpin + Send,
     {
@@ -1443,31 +1484,19 @@ impl ClientRuntime {
     // Tag Tree & Book-Tag Binding Operations
     // -------------------------------------------------------------------------
 
-    pub async fn get_tag_tree(&self) -> Result<Vec<TagTreeNodeDto>, CommandErrorPayload> {
-        let nodes = self
-            .require_ready_library()?
-            .tag_query_service()
-            .get_tree()
-            .await
-            .map_err(|err| {
-                self.error_dispatcher
-                    .dispatch_operation(ErrorCode::from(&err))
-            })?;
-        Ok(nodes.into_iter().map(TagTreeNodeDto::from).collect())
-    }
-
     pub async fn define_tag(
         &self,
+        id: String,
         name: String,
         parent_id: Option<String>,
         color: String,
         value_type: TagValueType,
-    ) -> Result<TagDefinitionDto, CommandErrorPayload> {
+    ) -> Result<(), CommandErrorPayload> {
         let (allows_value, value_regex) = value_type.to_value_rule();
-        let output = self
-            .require_ready_library()?
+        self.require_ready_library()?
             .tag_command_service()
-            .define_tag(DefineTagCommand::new(
+            .define_tag(DefineTagCommand::with_id(
+                id,
                 name,
                 parent_id,
                 color,
@@ -1478,8 +1507,7 @@ impl ClientRuntime {
             .map_err(|err| {
                 self.error_dispatcher
                     .dispatch_operation(ErrorCode::from(&err))
-            })?;
-        Ok(TagDefinitionDto::from(output))
+            })
     }
 
     pub async fn rename_tag(&self, id: String, name: String) -> Result<(), CommandErrorPayload> {
@@ -1534,20 +1562,6 @@ impl ClientRuntime {
                 id,
                 strategy: strategy.into(),
             })
-            .await
-            .map_err(|err| {
-                self.error_dispatcher
-                    .dispatch_operation(ErrorCode::from(&err))
-            })
-    }
-
-    pub async fn get_book_tags(
-        &self,
-        book_id: String,
-    ) -> Result<Vec<BookTagOutput>, CommandErrorPayload> {
-        self.require_ready_library()?
-            .tag_query_service()
-            .get_book_tags(GetBookTagsQuery { book_id })
             .await
             .map_err(|err| {
                 self.error_dispatcher

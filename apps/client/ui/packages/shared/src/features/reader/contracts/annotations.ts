@@ -39,6 +39,7 @@ export interface SectionFilterParams {
 }
 
 export interface AddBookmarkInput {
+  readonly id?: UUID | undefined
   readonly bookId: UUID
   readonly locator: BookmarkLocator
   readonly progression?: number | null | undefined
@@ -46,6 +47,7 @@ export interface AddBookmarkInput {
 }
 
 export interface AddHighlightInput {
+  readonly id?: UUID | undefined
   readonly bookId: UUID
   readonly locator: HighlightLocator
   readonly progression?: number | null | undefined

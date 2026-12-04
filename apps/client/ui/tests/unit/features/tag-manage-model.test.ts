@@ -13,7 +13,7 @@ import {
   type PendingCreate,
   type PendingDelete,
 } from "@shiro/ui-shared/features/tags/tag-manage-model"
-import { makeTag, makeTagNode } from "../../support/builders"
+import { makeTagNode } from "../../support/builders"
 import { FakeLibrary } from "../../support/fake-library"
 import { tauriTestHost } from "../../support/mock-tauri"
 
@@ -262,7 +262,9 @@ describe("tag-manage-model", () => {
   })
 
   describe("commitTagChanges", () => {
-    it("executes operations in phase order and remaps draft parent ids", async () => {
+    it("executes operations in phase order and remaps pre-generated draft parent uuids", async () => {
+      const parentUuid = "11111111-1111-4111-8111-111111111111"
+      const childUuid = "22222222-2222-4222-8222-222222222222"
       const fakeLibrary = new FakeLibrary().seedTags([
         makeTagNode({ id: "old", name: "Old" }),
         makeTagNode({ id: "movable", name: "Movable" }),
@@ -271,8 +273,9 @@ describe("tag-manage-model", () => {
       const defineSpy = vi
         .spyOn(fakeLibrary, "tagDefine")
         .mockImplementation(async (def) => {
-          callOrder.push(`define:${def.name}:${def.parent_id ?? "root"}`)
-          return makeTag({ ...def, id: `saved-${def.name}` })
+          callOrder.push(
+            `define:${def.id}:${def.name}:${def.parent_id ?? "root"}`
+          )
         })
       vi.spyOn(fakeLibrary, "tagUndefine").mockImplementation(async (id) => {
         callOrder.push(`delete:${id}`)
@@ -291,10 +294,10 @@ describe("tag-manage-model", () => {
       await commitTagChanges({
         earlyDeletes: [["old", "CASCADE"]],
         creates: [
-          draft("draft-1", "ParentDraft"),
-          draft("draft-2", "ChildDraft", "draft-1"),
+          draft(`draft:${parentUuid}`, "ParentDraft"),
+          draft(`draft:${childUuid}`, "ChildDraft", `draft:${parentUuid}`),
         ],
-        moves: [["movable", "draft-1"]],
+        moves: [["movable", `draft:${parentUuid}`]],
         lateDeletes: [],
         renames: [["movable", "RenamedMovable"]],
         recolors: [["movable", "#a4bd69"]],
@@ -303,15 +306,16 @@ describe("tag-manage-model", () => {
       expect(defineSpy).toHaveBeenCalledTimes(2)
       expect(callOrder).toEqual([
         "delete:old",
-        "define:ParentDraft:root",
-        "define:ChildDraft:saved-ParentDraft",
-        "move:movable->saved-ParentDraft",
+        `define:${parentUuid}:ParentDraft:root`,
+        `define:${childUuid}:ChildDraft:${parentUuid}`,
+        `move:movable->${parentUuid}`,
         "rename:movable=RenamedMovable",
         "recolor:movable=#a4bd69",
       ])
     })
 
     it("throws TagManageCommitError carrying partial progress when a step fails", async () => {
+      const freshUuid = "33333333-3333-4333-8333-333333333333"
       const fakeLibrary = new FakeLibrary().seedTags([
         makeTagNode({ id: "t1", name: "One" }),
       ])
@@ -324,7 +328,12 @@ describe("tag-manage-model", () => {
       try {
         await commitTagChanges({
           earlyDeletes: [],
-          creates: [draft("draft-1", "Fresh")],
+          creates: [
+            {
+              ...draft("draft-1", "Fresh"),
+              id: freshUuid,
+            },
+          ],
           moves: [],
           lateDeletes: [],
           renames: [["t1", "Duplicate"]],
@@ -336,7 +345,7 @@ describe("tag-manage-model", () => {
 
       expect(caught).toBeInstanceOf(TagManageCommitError)
       const commitError = caught as TagManageCommitError
-      expect(commitError.progress.createdIds.get("draft-1")).toBe("tag-1")
+      expect(commitError.progress.createdIds.get("draft-1")).toBe(freshUuid)
       expect(commitError.progress.renamedIds).toEqual([])
       expect(commitError.progress.recoloredIds).toEqual([])
     })

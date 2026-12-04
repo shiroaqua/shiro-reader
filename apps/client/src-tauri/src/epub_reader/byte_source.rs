@@ -2,8 +2,11 @@ use std::sync::Arc;
 
 use blake3::Hash;
 use bytes::Bytes;
+use shiro_core::{
+    application::library::book::dto::BookSyncState,
+    infrastructure::library_runtime::SqliteBookFileService,
+};
 use shiro_error_catalog::ErrorCode;
-use shiro_core::infrastructure::library_runtime::SqliteBookFileService;
 
 /// Immutable random-access byte source backed by local book file storage.
 #[derive(Clone)]
@@ -12,6 +15,7 @@ pub(crate) enum BookByteSource {
         book_files: Arc<SqliteBookFileService>,
         hash: Hash,
         total_size: u64,
+        sync_state: BookSyncState,
     },
     #[cfg(test)]
     Memory(Bytes),
@@ -45,11 +49,19 @@ impl BookByteSource {
 
         match self {
             Self::Local {
-                book_files, hash, ..
+                book_files,
+                hash,
+                sync_state,
+                ..
             } => book_files
                 .read_book_file_exact_at(hash, offset, len)
                 .await
-                .map_err(|err| ErrorCode::from(&err)),
+                .map_err(|err| match ErrorCode::from(&err) {
+                    ErrorCode::BookFileNotFound if *sync_state == BookSyncState::CloudSynced => {
+                        ErrorCode::BookFileNotDownloaded
+                    }
+                    code => code,
+                }),
             #[cfg(test)]
             Self::Memory(bytes) => Ok(bytes.slice(offset as usize..end as usize)),
         }

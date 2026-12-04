@@ -32,8 +32,8 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.book.empty_hint": "Import a PDF or EPUB file to start your bookshelf.",
   "local.book.count_one": "{count} book",
   "local.book.count": "{count} books",
-  "local.book.load_failed": "Failed to load books.",
   "local.book.import": "Import book",
+  "local.book.not_downloaded": "Not downloaded",
   "local.book.title": "Book title",
   "local.book.rename": "Rename",
   "local.book.properties": "Properties",
@@ -43,7 +43,6 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.book.metadata.edit": "Edit",
   "local.book.metadata.save": "Save",
   "local.book.metadata.saving": "Saving…",
-  "local.book.metadata.load_failed": "Failed to load book metadata.",
   "local.book.metadata.unknown": "Unknown",
   "local.book.metadata.title_placeholder": "Enter book title",
   "local.book.metadata.subtitle": "Subtitle",
@@ -95,7 +94,6 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.trash.empty_hint": "Deleted books stay here until you delete them permanently.",
   "local.trash.count_one": "{count} item",
   "local.trash.count": "{count} items",
-  "local.trash.load_failed": "Failed to load trash.",
   "local.trash.select_all": "Select all",
   "local.trash.select_item": 'Select "{title}"',
   "local.trash.selected_count": "{count} selected",
@@ -114,9 +112,6 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.trash.sort.deleted_date": "Delete date",
   "local.tag.list": "Tag list",
   "local.tag.loading": "Loading tags…",
-  "local.tag.load_failed": "Failed to load tags.",
-  "local.tag.bind_load_failed":
-    "Failed to load tags or the book's tag bindings.",
   "local.tag.filter": "Filter tags…",
   "local.tag.no_match": "No tags match your filter.",
   "local.tag.empty": "No tags yet.",
@@ -256,6 +251,8 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.reader.action.open_new_window": "Open in New Window",
   "local.reader.error.book_not_found": "Book not found.",
   "local.reader.error.book_file_not_found": "Book file not found.",
+  "local.reader.error.book_file_not_downloaded":
+    "The book file has not been downloaded to this device.",
   "local.reader.error.runtime_not_ready":
     "The library runtime is not ready. Resolve the startup error first.",
   "local.reader.error.session_not_found":

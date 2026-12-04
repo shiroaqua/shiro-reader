@@ -1,22 +1,25 @@
 use uuid::Uuid;
 
-use crate::application::library::book::dto::{
-    BookmarkLocatorDto, HighlightAppearanceDto, HighlightLocatorDto,
+use crate::{
+    application::library::book::dto::{
+        BookmarkLocatorDto, HighlightAppearanceDto, HighlightLocatorDto,
+    },
+    domain::library::book::value_objects::BookType,
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AddBookCommand {
-    pub(crate) id: String,
+    pub id: String,
     pub title: String,
     pub file_hash: String,
 }
 
 impl AddBookCommand {
     pub fn new(title: String, file_hash: String) -> Self {
-        Self::new_with_id(Uuid::now_v7().to_string(), title, file_hash)
+        Self::with_id(Uuid::now_v7().to_string(), title, file_hash)
     }
 
-    pub fn new_with_id(id: String, title: String, file_hash: String) -> Self {
+    pub fn with_id(id: String, title: String, file_hash: String) -> Self {
         Self {
             id,
             title,
@@ -29,27 +32,102 @@ impl AddBookCommand {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
+pub struct RegisterCloudBookCommand {
+    pub id: String,
+    pub title: String,
+    pub file_hash: String,
+    pub book_type: BookType,
+    pub file_size: u64,
+    pub page_count: Option<u32>,
+    pub subtitle: Option<String>,
+    pub authors: Vec<String>,
+    pub publisher: Option<String>,
+    pub published_date: Option<String>,
+    pub language: Option<String>,
+    pub description: Option<String>,
+    pub identifier: Option<String>,
+}
+
+impl RegisterCloudBookCommand {
+    pub fn new(
+        title: String,
+        file_hash: String,
+        book_type: BookType,
+        file_size: u64,
+        page_count: Option<u32>,
+    ) -> Self {
+        Self::with_id(
+            Uuid::now_v7().to_string(),
+            title,
+            file_hash,
+            book_type,
+            file_size,
+            page_count,
+        )
+    }
+
+    pub fn with_id(
+        id: String,
+        title: String,
+        file_hash: String,
+        book_type: BookType,
+        file_size: u64,
+        page_count: Option<u32>,
+    ) -> Self {
+        Self {
+            id,
+            title,
+            file_hash,
+            book_type,
+            file_size,
+            page_count,
+            subtitle: None,
+            authors: Vec::new(),
+            publisher: None,
+            published_date: None,
+            language: None,
+            description: None,
+            identifier: None,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MarkBookCloudSyncedCommand {
+    pub id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MarkBookLocalOnlyCommand {
+    pub id: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct ArchiveBookCommand {
     pub id: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ArchiveBooksCommand {
     pub ids: Vec<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RestoreBookCommand {
     pub id: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PurgeArchivedBooksCommand {
     pub ids: Vec<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RenameBookCommand {
     pub id: String,
     pub title: String,
@@ -69,7 +147,7 @@ pub struct EditBookMetadataCommand {
 
 #[derive(Debug, Clone)]
 pub struct AddBookmarkCommand {
-    pub(crate) id: String,
+    pub id: String,
     pub book_id: String,
     pub locator: BookmarkLocatorDto,
     pub progression: Option<f64>,
@@ -83,7 +161,7 @@ impl AddBookmarkCommand {
         progression: Option<f64>,
         label: Option<String>,
     ) -> Self {
-        Self::new_with_id(
+        Self::with_id(
             Uuid::now_v7().to_string(),
             book_id,
             locator,
@@ -92,7 +170,7 @@ impl AddBookmarkCommand {
         )
     }
 
-    pub fn new_with_id(
+    pub fn with_id(
         id: String,
         book_id: String,
         locator: BookmarkLocatorDto,
@@ -134,7 +212,7 @@ pub struct RemoveBookmarkCommand {
 
 #[derive(Debug, Clone)]
 pub struct AddHighlightCommand {
-    pub(crate) id: String,
+    pub id: String,
     pub book_id: String,
     pub locator: HighlightLocatorDto,
     pub progression: Option<f64>,
@@ -150,7 +228,7 @@ impl AddHighlightCommand {
         quote: String,
         appearance: HighlightAppearanceDto,
     ) -> Self {
-        Self::new_with_id(
+        Self::with_id(
             Uuid::now_v7().to_string(),
             book_id,
             locator,
@@ -160,7 +238,7 @@ impl AddHighlightCommand {
         )
     }
 
-    pub fn new_with_id(
+    pub fn with_id(
         id: String,
         book_id: String,
         locator: HighlightLocatorDto,

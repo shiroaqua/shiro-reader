@@ -28,7 +28,7 @@ pub trait UserRepository: Clone + Send + Sync + 'static {
 
     fn session(&self) -> Self::Session;
 
-    fn create(&self, user: User) -> impl Future<Output = Result<User, UserRepositoryError>> + Send;
+    fn create(&self, user: User) -> impl Future<Output = Result<(), UserRepositoryError>> + Send;
 
     fn delete_by_id(
         &self,

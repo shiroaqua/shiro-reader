@@ -158,24 +158,82 @@ describe("Bookshelf, Trash, and Import integration", () => {
   })
 
   describe("BookshelfBooks and BookCard", () => {
-    it("shows empty state and recovers from load error on retry", async () => {
+    it("shows empty state initially and reactively renders newly imported or cloud-registered books", async () => {
       const library = new FakeLibrary()
       tauriTestHost.attachLibrary(library)
-      tauriTestHost.onInvoke("books_list", () => {
-        tauriTestHost.attachLibrary(library)
-        throw new Error("Transient read error")
-      })
 
-      const { user } = renderWithProviders(<BookshelfHarness />)
+      renderWithProviders(<BookshelfHarness />)
 
-      expect(
-        await screen.findByText("Failed to load books.")
-      ).toBeInTheDocument()
-
-      await user.click(screen.getByRole("button", { name: "Retry" }))
       expect(
         await screen.findByText("Bookshelf has no books yet.")
       ).toBeInTheDocument()
+
+      act(() => {
+        library.completeLocalImport({ id: "b-reactive", title: "Live Imported Book" })
+      })
+
+      expect(
+        await screen.findByText("Live Imported Book")
+      ).toBeInTheDocument()
+    })
+
+    it("disables batch Delete while keeping batch Tags enabled when selection includes an undownloaded cloud book", async () => {
+      const tag = makeTagNode({ id: "t-cloud-bind", name: "ReadingList" })
+      const localBook = makeBook({ id: "b-local", title: "Downloaded Book" })
+      const library = new FakeLibrary().seedBooks([localBook]).seedTags([tag])
+      const cloudBook = library.registerCloudBook({
+        id: "b-cloud",
+        title: "Undownloaded Cloud Book",
+      })
+      tauriTestHost.attachLibrary(library)
+
+      const { user } = renderWithProviders(<BookshelfHarness />)
+
+      await screen.findByRole("heading", { name: "Downloaded Book" })
+      expect(
+        screen.getByRole("heading", { name: "Undownloaded Cloud Book" })
+      ).toBeInTheDocument()
+
+      // Select both the downloaded book and the undownloaded cloud book
+      await user.click(
+        screen.getByRole("button", { name: 'Select "Downloaded Book"' })
+      )
+      await user.click(
+        screen.getByRole("heading", { name: "Undownloaded Cloud Book" }).closest("li")!
+      )
+
+      const selectionToolbar = screen.getByRole("toolbar", {
+        name: "Selection actions",
+      })
+      expect(within(selectionToolbar).getByText("2 selected")).toBeInTheDocument()
+      // Batch Delete MUST be disabled because selection contains an undownloaded cloud book
+      expect(
+        within(selectionToolbar).getByRole("button", { name: "Delete" })
+      ).toBeDisabled()
+      // Batch Tags MUST remain enabled and bind tags to both books!
+      const batchTagBtn = within(selectionToolbar).getByRole("button", {
+        name: "Tags",
+      })
+      expect(batchTagBtn).toBeEnabled()
+
+      await user.click(batchTagBtn)
+      const tagDialog = await screen.findByRole("dialog", { name: "Tags" })
+      await user.click(
+        await within(tagDialog).findByRole("checkbox", {
+          name: "Select tag ReadingList",
+        })
+      )
+      await user.click(within(tagDialog).getByRole("button", { name: "Done" }))
+
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+      })
+      expect(library.getBookTags(localBook.id)).toEqual([
+        { tag_id: "t-cloud-bind", value: null },
+      ])
+      expect(library.getBookTags(cloudBook.id)).toEqual([
+        { tag_id: "t-cloud-bind", value: null },
+      ])
     })
 
     it("filters books by title text and #tag queries", async () => {
@@ -538,31 +596,61 @@ describe("Bookshelf, Trash, and Import integration", () => {
       await user.keyboard("{Escape}")
       expect(getOrder()).toEqual(["Alpha", "Dune", "Zephyr"])
 
-      // Select all 3 items, then simulate Zephyr already purged externally before Restore selected runs -> partial failure!
+      // Select all 3 items, then make restoring Zephyr fail inside archived_books_restore -> partial failure!
       await user.click(screen.getByRole("checkbox", { name: "Select all" }))
       expect(screen.getByText("3 selected")).toBeInTheDocument()
 
-      await library.archivedBooksPurge(["arch-ghost"])
-      // Seed one extra remaining archived book so Trash stays non-empty for batch permanent delete test
-      const leftover1 = makeArchivedBook({ id: "left-1", title: "Leftover One" })
-      const leftover2 = makeArchivedBook({ id: "left-2", title: "Leftover Two" })
+      // Seed two extra unselected archived books so Trash stays non-empty for batch permanent delete test
+      const leftover1 = makeArchivedBook({
+        id: "left-1",
+        title: "Leftover One",
+        archived_at: "2026-01-19T00:00:00.000Z",
+      })
+      const leftover2 = makeArchivedBook({
+        id: "left-2",
+        title: "Leftover Two",
+        archived_at: "2026-01-18T00:00:00.000Z",
+      })
       library.seedArchive([leftover1, leftover2])
+
+      const originalRestore = library.archivedBooksRestore
+      library.archivedBooksRestore = async (ids) => {
+        const restorable = ids.filter((id) => id !== "arch-ghost")
+        await originalRestore(restorable)
+        if (ids.includes("arch-ghost")) {
+          library.dispatchCommandError({
+            code: 2007,
+            key: "library.book.title_conflict",
+            itemId: "arch-ghost",
+          })
+        }
+      }
 
       await user.click(screen.getByRole("button", { name: "Restore selected" }))
 
-      // Paired shiro://error alert surfaces for the missing item ("Book not found.")
-      expect(await screen.findByText("Book not found.")).toBeInTheDocument()
+      // Paired shiro://error alert surfaces for the failed item while succeeded items are removed and unchecked
+      expect(
+        await screen.findByText("A book with this title already exists.")
+      ).toBeInTheDocument()
       await waitFor(() => {
         expect(screen.queryByText("Alpha")).not.toBeInTheDocument()
+        expect(screen.queryByText("Dune")).not.toBeInTheDocument()
       })
+      // Failed item ("Zephyr") stays in Trash AND retains its checked state ("1 selected")!
+      expect(screen.getByText("Zephyr")).toBeInTheDocument()
+      expect(screen.getByText("1 selected")).toBeInTheDocument()
+      expect(
+        screen.getByRole("checkbox", { name: 'Select "Zephyr"' })
+      ).toHaveAttribute("aria-checked", "true")
+      library.archivedBooksRestore = originalRestore
 
       // Active bookshelf now contains original "Dune" AND restored "Dune (1)" + "Alpha"!
       const activeTitles = library.getBooks().map((b) => b.title).sort()
       expect(activeTitles).toEqual(["Alpha", "Dune", "Dune (1)"])
 
-      // Batch permanent delete on Leftover One + Leftover Two
+      // Batch permanent delete on all remaining Trash items (Zephyr + Leftover One + Leftover Two)
       await user.click(screen.getByRole("checkbox", { name: "Select all" }))
-      expect(screen.getByText("2 selected")).toBeInTheDocument()
+      expect(screen.getByText("3 selected")).toBeInTheDocument()
 
       await user.click(
         screen.getByRole("button", { name: "Delete selected permanently" })
@@ -577,7 +665,9 @@ describe("Bookshelf, Trash, and Import integration", () => {
       await waitFor(() => {
         expect(screen.getByText("Trash is empty.")).toBeInTheDocument()
       })
-      expect(onBooksPurged).toHaveBeenCalledWith(["left-1", "left-2"])
+      expect(onBooksPurged).toHaveBeenCalledWith(
+        expect.arrayContaining(["arch-ghost", "left-1", "left-2"])
+      )
       expect(library.getArchive()).toHaveLength(0)
     })
   })
@@ -733,8 +823,8 @@ describe("Bookshelf, Trash, and Import integration", () => {
       await user.click(screen.getByRole("button", { name: "Dismiss" }))
       expect(dismissSpy).toHaveBeenCalledWith(9)
 
-      library.seedBooks([makeBook({ id: "b-new", title: "Fresh Import" })])
       act(() => {
+        library.completeLocalImport({ id: "b-new", title: "Fresh Import" })
         tauriTestHost.emitImportState(
           makeImportSnapshot({
             revision: 100,

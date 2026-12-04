@@ -11,6 +11,7 @@ pub mod reader_config;
 pub mod reader_fonts;
 pub mod reader_windows;
 pub mod runtime;
+pub mod session_bridge;
 pub mod tag_value;
 
 #[cfg(test)]
@@ -257,21 +258,19 @@ pub fn run() {
             commands::retry_startup,
             commands::exit_app,
             commands::trigger_long_press_haptic,
-            commands::books_list,
+            commands::library_session_connect,
+            commands::library_subscribe,
+            commands::library_unsubscribe,
             commands::book_rename,
             commands::books_archive,
-            commands::archived_books_list,
             commands::archived_books_restore,
             commands::archived_books_purge,
             commands::book_navigation,
-            commands::book_metadata_get,
             commands::book_metadata_edit,
-            commands::book_bookmarks_list,
             commands::book_bookmark_add,
             commands::book_bookmark_label_change,
             commands::book_bookmark_label_clear,
             commands::book_bookmark_remove,
-            commands::book_highlights_list,
             commands::book_highlight_add,
             commands::book_highlight_restyle,
             commands::book_highlight_remove,
@@ -301,13 +300,11 @@ pub fn run() {
             commands::reader_drag_commit,
             commands::reader_drag_cancel,
             commands::reader_open_external_url,
-            commands::tags_list,
             commands::tag_define,
             commands::tag_rename,
             commands::tag_recolor,
             commands::tag_move,
             commands::tag_undefine,
-            commands::book_tags_list,
             commands::book_tag_bind,
             commands::book_tag_unbind,
             commands::import_get_state,
@@ -322,6 +319,10 @@ pub fn run() {
             commands::import_clear_completed,
         ])
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                let state = window.app_handle().state::<ClientAppState>();
+                state.runtime.session_bridge().remove_window(window.label());
+            }
             #[cfg(desktop)]
             {
                 let label = window.label().to_owned();
@@ -345,8 +346,6 @@ pub fn run() {
                     _ => {}
                 }
             }
-            #[cfg(not(desktop))]
-            let _ = (window, event);
         })
         .build(tauri::generate_context!())
         .expect("error while building ShiroReader desktop client");

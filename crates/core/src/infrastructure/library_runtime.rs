@@ -14,6 +14,7 @@ use crate::{
             service::{BookCommandService, BookQueryService},
         },
         context::LibraryContext,
+        scheduler::LibrarySchedulerHandle,
         tag::service::{TagCommandService, TagQueryService},
     },
     infrastructure::{
@@ -23,13 +24,17 @@ use crate::{
     },
 };
 
-pub type SqliteBookCommandService = BookCommandService<SqliteBookRepository, LocalBookFileStorage>;
-pub type SqliteBookQueryService = BookQueryService<LocalBookFileStorage>;
-pub type SqliteTagCommandService = TagCommandService<SqliteTagRepository>;
+pub type SqliteBookCommandService<'a, S = LibrarySchedulerHandle> =
+    BookCommandService<'a, SqliteBookRepository, LocalBookFileStorage, S>;
+pub type SqliteBookQueryService<S = LibrarySchedulerHandle> =
+    BookQueryService<LocalBookFileStorage, S>;
+pub type SqliteTagCommandService<'a, S = LibrarySchedulerHandle> =
+    TagCommandService<'a, SqliteTagRepository, S>;
 pub type SqliteTagQueryService = TagQueryService;
-pub type SqliteBookFileService = BookFileService<LocalBookFileStorage>;
-pub type SqliteLibraryContext =
-    LibraryContext<SqliteBookRepository, SqliteTagRepository, LocalBookFileStorage>;
+pub type SqliteBookFileService<S = LibrarySchedulerHandle> =
+    BookFileService<LocalBookFileStorage, S>;
+pub type SqliteLibraryContext<S = LibrarySchedulerHandle> =
+    LibraryContext<SqliteBookRepository, SqliteTagRepository, LocalBookFileStorage, S>;
 
 /// Standalone local-mode library runtime.
 ///
@@ -40,6 +45,8 @@ pub struct LocalLibrary {
     root_dir: PathBuf,
     db_path: PathBuf,
     context: SqliteLibraryContext,
+    scheduler: LibrarySchedulerHandle,
+    scheduler_task: tokio::task::JoinHandle<()>,
 }
 
 impl LocalLibrary {
@@ -85,18 +92,20 @@ impl LocalLibrary {
             .await
             .with_context(|| format!("failed to scan book files under {}", root_dir.display()))?;
 
-        let book_files = Arc::new(BookFileService::new(storage));
-        let context = LibraryContext::new(
+        let (context, scheduler_task) = LibraryContext::with_scheduler(
             db.clone(),
             SqliteBookRepository::new(db.clone()),
             SqliteTagRepository::new(db),
-            book_files,
+            storage,
         );
+        let scheduler = context.scheduler().clone();
 
         Ok(Self {
             root_dir,
             db_path,
             context,
+            scheduler,
+            scheduler_task,
         })
     }
 
@@ -112,7 +121,11 @@ impl LocalLibrary {
         &self.context
     }
 
-    pub fn book_command_service(&self) -> SqliteBookCommandService {
+    pub fn scheduler(&self) -> &LibrarySchedulerHandle {
+        &self.scheduler
+    }
+
+    pub fn book_command_service(&self) -> SqliteBookCommandService<'_> {
         self.context.book_command_service()
     }
 
@@ -120,7 +133,7 @@ impl LocalLibrary {
         self.context.book_query_service()
     }
 
-    pub fn tag_command_service(&self) -> SqliteTagCommandService {
+    pub fn tag_command_service(&self) -> SqliteTagCommandService<'_> {
         self.context.tag_command_service()
     }
 
@@ -130,6 +143,22 @@ impl LocalLibrary {
 
     pub fn book_file_service(&self) -> &Arc<SqliteBookFileService> {
         self.context.book_file_service()
+    }
+
+    /// Explicitly drains the background `SchedulerActor` and drops all `toasty::Db`
+    /// handles so subsequent operations such as `checkpoint_library_wal` observe zero
+    /// active database connections.
+    pub async fn close(self) {
+        let Self {
+            context,
+            scheduler,
+            scheduler_task,
+            ..
+        } = self;
+        scheduler.shutdown();
+        drop(context);
+        drop(scheduler);
+        let _ = scheduler_task.await;
     }
 }
 

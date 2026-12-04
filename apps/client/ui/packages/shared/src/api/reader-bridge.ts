@@ -5,11 +5,7 @@ import { CommandError, isCommandErrorPayload } from "./tauri-bridge"
 import type {
   AddBookmarkInput,
   AddHighlightInput,
-  BookmarkItem,
   HighlightAppearance,
-  HighlightItem,
-  HighlightStyle,
-  SectionFilterParams,
 } from "@shiro/ui-shared/features/reader/contracts/annotations"
 import type {
   BookFormat,
@@ -31,12 +27,17 @@ export type {
   HighlightItem,
   HighlightStyle,
   SectionFilterParams,
-}
+} from "@shiro/ui-shared/features/reader/contracts/annotations"
 
 export const RUST_READER_SETTINGS_EVENT = "shiro://reader-settings"
 export const RUST_READER_WINDOW_STATE_EVENT = "shiro://reader-window-state"
 export const RUST_READER_TAB_DROP_PREVIEW_EVENT =
   "shiro://reader-tab-drop-preview"
+
+export const BOOK_FILE_ERROR_CODES = {
+  NOT_FOUND: 2105,
+  NOT_DOWNLOADED: 2109,
+} as const
 
 export const READER_ERROR_CODES = {
   SESSION_NOT_FOUND: 3101,
@@ -58,7 +59,6 @@ export const LOCATOR_ERROR_CODES = {
   INVALID_PDF_DESTINATION: 2306,
   INVALID_NORMALIZED_RECT: 2307,
   INVALID_PDF_SELECTION: 2308,
-  CONFLICTING_SECTION_FILTER: 2309,
   LOCATOR_FORMAT_MISMATCH: 2310,
 } as const
 
@@ -190,31 +190,20 @@ export interface ReaderBridge {
   epubReadEntry(sessionId: string, path: string): Promise<ArrayBuffer>
   epubClose(sessionId: string): Promise<void>
   bookNavigation(bookId: string): Promise<BookNavigationData>
-  bookBookmarksList(
-    bookId: string,
-    filter?: SectionFilterParams
-  ): Promise<BookmarkItem[]>
-  bookBookmarkAdd(input: AddBookmarkInput): Promise<BookmarkItem>
+  bookBookmarkAdd(input: AddBookmarkInput): Promise<void>
   bookBookmarkLabelChange(
     bookId: string,
     bookmarkId: string,
     label: string
-  ): Promise<BookmarkItem>
-  bookBookmarkLabelClear(
-    bookId: string,
-    bookmarkId: string
-  ): Promise<BookmarkItem>
+  ): Promise<void>
+  bookBookmarkLabelClear(bookId: string, bookmarkId: string): Promise<void>
   bookBookmarkRemove(bookId: string, bookmarkId: string): Promise<void>
-  bookHighlightsList(
-    bookId: string,
-    filter?: SectionFilterParams
-  ): Promise<HighlightItem[]>
-  bookHighlightAdd(input: AddHighlightInput): Promise<HighlightItem>
+  bookHighlightAdd(input: AddHighlightInput): Promise<void>
   bookHighlightRestyle(
     bookId: string,
     highlightId: string,
     appearance: HighlightAppearance
-  ): Promise<HighlightItem>
+  ): Promise<void>
   bookHighlightRemove(bookId: string, highlightId: string): Promise<void>
   readerGetSettings(): Promise<ReaderSettingsSnapshot>
   readerUpdateGlobalSettings(
@@ -302,40 +291,30 @@ export const tauriReaderBridge: ReaderBridge = {
   epubClose: (sessionId) => invokeReader<void>("epub_close", { sessionId }),
   bookNavigation: (bookId) =>
     invokeReader<BookNavigationData>("book_navigation", { id: bookId }),
-  bookBookmarksList: (bookId, filter) =>
-    invokeReader<BookmarkItem[]>("book_bookmarks_list", {
-      bookId,
-      href: filter?.href ?? null,
-      pageIndex: filter?.pageIndex ?? null,
-    }),
   bookBookmarkAdd: (input) =>
-    invokeReader<BookmarkItem>("book_bookmark_add", {
+    invokeReader<void>("book_bookmark_add", {
+      id: input.id ?? crypto.randomUUID(),
       bookId: input.bookId,
       locator: input.locator,
       progression: input.progression ?? null,
       label: input.label ?? null,
     }),
   bookBookmarkLabelChange: (bookId, bookmarkId, label) =>
-    invokeReader<BookmarkItem>("book_bookmark_label_change", {
+    invokeReader<void>("book_bookmark_label_change", {
       bookId,
       bookmarkId,
       label,
     }),
   bookBookmarkLabelClear: (bookId, bookmarkId) =>
-    invokeReader<BookmarkItem>("book_bookmark_label_clear", {
+    invokeReader<void>("book_bookmark_label_clear", {
       bookId,
       bookmarkId,
     }),
   bookBookmarkRemove: (bookId, bookmarkId) =>
     invokeReader<void>("book_bookmark_remove", { bookId, bookmarkId }),
-  bookHighlightsList: (bookId, filter) =>
-    invokeReader<HighlightItem[]>("book_highlights_list", {
-      bookId,
-      href: filter?.href ?? null,
-      pageIndex: filter?.pageIndex ?? null,
-    }),
   bookHighlightAdd: (input) =>
-    invokeReader<HighlightItem>("book_highlight_add", {
+    invokeReader<void>("book_highlight_add", {
+      id: input.id ?? crypto.randomUUID(),
       bookId: input.bookId,
       locator: input.locator,
       progression: input.progression ?? null,
@@ -343,7 +322,7 @@ export const tauriReaderBridge: ReaderBridge = {
       appearance: input.appearance,
     }),
   bookHighlightRestyle: (bookId, highlightId, appearance) =>
-    invokeReader<HighlightItem>("book_highlight_restyle", {
+    invokeReader<void>("book_highlight_restyle", {
       bookId,
       highlightId,
       appearance,

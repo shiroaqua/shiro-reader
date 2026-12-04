@@ -63,12 +63,12 @@ impl UserRepository for MockUserRepository {
         }
     }
 
-    async fn create(&self, user: User) -> Result<User, UserRepositoryError> {
+    async fn create(&self, user: User) -> Result<(), UserRepositoryError> {
         if let Some(err) = self.create_error.lock().unwrap().take() {
             return Err(err);
         }
-        self.users.lock().unwrap().push(user.clone());
-        Ok(user)
+        self.users.lock().unwrap().push(user);
+        Ok(())
     }
 
     async fn delete_by_id(&self, id: &UserId) -> Result<(), UserRepositoryError> {
@@ -556,7 +556,7 @@ async fn register_user_command_generates_uuid_v7_and_accepts_external_id() {
 
     let custom_id = Uuid::now_v7().to_string();
     service
-        .register_user(RegisterUserCommand::new_with_id(
+        .register_user(RegisterUserCommand::with_id(
             custom_id.clone(),
             "Alice".into(),
             "pw".into(),
@@ -576,7 +576,7 @@ async fn register_user_command_generates_uuid_v7_and_accepts_external_id() {
 
     for invalid_id in ["", "not-a-uuid"] {
         let err = service
-            .register_user(RegisterUserCommand::new_with_id(
+            .register_user(RegisterUserCommand::with_id(
                 invalid_id.into(),
                 "Bob".into(),
                 "pw".into(),
@@ -722,7 +722,7 @@ async fn sqlite_user_and_session_repositories_support_rename_authenticate_refres
     let alice_id = Uuid::now_v7().to_string();
     let bob_id = Uuid::now_v7().to_string();
     user_cmd
-        .register_user(RegisterUserCommand::new_with_id(
+        .register_user(RegisterUserCommand::with_id(
             alice_id.clone(),
             "Alice".into(),
             "correct-horse-battery".into(),
@@ -730,7 +730,7 @@ async fn sqlite_user_and_session_repositories_support_rename_authenticate_refres
         .await
         .unwrap();
     user_cmd
-        .register_user(RegisterUserCommand::new_with_id(
+        .register_user(RegisterUserCommand::with_id(
             bob_id.clone(),
             "Bob".into(),
             "bob-secret".into(),

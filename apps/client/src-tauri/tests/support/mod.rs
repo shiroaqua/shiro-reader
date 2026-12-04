@@ -13,13 +13,24 @@ use std::{
 };
 
 use flate2::{Compression, Crc, write::DeflateEncoder};
+use shiro_core::application::library::book::dto::{
+    ArchivedBookDto, BookDetailDto, BookSummaryDto, BookmarkOutput, HighlightOutput,
+};
 use shiro_error_catalog::ErrorEventPayload;
 use shiro_reader_client_lib::{
     config::PlatformCapabilities,
-    dto::{BootstrapStateDto, ImportPanelSnapshotDto},
+    dto::{BootstrapStateDto, ImportPanelSnapshotDto, TagTreeNodeDto},
     error_sink::ErrorSink,
+    runtime::ClientRuntime,
+    session_bridge::{
+        SharedWireFrame, WireLibraryRegion, WireLibraryRegionFrame, WireSnapshotData,
+    },
 };
-use tokio::{sync::Notify, time::Instant};
+use tokio::{
+    sync::{Notify, mpsc},
+    time::Instant,
+};
+use uuid::Uuid;
 
 // -----------------------------------------------------------------------------
 // Paths, fixtures & platform capabilities
@@ -402,5 +413,114 @@ impl ErrorSink for RecordingSink {
     fn emit_import_state(&self, snapshot: &ImportPanelSnapshotDto) {
         self.import_snapshots.lock().unwrap().push(snapshot.clone());
         self.notify.notify_waiters();
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Reactive SessionBridge test helpers
+// -----------------------------------------------------------------------------
+
+pub async fn recv_frame_timeout(
+    rx: &mut mpsc::UnboundedReceiver<SharedWireFrame>,
+) -> SharedWireFrame {
+    tokio::time::timeout(Duration::from_secs(3), rx.recv())
+        .await
+        .expect("timed out waiting for SharedWireFrame")
+        .expect("SessionBridge channel closed unexpectedly")
+}
+
+async fn probe_region_snapshot(
+    runtime: &ClientRuntime,
+    region: WireLibraryRegion,
+) -> WireSnapshotData {
+    let label = format!("test-probe-{}", Uuid::now_v7());
+    let mut rx = runtime
+        .session_bridge()
+        .connect_memory_channel(&label)
+        .await;
+    runtime
+        .subscribe_library_region(&label, region)
+        .await
+        .expect("subscribe test probe region");
+    let frame = recv_frame_timeout(&mut rx).await;
+    runtime
+        .session_bridge()
+        .remove_window_and_wait(&label)
+        .await;
+    match &*frame.0 {
+        WireLibraryRegionFrame::Snapshot { data, .. } => data.clone(),
+        other => panic!("expected initial Snapshot frame, got {other:?}"),
+    }
+}
+
+pub async fn snapshot_bookshelf(runtime: &ClientRuntime) -> Vec<BookSummaryDto> {
+    match probe_region_snapshot(runtime, WireLibraryRegion::Bookshelf).await {
+        WireSnapshotData::Bookshelf(items) => items,
+        other => panic!("unexpected Bookshelf snapshot payload: {other:?}"),
+    }
+}
+
+pub async fn snapshot_archived_books(runtime: &ClientRuntime) -> Vec<ArchivedBookDto> {
+    match probe_region_snapshot(runtime, WireLibraryRegion::ArchivedBooks).await {
+        WireSnapshotData::ArchivedBooks(items) => items,
+        other => panic!("unexpected ArchivedBooks snapshot payload: {other:?}"),
+    }
+}
+
+pub async fn snapshot_tag_tree(runtime: &ClientRuntime) -> Vec<TagTreeNodeDto> {
+    match probe_region_snapshot(runtime, WireLibraryRegion::TagTree).await {
+        WireSnapshotData::TagTree(nodes) => nodes,
+        other => panic!("unexpected TagTree snapshot payload: {other:?}"),
+    }
+}
+
+pub async fn snapshot_book_detail(
+    runtime: &ClientRuntime,
+    book_id: impl Into<String>,
+) -> Option<Box<BookDetailDto>> {
+    match probe_region_snapshot(
+        runtime,
+        WireLibraryRegion::BookDetail {
+            book_id: book_id.into(),
+        },
+    )
+    .await
+    {
+        WireSnapshotData::BookDetail(detail) => detail,
+        other => panic!("unexpected BookDetail snapshot payload: {other:?}"),
+    }
+}
+
+pub async fn snapshot_book_bookmarks(
+    runtime: &ClientRuntime,
+    book_id: impl Into<String>,
+) -> Vec<BookmarkOutput> {
+    match probe_region_snapshot(
+        runtime,
+        WireLibraryRegion::BookBookmarks {
+            book_id: book_id.into(),
+        },
+    )
+    .await
+    {
+        WireSnapshotData::BookBookmarks(items) => items,
+        other => panic!("unexpected BookBookmarks snapshot payload: {other:?}"),
+    }
+}
+
+pub async fn snapshot_book_highlights(
+    runtime: &ClientRuntime,
+    book_id: impl Into<String>,
+) -> Vec<HighlightOutput> {
+    match probe_region_snapshot(
+        runtime,
+        WireLibraryRegion::BookHighlights {
+            book_id: book_id.into(),
+        },
+    )
+    .await
+    {
+        WireSnapshotData::BookHighlights(items) => items,
+        other => panic!("unexpected BookHighlights snapshot payload: {other:?}"),
     }
 }

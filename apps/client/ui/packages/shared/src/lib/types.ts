@@ -1,14 +1,19 @@
 export type UUID = string;
 
+export type BookSyncState = "local_only" | "cloud_synced";
+export type BookFormatType = "EPUB" | "PDF";
 
 export interface Book {
-    id: UUID;
-    title: string;
-    file_hash: string;
-    book_type: string;
-    created_at: string;
-    updated_at: string;
-  }
+  id: UUID;
+  title: string;
+  file_hash: string;
+  book_type: BookFormatType;
+  file_size: number;
+  sync_state: BookSyncState;
+  has_local_file: boolean;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface BookMetadata {
   book_id: UUID;
@@ -65,7 +70,9 @@ export interface Tag {
 export type TagDefinitionInput = Omit<
   Tag,
   "id" | "value_regex" | "created_at" | "updated_at"
->;
+> & {
+  id?: UUID | undefined;
+};
 
 export interface TagTreeNode extends Tag {
   children: TagTreeNode[];
@@ -74,6 +81,20 @@ export interface TagTreeNode extends Tag {
 export interface BookTag {
   tag_id: UUID;
   value: string | null;
+}
+
+export interface BookTagIndexEntry {
+  book_id: UUID;
+  tags: BookTag[];
+}
+
+export interface BookDetail {
+  title: string;
+  file_hash: string;
+  metadata: BookMetadata;
+  tags: BookTag[];
+  sync_state: BookSyncState;
+  has_local_file: boolean;
 }
 
 export type UndefineTagStrategy = "CASCADE" | "PROMOTE";

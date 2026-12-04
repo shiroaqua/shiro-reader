@@ -1,10 +1,17 @@
-import type { BookmarkItem } from "../contracts/annotations"
+import type {
+  BookmarkItem,
+  HighlightAppearance,
+  HighlightItem,
+  SectionFilterParams,
+} from "../contracts/annotations"
 import type {
   BookNavigationData,
   BookmarkLocator,
   HighlightLocator,
   NavigationLocator,
+  NormalizedRect,
   PdfDest,
+  PdfSelectionTarget,
   RelocationSnapshot,
 } from "../contracts/engine"
 
@@ -188,4 +195,149 @@ export function resolveChapterTitleForLocator(
     }
   }
   return matchedByHref ?? matchedByIndex
+}
+
+function normalizedRectsEqual(
+  a: readonly NormalizedRect[],
+  b: readonly NormalizedRect[]
+): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const ra = a[i]
+    const rb = b[i]
+    if (!ra || !rb) return false
+    if (
+      ra.left !== rb.left ||
+      ra.top !== rb.top ||
+      ra.width !== rb.width ||
+      ra.height !== rb.height
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function pdfSelectionTargetsEqual(
+  a: PdfSelectionTarget,
+  b: PdfSelectionTarget
+): boolean {
+  if (!normalizedRectsEqual(a.rects, b.rects)) return false
+  if (a.extra_pages.length !== b.extra_pages.length) return false
+  for (let i = 0; i < a.extra_pages.length; i++) {
+    const ea = a.extra_pages[i]
+    const eb = b.extra_pages[i]
+    if (!ea || !eb) return false
+    if (
+      ea.page_index !== eb.page_index ||
+      !normalizedRectsEqual(ea.rects, eb.rects)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+export function normalizeHighlightLocatorValue(
+  locator: HighlightLocator
+): HighlightLocator {
+  if (locator.kind === "epub") {
+    const href = normalizeEpubHrefKey(locator.href)
+    return {
+      kind: "epub",
+      spine_index: locator.spine_index,
+      href: href || locator.href,
+      target: { cfi: locator.target.cfi.trim() },
+    }
+  }
+  return locator
+}
+
+export function highlightLocatorsEqual(
+  a: HighlightLocator,
+  b: HighlightLocator
+): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === "pdf" && b.kind === "pdf") {
+    return (
+      a.page_index === b.page_index &&
+      pdfSelectionTargetsEqual(a.target, b.target)
+    )
+  }
+  if (a.kind === "epub" && b.kind === "epub") {
+    return (
+      (a.spine_index ?? null) === (b.spine_index ?? null) &&
+      normalizeEpubHrefKey(a.href) === normalizeEpubHrefKey(b.href) &&
+      a.target.cfi.trim() === b.target.cfi.trim()
+    )
+  }
+  return false
+}
+
+export function normalizeHighlightAppearanceValue(
+  appearance: HighlightAppearance
+): HighlightAppearance {
+  const rawColor = appearance.color ?? null
+  if (rawColor === null) {
+    return { style: appearance.style, color: null }
+  }
+  const trimmed = rawColor.trim()
+  if (/^#[0-9A-Fa-f]{6}$/.test(trimmed)) {
+    return { style: appearance.style, color: `${trimmed.toUpperCase()}FF` }
+  }
+  if (/^#[0-9A-Fa-f]{8}$/.test(trimmed)) {
+    return { style: appearance.style, color: trimmed.toUpperCase() }
+  }
+  return { style: appearance.style, color: trimmed }
+}
+
+export function highlightAppearancesEqual(
+  a: HighlightAppearance,
+  b: HighlightAppearance
+): boolean {
+  if (a.style !== b.style) return false
+  const na = normalizeHighlightAppearanceValue(a)
+  const nb = normalizeHighlightAppearanceValue(b)
+  return (na.color ?? null) === (nb.color ?? null)
+}
+
+export function findMatchingHighlight(
+  highlights: readonly HighlightItem[],
+  locator: HighlightLocator,
+  appearance: HighlightAppearance
+): HighlightItem | null {
+  return (
+    highlights.find(
+      (item) =>
+        highlightLocatorsEqual(item.locator, locator) &&
+        highlightAppearancesEqual(item.appearance, appearance)
+    ) ?? null
+  )
+}
+
+export function filterSectionHighlights(
+  highlights: readonly HighlightItem[],
+  section: SectionFilterParams
+): HighlightItem[] {
+  if (section.href !== undefined) {
+    const hrefKey = normalizeEpubHrefKey(section.href)
+    if (!hrefKey) return []
+    return highlights.filter(
+      (item) =>
+        item.locator.kind === "epub" &&
+        normalizeEpubHrefKey(item.locator.href) === hrefKey
+    )
+  }
+  if (section.pageIndex !== undefined) {
+    const pageIndex = section.pageIndex
+    return highlights.filter(
+      (item) =>
+        item.locator.kind === "pdf" &&
+        (item.locator.page_index === pageIndex ||
+          item.locator.target.extra_pages.some(
+            (extra) => extra.page_index === pageIndex
+          ))
+    )
+  }
+  return [...highlights]
 }

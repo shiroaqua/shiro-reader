@@ -1311,19 +1311,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
             }
           })
         }
-        if (sectionHref.trim().length > 0) {
-          void bookAnnotationStore
-            .loadSectionHighlights(params.bookId, sectionHref, this.bridge)
-            .then(() => {
-              if (!destroyed) {
-                overlayRegistry.syncSection(
-                  index,
-                  bookAnnotationStore.getSnapshot(params.bookId).highlights
-                )
-              }
-            })
-            .catch(() => {})
-        }
 
         if (currentStyle.customFontFace && currentStyle.usesFontFaceFallback) {
           void ensureDocCustomFont(doc, currentStyle.customFontFace)

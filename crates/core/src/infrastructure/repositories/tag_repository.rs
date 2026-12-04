@@ -38,16 +38,13 @@ impl SqliteTagRepository {
 impl TagRepository for SqliteTagRepository {
     type Tx<'a> = SqliteTagTransaction<'a>;
 
-    async fn create(
-        &mut self,
-        definition: TagDefinition,
-    ) -> Result<TagDefinition, TagRepositoryError> {
-        let record = tag_def_to_record(definition)
+    async fn create(&self, definition: TagDefinition) -> Result<(), TagRepositoryError> {
+        let _ = tag_def_to_record(definition)
             .into_create()
-            .exec(&mut self.db)
+            .exec(&mut self.db.clone())
             .await
             .map_err(map_tag_db_error)?;
-        record_to_tag_def(record).map_err(TagRepositoryError::Storage)
+        Ok(())
     }
 
     async fn begin_transaction(&mut self) -> Result<SqliteTagTransaction<'_>, TagRepositoryError> {

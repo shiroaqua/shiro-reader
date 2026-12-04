@@ -10,6 +10,7 @@ import {
 } from "@shiro/ui-shared/api/reader-bridge"
 import type { ReaderDocumentInstance } from "@shiro/ui-shared/features/reader/contracts/engine"
 import { readerEngineRegistry } from "@shiro/ui-shared/features/reader/engine/engine-registry"
+import { assertBookSupportedInReader } from "@shiro/ui-shared/features/reader/workspace/book-launch"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import { makeBook } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
@@ -358,5 +359,167 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     } finally {
       window.matchMedia = prevMatchMedia
     }
+  })
+
+  it("renders Not downloaded badge, skips cover request, and disables open/delete on cloud_synced !has_local_file until downloaded", async () => {
+    tauriTestHost.setPlatform("linux")
+    const library = new FakeLibrary()
+    const cloudBook = library.registerCloudBook({
+      id: "cloud-1",
+      title: "Cloud Pending EPUB",
+      book_type: "EPUB",
+      file_hash: "abcd1234".repeat(8),
+    })
+    const openBookSpy = vi
+      .spyOn(readerBridge, "readerOpenBook")
+      .mockResolvedValue(mockWindowSnapshot("cloud-1", "Cloud Pending EPUB"))
+
+    // Defensive book-launch / mobile-reader-store guards reject undownloaded cloud books without unsupported_format toast
+    expect(assertBookSupportedInReader(cloudBook)).toBe(false)
+    expect(mobileReaderStore.openBook(cloudBook)).toBe(false)
+    expect(getErrorNotifications()).toHaveLength(0)
+
+    const { user, unmount } = renderDesktopApp({ library })
+
+    const heading = await screen.findByRole("heading", {
+      name: "Cloud Pending EPUB",
+    })
+    const card = heading.closest("li")!
+
+    // 1. Shows "Not downloaded" badge and skips shiro-cover:// <img> request
+    expect(screen.getByText("Not downloaded")).toBeInTheDocument()
+    expect(card.querySelector("img")).toBeNull()
+
+    // 2. Clicking card does NOT launch reader
+    await user.click(card)
+    expect(openBookSpy).not.toHaveBeenCalled()
+
+    // 3. Desktop right-click ContextMenu disables Open in New Window & Delete while keeping Rename, Tags, Properties enabled
+    fireEvent.contextMenu(card)
+    const openNewWindowItem = await screen.findByRole("menuitem", {
+      name: "Open in New Window",
+    })
+    const deleteItem = screen.getByRole("menuitem", { name: "Delete" })
+    const renameItem = screen.getByRole("menuitem", { name: "Rename" })
+    const tagsItem = screen.getByRole("menuitem", { name: "Tags" })
+    const propertiesItem = screen.getByRole("menuitem", { name: "Properties" })
+
+    expect(openNewWindowItem).toHaveAttribute("aria-disabled", "true")
+    expect(deleteItem).toHaveAttribute("aria-disabled", "true")
+    expect(renameItem).not.toHaveAttribute("aria-disabled", "true")
+    expect(tagsItem).not.toHaveAttribute("aria-disabled", "true")
+    expect(propertiesItem).not.toHaveAttribute("aria-disabled", "true")
+
+    await user.keyboard("{Escape}")
+
+    // 4. Once file downloads locally (uploadBookFile), badge disappears, cover <img> mounts, and clicking opens reader!
+    act(() => {
+      library.uploadBookFile(cloudBook.file_hash)
+    })
+    await waitFor(() => {
+      expect(screen.queryByText("Not downloaded")).not.toBeInTheDocument()
+      expect(card.querySelector("img")).not.toBeNull()
+    })
+
+    await user.click(card)
+    expect(openBookSpy).toHaveBeenCalledTimes(1)
+    unmount()
+
+    // 5. Touch/mobile ActionSheet also disables Open in New Window & Delete while keeping Rename, Tags, Properties enabled
+    tauriTestHost.setPlatform("windows")
+    tauriTestHost.onInvoke("trigger_long_press_haptic", () => undefined)
+    const prevMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes("coarse"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+    try {
+      const touchLib = new FakeLibrary()
+      touchLib.registerCloudBook({
+        id: "cloud-touch",
+        title: "Cloud Touch Book",
+        book_type: "EPUB",
+      })
+      renderDesktopApp({ library: touchLib })
+      const touchCard = (
+        await screen.findByRole("heading", { name: "Cloud Touch Book" })
+      ).closest("li")!
+
+      vi.useFakeTimers()
+      act(() => {
+        fireEvent.pointerDown(touchCard, {
+          pointerType: "touch",
+          clientX: 25,
+          clientY: 25,
+        })
+        vi.advanceTimersByTime(420)
+        fireEvent.pointerUp(touchCard, {
+          pointerType: "touch",
+          clientX: 25,
+          clientY: 25,
+        })
+        fireEvent.click(touchCard)
+      })
+      vi.useRealTimers()
+
+      expect(
+        await screen.findByRole("button", { name: "Open in New Window" })
+      ).toBeDisabled()
+      expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled()
+      expect(screen.getByRole("button", { name: "Rename" })).toBeEnabled()
+      expect(screen.getByRole("button", { name: "Tags" })).toBeEnabled()
+      expect(screen.getByRole("button", { name: "Properties" })).toBeEnabled()
+    } finally {
+      window.matchMedia = prevMatchMedia
+    }
+  })
+
+  it("does NOT mark local_only !has_local_file as Not downloaded and keeps open/delete active so backend 2105 surfaces", async () => {
+    tauriTestHost.setPlatform("linux")
+    const missingLocal = makeBook({
+      id: "local-missing",
+      title: "Missing Local EPUB",
+      book_type: "EPUB",
+      sync_state: "local_only",
+      has_local_file: false,
+    })
+    const library = new FakeLibrary().seedBooks([missingLocal])
+    const openBookSpy = vi
+      .spyOn(readerBridge, "readerOpenBook")
+      .mockImplementationOnce(async () => {
+        throw library.dispatchCommandError({
+          code: 2105,
+          key: "library.book.file.not_found",
+          itemId: missingLocal.id,
+        })
+      })
+
+    const { user } = renderDesktopApp({ library })
+
+    const heading = await screen.findByRole("heading", {
+      name: "Missing Local EPUB",
+    })
+    const card = heading.closest("li")!
+
+    // Must NEVER display "Not downloaded" for local_only missing file!
+    expect(screen.queryByText("Not downloaded")).not.toBeInTheDocument()
+    // Cover request is still skipped to avoid 404
+    expect(card.querySelector("img")).toBeNull()
+
+    // Clicking card invokes backend readerOpenBook -> surfaces 2105 Book file not found
+    await user.click(card)
+    expect(openBookSpy).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText("Book file not found.")).toBeInTheDocument()
+
+    // Right-click Delete remains enabled for local_only missing-file books
+    fireEvent.contextMenu(card)
+    const deleteItem = await screen.findByRole("menuitem", { name: "Delete" })
+    expect(deleteItem).not.toHaveAttribute("aria-disabled", "true")
   })
 })

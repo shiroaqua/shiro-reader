@@ -10,8 +10,6 @@ import { RenameTagInput } from "@shiro/ui-shared/features/tags/tag-manage-contro
 import { TagManageDialog } from "@shiro/ui-shared/features/tags/tag-manage-dialog"
 import { TagValueInput } from "@shiro/ui-shared/features/tags/tag-value-input"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
-import { tagsQueryKey } from "@shiro/ui-shared/lib/query-keys"
-import type { TagTreeNode } from "@shiro/ui-shared/lib/types"
 import {
   makeBook,
   makeBookTag,
@@ -269,7 +267,7 @@ describe("Tag UI subsystem components and dialogs", () => {
       tauriTestHost.attachLibrary(library)
 
       const onOpenChange = vi.fn()
-      const { user, queryClient } = renderWithProviders(
+      const { user } = renderWithProviders(
         <BookTagDialog book={book} open onOpenChange={onOpenChange} />
       )
 
@@ -284,18 +282,16 @@ describe("Tag UI subsystem components and dialogs", () => {
           rejectRecolor = reject
         })
 
-      await user.click(
-        within(dialog).getByRole("button", {
-          name: "Change the color of Classic",
-        })
-      )
+      const classicColorBtn = within(dialog).getByRole("button", {
+        name: "Change the color of Classic",
+      })
+      await user.click(classicColorBtn)
       await user.click(
         await screen.findByRole("button", { name: "Color #d98282" })
       )
 
       await waitFor(() => {
-        const cached = queryClient.getQueryData<TagTreeNode[]>(tagsQueryKey)
-        expect(cached?.find((t) => t.id === "t-keep")?.color).toBe("#d98282")
+        expect(classicColorBtn.style.color).toBe("rgb(217, 130, 130)")
       })
 
       library.tagRecolor = originalRecolor
@@ -308,8 +304,7 @@ describe("Tag UI subsystem components and dialogs", () => {
         )
       })
       await waitFor(() => {
-        const cached = queryClient.getQueryData<TagTreeNode[]>(tagsQueryKey)
-        expect(cached?.find((t) => t.id === "t-keep")?.color).toBe("#75a9cc")
+        expect(classicColorBtn.style.color).toBe("rgb(117, 169, 204)")
       })
 
       // Uncheck Unread -> queued for book_tag_unbind; Classic stays untouched
@@ -356,6 +351,230 @@ describe("Tag UI subsystem components and dialogs", () => {
         { bookId: "b-1", tagId: "t-isbn", value: "0-8044-2957-X" },
         { bookId: "b-1", tagId: "t-date", value: "2024-02-29" },
       ])
+    })
+
+    it("pre-generates UUID on inline Define tag, auto-selects it for immediate binding, and auto-closes when BookDetail turns null", async () => {
+      const book = makeBook({ id: "b-inline", title: "Inline Tag Book" })
+      const library = new FakeLibrary().seedBooks([book])
+      tauriTestHost.attachLibrary(library)
+
+      const onOpenChange = vi.fn()
+      const { user, unmount } = renderWithProviders(
+        <BookTagDialog book={book} open onOpenChange={onOpenChange} />
+      )
+
+      const dialog = await screen.findByRole("dialog", { name: "Tags" })
+      await within(dialog).findByText("No tags yet.")
+
+      // Define a brand new tag inline -> pre-generates UUID, calls tag_define, and auto-checks it
+      await user.click(
+        within(dialog).getByRole("button", { name: "Define tag" })
+      )
+      const createDialog = await screen.findByRole("dialog", {
+        name: "Define tag",
+      })
+      await user.type(within(createDialog).getByLabelText("Name"), "FreshTag")
+      await user.click(
+        within(createDialog).getByRole("button", { name: "Create" })
+      )
+
+      const freshCheckbox = await within(dialog).findByRole("checkbox", {
+        name: "Select tag FreshTag",
+      })
+      expect(freshCheckbox).toHaveAttribute("aria-checked", "true")
+      expect(within(dialog).getByText("1 selected")).toBeInTheDocument()
+
+      const definedTagId = (
+        tauriTestHost.invokeCalls("tag_define")[0]?.args as { id: string }
+      ).id
+      expect(definedTagId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+      )
+
+      await user.click(within(dialog).getByRole("button", { name: "Done" }))
+      await waitFor(() => {
+        expect(onOpenChange).toHaveBeenCalledWith(false)
+      })
+      expect(library.getBookTags(book.id)).toEqual([
+        { tag_id: definedTagId, value: null },
+      ])
+      unmount()
+
+      // Re-open BookTagDialog, then archive the book in background -> BookDetail = null auto-closes dialog!
+      const onArchiveClose = vi.fn()
+      renderWithProviders(
+        <BookTagDialog book={book} open onOpenChange={onArchiveClose} />
+      )
+      expect(
+        await screen.findByRole("dialog", { name: "Tags" })
+      ).toBeInTheDocument()
+
+      await act(async () => {
+        await library.booksArchive([book.id])
+      })
+      await waitFor(() => {
+        expect(onArchiveClose).toHaveBeenCalledWith(false)
+      })
+    })
+
+    it("keeps inline created tags and optimistic recolors across the 15ms delayed TagTree push window", async () => {
+      const existingTag = makeTagNode({
+        id: "t-existing",
+        name: "Existing",
+        color: "#75a9cc",
+      })
+      const book = makeBook({ id: "b-delay", title: "Delayed TagTree Book" })
+      const library = new FakeLibrary()
+        .seedBooks([book])
+        .seedTags([existingTag])
+      tauriTestHost.attachLibrary(library)
+
+      let deferTagTree = true
+      const deferredInvalidations: (() => void)[] = []
+      const originalInvalidate = tauriTestHost.invalidateRegions.bind(
+        tauriTestHost
+      )
+      vi.spyOn(tauriTestHost, "invalidateRegions").mockImplementation(
+        (regions, options) => {
+          if (
+            deferTagTree &&
+            regions.some((region) => region.kind === "tag_tree")
+          ) {
+            deferredInvalidations.push(() =>
+              originalInvalidate(regions, options)
+            )
+            return
+          }
+          originalInvalidate(regions, options)
+        }
+      )
+
+      const onOpenChange = vi.fn()
+      const { user, unmount } = renderWithProviders(
+        <BookTagDialog book={book} open onOpenChange={onOpenChange} />
+      )
+
+      const dialog = await screen.findByRole("dialog", { name: "Tags" })
+      const existingColorBtn = await within(dialog).findByRole("button", {
+        name: "Change the color of Existing",
+      })
+
+      // 1. useTagRecolor retains optimistic color after tag_recolor resolves while TagTree push is delayed
+      await user.click(existingColorBtn)
+      await user.click(
+        await screen.findByRole("button", { name: "Color #d98282" })
+      )
+      await waitFor(() => {
+        expect(tauriTestHost.invokeCalls("tag_recolor")).toHaveLength(1)
+      })
+      expect(deferredInvalidations).toHaveLength(1)
+      expect(existingColorBtn.style.color).toBe("rgb(217, 130, 130)")
+
+      // 2. Inline CreateTagDialog with value_type = "none" renders and binds even before TagTree snapshot arrives
+      await user.click(
+        within(dialog).getByRole("button", { name: "Define tag" })
+      )
+      const createNoneDialog = await screen.findByRole("dialog", {
+        name: "Define tag",
+      })
+      await user.type(within(createNoneDialog).getByLabelText("Name"), "QuickNone")
+      await user.click(
+        within(createNoneDialog).getByRole("button", { name: "Create" })
+      )
+
+      const quickNoneCheckbox = await within(dialog).findByRole("checkbox", {
+        name: "Select tag QuickNone",
+      })
+      expect(quickNoneCheckbox).toHaveAttribute("aria-checked", "true")
+      const quickNoneId = (
+        tauriTestHost.invokeCalls("tag_define")[0]?.args as { id: string }
+      ).id
+
+      await user.click(within(dialog).getByRole("button", { name: "Done" }))
+      await waitFor(() => {
+        expect(onOpenChange).toHaveBeenCalledWith(false)
+      })
+      expect(library.getBookTags(book.id)).toEqual([
+        { tag_id: quickNoneId, value: null },
+      ])
+
+      // Flush delayed TagTree pushes before reopening for date-tag check
+      act(() => {
+        deferTagTree = false
+        for (const flush of deferredInvalidations.splice(0)) flush()
+      })
+      unmount()
+
+      // 3. Inline CreateTagDialog with value_type = "date" blocks Done until a valid date is entered even before TagTree arrives
+      deferTagTree = true
+      const onDateClose = vi.fn()
+      const second = renderWithProviders(
+        <BookTagDialog book={book} open onOpenChange={onDateClose} />
+      )
+      const secondDialog = await screen.findByRole("dialog", { name: "Tags" })
+      expect(
+        await within(secondDialog).findByRole("button", {
+          name: "Change the color of Existing",
+        })
+      ).toHaveStyle({ color: "rgb(217, 130, 130)" })
+
+      await user.click(
+        within(secondDialog).getByRole("button", { name: "Define tag" })
+      )
+      const createDateDialog = await screen.findByRole("dialog", {
+        name: "Define tag",
+      })
+      await user.type(
+        within(createDateDialog).getByLabelText("Name"),
+        "QuickDate"
+      )
+      await user.selectOptions(
+        within(createDateDialog).getByLabelText("Value type"),
+        "date"
+      )
+      await user.click(
+        within(createDateDialog).getByRole("button", { name: "Create" })
+      )
+
+      const quickDateCheckbox = await within(secondDialog).findByRole(
+        "checkbox",
+        { name: "Select tag QuickDate" }
+      )
+      expect(quickDateCheckbox).toHaveAttribute("aria-checked", "true")
+      const quickDateId = (
+        tauriTestHost.invokeCalls("tag_define")[1]?.args as { id: string }
+      ).id
+
+      const doneBtn = within(secondDialog).getByRole("button", { name: "Done" })
+      expect(doneBtn).toBeDisabled()
+
+      const dateInput = within(secondDialog).getByLabelText("Tag value")
+      fireEvent.change(dateInput, { target: { value: "2025-02-29" } })
+      expect(doneBtn).toBeDisabled()
+
+      fireEvent.change(dateInput, { target: { value: "2024-02-29" } })
+      expect(doneBtn).toBeEnabled()
+
+      // Flush delayed TagTree snapshot and verify no duplicate QuickDate node renders
+      act(() => {
+        deferTagTree = false
+        for (const flush of deferredInvalidations.splice(0)) flush()
+      })
+      expect(
+        within(secondDialog).getAllByRole("checkbox", {
+          name: "Select tag QuickDate",
+        })
+      ).toHaveLength(1)
+
+      await user.click(doneBtn)
+      await waitFor(() => {
+        expect(onDateClose).toHaveBeenCalledWith(false)
+      })
+      expect(library.getBookTags(book.id)).toEqual([
+        { tag_id: quickNoneId, value: null },
+        { tag_id: quickDateId, value: "2024-02-29" },
+      ])
+      second.unmount()
     })
   })
 
@@ -710,6 +929,149 @@ describe("Tag UI subsystem components and dialogs", () => {
       expect(
         library.getTags().find((t) => t.id === "t-move-me")?.parent_id
       ).toBe(createdNonFiction.id)
+    })
+
+    it("freezes serverTree during isSaving to prevent intermediate push ghosting and recovers cleanly via preCommitTree", async () => {
+      setTouchDevice(true)
+      const cascadeChild = makeTagNode({
+        id: "t-cas-child",
+        name: "OldChild",
+        parent_id: "t-cas-root",
+      })
+      const cascadeRoot = makeTagNode({
+        id: "t-cas-root",
+        name: "OldRoot",
+        children: [cascadeChild],
+      })
+      const movable = makeTagNode({ id: "t-stay", name: "Mover" })
+
+      const library = new FakeLibrary().seedTags([cascadeRoot, movable])
+
+      let releaseMove!: (shouldFail: boolean) => void
+      const originalMove = library.tagMove
+      library.tagMove = async (id, parentId) => {
+        const shouldFail = await new Promise<boolean>((resolve) => {
+          releaseMove = resolve
+        })
+        if (shouldFail) {
+          throw library.dispatchCommandError({
+            code: 9002,
+            key: "common.internal_server_error",
+            itemId: id,
+          })
+        }
+        return originalMove(id, parentId)
+      }
+      tauriTestHost.attachLibrary(library)
+
+      const onOpenChange = vi.fn()
+      renderWithProviders(
+        <TagManageDialog open onOpenChange={onOpenChange} />
+      )
+      const user = (await import("@testing-library/user-event")).default.setup()
+
+      const dialog = await screen.findByRole("dialog", { name: "Manage tags" })
+      await within(dialog).findByText("OldChild")
+
+      // 1) Stage a rename on OldChild (which will be covered by CASCADE delete of OldRoot)
+      const oldChildRow = within(dialog)
+        .getByText("OldChild")
+        .closest<HTMLElement>('[data-tag-id="t-cas-child"]')!
+      await user.click(
+        within(oldChildRow).getByRole("button", { name: "Rename" })
+      )
+      const renameInput = within(oldChildRow).getByRole("textbox", {
+        name: "Rename",
+      })
+      await user.clear(renameInput)
+      await user.type(renameInput, "RenamedChild{Enter}")
+
+      // 2) Stage CASCADE delete on OldRoot
+      const oldRootRow = within(dialog)
+        .getByText("OldRoot")
+        .closest<HTMLElement>('[data-tag-id="t-cas-root"]')!
+      await user.click(
+        within(oldRootRow).getByRole("button", { name: "Undefine" })
+      )
+      const cascadeAlert = await screen.findByRole("alertdialog")
+      await user.click(
+        within(cascadeAlert).getByRole("radio", {
+          name: /Undefine with its child tags/,
+        })
+      )
+      await user.click(
+        within(cascadeAlert).getByRole("button", { name: "Undefine" })
+      )
+
+      // 3) Stage creating new tag "TargetRoot" and moving "Mover" under it
+      await user.click(
+        within(dialog).getByRole("button", { name: "Define tag" })
+      )
+      const createDialog = await screen.findByRole("dialog", {
+        name: "Define tag",
+      })
+      await user.type(within(createDialog).getByLabelText("Name"), "TargetRoot")
+      await user.click(
+        within(createDialog).getByRole("button", { name: "Create" })
+      )
+
+      const moverRow = within(dialog)
+        .getByText("Mover")
+        .closest<HTMLElement>('[data-tag-id="t-stay"]')!
+      await user.click(
+        within(moverRow).getByRole("button", { name: "Move to…" })
+      )
+      const moveDialog = await screen.findByRole("dialog", {
+        name: "Move “Mover” to",
+      })
+      await user.click(
+        within(moveDialog).getByRole("button", { name: "TargetRoot" })
+      )
+
+      // Click Done -> earlyDeletes (OldRoot CASCADE) and creates (TargetRoot) ALREADY committed & pushed intermediate tag_tree snapshots while tagMove is paused!
+      await user.click(within(dialog).getByRole("button", { name: "Done" }))
+      await waitFor(() => {
+        expect(tauriTestHost.invokeCalls("tag_define")).toHaveLength(1)
+        expect(releaseMove).toBeTypeOf("function")
+      })
+
+      // While isSaving is true, serverTree is frozen: "TargetRoot" MUST appear exactly ONCE (no ghost duplicate!)
+      expect(within(dialog).getAllByText("TargetRoot")).toHaveLength(1)
+
+      // Fail tagMove -> preCommitTree cleanly resolves CASCADE-deleted OldRoot/OldChild and remaps TargetRoot without duplicate nodes!
+      await act(async () => {
+        releaseMove(true)
+      })
+
+      await waitFor(() => {
+        expect(
+          within(dialog).getByText("1 pending change")
+        ).toBeInTheDocument()
+      })
+      expect(within(dialog).getAllByText("TargetRoot")).toHaveLength(1)
+      expect(within(dialog).queryByText("OldRoot")).not.toBeInTheDocument()
+      expect(within(dialog).queryByText("RenamedChild")).not.toBeInTheDocument()
+      expect(onOpenChange).not.toHaveBeenCalled()
+
+      // Retry Done -> only the remaining move executes and succeeds!
+      tauriTestHost.clearInvokeCalls()
+      const retryPromise = user.click(
+        within(dialog).getByRole("button", { name: "Done" })
+      )
+      await waitFor(() => {
+        expect(tauriTestHost.invokeCalls("tag_move")).toHaveLength(1)
+      })
+      await act(async () => {
+        releaseMove(false)
+      })
+      await retryPromise
+
+      await waitFor(() => {
+        expect(onOpenChange).toHaveBeenCalledWith(false)
+      })
+      expect(tauriTestHost.invokeCalls("tag_define")).toHaveLength(0)
+      expect(tauriTestHost.invokeCalls("tag_undefine")).toHaveLength(0)
+      expect(tauriTestHost.invokeCalls("tag_rename")).toHaveLength(0)
     })
   })
 })

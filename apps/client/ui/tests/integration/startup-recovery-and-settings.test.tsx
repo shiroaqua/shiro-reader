@@ -1,13 +1,16 @@
 import { screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { SettingsDialog } from "@shiro/ui-shared/features/settings/settings-dialog"
+import { getRegionSnapshot, subscribeRegion } from "@shiro/ui-shared/region"
 import { DesktopStartupErrorScreen } from "@shiro/desktop-ui/screens/StartupError"
 import { MobileStartupErrorScreen } from "@shiro/mobile-ui/screens/StartupError"
 import {
+  makeBook,
   makeStartupDiagnostic,
   readyLocalState,
   startupFailedState,
 } from "../support/builders"
+import { FakeLibrary } from "../support/fake-library"
 import { tauriTestHost } from "../support/mock-tauri"
 import { renderWithProviders } from "../support/render"
 
@@ -255,6 +258,60 @@ describe("StartupError screens and SettingsDialog", () => {
 
       await user.click(screen.getByRole("button", { name: "Exit App" }))
       expect(tauriTestHost.invokeCalls("exit_app")).toHaveLength(1)
+    })
+
+    it("resets RegionStore and reconnects subscriptions when SettingsDialog switches library folder", async () => {
+      const libBefore = new FakeLibrary().seedBooks([
+        makeBook({ id: "b-before", title: "Old Root Book" }),
+      ])
+      tauriTestHost.attachLibrary(libBefore)
+      tauriTestHost.onInvoke("get_bootstrap_state", () =>
+        readyLocalState({
+          canPickLibraryDir: true,
+          defaultLibraryRoot: "/old/lib",
+          configuredLibraryRoot: "/old/lib",
+        })
+      )
+      tauriTestHost.onInvoke("pick_library_dir", () => "/new/lib")
+
+      const libAfter = new FakeLibrary().seedBooks([
+        makeBook({ id: "b-after", title: "New Root Book" }),
+      ])
+      tauriTestHost.onInvoke("update_settings", () => {
+        tauriTestHost.attachLibrary(libAfter)
+        return readyLocalState({
+          canPickLibraryDir: true,
+          defaultLibraryRoot: "/old/lib",
+          configuredLibraryRoot: "/new/lib",
+        })
+      })
+
+      const unsubscribe = subscribeRegion({ kind: "bookshelf" }, () => {})
+      try {
+        await waitFor(() => {
+          expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe(
+            "b-before"
+          )
+        })
+
+        const { user } = renderWithProviders(
+          <SettingsDialog open onOpenChange={() => {}} />,
+          { withRuntime: true }
+        )
+
+        await screen.findByRole("dialog")
+        await user.click(screen.getByRole("button", { name: "Change Folder" }))
+        await screen.findByText("/new/lib")
+        await user.click(screen.getByRole("button", { name: "Save" }))
+
+        await waitFor(() => {
+          expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe(
+            "b-after"
+          )
+        })
+      } finally {
+        unsubscribe()
+      }
     })
 
     it("hides library folder picker and omits Save and Close buttons on mobile while applying language and theme live", async () => {

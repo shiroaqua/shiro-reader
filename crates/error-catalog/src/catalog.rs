@@ -94,7 +94,7 @@ define_error_catalog! {
     BookInvalidSubtitle => (2021, "library.book.invalid_subtitle", "副标题格式无效。", "Invalid book subtitle format."),
     BookInvalidAuthor => (2022, "library.book.invalid_author", "作者格式无效。", "Invalid book author format."),
 
-    // Library book file (2101..2108, 2116)
+    // Library book file (2101..2109, 2116)
     BookFileImportConflict => (2101, "library.book.file.import.conflict", "文件导入冲突，请重试。", "File import conflict. Please try again."),
     BookFileAlreadyExists => (2102, "library.book.file.already_exists", "书籍文件已存在。", "The book file already exists."),
     BookFileInvalidHashFormat => (2103, "library.book.file.invalid_hash_format", "文件哈希格式无效。", "Invalid file hash format."),
@@ -103,6 +103,7 @@ define_error_catalog! {
     BookFileUnsupported => (2106, "library.book.file.unsupported", "不支持此书籍文件格式。", "This book file format is not supported."),
     BookFileImportTimeout => (2107, "library.book.file.import.timeout", "文件导入超时，请重试。", "File import timed out. Please try again."),
     BookFileSizeMismatch => (2108, "library.book.file.size_mismatch", "导入文件实际大小与声明大小不一致。", "The imported file size does not match the declared size."),
+    BookFileNotDownloaded => (2109, "library.book.file.not_downloaded", "书籍文件尚未下载到本地。", "The book file has not been downloaded to this device."),
     BookFileRangeNotSatisfiable => (2116, "library.book.file.range_not_satisfiable", "请求的文件字节范围超出有效长度。", "The requested file byte range is not satisfiable."),
 
     // Library tag (2201..2216, 2218)
@@ -124,7 +125,7 @@ define_error_catalog! {
     TagInvalidMove => (2216, "library.tag.invalid_move", "不能将标签移动到自身或其子标签下。", "A tag cannot be moved under itself or one of its descendants."),
     TagSiblingNameConflict => (2218, "library.tag.sibling_name_conflict", "同级标签不能使用相同名称。", "Tags at the same level must have different names."),
 
-    // Library book locator & section query (2301..2310)
+    // Library book locator (2301..2308, 2310)
     BookInvalidReadingUnitOffset => (2301, "library.book.invalid_reading_unit_offset", "阅读单元偏移无效，必须在 [0.0, 1.0] 范围内。", "Invalid reading unit offset. Must be within [0.0, 1.0]."),
     BookInvalidProgression => (2302, "library.book.invalid_progression", "书籍阅读进度无效，必须在 [0.0, 1.0] 范围内。", "Invalid book progression. Must be within [0.0, 1.0]."),
     BookInvalidEpubResourcePath => (2303, "library.book.invalid_epub_resource_path", "EPUB 资源路径格式无效。", "Invalid EPUB resource path."),
@@ -133,7 +134,6 @@ define_error_catalog! {
     BookInvalidPdfDestination => (2306, "library.book.invalid_pdf_destination", "PDF 目标位置或页码无效。", "Invalid PDF destination or page index."),
     BookInvalidNormalizedRect => (2307, "library.book.invalid_normalized_rect", "PDF 归一化矩形坐标无效。", "Invalid PDF normalized rectangle coordinates."),
     BookInvalidPdfSelection => (2308, "library.book.invalid_pdf_selection", "PDF 选区目标无效。", "Invalid PDF selection target."),
-    BookConflictingSectionFilter => (2309, "library.book.conflicting_section_filter", "章节路径与 PDF 页码过滤参数不能同时传入。", "Cannot specify both href and page_index filters."),
     BookLocatorFormatMismatch => (2310, "library.book.locator_format_mismatch", "定位器格式与书籍类型不匹配。", "Locator format does not match the book type."),
 
     // Library bookmark (2351..2355)
