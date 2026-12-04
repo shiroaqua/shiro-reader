@@ -12,14 +12,19 @@ use shiro_core::{
             commands::{
                 AddBookmarkCommand, AddHighlightCommand, ArchiveBooksCommand,
                 ChangeBookmarkLabelCommand, ClearBookmarkLabelCommand, EditBookMetadataCommand,
-                PurgeArchivedBooksCommand, RemoveBookmarkCommand, RemoveHighlightCommand,
-                RenameBookCommand, RestoreBookCommand, RestyleHighlightCommand,
+                MoveBooksToGroupCommand, PurgeArchivedBooksCommand, RemoveBookmarkCommand,
+                RemoveHighlightCommand, RenameBookCommand, RestoreBookCommand,
+                RestyleHighlightCommand,
             },
             dto::{
                 BookFileDescriptor, BookNavigationOutput, BookSyncState, BookmarkLocatorDto,
                 HighlightAppearanceDto, HighlightLocatorDto,
             },
             queries::{GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookNavigationQuery},
+        },
+        group::commands::{
+            ArchiveGroupCommand, CreateGroupCommand, DissolveGroupCommand, MoveGroupCommand,
+            PurgeArchivedGroupsCommand, RenameGroupCommand, RestoreGroupCommand,
         },
         ports::CoverByteStream,
         tag::commands::{
@@ -1606,6 +1611,140 @@ impl ClientRuntime {
         self.require_ready_library()?
             .tag_command_service()
             .unbind_book_tag(UnbindBookTagCommand { book_id, tag_id })
+            .await
+            .map_err(|err| {
+                self.error_dispatcher
+                    .dispatch_operation(ErrorCode::from(&err))
+            })
+    }
+
+    // -------------------------------------------------------------------------
+    // Book Group Operations
+    // -------------------------------------------------------------------------
+
+    pub async fn create_group(
+        &self,
+        id: String,
+        name: String,
+        parent_id: Option<String>,
+    ) -> Result<(), CommandErrorPayload> {
+        self.require_ready_library()?
+            .group_command_service()
+            .create_group(CreateGroupCommand::with_id(id, name, parent_id))
+            .await
+            .map_err(|err| {
+                self.error_dispatcher
+                    .dispatch_operation(ErrorCode::from(&err))
+            })
+    }
+
+    pub async fn rename_group(
+        &self,
+        id: String,
+        name: String,
+    ) -> Result<(), CommandErrorPayload> {
+        self.require_ready_library()?
+            .group_command_service()
+            .rename_group(RenameGroupCommand { id, name })
+            .await
+            .map_err(|err| {
+                self.error_dispatcher
+                    .dispatch_operation(ErrorCode::from(&err))
+            })
+    }
+
+    pub async fn move_group(
+        &self,
+        id: String,
+        parent_id: Option<String>,
+    ) -> Result<(), CommandErrorPayload> {
+        self.require_ready_library()?
+            .group_command_service()
+            .move_group(MoveGroupCommand { id, parent_id })
+            .await
+            .map_err(|err| {
+                self.error_dispatcher
+                    .dispatch_operation(ErrorCode::from(&err))
+            })
+    }
+
+    pub async fn dissolve_group(&self, id: String) -> Result<(), CommandErrorPayload> {
+        self.require_ready_library()?
+            .group_command_service()
+            .dissolve_group(DissolveGroupCommand { id })
+            .await
+            .map_err(|err| {
+                self.error_dispatcher
+                    .dispatch_operation(ErrorCode::from(&err))
+            })
+    }
+
+    pub async fn archive_group(&self, id: String) -> Result<Vec<String>, CommandErrorPayload> {
+        let book_ids = self
+            .require_ready_library()?
+            .group_command_service()
+            .archive_group(ArchiveGroupCommand { id })
+            .await
+            .map_err(|err| {
+                self.error_dispatcher
+                    .dispatch_operation(ErrorCode::from(&err))
+            })?;
+        let book_id_strings: Vec<String> = book_ids.into_iter().map(|id| id.to_string()).collect();
+        if !book_id_strings.is_empty() {
+            self.epub_sessions.evict_books(&book_id_strings);
+        }
+        Ok(book_id_strings)
+    }
+
+    /// Restores top-level archived groups one by one on a best-effort basis, emitting one
+    /// localized `shiro://error` event per failed item with matching `operation_id`/`item_id`.
+    pub async fn restore_groups(&self, ids: Vec<String>) -> Result<(), CommandErrorPayload> {
+        let lib = self.require_ready_library()?;
+        let op = Uuid::new_v4().to_string();
+        let service = lib.group_command_service();
+
+        for id in ids {
+            if let Err(err) = service
+                .restore_group(RestoreGroupCommand { id: id.clone() })
+                .await
+            {
+                let _ = self
+                    .error_dispatcher
+                    .dispatch(ErrorCode::from(&err), op.clone(), Some(id));
+            }
+        }
+
+        Ok(())
+    }
+
+    pub async fn purge_archived_groups(
+        &self,
+        ids: Vec<String>,
+    ) -> Result<Vec<String>, CommandErrorPayload> {
+        let book_ids = self
+            .require_ready_library()?
+            .group_command_service()
+            .purge_archived_groups(PurgeArchivedGroupsCommand { ids })
+            .await
+            .map_err(|err| {
+                self.error_dispatcher
+                    .dispatch_operation(ErrorCode::from(&err))
+            })?;
+        let book_id_strings: Vec<String> = book_ids.into_iter().map(|id| id.to_string()).collect();
+        if !book_id_strings.is_empty() {
+            self.epub_sessions.evict_books(&book_id_strings);
+        }
+        Ok(book_id_strings)
+    }
+
+    pub async fn move_books_to_group(
+        &self,
+        book_ids: Vec<String>,
+        group_id: Option<String>,
+    ) -> Result<(), CommandErrorPayload> {
+        self.require_ready_library()?
+            .book_command_service()
+            .move_books_to_group(MoveBooksToGroupCommand { book_ids, group_id })
             .await
             .map_err(|err| {
                 self.error_dispatcher

@@ -6,11 +6,13 @@ use crate::{
             errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
             file::errors::BookFileApplicationError,
         },
-        ports::{BookFileStorageError, BookRepositoryError, TagRepositoryError},
+        group::errors::GroupApplicationError,
+        ports::{BookFileStorageError, BookRepositoryError, GroupRepositoryError, TagRepositoryError},
         tag::errors::TagApplicationError,
     },
     domain::library::{
         book::errors::{BookDomainError, BookMetadataDomainError, BookmarkDomainError},
+        group::errors::GroupDomainError,
         span::errors::BookSpanDomainError,
         tag::errors::TagDomainError,
     },
@@ -23,6 +25,9 @@ pub enum LibraryApplicationError {
 
     #[error("Book file error: {0}")]
     BookFile(#[from] BookFileApplicationError),
+
+    #[error("Group error: {0}")]
+    Group(#[from] GroupApplicationError),
 
     #[error("Tag error: {0}")]
     Tag(#[from] TagApplicationError),
@@ -43,6 +48,7 @@ impl From<BookDomainError> for BookApplicationError {
             BookDomainError::TitleUnchanged => Self::TitleUnchanged,
             BookDomainError::AlreadyArchived => Self::AlreadyArchived,
             BookDomainError::NotArchived => Self::NotArchived,
+            BookDomainError::ArchivedWithGroup => Self::ArchivedWithGroup,
             BookDomainError::InvalidReadingUnitOffset => Self::InvalidReadingUnitOffset,
             BookDomainError::InvalidBookProgression => Self::InvalidBookProgression,
             BookDomainError::InvalidEpubResourcePath => Self::InvalidEpubResourcePath,
@@ -107,6 +113,9 @@ impl From<BookRepositoryError> for LibraryApplicationError {
     fn from(error: BookRepositoryError) -> Self {
         match error {
             BookRepositoryError::NotFound => Self::Book(BookApplicationError::NotFound),
+            BookRepositoryError::GroupNotFound => {
+                Self::Group(GroupApplicationError::Domain(GroupDomainError::NotFound))
+            }
             BookRepositoryError::TitleConflict => Self::Book(BookApplicationError::TitleConflict),
             BookRepositoryError::BookmarkNotFound => {
                 Self::Bookmark(BookmarkApplicationError::NotFound)
@@ -118,6 +127,30 @@ impl From<BookRepositoryError> for LibraryApplicationError {
                 Self::Highlight(HighlightApplicationError::NotFound)
             }
             BookRepositoryError::Storage(error) => Self::Book(BookApplicationError::Storage(error)),
+        }
+    }
+}
+
+impl From<GroupDomainError> for LibraryApplicationError {
+    fn from(error: GroupDomainError) -> Self {
+        Self::Group(error.into())
+    }
+}
+
+impl From<GroupRepositoryError> for LibraryApplicationError {
+    fn from(error: GroupRepositoryError) -> Self {
+        match error {
+            GroupRepositoryError::NotFound => {
+                Self::Group(GroupApplicationError::Domain(GroupDomainError::NotFound))
+            }
+            GroupRepositoryError::ParentNotFound => Self::Group(GroupApplicationError::ParentNotFound),
+            GroupRepositoryError::SiblingNameConflict => {
+                Self::Group(GroupApplicationError::SiblingNameConflict)
+            }
+            GroupRepositoryError::BookTitleConflict => {
+                Self::Book(BookApplicationError::TitleConflict)
+            }
+            GroupRepositoryError::Storage(error) => Self::Group(GroupApplicationError::Storage(error)),
         }
     }
 }

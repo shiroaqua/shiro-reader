@@ -9,6 +9,10 @@ export const library = {
         tauriBridge.bookMetadataEdit(id, metadata),
       archive: (id: string) => tauriBridge.booksArchive([id]),
       archiveBatch: (ids: string[]) => tauriBridge.booksArchive(ids),
+      moveToGroup: (id: string, groupId: string | null) =>
+        tauriBridge.booksMoveToGroup([id], groupId),
+      moveBatchToGroup: (ids: string[], groupId: string | null) =>
+        tauriBridge.booksMoveToGroup(ids, groupId),
       bindTag: (...args: Parameters<(typeof tauriBridge)["bookTagBind"]>) =>
         tauriBridge.bookTagBind(...args),
       unbindTag: (id: string, tagId: string) =>
@@ -17,7 +21,20 @@ export const library = {
     archive: {
       restoreBatch: (ids: string[]) => tauriBridge.archivedBooksRestore(ids),
       purgeBatch: (ids: string[]) => tauriBridge.archivedBooksPurge(ids),
+      restoreGroupsBatch: (ids: string[]) =>
+        tauriBridge.archivedGroupsRestore(ids),
+      purgeGroupsBatch: (ids: string[]) =>
+        tauriBridge.archivedGroupsPurge(ids),
     },
+  },
+  group: {
+    create: (...args: Parameters<(typeof tauriBridge)["groupCreate"]>) =>
+      tauriBridge.groupCreate(...args),
+    rename: (id: string, name: string) => tauriBridge.groupRename(id, name),
+    move: (id: string, parentId: string | null) =>
+      tauriBridge.groupMove(id, parentId),
+    dissolve: (id: string) => tauriBridge.groupDissolve(id),
+    archive: (id: string) => tauriBridge.groupArchive(id),
   },
   tag: {
     define: (...args: Parameters<(typeof tauriBridge)["tagDefine"]>) =>

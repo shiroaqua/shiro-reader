@@ -9,11 +9,15 @@ import type { RustErrorEvent } from "@shiro/ui-shared/lib/error-notifications"
 import type { Locale } from "@shiro/ui-shared/lib/i18n"
 import type {
   ArchivedBook,
+  ArchivedBookItem,
+  ArchivedGroupItem,
   Book,
   BookDetail,
+  BookGroup,
   BookMetadata,
   BookTag,
   BookTagIndexEntry,
+  GroupTreeNode,
   Tag,
   TagTreeNode,
 } from "@shiro/ui-shared/lib/types"
@@ -123,6 +127,11 @@ const ERROR_CATALOG_DEFAULTS: Readonly<Record<string, CatalogErrorSpec>> = {
     zh: "作者格式无效。",
     en: "Invalid book author format.",
   },
+  "library.book.archived_with_group": {
+    code: 2023,
+    zh: "该书籍随所属分组一同在回收站中，请直接恢复或清理该分组。",
+    en: "This book was moved to the recycle bin as part of a group. Restore or delete the group instead.",
+  },
   "library.book.file.not_found": {
     code: 2105,
     zh: "书籍文件不存在。",
@@ -198,6 +207,61 @@ const ERROR_CATALOG_DEFAULTS: Readonly<Record<string, CatalogErrorSpec>> = {
     zh: "同级标签不能使用相同名称。",
     en: "Tags at the same level must have different names.",
   },
+  "library.group.invalid_id": {
+    code: 2251,
+    zh: "分组 ID 无效。",
+    en: "Invalid group ID.",
+  },
+  "library.group.missing_name": {
+    code: 2252,
+    zh: "请输入分组名称。",
+    en: "Please enter a group name.",
+  },
+  "library.group.invalid_name_format": {
+    code: 2253,
+    zh: "分组名称格式无效，不能包含斜杠、反斜杠、控制字符或首尾空白。",
+    en: "Invalid group name. Names cannot contain slashes, backslashes, control characters, or leading/trailing whitespace.",
+  },
+  "library.group.name_unchanged": {
+    code: 2254,
+    zh: "分组名称未发生变化。",
+    en: "The group name has not changed.",
+  },
+  "library.group.not_found": {
+    code: 2255,
+    zh: "分组不存在。",
+    en: "Group not found.",
+  },
+  "library.group.parent_not_found": {
+    code: 2256,
+    zh: "父分组不存在，请刷新后重试。",
+    en: "Parent group not found. Please refresh and try again.",
+  },
+  "library.group.invalid_move": {
+    code: 2257,
+    zh: "不能将分组移动到自身或其子分组下。",
+    en: "A group cannot be moved under itself or one of its descendants.",
+  },
+  "library.group.sibling_name_conflict": {
+    code: 2258,
+    zh: "同级分组不能使用相同名称。",
+    en: "Groups at the same level must have different names.",
+  },
+  "library.group.already_archived": {
+    code: 2259,
+    zh: "分组已在回收站中。",
+    en: "The group is already in the recycle bin.",
+  },
+  "library.group.not_archived": {
+    code: 2260,
+    zh: "分组不在回收站中。",
+    en: "The group is not in the recycle bin.",
+  },
+  "library.group.archived_with_parent": {
+    code: 2261,
+    zh: "该子分组随父分组一同在回收站中，请直接恢复或清理顶层归档分组。",
+    en: "This subgroup was moved to the recycle bin with a parent group. Restore or delete the top-level archived group instead.",
+  },
   "client.config.invalid": {
     code: 3002,
     zh: "客户端配置文件损坏或格式无效，请检查或重新完成设置。",
@@ -265,6 +329,7 @@ export function makeBook(overrides: Partial<Book> = {}): Book {
     file_size: 1_048_576,
     sync_state: "local_only",
     has_local_file: true,
+    group_id: null,
     created_at: overrides.created_at ?? timestamp,
     updated_at: timestamp,
     ...overrides,
@@ -311,6 +376,72 @@ export function makeArchivedBook(
 
 export const buildArchivedBook = makeArchivedBook
 
+export function makeArchivedBookItem(
+  overrides: Partial<ArchivedBook> = {}
+): ArchivedBookItem {
+  return {
+    kind: "book",
+    ...makeArchivedBook(overrides),
+  }
+}
+
+export const buildArchivedBookItem = makeArchivedBookItem
+
+export function makeArchivedGroupItem(
+  overrides: Partial<Omit<ArchivedGroupItem, "kind">> = {}
+): ArchivedGroupItem {
+  const id = overrides.id ?? nextId("group")
+  const timestamp = overrides.updated_at ?? "2026-01-15T10:00:00.000Z"
+  return {
+    kind: "group",
+    id,
+    name: `Group ${id}`,
+    parent_id: null,
+    created_at: overrides.created_at ?? timestamp,
+    updated_at: timestamp,
+    archived_at: overrides.archived_at ?? "2026-01-20T12:00:00.000Z",
+    child_group_count: 0,
+    book_count: 0,
+    preview_books: [],
+    ...overrides,
+  }
+}
+
+export const buildArchivedGroupItem = makeArchivedGroupItem
+
+export function makeBookGroup(
+  overrides: Partial<BookGroup> = {}
+): BookGroup {
+  const id = overrides.id ?? nextId("group")
+  const timestamp = overrides.updated_at ?? "2026-01-15T10:00:00.000Z"
+  return {
+    id,
+    name: `Group ${id}`,
+    parent_id: null,
+    created_at: overrides.created_at ?? timestamp,
+    updated_at: timestamp,
+    ...overrides,
+  }
+}
+
+export const buildBookGroup = makeBookGroup
+
+export function makeGroupTreeNode(
+  overrides: Partial<GroupTreeNode> = {}
+): GroupTreeNode {
+  const { children = [], ...groupOverrides } = overrides
+  const group = makeBookGroup(groupOverrides)
+  return {
+    ...group,
+    children: children.map((child) => ({
+      ...child,
+      parent_id: child.parent_id ?? group.id,
+    })),
+  }
+}
+
+export const buildGroupTreeNode = makeGroupTreeNode
+
 export function makeBookDetail(
   overrides: Partial<BookDetail> & { readonly book_id?: string | undefined } = {}
 ): BookDetail {
@@ -324,6 +455,7 @@ export function makeBookDetail(
   return {
     title: `Book ${resolvedBookId}`,
     file_hash: `hash-${resolvedBookId}`,
+    group_id: null,
     metadata,
     tags: tags ? tags.map((tag) => ({ ...tag })) : [],
     sync_state: "local_only",

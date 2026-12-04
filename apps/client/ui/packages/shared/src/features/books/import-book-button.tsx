@@ -7,7 +7,11 @@ import {
 } from "@shiro/ui-shared/features/books/book-import-store"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 
-export function ImportBookButton() {
+export function ImportBookButton({
+  iconOnly = false,
+}: {
+  iconOnly?: boolean | undefined
+} = {}) {
   const { t } = useTranslation()
   const runtime = useOptionalAppRuntime()
   const bootstrap = runtime?.bootstrap ?? null
@@ -15,6 +19,30 @@ export function ImportBookButton() {
 
   if (bootstrap?.canImportBooks === false) {
     return null
+  }
+
+  const label = t("local.book.import")
+  const icon = pickerOpening ? (
+    <LoaderCircle aria-hidden="true" className="animate-spin" />
+  ) : (
+    <Upload aria-hidden="true" />
+  )
+
+  if (iconOnly) {
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        size="icon-sm"
+        aria-label={label}
+        title={label}
+        disabled={pickerOpening}
+        aria-busy={pickerOpening}
+        onClick={() => void pickAndEnqueueBooks()}
+      >
+        {icon}
+      </Button>
+    )
   }
 
   return (
@@ -25,12 +53,8 @@ export function ImportBookButton() {
       aria-busy={pickerOpening}
       onClick={() => void pickAndEnqueueBooks()}
     >
-      {pickerOpening ? (
-        <LoaderCircle aria-hidden="true" className="animate-spin" />
-      ) : (
-        <Upload aria-hidden="true" />
-      )}
-      {t("local.book.import")}
+      {icon}
+      {label}
     </Button>
   )
 }

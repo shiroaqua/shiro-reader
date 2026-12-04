@@ -2,8 +2,10 @@ import {
   CommandError,
   isCommandErrorPayload,
   type CommandErrorPayload,
+  type GroupCreateInput,
   type ImportPanelSnapshot,
 } from "@shiro/ui-shared/api/tauri-bridge"
+import { validateGroupName } from "@shiro/ui-shared/lib/group-tree"
 import type {
   BookmarkItem,
   HighlightItem,
@@ -13,13 +15,17 @@ import type { Locale } from "@shiro/ui-shared/lib/i18n"
 import { isValueValid } from "@shiro/ui-shared/lib/tag-value-patterns"
 import type {
   ArchivedBook,
+  ArchivedGroupItem,
+  ArchivedItem,
   Book,
   BookDetail,
+  BookGroup,
   BookMetadata,
   BookSyncState,
   BookTag,
   BookTagIndexEntry,
   EditableBookMetadata,
+  GroupTreeNode,
   Tag,
   TagDefinitionInput,
   TagTreeNode,
@@ -61,6 +67,7 @@ export interface RegisterCloudBookInput {
   readonly book_type?: BookFormat | undefined
   readonly file_size?: number | undefined
   readonly page_count?: number | null | undefined
+  readonly group_id?: string | null | undefined
   readonly created_at?: string | undefined
   readonly updated_at?: string | undefined
   readonly metadata?: Partial<BookMetadata> | undefined
@@ -71,6 +78,12 @@ export class FakeLibrary implements LibraryRegionProvider {
   private books = new Map<string, Book>()
   private metadata = new Map<string, BookMetadata>()
   private archive = new Map<string, ArchivedBook>()
+  private archivedGroups = new Map<string, ArchivedGroupItem>()
+  private archivedGroupSubtrees = new Map<
+    string,
+    { childGroups: BookGroup[]; books: ArchivedBook[] }
+  >()
+  private groups = new Map<string, BookGroup>()
   private tags = new Map<string, Tag>()
   private bindings = new Map<string, Map<string, BookTag>>()
   private bookmarks = new Map<string, BookmarkItem[]>()
@@ -118,6 +131,7 @@ export class FakeLibrary implements LibraryRegionProvider {
         file_size: book.file_size ?? 1_048_576,
         sync_state: book.sync_state ?? "local_only",
         has_local_file: hasLocalFile,
+        group_id: book.group_id ?? null,
       }
       if (hasLocalFile) {
         this.localFileHashes.add(normalized.file_hash)
@@ -163,7 +177,7 @@ export class FakeLibrary implements LibraryRegionProvider {
   }
 
   seedArchive(items: readonly ArchivedBook[]): this {
-    const affectedRegions: LibraryRegion[] = [{ kind: "archived_books" }]
+    const affectedRegions: LibraryRegion[] = [{ kind: "archived_items" }]
     for (const item of items) {
       const hasLocalFile = item.has_local_file ?? true
       const normalized: ArchivedBook = {
@@ -172,6 +186,7 @@ export class FakeLibrary implements LibraryRegionProvider {
         file_size: item.file_size ?? 1_048_576,
         sync_state: item.sync_state ?? "local_only",
         has_local_file: hasLocalFile,
+        group_id: item.group_id ?? null,
       }
       if (hasLocalFile) {
         this.localFileHashes.add(normalized.file_hash)
@@ -182,6 +197,27 @@ export class FakeLibrary implements LibraryRegionProvider {
       affectedRegions.push({ kind: "book_detail", bookId: normalized.id })
     }
     this.notifyInvalidation(affectedRegions)
+    return this
+  }
+
+  seedArchivedGroups(items: readonly ArchivedGroupItem[]): this {
+    for (const item of items) {
+      this.archivedGroups.set(item.id, { ...item })
+    }
+    this.notifyInvalidation([{ kind: "archived_items" }])
+    return this
+  }
+
+  seedGroups(nodes: readonly GroupTreeNode[]): this {
+    const insert = (items: readonly GroupTreeNode[], parentId: string | null) => {
+      for (const node of items) {
+        const { children, ...group } = node
+        this.groups.set(group.id, { ...group, parent_id: parentId })
+        insert(children, group.id)
+      }
+    }
+    insert(nodes, null)
+    this.notifyInvalidation([{ kind: "group_tree" }])
     return this
   }
 
@@ -286,6 +322,7 @@ export class FakeLibrary implements LibraryRegionProvider {
       file_size: fileSize,
       sync_state: "cloud_synced",
       has_local_file: hasLocalFile,
+      group_id: input.group_id ?? null,
       created_at: input.created_at ?? timestamp,
       updated_at: timestamp,
     }
@@ -341,7 +378,7 @@ export class FakeLibrary implements LibraryRegionProvider {
       }
     }
     this.notifyInvalidation(
-      [{ kind: "bookshelf" }, { kind: "archived_books" }],
+      [{ kind: "bookshelf" }, { kind: "archived_items" }],
       { includeAllActiveBookDetails: true }
     )
     return this
@@ -360,7 +397,7 @@ export class FakeLibrary implements LibraryRegionProvider {
       }
     }
     this.notifyInvalidation(
-      [{ kind: "bookshelf" }, { kind: "archived_books" }],
+      [{ kind: "bookshelf" }, { kind: "archived_items" }],
       { includeAllActiveBookDetails: true }
     )
     return this
@@ -385,7 +422,7 @@ export class FakeLibrary implements LibraryRegionProvider {
     })
     this.notifyInvalidation([
       { kind: "bookshelf" },
-      { kind: "archived_books" },
+      { kind: "archived_items" },
       { kind: "book_detail", bookId: id },
     ])
   }
@@ -404,7 +441,7 @@ export class FakeLibrary implements LibraryRegionProvider {
       })
       this.notifyInvalidation([
         { kind: "bookshelf" },
-        { kind: "archived_books" },
+        { kind: "archived_items" },
         { kind: "book_detail", bookId: id },
       ])
       return
@@ -423,7 +460,7 @@ export class FakeLibrary implements LibraryRegionProvider {
       })
       this.notifyInvalidation([
         { kind: "bookshelf" },
-        { kind: "archived_books" },
+        { kind: "archived_items" },
         { kind: "book_detail", bookId: id },
       ])
       return
@@ -510,6 +547,14 @@ export class FakeLibrary implements LibraryRegionProvider {
     return [...this.archive.values()].map((item) => ({ ...item }))
   }
 
+  getGroups(): BookGroup[] {
+    return [...this.groups.values()].map((item) => ({ ...item }))
+  }
+
+  getArchivedGroups(): ArchivedGroupItem[] {
+    return [...this.archivedGroups.values()].map((item) => ({ ...item }))
+  }
+
   getTags(): Tag[] {
     return [...this.tags.values()].map((tag) => ({ ...tag }))
   }
@@ -538,8 +583,18 @@ export class FakeLibrary implements LibraryRegionProvider {
     return this.getBooks()
   }
 
-  projectArchivedBooks(): ArchivedBook[] {
-    return this.getArchive()
+  projectArchivedItems(): ArchivedItem[] {
+    return [
+      ...[...this.archivedGroups.values()].map((item) => ({ ...item })),
+      ...[...this.archive.values()].map((item) => ({
+        kind: "book" as const,
+        ...item,
+      })),
+    ]
+  }
+
+  projectGroupTree(): GroupTreeNode[] {
+    return this.buildGroupTree(null)
   }
 
   projectTagTree(): TagTreeNode[] {
@@ -568,6 +623,7 @@ export class FakeLibrary implements LibraryRegionProvider {
     return {
       title: book.title,
       file_hash: book.file_hash,
+      group_id: book.group_id,
       metadata: this.ensureMetadataForBook(book),
       tags: this.getBookTags(bookId),
       sync_state: book.sync_state,
@@ -641,6 +697,18 @@ export class FakeLibrary implements LibraryRegionProvider {
         itemId: id,
       })
     }
+    for (const existing of this.books.values()) {
+      if (
+        existing.id !== id &&
+        existing.group_id === current.group_id &&
+        existing.title === trimmed
+      ) {
+        throw this.dispatchCommandError({
+          key: "library.book.title_conflict",
+          itemId: id,
+        })
+      }
+    }
     const updatedAt = new Date().toISOString()
     this.books.set(id, {
       ...current,
@@ -653,7 +721,7 @@ export class FakeLibrary implements LibraryRegionProvider {
     }
     this.notifyInvalidation([
       { kind: "bookshelf" },
-      { kind: "archived_books" },
+      { kind: "archived_items" },
       { kind: "book_detail", bookId: id },
     ])
   }
@@ -680,19 +748,10 @@ export class FakeLibrary implements LibraryRegionProvider {
 
   booksArchive = async (ids: string[]): Promise<void> => {
     const selected = ids.map((id) => this.requireBook(id))
-    for (const book of selected) {
-      if (book.sync_state === "cloud_synced" && !book.has_local_file) {
-        throw this.dispatchCommandError({
-          code: 2109,
-          key: "library.book.file.not_downloaded",
-          itemId: book.id,
-        })
-      }
-    }
     const archivedAt = new Date().toISOString()
     const affectedRegions: LibraryRegion[] = [
       { kind: "bookshelf" },
-      { kind: "archived_books" },
+      { kind: "archived_items" },
       { kind: "bookshelf_tag_index" },
     ]
     for (const book of selected) {
@@ -723,8 +782,17 @@ export class FakeLibrary implements LibraryRegionProvider {
         continue
       }
       let restoredTitle: string
+      const targetGroupId =
+        archived.group_id !== null && this.groups.has(archived.group_id)
+          ? archived.group_id
+          : null
       try {
-        restoredTitle = this.resolveRestoreTitle(archived.title, operationId, id)
+        restoredTitle = this.resolveRestoreTitle(
+          archived.title,
+          targetGroupId,
+          operationId,
+          id
+        )
       } catch (error) {
         if (error instanceof CommandError) {
           continue
@@ -735,12 +803,13 @@ export class FakeLibrary implements LibraryRegionProvider {
       this.archive.delete(id)
       this.books.set(id, {
         ...book,
+        group_id: targetGroupId,
         title: restoredTitle,
         updated_at: archivedAt,
       })
       this.notifyInvalidation([
         { kind: "bookshelf" },
-        { kind: "archived_books" },
+        { kind: "archived_items" },
         { kind: "bookshelf_tag_index" },
         { kind: "book_detail", bookId: id },
         { kind: "book_bookmarks", bookId: id },
@@ -760,7 +829,426 @@ export class FakeLibrary implements LibraryRegionProvider {
       this.bookmarks.delete(id)
       this.highlights.delete(id)
     }
-    this.notifyInvalidation([{ kind: "archived_books" }])
+    this.notifyInvalidation([{ kind: "archived_items" }])
+  }
+
+  groupCreate = async (input: GroupCreateInput): Promise<void> => {
+    const nameError = validateGroupName(input.name)
+    if (nameError === "empty") {
+      throw this.dispatchCommandError({
+        key: "library.group.missing_name",
+      })
+    }
+    if (nameError === "invalid_format") {
+      throw this.dispatchCommandError({
+        key: "library.group.invalid_name_format",
+      })
+    }
+    if (input.parent_id !== null && !this.groups.has(input.parent_id)) {
+      throw this.dispatchCommandError({
+        key: "library.group.parent_not_found",
+        itemId: input.parent_id,
+      })
+    }
+    this.ensureNoGroupSiblingConflict(input.parent_id, input.name, null)
+    const now = new Date().toISOString()
+    const created: BookGroup = {
+      id: input.id ?? nextId("group"),
+      name: input.name,
+      parent_id: input.parent_id,
+      created_at: now,
+      updated_at: now,
+    }
+    this.groups.set(created.id, created)
+    this.notifyInvalidation([{ kind: "group_tree" }])
+  }
+
+  groupRename = async (id: string, name: string): Promise<void> => {
+    const current = this.requireActiveGroup(id)
+    const nameError = validateGroupName(name)
+    if (nameError === "empty") {
+      throw this.dispatchCommandError({
+        key: "library.group.missing_name",
+        itemId: id,
+      })
+    }
+    if (nameError === "invalid_format") {
+      throw this.dispatchCommandError({
+        key: "library.group.invalid_name_format",
+        itemId: id,
+      })
+    }
+    if (current.name === name) {
+      throw this.dispatchCommandError({
+        key: "library.group.name_unchanged",
+        itemId: id,
+      })
+    }
+    this.ensureNoGroupSiblingConflict(current.parent_id, name, id)
+    this.groups.set(id, {
+      ...current,
+      name,
+      updated_at: new Date().toISOString(),
+    })
+    this.notifyInvalidation([{ kind: "group_tree" }])
+  }
+
+  groupMove = async (id: string, parentId: string | null): Promise<void> => {
+    const current = this.requireActiveGroup(id)
+    if (parentId === id) {
+      throw this.dispatchCommandError({
+        key: "library.group.invalid_move",
+        itemId: id,
+      })
+    }
+    if (parentId !== null && !this.groups.has(parentId)) {
+      throw this.dispatchCommandError({
+        key: "library.group.parent_not_found",
+        itemId: parentId,
+      })
+    }
+    if (current.parent_id === parentId) {
+      throw this.dispatchCommandError({
+        key: "library.group.invalid_move",
+        itemId: id,
+      })
+    }
+    let ancestor = parentId
+    while (ancestor !== null) {
+      if (ancestor === id) {
+        throw this.dispatchCommandError({
+          key: "library.group.invalid_move",
+          itemId: id,
+        })
+      }
+      ancestor = this.groups.get(ancestor)?.parent_id ?? null
+    }
+    this.ensureNoGroupSiblingConflict(parentId, current.name, id)
+    this.groups.set(id, {
+      ...current,
+      parent_id: parentId,
+      updated_at: new Date().toISOString(),
+    })
+    this.notifyInvalidation([{ kind: "group_tree" }])
+  }
+
+  groupDissolve = async (id: string): Promise<void> => {
+    const current = this.requireActiveGroup(id)
+    const childGroups = [...this.groups.values()].filter(
+      (group) => group.parent_id === id
+    )
+    const directBooks = [...this.books.values()].filter(
+      (book) => book.group_id === id
+    )
+    for (const child of childGroups) {
+      this.ensureNoGroupSiblingConflict(current.parent_id, child.name, id)
+    }
+    const parentBooks = [...this.books.values()].filter(
+      (book) => book.group_id === current.parent_id
+    )
+    const parentTitles = new Set(parentBooks.map((book) => book.title))
+    for (const book of directBooks) {
+      if (parentTitles.has(book.title)) {
+        throw this.dispatchCommandError({
+          key: "library.book.title_conflict",
+          itemId: book.id,
+        })
+      }
+      parentTitles.add(book.title)
+    }
+    const now = new Date().toISOString()
+    for (const child of childGroups) {
+      this.groups.set(child.id, {
+        ...child,
+        parent_id: current.parent_id,
+        updated_at: now,
+      })
+    }
+    for (const book of directBooks) {
+      this.books.set(book.id, {
+        ...book,
+        group_id: current.parent_id,
+        updated_at: now,
+      })
+    }
+    let updatedArchived = false
+    for (const [bookId, archived] of this.archive.entries()) {
+      if (archived.group_id === id) {
+        this.archive.set(bookId, { ...archived, group_id: current.parent_id })
+        updatedArchived = true
+      }
+    }
+    for (const [groupId, archived] of this.archivedGroups.entries()) {
+      if (archived.parent_id === id) {
+        this.archivedGroups.set(groupId, {
+          ...archived,
+          parent_id: current.parent_id,
+        })
+        updatedArchived = true
+      }
+    }
+    this.groups.delete(id)
+    const affected: LibraryRegion[] = [{ kind: "group_tree" }]
+    if (directBooks.length > 0) {
+      affected.push(
+        { kind: "bookshelf" },
+        ...directBooks.map((book) => ({
+          kind: "book_detail" as const,
+          bookId: book.id,
+        }))
+      )
+    }
+    if (updatedArchived) {
+      affected.push({ kind: "archived_items" })
+    }
+    this.notifyInvalidation(affected)
+  }
+
+  groupArchive = async (id: string): Promise<void> => {
+    const rootGroup = this.requireActiveGroup(id)
+    const subtreeGroupIds = this.collectActiveGroupSubtreeIds(id)
+    const subtreeSet = new Set(subtreeGroupIds)
+    const childGroups = subtreeGroupIds
+      .filter((groupId) => groupId !== id)
+      .map((groupId) => this.groups.get(groupId)!)
+    const subordinateBooks = [...this.books.values()].filter(
+      (book) => book.group_id !== null && subtreeSet.has(book.group_id)
+    )
+    const archivedAt = new Date().toISOString()
+
+    for (const groupId of subtreeGroupIds) {
+      this.groups.delete(groupId)
+    }
+    const archivedSubordinateBooks: ArchivedBook[] = subordinateBooks.map(
+      (book) => {
+        this.books.delete(book.id)
+        return { ...book, archived_at: archivedAt }
+      }
+    )
+    const previewBooks = [...archivedSubordinateBooks]
+      .sort((a, b) => {
+        const aDepth = a.group_id === id ? 0 : 1
+        const bDepth = b.group_id === id ? 0 : 1
+        if (aDepth !== bDepth) return aDepth - bDepth
+        const timeDiff =
+          (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0)
+        return timeDiff || a.id.localeCompare(b.id)
+      })
+      .slice(0, 4)
+      .map((book) => ({
+        id: book.id,
+        has_local_file: book.has_local_file,
+      }))
+
+    this.archivedGroups.set(id, {
+      kind: "group",
+      ...rootGroup,
+      archived_at: archivedAt,
+      child_group_count: childGroups.length,
+      book_count: archivedSubordinateBooks.length,
+      preview_books: previewBooks,
+    })
+    this.archivedGroupSubtrees.set(id, {
+      childGroups,
+      books: archivedSubordinateBooks,
+    })
+
+    const affected: LibraryRegion[] = [
+      { kind: "group_tree" },
+      { kind: "archived_items" },
+    ]
+    if (archivedSubordinateBooks.length > 0) {
+      affected.push({ kind: "bookshelf" }, { kind: "bookshelf_tag_index" })
+      for (const book of archivedSubordinateBooks) {
+        affected.push(
+          { kind: "book_detail", bookId: book.id },
+          { kind: "book_bookmarks", bookId: book.id },
+          { kind: "book_highlights", bookId: book.id }
+        )
+      }
+    }
+    this.notifyInvalidation(affected)
+  }
+
+  archivedGroupsRestore = async (ids: string[]): Promise<void> => {
+    const operationId = nextId("op")
+    for (const id of ids) {
+      const archived = this.archivedGroups.get(id)
+      if (!archived) {
+        const key = this.groups.has(id)
+          ? "library.group.not_archived"
+          : this.isSubordinateArchivedGroup(id)
+            ? "library.group.archived_with_parent"
+            : "library.group.not_found"
+        this.dispatchCommandError({
+          operationId,
+          key,
+          itemId: id,
+        })
+        continue
+      }
+
+      const targetParentId =
+        archived.parent_id !== null && this.groups.has(archived.parent_id)
+          ? archived.parent_id
+          : null
+      const restoredName = this.resolveRestoreGroupName(
+        archived.name,
+        targetParentId,
+        operationId,
+        id
+      )
+      const subtree = this.archivedGroupSubtrees.get(id)
+      const now = new Date().toISOString()
+
+      this.archivedGroups.delete(id)
+      this.archivedGroupSubtrees.delete(id)
+      this.groups.set(id, {
+        id: archived.id,
+        name: restoredName,
+        parent_id: targetParentId,
+        created_at: archived.created_at,
+        updated_at: now,
+      })
+
+      const restoredBooks = subtree?.books ?? []
+      for (const child of subtree?.childGroups ?? []) {
+        this.groups.set(child.id, { ...child, updated_at: now })
+      }
+      for (const archivedBook of restoredBooks) {
+        this.books.set(archivedBook.id, {
+          id: archivedBook.id,
+          title: archivedBook.title,
+          file_hash: archivedBook.file_hash,
+          book_type: archivedBook.book_type,
+          file_size: archivedBook.file_size,
+          sync_state: archivedBook.sync_state,
+          has_local_file: archivedBook.has_local_file,
+          group_id: archivedBook.group_id,
+          created_at: archivedBook.created_at,
+          updated_at: now,
+        })
+      }
+
+      const affected: LibraryRegion[] = [
+        { kind: "group_tree" },
+        { kind: "archived_items" },
+      ]
+      if (restoredBooks.length > 0) {
+        affected.push({ kind: "bookshelf" }, { kind: "bookshelf_tag_index" })
+        for (const book of restoredBooks) {
+          affected.push(
+            { kind: "book_detail", bookId: book.id },
+            { kind: "book_bookmarks", bookId: book.id },
+            { kind: "book_highlights", bookId: book.id }
+          )
+        }
+      }
+      this.notifyInvalidation(affected)
+    }
+  }
+
+  archivedGroupsPurge = async (ids: string[]): Promise<void> => {
+    for (const id of ids) {
+      if (!this.archivedGroups.has(id)) {
+        const key = this.groups.has(id)
+          ? "library.group.not_archived"
+          : this.isSubordinateArchivedGroup(id)
+            ? "library.group.archived_with_parent"
+            : "library.group.not_found"
+        throw this.dispatchCommandError({
+          key,
+          itemId: id,
+        })
+      }
+    }
+
+    const deletedGroupIds = new Set<string>(ids)
+    for (const id of ids) {
+      const subtree = this.archivedGroupSubtrees.get(id)
+      for (const child of subtree?.childGroups ?? []) {
+        deletedGroupIds.add(child.id)
+      }
+    }
+
+    for (const [bookId, archived] of this.archive.entries()) {
+      if (archived.group_id !== null && deletedGroupIds.has(archived.group_id)) {
+        this.archive.set(bookId, { ...archived, group_id: null })
+      }
+    }
+    for (const [groupId, archived] of this.archivedGroups.entries()) {
+      if (
+        !deletedGroupIds.has(groupId) &&
+        archived.parent_id !== null &&
+        deletedGroupIds.has(archived.parent_id)
+      ) {
+        this.archivedGroups.set(groupId, { ...archived, parent_id: null })
+      }
+    }
+
+    for (const id of ids) {
+      const subtree = this.archivedGroupSubtrees.get(id)
+      for (const book of subtree?.books ?? []) {
+        this.metadata.delete(book.id)
+        this.bindings.delete(book.id)
+        this.bookmarks.delete(book.id)
+        this.highlights.delete(book.id)
+      }
+      this.archivedGroups.delete(id)
+      this.archivedGroupSubtrees.delete(id)
+    }
+    this.notifyInvalidation([{ kind: "archived_items" }])
+  }
+
+  booksMoveToGroup = async (
+    bookIds: string[],
+    groupId: string | null
+  ): Promise<void> => {
+    if (groupId !== null && !this.groups.has(groupId)) {
+      const key =
+        this.archivedGroups.has(groupId) ||
+        this.isSubordinateArchivedGroup(groupId)
+          ? "library.group.already_archived"
+          : "library.group.not_found"
+      throw this.dispatchCommandError({
+        key,
+        itemId: groupId,
+      })
+    }
+    const targetBooks = bookIds.map((id) => this.requireBook(id))
+    const movingBooks = targetBooks.filter((book) => book.group_id !== groupId)
+    if (movingBooks.length === 0) return
+
+    const occupiedTitles = new Set(
+      [...this.books.values()]
+        .filter((book) => book.group_id === groupId)
+        .map((book) => book.title)
+    )
+    for (const book of movingBooks) {
+      if (occupiedTitles.has(book.title)) {
+        throw this.dispatchCommandError({
+          key: "library.book.title_conflict",
+          itemId: book.id,
+        })
+      }
+      occupiedTitles.add(book.title)
+    }
+
+    const now = new Date().toISOString()
+    for (const book of movingBooks) {
+      this.books.set(book.id, {
+        ...book,
+        group_id: groupId,
+        updated_at: now,
+      })
+    }
+    this.notifyInvalidation([
+      { kind: "bookshelf" },
+      ...movingBooks.map((book) => ({
+        kind: "book_detail" as const,
+        bookId: book.id,
+      })),
+    ])
   }
 
   tagDefine = async (definition: TagDefinitionInput): Promise<void> => {
@@ -1076,11 +1564,41 @@ export class FakeLibrary implements LibraryRegionProvider {
       books_archive: wrap((args) =>
         this.booksArchive((args?.ids as string[] | undefined) ?? [])
       ),
+      books_move_to_group: wrap((args) =>
+        this.booksMoveToGroup(
+          (args?.bookIds as string[] | undefined) ?? [],
+          (args?.groupId as string | null | undefined) ?? null
+        )
+      ),
       archived_books_restore: wrap((args) =>
         this.archivedBooksRestore((args?.ids as string[] | undefined) ?? [])
       ),
       archived_books_purge: wrap((args) =>
         this.archivedBooksPurge((args?.ids as string[] | undefined) ?? [])
+      ),
+      group_create: wrap((args) =>
+        this.groupCreate({
+          id: typeof args?.id === "string" ? args.id : undefined,
+          name: String(args?.name ?? ""),
+          parent_id: (args?.parentId as string | null | undefined) ?? null,
+        })
+      ),
+      group_rename: wrap((args) =>
+        this.groupRename(String(args?.id), String(args?.name ?? ""))
+      ),
+      group_move: wrap((args) =>
+        this.groupMove(
+          String(args?.id),
+          (args?.parentId as string | null | undefined) ?? null
+        )
+      ),
+      group_dissolve: wrap((args) => this.groupDissolve(String(args?.id))),
+      group_archive: wrap((args) => this.groupArchive(String(args?.id))),
+      archived_groups_restore: wrap((args) =>
+        this.archivedGroupsRestore((args?.ids as string[] | undefined) ?? [])
+      ),
+      archived_groups_purge: wrap((args) =>
+        this.archivedGroupsPurge((args?.ids as string[] | undefined) ?? [])
       ),
       tag_define: wrap((args) =>
         this.tagDefine({
@@ -1195,11 +1713,14 @@ export class FakeLibrary implements LibraryRegionProvider {
 
   private resolveRestoreTitle(
     originalTitle: string,
+    groupId: string | null,
     operationId: string,
     itemId: string
   ): string {
     const occupied = new Set(
-      [...this.books.values()].map((book) => book.title)
+      [...this.books.values()]
+        .filter((book) => book.group_id === groupId)
+        .map((book) => book.title)
     )
     if (!occupied.has(originalTitle)) {
       return originalTitle
@@ -1217,6 +1738,81 @@ export class FakeLibrary implements LibraryRegionProvider {
     })
   }
 
+  private resolveRestoreGroupName(
+    originalName: string,
+    parentId: string | null,
+    operationId: string,
+    itemId: string
+  ): string {
+    const occupied = new Set(
+      [...this.groups.values()]
+        .filter((group) => group.parent_id === parentId)
+        .map((group) => group.name)
+    )
+    if (!occupied.has(originalName)) {
+      return originalName
+    }
+    for (let suffix = 1; suffix <= 1024; suffix += 1) {
+      const candidate = `${originalName} (${suffix})`
+      if (!occupied.has(candidate)) {
+        return candidate
+      }
+    }
+    throw this.dispatchCommandError({
+      operationId,
+      key: "library.group.sibling_name_conflict",
+      itemId,
+    })
+  }
+
+  private ensureNoGroupSiblingConflict(
+    parentId: string | null,
+    name: string,
+    excludeId: string | null
+  ) {
+    for (const group of this.groups.values()) {
+      if (group.id === excludeId) continue
+      if (group.parent_id === parentId && group.name === name) {
+        throw this.dispatchCommandError({
+          key: "library.group.sibling_name_conflict",
+          itemId: excludeId,
+        })
+      }
+    }
+  }
+
+  private collectActiveGroupSubtreeIds(rootId: string): string[] {
+    const ids = [rootId]
+    for (const group of this.groups.values()) {
+      if (group.parent_id === rootId) {
+        ids.push(...this.collectActiveGroupSubtreeIds(group.id))
+      }
+    }
+    return ids
+  }
+
+  private isSubordinateArchivedGroup(id: string): boolean {
+    for (const subtree of this.archivedGroupSubtrees.values()) {
+      if (subtree.childGroups.some((child) => child.id === id)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private requireActiveGroup(id: string): BookGroup {
+    const group = this.groups.get(id)
+    if (group) return group
+    const key =
+      this.archivedGroups.has(id) || this.isSubordinateArchivedGroup(id)
+        ? "library.group.already_archived"
+        : "library.group.not_found"
+    throw this.dispatchCommandError({
+      key,
+      itemId: id,
+    })
+  }
+
   private ensureNoSiblingConflict(
     parentId: string | null,
     name: string,
@@ -1231,6 +1827,16 @@ export class FakeLibrary implements LibraryRegionProvider {
         })
       }
     }
+  }
+
+  private buildGroupTree(parentId: string | null): GroupTreeNode[] {
+    return [...this.groups.values()]
+      .filter((group) => group.parent_id === parentId)
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+      .map((group) => ({
+        ...group,
+        children: this.buildGroupTree(group.id),
+      }))
   }
 
   private buildTagTree(parentId: string | null): TagTreeNode[] {

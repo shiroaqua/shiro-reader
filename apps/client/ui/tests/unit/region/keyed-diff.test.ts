@@ -8,13 +8,19 @@ import {
   regionsEqual,
   toRegionKey,
 } from "@shiro/ui-shared/region"
-import { buildBook, buildBookTagIndexEntry } from "../../support/builders"
+import {
+  buildArchivedBookItem,
+  buildArchivedGroupItem,
+  buildBook,
+  buildBookTagIndexEntry,
+} from "../../support/builders"
 
 describe("keyed-diff and region key utilities", () => {
-  it("encodes and decodes all 7 LibraryRegion variants deterministically", () => {
+  it("encodes and decodes all 8 LibraryRegion variants deterministically", () => {
     const regions = [
       { kind: "bookshelf" as const },
-      { kind: "archived_books" as const },
+      { kind: "archived_items" as const },
+      { kind: "group_tree" as const },
       { kind: "tag_tree" as const },
       { kind: "bookshelf_tag_index" as const },
       { kind: "book_detail" as const, bookId: "book:with:colons" },
@@ -30,7 +36,9 @@ describe("keyed-diff and region key utilities", () => {
     }
 
     expect(isKeyedRegion({ kind: "bookshelf" })).toBe(true)
+    expect(isKeyedRegion({ kind: "archived_items" })).toBe(true)
     expect(isKeyedRegion({ kind: "bookshelf_tag_index" })).toBe(true)
+    expect(isKeyedRegion({ kind: "group_tree" })).toBe(false)
     expect(isKeyedRegion({ kind: "tag_tree" })).toBe(false)
     expect(isKeyedRegion({ kind: "book_detail", bookId: "b1" })).toBe(false)
   })
@@ -119,5 +127,34 @@ describe("keyed-diff and region key utilities", () => {
         (item) => item.id
       )
     ).toEqual({ status: "gap" })
+  })
+
+  it("disambiguates archived book and group items sharing the same UUID via kind-prefixed keys", () => {
+    const sharedId = "shared-uuid-1"
+    const bookItem = buildArchivedBookItem({ id: sharedId, title: "Shared Book" })
+    const groupItem = buildArchivedGroupItem({ id: sharedId, name: "Shared Group" })
+
+    expect(getRegionItemKey("archived_items", bookItem)).toBe(`book:${sharedId}`)
+    expect(getRegionItemKey("archived_items", groupItem)).toBe(`group:${sharedId}`)
+
+    const snap = createKeyedSnapshotState(1, [bookItem, groupItem], (item) =>
+      getRegionItemKey("archived_items", item)
+    )
+    expect(snap.items).toHaveLength(2)
+
+    const outcome = applyKeyedDiff(
+      snap,
+      {
+        baseRev: 1,
+        rev: 2,
+        upserts: [],
+        removed: [`book:${sharedId}`],
+      },
+      (item) => getRegionItemKey("archived_items", item)
+    )
+    expect(outcome.status).toBe("applied")
+    if (outcome.status !== "applied") return
+    expect(outcome.changed).toBe(true)
+    expect(outcome.state.items).toEqual([groupItem])
   })
 })

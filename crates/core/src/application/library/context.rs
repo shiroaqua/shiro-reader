@@ -5,27 +5,33 @@ use crate::application::library::{
         file::service::BookFileService,
         service::{BookCommandService, BookQueryService},
     },
-    ports::{BookFileStore, BookRepository, InvalidationSink, NoopInvalidationSink, TagRepository},
+    group::service::{GroupCommandService, GroupQueryService},
+    ports::{
+        BookFileStore, BookRepository, GroupRepository, InvalidationSink, NoopInvalidationSink,
+        TagRepository,
+    },
     tag::service::{TagCommandService, TagQueryService},
 };
 
-/// Transport-neutral library facade combining book, tag, and book-file services.
+/// Transport-neutral library facade combining book, group, tag, and book-file services.
 ///
 /// Both the standalone local client runtime and the multi-user server runtime
 /// assemble a `LibraryContext` without depending on HTTP extractors or IPC details.
-pub struct LibraryContext<B, T, F, S = NoopInvalidationSink> {
+pub struct LibraryContext<B, G, T, F, S = NoopInvalidationSink> {
     db: toasty::Db,
     books: B,
+    groups: G,
     tags: T,
     book_files: Arc<BookFileService<F, S>>,
     invalidation_sink: S,
 }
 
-impl<B: Clone, T: Clone, F, S: Clone> Clone for LibraryContext<B, T, F, S> {
+impl<B: Clone, G: Clone, T: Clone, F, S: Clone> Clone for LibraryContext<B, G, T, F, S> {
     fn clone(&self) -> Self {
         Self {
             db: self.db.clone(),
             books: self.books.clone(),
+            groups: self.groups.clone(),
             tags: self.tags.clone(),
             book_files: Arc::clone(&self.book_files),
             invalidation_sink: self.invalidation_sink.clone(),
@@ -33,25 +39,28 @@ impl<B: Clone, T: Clone, F, S: Clone> Clone for LibraryContext<B, T, F, S> {
     }
 }
 
-impl<B, T, F> LibraryContext<B, T, F, NoopInvalidationSink>
+impl<B, G, T, F> LibraryContext<B, G, T, F, NoopInvalidationSink>
 where
     B: BookRepository,
+    G: GroupRepository,
     T: TagRepository,
     F: BookFileStore,
 {
     pub fn new(
         db: toasty::Db,
         books: B,
+        groups: G,
         tags: T,
         book_files: Arc<BookFileService<F, NoopInvalidationSink>>,
     ) -> Self {
-        Self::with_invalidation_sink(db, books, tags, book_files, NoopInvalidationSink)
+        Self::with_invalidation_sink(db, books, groups, tags, book_files, NoopInvalidationSink)
     }
 }
 
-impl<B, T, F, S> LibraryContext<B, T, F, S>
+impl<B, G, T, F, S> LibraryContext<B, G, T, F, S>
 where
     B: BookRepository,
+    G: GroupRepository,
     T: TagRepository,
     F: BookFileStore,
     S: InvalidationSink,
@@ -59,6 +68,7 @@ where
     pub fn with_invalidation_sink(
         db: toasty::Db,
         books: B,
+        groups: G,
         tags: T,
         book_files: Arc<BookFileService<F, S>>,
         invalidation_sink: S,
@@ -66,6 +76,7 @@ where
         Self {
             db,
             books,
+            groups,
             tags,
             book_files,
             invalidation_sink,
@@ -82,6 +93,14 @@ where
 
     pub fn book_query_service(&self) -> BookQueryService<F, S> {
         BookQueryService::new(self.db.clone(), Arc::clone(&self.book_files))
+    }
+
+    pub fn group_command_service(&self) -> GroupCommandService<'_, G, S> {
+        GroupCommandService::with_invalidation_sink(&self.groups, &self.invalidation_sink)
+    }
+
+    pub fn group_query_service(&self) -> GroupQueryService {
+        GroupQueryService::new(self.db.clone())
     }
 
     pub fn tag_command_service(&self) -> TagCommandService<'_, T, S> {

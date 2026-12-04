@@ -12,14 +12,15 @@ use shiro_core::{
                 AddBookCommand, AddBookmarkCommand, AddHighlightCommand, ArchiveBookCommand,
                 ArchiveBooksCommand, ChangeBookmarkLabelCommand, ClearBookmarkLabelCommand,
                 EditBookMetadataCommand, MarkBookCloudSyncedCommand, MarkBookLocalOnlyCommand,
-                PurgeArchivedBooksCommand, RegisterCloudBookCommand, RemoveBookmarkCommand,
-                RemoveHighlightCommand, RenameBookCommand, RestoreBookCommand,
-                RestyleHighlightCommand,
+                MoveBooksToGroupCommand, PurgeArchivedBooksCommand, RegisterCloudBookCommand,
+                RemoveBookmarkCommand, RemoveHighlightCommand, RenameBookCommand,
+                RestoreBookCommand, RestyleHighlightCommand,
             },
             dto::{
-                BookFileDescriptor, BookSyncState, BookmarkLocatorDto, EpubPointTargetDto,
-                EpubRangeTargetDto, HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
-                NormalizedRectDto, PdfDestDto, PdfPageRectsDto, PdfSelectionTargetDto,
+                ArchivedItemDto, BookFileDescriptor, BookSyncState, BookmarkLocatorDto,
+                EpubPointTargetDto, EpubRangeTargetDto, HighlightAppearanceDto,
+                HighlightLocatorDto, HighlightStyleDto, NormalizedRectDto, PdfDestDto,
+                PdfPageRectsDto, PdfSelectionTargetDto,
             },
             errors::{BookApplicationError, BookmarkApplicationError},
             file::{errors::BookFileApplicationError, service::BookFileService},
@@ -30,6 +31,13 @@ use shiro_core::{
         },
         context::LibraryContext,
         errors::LibraryApplicationError,
+        group::{
+            commands::{
+                ArchiveGroupCommand, CreateGroupCommand, DissolveGroupCommand, MoveGroupCommand,
+                PurgeArchivedGroupsCommand, RenameGroupCommand, RestoreGroupCommand,
+            },
+            errors::GroupApplicationError,
+        },
         ports::{BookFileMetadata, InvalidationSink, LibraryInvalidation},
         tag::{
             commands::{BindBookTagCommand, DefineTagCommand, UndefineTagCommand},
@@ -38,6 +46,7 @@ use shiro_core::{
     },
     domain::library::{
         book::value_objects::{BookId, BookType},
+        group::errors::GroupDomainError,
         tag::value_objects::TagUndefineStrategy,
     },
     infrastructure::library_runtime::LocalLibrary,
@@ -1444,14 +1453,13 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     // Verify archived_suffix_one is still in recycle bin after both failed purges.
     let recycle = library
         .book_query_service()
-        .project_archived_books()
+        .project_archived_items()
         .await
         .unwrap();
-    assert!(
-        recycle
-            .iter()
-            .any(|item| item.book.id == archived_suffix_one_id)
-    );
+    assert!(recycle.iter().any(|item| matches!(
+        item,
+        ArchivedItemDto::Book(archived) if archived.book.id == archived_suffix_one_id
+    )));
 }
 
 #[tokio::test]
@@ -2071,7 +2079,8 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
         infrastructure::{
             db::pool::connect_library,
             repositories::{
-                book_repository::SqliteBookRepository, tag_repository::SqliteTagRepository,
+                book_repository::SqliteBookRepository, group_repository::SqliteGroupRepository,
+                tag_repository::SqliteTagRepository,
             },
             storage::book_file_storage::LocalBookFileStorage,
         },
@@ -2113,6 +2122,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     let ctx = LibraryContext::with_invalidation_sink(
         db.clone(),
         SqliteBookRepository::new(db.clone()),
+        SqliteGroupRepository::new(db.clone()),
         SqliteTagRepository::new(db),
         book_files,
         sink.clone(),
@@ -2215,8 +2225,8 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
         ))
     ));
 
-    // 2. Undownloaded CloudSynced book supports tags, bookmarks, and highlights (using DB page_count guard),
-    //    while archive_books is rejected with NotDownloaded (2109) without emitting invalidations!
+    // 2. Undownloaded CloudSynced book supports tags, bookmarks, highlights (using DB page_count guard),
+    //    AND archive/restore without requiring the physical file locally!
     let tag_cmd = DefineTagCommand::new("SyncTag".into(), None, "#224466".into(), false, None);
     let tag_id = tag_cmd.id().to_owned();
     ctx.tag_command_service().define_tag(tag_cmd).await.unwrap();
@@ -2327,18 +2337,54 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
 
     let _ = sink.drain();
 
-    // Archiving undownloaded CloudSynced book fails with NotDownloaded (2109) and emits zero invalidations.
-    assert!(matches!(
-        ctx.book_command_service()
-            .archive_books(ArchiveBooksCommand {
-                ids: vec![cloud_id_str.clone()],
-            })
-            .await,
-        Err(LibraryApplicationError::BookFile(
-            BookFileApplicationError::NotDownloaded
-        ))
-    ));
-    assert!(sink.drain().is_empty());
+    // Archiving an undownloaded CloudSynced book succeeds, preserves CloudSynced, and emits BooksArchived!
+    ctx.book_command_service()
+        .archive_books(ArchiveBooksCommand {
+            ids: vec![cloud_id_str.clone()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        sink.drain(),
+        vec![LibraryInvalidation::BooksArchived {
+            book_ids: vec![cloud_id.clone()],
+        }]
+    );
+    let archived_undownloaded = ctx
+        .book_query_service()
+        .project_archived_items()
+        .await
+        .unwrap();
+    assert_eq!(archived_undownloaded.len(), 1);
+    let ArchivedItemDto::Book(ref archived_undownloaded_book) = archived_undownloaded[0] else {
+        panic!("expected archived book item");
+    };
+    assert_eq!(
+        archived_undownloaded_book.book.sync_state,
+        BookSyncState::CloudSynced
+    );
+    assert!(!archived_undownloaded_book.book.has_local_file);
+
+    // Restoring the undownloaded CloudSynced book returns it to Bookshelf with CloudSynced & !has_local_file.
+    ctx.book_command_service()
+        .restore_book(RestoreBookCommand {
+            id: cloud_id_str.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        sink.drain(),
+        vec![LibraryInvalidation::BookRestored {
+            book_id: cloud_id.clone(),
+        }]
+    );
+    let restored_undownloaded = &ctx
+        .book_query_service()
+        .project_bookshelf()
+        .await
+        .unwrap()[0];
+    assert_eq!(restored_undownloaded.sync_state, BookSyncState::CloudSynced);
+    assert!(!restored_undownloaded.has_local_file);
 
     // 3. Uploading matching <hash>.book emits BookFileStored and flips has_local_file to true!
     ctx.book_file_service()
@@ -2387,12 +2433,15 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     );
     let archived = ctx
         .book_query_service()
-        .project_archived_books()
+        .project_archived_items()
         .await
         .unwrap();
     assert_eq!(archived.len(), 1);
-    assert_eq!(archived[0].book.sync_state, BookSyncState::CloudSynced);
-    assert!(archived[0].book.has_local_file);
+    let ArchivedItemDto::Book(ref archived_book) = archived[0] else {
+        panic!("expected archived book item");
+    };
+    assert_eq!(archived_book.book.sync_state, BookSyncState::CloudSynced);
+    assert!(archived_book.book.has_local_file);
 
     // mark_book_cloud_synced on archived book fails with AlreadyArchived (2009).
     assert!(matches!(
@@ -2658,5 +2707,612 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
                 book_ids: vec![local_id],
             },
         ]
+    );
+}
+
+#[tokio::test]
+async fn group_crud_uniqueness_dissolve_and_per_group_book_titles_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = LocalLibrary::open(dir.path(), None).await.unwrap();
+    let epub_bytes =
+        fs::read(workspace_root().join("crates/core/tests/samples/sample_document.epub"))
+            .expect("sample_document.epub fixture");
+    let epub_hash = blake3::hash(&epub_bytes).to_hex().to_string();
+    library
+        .book_file_service()
+        .upload_book_file(
+            epub_hash.clone(),
+            epub_bytes.len() as u64,
+            Cursor::new(epub_bytes.clone()),
+        )
+        .await
+        .unwrap();
+
+    let group_cmd = library.group_command_service();
+    let group_query = library.group_query_service();
+    let book_cmd = library.book_command_service();
+    let book_query = library.book_query_service();
+
+    // 1. Create root & nested groups; enforce sibling uniqueness at same level, allow across levels.
+    let g_fiction_cmd = CreateGroupCommand::new("Fiction".into(), None);
+    let g_fiction_id = g_fiction_cmd.id().to_owned();
+    group_cmd.create_group(g_fiction_cmd).await.unwrap();
+
+    assert!(matches!(
+        group_cmd
+            .create_group(CreateGroupCommand::new("Fiction".into(), None))
+            .await,
+        Err(LibraryApplicationError::Group(
+            GroupApplicationError::SiblingNameConflict
+        ))
+    ));
+
+    let g_sub_fiction_cmd =
+        CreateGroupCommand::new("Fiction".into(), Some(g_fiction_id.clone()));
+    let g_sub_fiction_id = g_sub_fiction_cmd.id().to_owned();
+    group_cmd.create_group(g_sub_fiction_cmd).await.unwrap();
+
+    let g_other_cmd = CreateGroupCommand::new("Other".into(), None);
+    let g_other_id = g_other_cmd.id().to_owned();
+    group_cmd.create_group(g_other_cmd).await.unwrap();
+
+    let g_sub_other_cmd = CreateGroupCommand::new("Sub".into(), Some(g_other_id.clone()));
+    let g_sub_other_id = g_sub_other_cmd.id().to_owned();
+    group_cmd.create_group(g_sub_other_cmd).await.unwrap();
+
+    // Rename group checks: unchanged, sibling conflict, and valid rename.
+    assert!(matches!(
+        group_cmd
+            .rename_group(RenameGroupCommand {
+                id: g_other_id.clone(),
+                name: "Other".into(),
+            })
+            .await,
+        Err(LibraryApplicationError::Group(GroupApplicationError::Domain(
+            GroupDomainError::NameUnchanged
+        )))
+    ));
+    assert!(matches!(
+        group_cmd
+            .rename_group(RenameGroupCommand {
+                id: g_other_id.clone(),
+                name: "Fiction".into(),
+            })
+            .await,
+        Err(LibraryApplicationError::Group(
+            GroupApplicationError::SiblingNameConflict
+        ))
+    ));
+    group_cmd
+        .rename_group(RenameGroupCommand {
+            id: g_other_id.clone(),
+            name: "Other Renamed".into(),
+        })
+        .await
+        .unwrap();
+
+    // Missing parent fails with ParentNotFound.
+    assert!(matches!(
+        group_cmd
+            .create_group(CreateGroupCommand::new(
+                "Orphan".into(),
+                Some(uuid::Uuid::now_v7().to_string()),
+            ))
+            .await,
+        Err(LibraryApplicationError::Group(
+            GroupApplicationError::ParentNotFound
+        ))
+    ));
+
+    // Moving parent under descendant fails; moving Fiction/Fiction to root fails on SiblingNameConflict.
+    assert!(matches!(
+        group_cmd
+            .move_group(MoveGroupCommand {
+                id: g_fiction_id.clone(),
+                parent_id: Some(g_sub_fiction_id.clone()),
+            })
+            .await,
+        Err(LibraryApplicationError::Group(GroupApplicationError::Domain(
+            GroupDomainError::InvalidMove
+        )))
+    ));
+    assert!(matches!(
+        group_cmd
+            .move_group(MoveGroupCommand {
+                id: g_sub_fiction_id.clone(),
+                parent_id: None,
+            })
+            .await,
+        Err(LibraryApplicationError::Group(
+            GroupApplicationError::SiblingNameConflict
+        ))
+    ));
+
+    // 2. Same book title allowed across root, Fiction, and Sub; rejected within same group.
+    let root_book_cmd = AddBookCommand::new("Shared Title".into(), epub_hash.clone());
+    let root_book_id = root_book_cmd.id().to_owned();
+    book_cmd.add_book(root_book_cmd).await.unwrap();
+
+    assert!(matches!(
+        book_cmd
+            .add_book(AddBookCommand::new("Shared Title".into(), epub_hash.clone()))
+            .await,
+        Err(LibraryApplicationError::Book(
+            BookApplicationError::TitleConflict
+        ))
+    ));
+
+    let fiction_book_cmd = AddBookCommand::new("Shared Title".into(), epub_hash.clone())
+        .with_group_id(Some(g_fiction_id.clone()));
+    let fiction_book_id = fiction_book_cmd.id().to_owned();
+    book_cmd.add_book(fiction_book_cmd).await.unwrap();
+
+    let sub_book_cmd = AddBookCommand::new("Unique Sub".into(), epub_hash.clone())
+        .with_group_id(Some(g_sub_fiction_id.clone()));
+    let sub_book_id = sub_book_cmd.id().to_owned();
+    book_cmd.add_book(sub_book_cmd).await.unwrap();
+
+    // 3. Dissolving Fiction fails on TitleConflict because both root & Fiction contain "Shared Title".
+    assert!(matches!(
+        group_cmd
+            .dissolve_group(DissolveGroupCommand {
+                id: g_fiction_id.clone(),
+            })
+            .await,
+        Err(LibraryApplicationError::Book(
+            BookApplicationError::TitleConflict
+        ))
+    ));
+
+    // Dissolving g_sub_fiction (named "Fiction" under "Fiction"!) promotes "Unique Sub" and
+    // exercises temporary in-transaction parent rename? Wait: g_sub_fiction has child named "Fiction"?
+    // Let's create a grandchild also named "Fiction" under g_sub_fiction, and rename root "Fiction" -> "Literature" first,
+    // OR add child "Fiction" under g_sub_fiction!
+    let g_grand_cmd =
+        CreateGroupCommand::new("Fiction".into(), Some(g_sub_fiction_id.clone()));
+    let g_grand_id = g_grand_cmd.id().to_owned();
+    group_cmd.create_group(g_grand_cmd).await.unwrap();
+
+    // Also place an independently archived book and independently archived subgroup inside g_sub_fiction.
+    let ind_arch_book_cmd =
+        AddBookCommand::new("Archived Inside Sub".into(), epub_hash.clone())
+            .with_group_id(Some(g_sub_fiction_id.clone()));
+    let ind_arch_book_id = ind_arch_book_cmd.id().to_owned();
+    book_cmd.add_book(ind_arch_book_cmd).await.unwrap();
+    book_cmd
+        .archive_book(ArchiveBookCommand {
+            id: ind_arch_book_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    let ind_arch_group_cmd =
+        CreateGroupCommand::new("Archived Sub".into(), Some(g_sub_fiction_id.clone()));
+    let ind_arch_group_id = ind_arch_group_cmd.id().to_owned();
+    group_cmd.create_group(ind_arch_group_cmd).await.unwrap();
+    let _ = group_cmd
+        .archive_group(ArchiveGroupCommand {
+            id: ind_arch_group_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    // Dissolving g_sub_fiction promotes same-named child g_grand ("Fiction") -> parent g_fiction ("Fiction"),
+    // moves active book `sub_book_id` -> g_fiction, and re-parents independent archived items -> g_fiction.
+    group_cmd
+        .dissolve_group(DissolveGroupCommand {
+            id: g_sub_fiction_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    let tree = group_query.project_group_tree().await.unwrap();
+    assert!(tree
+        .iter()
+        .find(|n| n.group.id == g_other_id)
+        .is_some_and(|n| n.group.name == "Other Renamed"
+            && n.children.len() == 1
+            && n.children[0].group.id == g_sub_other_id));
+    let fiction_node = tree
+        .iter()
+        .find(|n| n.group.id == g_fiction_id)
+        .expect("Fiction root exists");
+    assert_eq!(fiction_node.children.len(), 1);
+    assert_eq!(fiction_node.children[0].group.id, g_grand_id);
+    assert_eq!(fiction_node.children[0].group.name, "Fiction");
+    assert_eq!(
+        fiction_node.children[0].group.parent_id.as_deref(),
+        Some(g_fiction_id.as_str())
+    );
+
+    let shelf = book_query.project_bookshelf().await.unwrap();
+    let sub_book = shelf.iter().find(|b| b.id == sub_book_id).unwrap();
+    assert_eq!(sub_book.group_id.as_deref(), Some(g_fiction_id.as_str()));
+
+    let archived_items = book_query.project_archived_items().await.unwrap();
+    assert!(archived_items.iter().any(|item| matches!(
+        item,
+        ArchivedItemDto::Book(b) if b.book.id == ind_arch_book_id && b.book.group_id.as_deref() == Some(g_fiction_id.as_str())
+    )));
+    assert!(archived_items.iter().any(|item| matches!(
+        item,
+        ArchivedItemDto::Group(g) if g.id == ind_arch_group_id && g.parent_id.as_deref() == Some(g_fiction_id.as_str())
+    )));
+
+    // 4. Archived sibling does not block creating an active sibling with the same name!
+    let active_same_as_archived =
+        CreateGroupCommand::new("Archived Sub".into(), Some(g_fiction_id.clone()));
+    group_cmd
+        .create_group(active_same_as_archived)
+        .await
+        .unwrap();
+
+    // Dissolving g_fiction fails on SiblingNameConflict if moving active child "Fiction" would collide with root?
+    // Wait: g_grand ("Fiction") under g_fiction would collide with... let's test explicit SiblingNameConflict!
+    let dup_sub_cmd = CreateGroupCommand::new("Sub".into(), Some(g_other_id.clone()));
+    assert!(matches!(
+        group_cmd.create_group(dup_sub_cmd).await,
+        Err(LibraryApplicationError::Group(
+            GroupApplicationError::SiblingNameConflict
+        ))
+    ));
+    let other_root_sub = CreateGroupCommand::new("Sub".into(), None);
+    group_cmd.create_group(other_root_sub).await.unwrap();
+    // Now dissolving g_other would promote g_sub_other ("Sub") to root where "Sub" already exists -> SiblingNameConflict!
+    assert!(matches!(
+        group_cmd
+            .dissolve_group(DissolveGroupCommand {
+                id: g_other_id.clone(),
+            })
+            .await,
+        Err(LibraryApplicationError::Group(
+            GroupApplicationError::SiblingNameConflict
+        ))
+    ));
+
+    // Keep root_book_id & fiction_book_id clean check.
+    assert!(shelf.iter().any(|b| b.id == root_book_id && b.group_id.is_none()));
+    assert!(
+        shelf
+            .iter()
+            .any(|b| b.id == fiction_book_id && b.group_id.as_deref() == Some(g_fiction_id.as_str()))
+    );
+}
+
+#[tokio::test]
+async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = LocalLibrary::open(dir.path(), None).await.unwrap();
+    let epub_bytes =
+        fs::read(workspace_root().join("crates/core/tests/samples/sample_document.epub"))
+            .expect("sample_document.epub fixture");
+    let epub_hash = blake3::hash(&epub_bytes).to_hex().to_string();
+    library
+        .book_file_service()
+        .upload_book_file(
+            epub_hash.clone(),
+            epub_bytes.len() as u64,
+            Cursor::new(epub_bytes.clone()),
+        )
+        .await
+        .unwrap();
+
+    let group_cmd = library.group_command_service();
+    let group_query = library.group_query_service();
+    let book_cmd = library.book_command_service();
+    let book_query = library.book_query_service();
+    let tag_cmd = library.tag_command_service();
+    let tag_query = library.tag_query_service();
+
+    // Build parent -> child -> grandchild + tag + books.
+    let parent_cmd = CreateGroupCommand::new("Parent".into(), None);
+    let parent_id = parent_cmd.id().to_owned();
+    group_cmd.create_group(parent_cmd).await.unwrap();
+
+    let target_cmd = CreateGroupCommand::new("Target".into(), Some(parent_id.clone()));
+    let target_id = target_cmd.id().to_owned();
+    group_cmd.create_group(target_cmd).await.unwrap();
+
+    let child_cmd = CreateGroupCommand::new("Child".into(), Some(target_id.clone()));
+    let child_id = child_cmd.id().to_owned();
+    group_cmd.create_group(child_cmd).await.unwrap();
+
+    let tag_cmd_def = DefineTagCommand::new("Topic".into(), None, "#224466".into(), false, None);
+    let tag_id = tag_cmd_def.id().to_owned();
+    tag_cmd.define_tag(tag_cmd_def).await.unwrap();
+
+    let b1_cmd = AddBookCommand::new("Book One".into(), epub_hash.clone())
+        .with_group_id(Some(target_id.clone()));
+    let b1_id = b1_cmd.id().to_owned();
+    book_cmd.add_book(b1_cmd).await.unwrap();
+    tag_cmd
+        .bind_book_tag(BindBookTagCommand {
+            book_id: b1_id.clone(),
+            tag_id: tag_id.clone(),
+            value: None,
+        })
+        .await
+        .unwrap();
+
+    let b2_cmd = AddBookCommand::new("Book Two".into(), epub_hash.clone())
+        .with_group_id(Some(child_id.clone()));
+    let b2_id = b2_cmd.id().to_owned();
+    book_cmd.add_book(b2_cmd).await.unwrap();
+
+    // Pre-existing independently archived book and subgroup inside Target.
+    let b_ind_cmd = AddBookCommand::new("Independent Archived Book".into(), epub_hash.clone())
+        .with_group_id(Some(target_id.clone()));
+    let b_ind_id = b_ind_cmd.id().to_owned();
+    book_cmd.add_book(b_ind_cmd).await.unwrap();
+    book_cmd
+        .archive_book(ArchiveBookCommand {
+            id: b_ind_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    let g_ind_cmd = CreateGroupCommand::new("Independent Archived Subgroup".into(), Some(target_id.clone()));
+    let g_ind_id = g_ind_cmd.id().to_owned();
+    group_cmd.create_group(g_ind_cmd).await.unwrap();
+    let _ = group_cmd
+        .archive_group(ArchiveGroupCommand {
+            id: g_ind_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    // Add an undownloaded CloudSynced book into Child -> archive_group(Target) archives the whole
+    // subtree regardless of local file download status!
+    let cloud_cmd = RegisterCloudBookCommand::new(
+        "Cloud Undownloaded".into(),
+        "c".repeat(64),
+        BookType::EPUB,
+        1024,
+        None,
+    )
+    .with_group_id(Some(child_id.clone()));
+    let cloud_id = cloud_cmd.id().to_owned();
+    book_cmd.register_cloud_book(cloud_cmd).await.unwrap();
+
+    let archived_book_ids = group_cmd
+        .archive_group(ArchiveGroupCommand {
+            id: target_id.clone(),
+        })
+        .await
+        .unwrap();
+    let archived_book_id_strs: std::collections::HashSet<String> =
+        archived_book_ids.iter().map(|id| id.to_string()).collect();
+    assert_eq!(archived_book_id_strs.len(), 3);
+    assert!(archived_book_id_strs.contains(&b1_id));
+    assert!(archived_book_id_strs.contains(&b2_id));
+    assert!(archived_book_id_strs.contains(&cloud_id));
+
+    // Archived Target, Child, b1, b2, and cloud_id are all hidden from active projections.
+    assert!(book_query.project_bookshelf().await.unwrap().is_empty());
+    assert!(tag_query.project_bookshelf_tag_index().await.unwrap().is_empty());
+
+    // ArchivedItems contains Target (with child_group_count=1, book_count=3), plus independent b_ind & g_ind (NOT Child, NOT b1/b2/cloud_id).
+    let recycled = book_query.project_archived_items().await.unwrap();
+    assert_eq!(recycled.len(), 3);
+    assert!(recycled.iter().any(|item| matches!(
+        item,
+        ArchivedItemDto::Group(g)
+            if g.id == target_id
+                && g.child_group_count == 1
+                && g.book_count == 3
+                && g.preview_books.len() == 3
+                && g.preview_books[0].id == b1_id
+                && g.preview_books[0].has_local_file
+                && g.preview_books.iter().any(|p| p.id == b2_id && p.has_local_file)
+                && g.preview_books.iter().any(|p| p.id == cloud_id && !p.has_local_file)
+    )));
+    assert!(recycled.iter().any(|item| matches!(
+        item,
+        ArchivedItemDto::Group(g)
+            if g.id == g_ind_id
+                && g.child_group_count == 0
+                && g.book_count == 0
+                && g.preview_books.is_empty()
+    )));
+    assert!(recycled.iter().any(|item| matches!(
+        item,
+        ArchivedItemDto::Book(b) if b.book.id == b_ind_id
+    )));
+
+    // Standalone restore/purge on cascade-archived child group or books must fail with *ArchivedWith*.
+    assert!(matches!(
+        group_cmd
+            .restore_group(RestoreGroupCommand {
+                id: child_id.clone(),
+            })
+            .await,
+        Err(LibraryApplicationError::Group(GroupApplicationError::Domain(
+            GroupDomainError::ArchivedWithParent
+        )))
+    ));
+    assert!(matches!(
+        group_cmd
+            .purge_archived_groups(PurgeArchivedGroupsCommand {
+                ids: vec![child_id.clone()],
+            })
+            .await,
+        Err(LibraryApplicationError::Group(GroupApplicationError::Domain(
+            GroupDomainError::ArchivedWithParent
+        )))
+    ));
+    assert!(matches!(
+        book_cmd
+            .restore_book(RestoreBookCommand { id: b1_id.clone() })
+            .await,
+        Err(LibraryApplicationError::Book(
+            BookApplicationError::ArchivedWithGroup
+        ))
+    ));
+    assert!(matches!(
+        book_cmd
+            .purge_archived_books(PurgeArchivedBooksCommand {
+                ids: vec![b1_id.clone()],
+            })
+            .await,
+        Err(LibraryApplicationError::Book(
+            BookApplicationError::ArchivedWithGroup
+        ))
+    ));
+
+    // Dissolve Parent while Target is archived, then create a root group named "Target" so
+    // restore_group falls back to root AND auto-suffixes to "Target (1)"!
+    group_cmd
+        .dissolve_group(DissolveGroupCommand {
+            id: parent_id.clone(),
+        })
+        .await
+        .unwrap();
+    let colliding_root_cmd = CreateGroupCommand::new("Target".into(), None);
+    let colliding_root_id = colliding_root_cmd.id().to_owned();
+    group_cmd.create_group(colliding_root_cmd).await.unwrap();
+
+    group_cmd
+        .restore_group(RestoreGroupCommand {
+            id: target_id.clone(),
+        })
+        .await
+        .unwrap();
+
+    let tree_after_restore = group_query.project_group_tree().await.unwrap();
+    let restored_target = tree_after_restore
+        .iter()
+        .find(|n| n.group.id == target_id)
+        .expect("Target restored to root");
+    assert_eq!(restored_target.group.name, "Target (1)");
+    assert_eq!(restored_target.group.parent_id, None);
+    assert_eq!(restored_target.children.len(), 1);
+    assert_eq!(restored_target.children[0].group.id, child_id);
+    assert_eq!(
+        tag_query.project_bookshelf_tag_index().await.unwrap().len(),
+        1
+    );
+
+    // Move colliding_root_id away from test and check standalone move_books_to_group (idempotency + conflict + archived rejection).
+    let b1_detail = book_query
+        .project_book_detail(BookId::parse(&b1_id).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(b1_detail.group_id.as_deref(), Some(target_id.as_str()));
+
+    // Independent archived book b_ind was in Target; Target is now Active -> restoring b_ind restores into Target!
+    book_cmd
+        .restore_book(RestoreBookCommand {
+            id: b_ind_id.clone(),
+        })
+        .await
+        .unwrap();
+    let b_ind_detail = book_query
+        .project_book_detail(BookId::parse(&b_ind_id).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(b_ind_detail.group_id.as_deref(), Some(target_id.as_str()));
+
+    // Archive b_ind again, then archive Target again, then restore b_ind while Target is archived -> falls back to root!
+    book_cmd
+        .archive_book(ArchiveBookCommand {
+            id: b_ind_id.clone(),
+        })
+        .await
+        .unwrap();
+    let _ = group_cmd
+        .archive_group(ArchiveGroupCommand {
+            id: target_id.clone(),
+        })
+        .await
+        .unwrap();
+    book_cmd
+        .restore_book(RestoreBookCommand {
+            id: b_ind_id.clone(),
+        })
+        .await
+        .unwrap();
+    let b_ind_fallback = book_query
+        .project_book_detail(BookId::parse(&b_ind_id).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(b_ind_fallback.group_id, None);
+
+    // Archive b_ind into Target before purging Target, wait: archive b_ind while in colliding_root_id,
+    // actually let's test purge_archived_groups leaves independent archived g_ind intact with parent_id = None!
+    let purged_book_ids = group_cmd
+        .purge_archived_groups(PurgeArchivedGroupsCommand {
+            ids: vec![target_id.clone()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(purged_book_ids.len(), 3);
+
+    // g_ind MUST survive purge of Target with parent_id = None, and Target/Child/b1/b2 are gone!
+    let recycled_after_purge = book_query.project_archived_items().await.unwrap();
+    assert_eq!(recycled_after_purge.len(), 1);
+    let ArchivedItemDto::Group(ref surviving_g_ind) = recycled_after_purge[0] else {
+        panic!("expected surviving independent archived group");
+    };
+    assert_eq!(surviving_g_ind.id, g_ind_id);
+    assert_eq!(surviving_g_ind.parent_id, None);
+
+    // Clean up g_ind and verify move_books_to_group batch conflict rollback & idempotency.
+    assert!(group_cmd
+        .purge_archived_groups(PurgeArchivedGroupsCommand {
+            ids: vec![g_ind_id],
+        })
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Batch move_books_to_group: two books with same title in different groups cannot both move to colliding_root_id.
+    let dup_a_cmd = AddBookCommand::new("Batch Title".into(), epub_hash.clone());
+    let dup_a_id = dup_a_cmd.id().to_owned();
+    book_cmd.add_book(dup_a_cmd).await.unwrap();
+
+    let extra_group_cmd = CreateGroupCommand::new("Extra".into(), None);
+    let extra_group_id = extra_group_cmd.id().to_owned();
+    group_cmd.create_group(extra_group_cmd).await.unwrap();
+
+    let dup_b_cmd = AddBookCommand::new("Batch Title".into(), epub_hash.clone())
+        .with_group_id(Some(extra_group_id.clone()));
+    let dup_b_id = dup_b_cmd.id().to_owned();
+    book_cmd.add_book(dup_b_cmd).await.unwrap();
+
+    assert!(matches!(
+        book_cmd
+            .move_books_to_group(MoveBooksToGroupCommand {
+                book_ids: vec![dup_a_id.clone(), dup_b_id.clone()],
+                group_id: Some(colliding_root_id.clone()),
+            })
+            .await,
+        Err(LibraryApplicationError::Book(
+            BookApplicationError::TitleConflict
+        ))
+    ));
+    // Verify neither book moved on rollback, and idempotent move succeeds cleanly.
+    book_cmd
+        .move_books_to_group(MoveBooksToGroupCommand {
+            book_ids: vec![dup_a_id.clone()],
+            group_id: None,
+        })
+        .await
+        .unwrap();
+    let shelf_after = book_query.project_bookshelf().await.unwrap();
+    assert_eq!(
+        shelf_after.iter().find(|b| b.id == dup_a_id).unwrap().group_id,
+        None
+    );
+    assert_eq!(
+        shelf_after
+            .iter()
+            .find(|b| b.id == dup_b_id)
+            .unwrap()
+            .group_id
+            .as_deref(),
+        Some(extra_group_id.as_str())
     );
 }

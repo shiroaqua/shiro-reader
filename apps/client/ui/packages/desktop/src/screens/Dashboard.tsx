@@ -35,6 +35,7 @@ import { BrandMark } from "@shiro/ui-shared/components/brand-mark"
 import { useAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
+import { BookshelfHeaderTitle } from "@shiro/ui-shared/features/books/bookshelf-header-title"
 import { DesktopDropImportOverlay } from "../components/desktop-drop-import-overlay"
 import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-list"
 import {
@@ -53,6 +54,7 @@ export function DesktopDashboardScreen() {
     null
   )
   const [bookSearch, setBookSearch] = useState("")
+  const [currentGroupId, setCurrentGroupId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   const openDesktopBook = useCallback(
@@ -82,6 +84,7 @@ export function DesktopDashboardScreen() {
       isActive: activeMenu === "bookshelf",
       onSelect: () => {
         setActiveMenu("bookshelf")
+        setCurrentGroupId(null)
       },
     },
     {
@@ -151,16 +154,27 @@ export function DesktopDashboardScreen() {
               orientation="vertical"
               className="mx-1 data-vertical:h-4 data-vertical:self-center"
             />
-            <h1 className="truncate text-base font-semibold tracking-tight">
-              {activeTitle}
-            </h1>
+            {activeMenu === "bookshelf" ? (
+              <BookshelfHeaderTitle
+                currentGroupId={currentGroupId}
+                onSelectGroup={setCurrentGroupId}
+              />
+            ) : (
+              <h1 className="truncate text-base font-semibold tracking-tight">
+                {activeTitle}
+              </h1>
+            )}
           </div>
           <div
             ref={setHeaderOverlay}
             className="hidden min-w-0 flex-1 items-center group-has-data-[slot=selection-bar]/header:flex"
           />
           {activeMenu === "bookshelf" && (
-            <BookSearch value={bookSearch} onChange={setBookSearch} />
+            <BookSearch
+              value={bookSearch}
+              onChange={setBookSearch}
+              groupId={currentGroupId}
+            />
           )}
         </header>
         <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain">
@@ -169,6 +183,8 @@ export function DesktopDashboardScreen() {
               headerOverlay={headerOverlay}
               search={bookSearch}
               onSearchChange={setBookSearch}
+              currentGroupId={currentGroupId}
+              onCurrentGroupIdChange={setCurrentGroupId}
               onOpenBook={(book) => {
                 void openDesktopBook(book, false)
               }}

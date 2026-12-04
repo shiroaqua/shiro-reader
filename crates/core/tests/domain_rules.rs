@@ -18,6 +18,12 @@ use shiro_core::domain::library::{
             MAX_BOOKMARK_LABEL_CHARS, MAX_BOOK_AUTHORS, TocEntryFlags,
         },
     },
+    group::{
+        entity::{BookGroup, BookGroupFields},
+        errors::GroupDomainError,
+        tree::GroupTree,
+        value_objects::{GroupId, GroupName, GroupStatus},
+    },
     span::{
         entity::{BookSpan, BookSpanFields},
         errors::BookSpanDomainError,
@@ -44,6 +50,7 @@ fn book_lifecycle_tracks_dirty_fields_and_enforces_state_invariants() {
         BookType::EPUB,
         4096,
         BookSyncState::LocalOnly,
+        None,
     );
     assert_eq!(book.status(), BookStatus::Active);
     assert_eq!(book.book_type(), BookType::EPUB);
@@ -66,16 +73,16 @@ fn book_lifecycle_tracks_dirty_fields_and_enforces_state_invariants() {
 
     // Restoring an active book fails.
     assert_eq!(
-        book.restore(BookTitle::parse("Renamed Title").unwrap())
+        book.restore(BookTitle::parse("Renamed Title").unwrap(), None)
             .unwrap_err(),
         BookDomainError::NotArchived
     );
 
-    // Archiving flips status and tracks ARCHIVED_AT | UPDATED_AT.
+    // Archiving flips status and tracks ARCHIVED_AT | ARCHIVED_ROOT_GROUP_ID | UPDATED_AT.
     let archive_change = book.archive().unwrap();
     assert_eq!(
         archive_change.fields(),
-        BookFields::ARCHIVED_AT | BookFields::UPDATED_AT
+        BookFields::ARCHIVED_AT | BookFields::ARCHIVED_ROOT_GROUP_ID | BookFields::UPDATED_AT
     );
     assert!(matches!(book.status(), BookStatus::Archived { .. }));
     assert_eq!(
@@ -90,7 +97,7 @@ fn book_lifecycle_tracks_dirty_fields_and_enforces_state_invariants() {
 
     // Restoring with a conflict-resolved title marks TITLE as dirty too.
     let restore_change = book
-        .restore(BookTitle::parse("Renamed Title (1)").unwrap())
+        .restore(BookTitle::parse("Renamed Title (1)").unwrap(), None)
         .unwrap();
     assert_eq!(
         restore_change.fields(),
@@ -108,9 +115,11 @@ fn book_lifecycle_tracks_dirty_fields_and_enforces_state_invariants() {
         inner.book_type,
         inner.file_size,
         inner.sync_state,
+        inner.group_id,
         inner.created_at,
         inner.updated_at,
         inner.archived_at,
+        inner.archived_root_group_id,
     );
     assert_eq!(reconstructed, cloned);
 }
@@ -1769,10 +1778,11 @@ fn book_title_parse_enforces_whitespace_boundaries_and_restore_preserves_clean_t
         BookType::PDF,
         8192,
         BookSyncState::LocalOnly,
+        None,
     );
     let _ = book.archive().unwrap();
     let restore_same_title = book
-        .restore(BookTitle::parse("Stable Title").unwrap())
+        .restore(BookTitle::parse("Stable Title").unwrap(), None)
         .unwrap();
     assert_eq!(
         restore_same_title.fields(),
@@ -2076,7 +2086,7 @@ fn book_sync_state_transitions_and_serde_roundtrip() {
 
     // Restore directly from archived CloudSynced keeps CloudSynced.
     let _ = book
-        .restore(BookTitle::parse("Sync State Book").unwrap())
+        .restore(BookTitle::parse("Sync State Book").unwrap(), None)
         .unwrap();
     assert_eq!(book.sync_state(), BookSyncState::CloudSynced);
 
@@ -2091,7 +2101,258 @@ fn book_sync_state_transitions_and_serde_roundtrip() {
 
     // Restore after downgrade keeps LocalOnly.
     let _ = book
-        .restore(BookTitle::parse("Sync State Book").unwrap())
+        .restore(BookTitle::parse("Sync State Book").unwrap(), None)
         .unwrap();
     assert_eq!(book.sync_state(), BookSyncState::LocalOnly);
+}
+
+#[test]
+fn group_name_validation_accepts_valid_and_rejects_empty_whitespace_control_and_slashes() {
+    for valid in [
+        "Fiction",
+        "Sci-Fi & Fantasy",
+        "2026 年收藏 (精选)",
+        "C++ & Rust? Yes, C++ & Rust!",
+        "My Group (1)",
+        "a.b_c-d!@#",
+        "A  B",
+    ] {
+        let parsed = GroupName::parse(valid).unwrap_or_else(|err| {
+            panic!("expected `{valid}` to be valid, got {err:?}");
+        });
+        assert_eq!(parsed.as_str(), valid);
+    }
+
+    assert_eq!(GroupName::parse("").unwrap_err(), GroupDomainError::MissingName);
+
+    for invalid in [
+        " ",
+        "  leading",
+        "trailing ",
+        "\tleading",
+        "trailing\n",
+        "mid\nline",
+        "mid\tline",
+        "mid\0null",
+        "mid\u{007f}del",
+        "a/b",
+        "a\\b",
+        "/",
+        "\\",
+    ] {
+        assert_eq!(
+            GroupName::parse(invalid).unwrap_err(),
+            GroupDomainError::InvalidNameFormat,
+            "expected InvalidNameFormat for `{invalid:?}`"
+        );
+    }
+}
+
+#[test]
+fn book_group_entity_and_tree_enforce_invariants_moves_dissolve_and_subtrees() {
+    let id_root = GroupId::from_uuid(Uuid::now_v7());
+    let id_child = GroupId::from_uuid(Uuid::now_v7());
+    let id_grandchild = GroupId::from_uuid(Uuid::now_v7());
+    let id_other = GroupId::from_uuid(Uuid::now_v7());
+
+    assert_eq!(
+        BookGroup::new(
+            id_root.clone(),
+            GroupName::parse("Root").unwrap(),
+            Some(id_root.clone()),
+        )
+        .unwrap_err(),
+        GroupDomainError::InvalidMove
+    );
+
+    let mut root =
+        BookGroup::new(id_root.clone(), GroupName::parse("Root").unwrap(), None).unwrap();
+    let child = BookGroup::new(
+        id_child.clone(),
+        GroupName::parse("Child").unwrap(),
+        Some(id_root.clone()),
+    )
+    .unwrap();
+    let grandchild = BookGroup::new(
+        id_grandchild.clone(),
+        GroupName::parse("Grandchild").unwrap(),
+        Some(id_child.clone()),
+    )
+    .unwrap();
+    let other =
+        BookGroup::new(id_other.clone(), GroupName::parse("Other").unwrap(), None).unwrap();
+
+    // Rename invariants.
+    assert_eq!(
+        root.rename(GroupName::parse("Root").unwrap()).unwrap_err(),
+        GroupDomainError::NameUnchanged
+    );
+    let rename_change = root.rename(GroupName::parse("Library").unwrap()).unwrap();
+    assert_eq!(
+        rename_change.fields(),
+        BookGroupFields::NAME | BookGroupFields::UPDATED_AT
+    );
+
+    let tree = GroupTree::new(vec![
+        root.clone(),
+        child.clone(),
+        grandchild.clone(),
+        other.clone(),
+    ])
+    .unwrap();
+
+    assert!(tree.has_sibling_name(None, &GroupName::parse("Other").unwrap(), None));
+    assert!(!tree.has_sibling_name(
+        None,
+        &GroupName::parse("Other").unwrap(),
+        Some(&id_other)
+    ));
+
+    // Move checks: moving under self or descendant fails; moving under another branch succeeds.
+    assert_eq!(
+        tree.plan_move(&id_root, Some(&id_root)).unwrap_err(),
+        GroupDomainError::InvalidMove
+    );
+    assert_eq!(
+        tree.plan_move(&id_root, Some(&id_grandchild)).unwrap_err(),
+        GroupDomainError::InvalidMove
+    );
+    assert_eq!(
+        tree.plan_move(&id_child, Some(&id_root)).unwrap_err(),
+        GroupDomainError::InvalidMove
+    );
+    let missing_parent = GroupId::from_uuid(Uuid::now_v7());
+    assert_eq!(
+        tree.plan_move(&id_child, Some(&missing_parent)).unwrap_err(),
+        GroupDomainError::ParentNotFound
+    );
+    let valid_move = tree.plan_move(&id_child, Some(&id_other)).unwrap();
+    assert_eq!(valid_move.parent_id(), Some(&id_other));
+
+    // Dissolve plan promotes direct active children to target's parent_id.
+    let dissolve_plan = tree.plan_dissolve(&id_child).unwrap();
+    assert_eq!(dissolve_plan.removed_id(), &id_child);
+    assert_eq!(dissolve_plan.target_parent_id(), Some(&id_root));
+    assert_eq!(dissolve_plan.promoted_children().len(), 1);
+    assert_eq!(dissolve_plan.promoted_children()[0].id(), &id_grandchild);
+    assert_eq!(
+        dissolve_plan.promoted_children()[0].parent_id(),
+        Some(&id_root)
+    );
+
+    // Subtree collection starts with root and includes all active descendants.
+    let subtree = tree.collect_subtree_ids(&id_root).unwrap();
+    assert_eq!(subtree.len(), 3);
+    assert_eq!(subtree[0], id_root);
+    assert!(subtree.contains(&id_child));
+    assert!(subtree.contains(&id_grandchild));
+
+    // Invalid trees: duplicate ID, missing parent, cycle, archived member.
+    assert_eq!(
+        GroupTree::new(vec![root.clone(), root.clone()]).unwrap_err(),
+        GroupDomainError::InvalidTree
+    );
+    assert_eq!(
+        GroupTree::new(vec![child.clone()]).unwrap_err(),
+        GroupDomainError::InvalidTree
+    );
+    let cycle_a = GroupId::from_uuid(Uuid::now_v7());
+    let cycle_b = GroupId::from_uuid(Uuid::now_v7());
+    let node_a = BookGroup::new(
+        cycle_a.clone(),
+        GroupName::parse("A").unwrap(),
+        Some(cycle_b.clone()),
+    )
+    .unwrap();
+    let node_b = BookGroup::new(
+        cycle_b.clone(),
+        GroupName::parse("B").unwrap(),
+        Some(cycle_a.clone()),
+    )
+    .unwrap();
+    assert_eq!(
+        GroupTree::new(vec![node_a, node_b]).unwrap_err(),
+        GroupDomainError::InvalidTree
+    );
+
+    let now = jiff::Timestamp::now();
+    let mut archived_root = root.clone();
+    let _ = archived_root.archive(now, None).unwrap();
+    assert_eq!(
+        archived_root
+            .rename(GroupName::parse("Nope").unwrap())
+            .unwrap_err(),
+        GroupDomainError::AlreadyArchived
+    );
+    assert_eq!(
+        GroupTree::new(vec![archived_root.clone()]).unwrap_err(),
+        GroupDomainError::InvalidTree
+    );
+
+    let mut archived_child = child;
+    let _ = archived_child.archive(now, Some(id_root.clone())).unwrap();
+    assert!(matches!(
+        archived_child.status(),
+        GroupStatus::Archived {
+            archived_root_group_id: Some(ref rid),
+            ..
+        } if rid == &id_root
+    ));
+    assert_eq!(
+        archived_child
+            .restore(GroupName::parse("Child").unwrap(), None, now)
+            .unwrap_err(),
+        GroupDomainError::ArchivedWithParent
+    );
+    let _ = archived_child.restore_with_root(&id_root, now).unwrap();
+    assert_eq!(archived_child.status(), GroupStatus::Active);
+}
+
+#[test]
+fn book_group_transitions_enforce_archive_and_restore_rules() {
+    let gid1 = GroupId::from_uuid(Uuid::now_v7());
+    let gid2 = GroupId::from_uuid(Uuid::now_v7());
+    let mut book = Book::new_local(
+        BookId::from_uuid(Uuid::now_v7()),
+        BookTitle::parse("Grouped Book").unwrap(),
+        BookHash::new(blake3::hash(b"grouped-book")),
+        BookType::EPUB,
+        100,
+    );
+
+    // Idempotent move to None does nothing.
+    assert!(book.move_to_group(None).unwrap().is_empty());
+
+    // Move into gid1.
+    let moved = book.move_to_group(Some(gid1.clone())).unwrap();
+    assert_eq!(moved.fields(), BookFields::GROUP_ID | BookFields::UPDATED_AT);
+    assert_eq!(book.group_id(), Some(&gid1));
+
+    // Cascade archive sets archived_root_group_id and blocks standalone restore.
+    let now = jiff::Timestamp::now();
+    let _ = book.archive_with_group(gid1.clone(), now).unwrap();
+    assert_eq!(book.archived_root_group_id(), Some(&gid1));
+    assert_eq!(
+        book.move_to_group(Some(gid2.clone())).unwrap_err(),
+        BookDomainError::AlreadyArchived
+    );
+    assert_eq!(
+        book.restore(BookTitle::parse("Grouped Book").unwrap(), Some(gid1.clone()))
+            .unwrap_err(),
+        BookDomainError::ArchivedWithGroup
+    );
+    assert_eq!(
+        book.reparent_while_archived(Some(gid2)).unwrap_err(),
+        BookDomainError::ArchivedWithGroup
+    );
+
+    // Group restore clears archived_at & archived_root_group_id while preserving group_id.
+    let restored = book.restore_with_group(&gid1, now).unwrap();
+    assert_eq!(
+        restored.fields(),
+        BookFields::ARCHIVED_AT | BookFields::ARCHIVED_ROOT_GROUP_ID | BookFields::UPDATED_AT
+    );
+    assert_eq!(book.status(), BookStatus::Active);
+    assert_eq!(book.group_id(), Some(&gid1));
+    assert_eq!(book.archived_root_group_id(), None);
 }

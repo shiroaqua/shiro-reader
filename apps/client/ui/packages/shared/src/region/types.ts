@@ -3,16 +3,18 @@ import type {
   HighlightItem,
 } from "@shiro/ui-shared/features/reader/contracts/annotations"
 import type {
-  ArchivedBook,
+  ArchivedItem,
   Book,
   BookDetail,
   BookTagIndexEntry,
+  GroupTreeNode,
   TagTreeNode,
 } from "@shiro/ui-shared/lib/types"
 
 export type LibraryRegion =
   | { readonly kind: "bookshelf" }
-  | { readonly kind: "archived_books" }
+  | { readonly kind: "archived_items" }
+  | { readonly kind: "group_tree" }
   | { readonly kind: "tag_tree" }
   | { readonly kind: "bookshelf_tag_index" }
   | { readonly kind: "book_detail"; readonly bookId: string }
@@ -23,12 +25,12 @@ export type LibraryRegionKind = LibraryRegion["kind"]
 
 export type KeyedRegionKind =
   | "bookshelf"
-  | "archived_books"
+  | "archived_items"
   | "bookshelf_tag_index"
   | "book_bookmarks"
   | "book_highlights"
 
-export type SnapshotOnlyRegionKind = "tag_tree" | "book_detail"
+export type SnapshotOnlyRegionKind = "group_tree" | "tag_tree" | "book_detail"
 
 export type RegionByKind<K extends LibraryRegionKind> = Extract<
   LibraryRegion,
@@ -37,7 +39,7 @@ export type RegionByKind<K extends LibraryRegionKind> = Extract<
 
 export interface RegionItemMap {
   readonly bookshelf: Book
-  readonly archived_books: ArchivedBook
+  readonly archived_items: ArchivedItem
   readonly bookshelf_tag_index: BookTagIndexEntry
   readonly book_bookmarks: BookmarkItem
   readonly book_highlights: HighlightItem
@@ -45,7 +47,8 @@ export interface RegionItemMap {
 
 export interface RegionDataMap {
   readonly bookshelf: Book[]
-  readonly archived_books: ArchivedBook[]
+  readonly archived_items: ArchivedItem[]
+  readonly group_tree: GroupTreeNode[]
   readonly tag_tree: TagTreeNode[]
   readonly bookshelf_tag_index: BookTagIndexEntry[]
   readonly book_detail: BookDetail | null
@@ -55,7 +58,8 @@ export interface RegionDataMap {
 
 export interface RegionSnapshotPayloadMap {
   readonly bookshelf: readonly Book[]
-  readonly archived_books: readonly ArchivedBook[]
+  readonly archived_items: readonly ArchivedItem[]
+  readonly group_tree: readonly GroupTreeNode[]
   readonly tag_tree: readonly TagTreeNode[]
   readonly bookshelf_tag_index: readonly BookTagIndexEntry[]
   readonly book_detail: BookDetail | null
@@ -95,7 +99,8 @@ export type LibraryRegionFrame =
 
 export type RegionKey =
   | "bookshelf"
-  | "archived_books"
+  | "archived_items"
+  | "group_tree"
   | "tag_tree"
   | "bookshelf_tag_index"
   | `book_detail:${string}`
@@ -143,7 +148,8 @@ export interface SubscribeRegionOptions {
 export function toRegionKey(region: LibraryRegion): RegionKey {
   switch (region.kind) {
     case "bookshelf":
-    case "archived_books":
+    case "archived_items":
+    case "group_tree":
     case "tag_tree":
     case "bookshelf_tag_index":
       return region.kind
@@ -158,7 +164,8 @@ export function toRegionKey(region: LibraryRegion): RegionKey {
 
 export function fromRegionKey(key: RegionKey): LibraryRegion {
   if (key === "bookshelf") return { kind: "bookshelf" }
-  if (key === "archived_books") return { kind: "archived_books" }
+  if (key === "archived_items") return { kind: "archived_items" }
+  if (key === "group_tree") return { kind: "group_tree" }
   if (key === "tag_tree") return { kind: "tag_tree" }
   if (key === "bookshelf_tag_index") return { kind: "bookshelf_tag_index" }
   if (key.startsWith("book_detail:")) {
@@ -185,7 +192,7 @@ export function isKeyedRegion(
 ): region is RegionByKind<KeyedRegionKind> {
   return (
     region.kind === "bookshelf" ||
-    region.kind === "archived_books" ||
+    region.kind === "archived_items" ||
     region.kind === "bookshelf_tag_index" ||
     region.kind === "book_bookmarks" ||
     region.kind === "book_highlights"

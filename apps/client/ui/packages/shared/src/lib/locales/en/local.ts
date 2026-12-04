@@ -88,6 +88,45 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.book.tags": "Tags",
   "local.book.batch_tags_hint_one": "Bind selected tags to {count} book",
   "local.book.batch_tags_hint": "Bind selected tags to {count} books",
+  "local.book.group": "Group",
+  "local.book.move_to_group": "Move to group…",
+  "local.book.move_to_group_short": "Move",
+  "local.book.move_to_group_title": 'Move "{title}" to group',
+  "local.book.move_batch_to_group_title": "Move {count} selected books to group",
+  "local.group.new": "New group",
+  "local.group.create_title": "New group",
+  "local.group.create_submit": "Create",
+  "local.group.location_path": "Location: {path}",
+  "local.group.name": "Group name",
+  "local.group.name_placeholder": "Enter group name",
+  "local.group.name_invalid":
+    "Name cannot contain slashes, backslashes, control characters, or leading/trailing spaces.",
+  "local.group.name_conflict": "A group with this name already exists here.",
+  "local.group.rename": "Rename",
+  "local.group.move": "Move to…",
+  "local.group.move_title": 'Move group "{name}" to',
+  "local.group.dissolve": "Dissolve group",
+  "local.group.dissolve_confirm_title": 'Dissolve group "{name}"?',
+  "local.group.dissolve_confirm_description":
+    "Only the group container will be removed. Its subgroups and books will be kept and moved up one level. This cannot be undone.",
+  "local.group.dissolve_confirm_description_root":
+    "Only the group container will be removed. Its subgroups and books will be kept and moved to the bookshelf. This cannot be undone.",
+  "local.group.delete": "Delete",
+  "local.group.archive_confirm_title": 'Delete group "{name}"?',
+  "local.group.archive_confirm_description":
+    'Move "{name}" along with all of its subgroups and books to trash? You can restore the entire group from trash.',
+  "local.group.archive_confirm_description_empty":
+    'Move empty group "{name}" to trash?',
+  "local.group.empty": "This group is empty.",
+  "local.group.empty_hint": "Create a subgroup or move books here.",
+  "local.group.back_to_root_search": "Search entire bookshelf",
+  "local.group.breadcrumb_label": "Group path",
+  "local.group.ungrouped": "Ungrouped",
+  "local.group.badge": "Group",
+  "local.group.subgroup_count_one": "{count} subgroup",
+  "local.group.subgroup_count": "{count} subgroups",
+  "local.group.empty_contents": "Empty group",
+  "local.group.drag_books_count": "{count} books",
   "local.trash.list": "Trash",
   "local.trash.loading": "Loading trash…",
   "local.trash.empty": "Trash is empty.",
@@ -96,6 +135,7 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.trash.count": "{count} items",
   "local.trash.select_all": "Select all",
   "local.trash.select_item": 'Select "{title}"',
+  "local.trash.select_group": 'Select group "{name}"',
   "local.trash.selected_count": "{count} selected",
   "local.trash.restore": "Restore",
   "local.trash.restore_selected": "Restore selected",
@@ -108,6 +148,18 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
     'Are you sure you want to permanently delete "{title}"? This cannot be undone.',
   "local.trash.permanently_delete_batch_confirm_description":
     "Are you sure you want to permanently delete the {count} selected books? This cannot be undone.",
+  "local.trash.permanently_delete_group_confirm_title":
+    "Permanently delete group?",
+  "local.trash.permanently_delete_group_confirm_description":
+    'Are you sure you want to permanently delete group "{name}" along with all its subgroups and books? This cannot be undone.',
+  "local.trash.permanently_delete_group_empty_confirm_description":
+    'Are you sure you want to permanently delete group "{name}"? This cannot be undone.',
+  "local.trash.permanently_delete_mixed_batch_confirm_title":
+    "Permanently delete selected items?",
+  "local.trash.permanently_delete_mixed_batch_confirm_description":
+    "Are you sure you want to permanently delete the {count} selected items? Subgroups and books inside selected groups will also be permanently deleted. This cannot be undone.",
+  "local.trash.group_contents_both": "Contains {groups}, {books}",
+  "local.trash.group_contents_one": "Contains {summary}",
   "local.trash.deleted_at": "Deleted",
   "local.trash.sort.deleted_date": "Delete date",
   "local.tag.list": "Tag list",

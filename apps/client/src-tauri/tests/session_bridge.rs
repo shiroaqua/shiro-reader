@@ -64,7 +64,7 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     // 1. Subscribe "main" to all 4 global regions and "reader-win-1" to Bookshelf + 3 book-scoped regions.
     for region in [
         WireLibraryRegion::Bookshelf,
-        WireLibraryRegion::ArchivedBooks,
+        WireLibraryRegion::ArchivedItems,
         WireLibraryRegion::TagTree,
         WireLibraryRegion::BookshelfTagIndex,
     ] {
@@ -85,7 +85,7 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     assert!(matches!(
         &*initial_archived.0,
         WireLibraryRegionFrame::Snapshot {
-            data: WireSnapshotData::ArchivedBooks(items),
+            data: WireSnapshotData::ArchivedItems(items),
             ..
         } if items.is_empty()
     ));
@@ -457,7 +457,7 @@ async fn window_f5_reconnect_clears_previous_subscriptions_and_destroy_frees_sch
         .connect_memory_channel("reader-99")
         .await;
     runtime
-        .subscribe_library_region("reader-99", WireLibraryRegion::ArchivedBooks)
+        .subscribe_library_region("reader-99", WireLibraryRegion::ArchivedItems)
         .await
         .unwrap();
     let _ = recv_frame_timeout(&mut reader_rx).await;
@@ -693,7 +693,7 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
         .await
         .unwrap();
     runtime
-        .subscribe_library_region("main", WireLibraryRegion::ArchivedBooks)
+        .subscribe_library_region("main", WireLibraryRegion::ArchivedItems)
         .await
         .unwrap();
     let _ = recv_frame_timeout(&mut main_rx).await; // initial Bookshelf snapshot (rev 1, empty)
@@ -792,7 +792,7 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
                 restored_shelf_ids.extend(items.iter().map(|b| b.id.clone()));
             }
             WireLibraryRegionFrame::KeyedDiff {
-                region: WireLibraryRegion::ArchivedBooks,
+                region: WireLibraryRegion::ArchivedItems,
                 removed,
                 ..
             } => {
@@ -803,8 +803,8 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
     }
     assert!(restored_shelf_ids.contains(&queued_book_id));
     assert!(restored_shelf_ids.contains(&second.id));
-    assert!(removed_archive_ids.contains(&queued_book_id));
-    assert!(removed_archive_ids.contains(&second.id));
+    assert!(removed_archive_ids.contains(&format!("book:{queued_book_id}")));
+    assert!(removed_archive_ids.contains(&format!("book:{}", second.id)));
 
     // Also verify reader_windows rejects archived books with 2005, undownloaded cloud books with 2109,
     // and missing local files with 2105!

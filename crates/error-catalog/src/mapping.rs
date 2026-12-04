@@ -5,10 +5,12 @@ use shiro_core::{
             file::errors::BookFileApplicationError,
         },
         errors::LibraryApplicationError,
+        group::errors::GroupApplicationError,
         tag::errors::TagApplicationError,
     },
     domain::library::{
         book::errors::BookmarkDomainError,
+        group::errors::GroupDomainError,
         span::errors::BookSpanDomainError,
         tag::errors::TagDomainError,
     },
@@ -21,6 +23,7 @@ impl From<&LibraryApplicationError> for ErrorCode {
         match value {
             LibraryApplicationError::Book(err) => Self::from(err),
             LibraryApplicationError::BookFile(err) => Self::from(err),
+            LibraryApplicationError::Group(err) => Self::from(err),
             LibraryApplicationError::Tag(err) => Self::from(err),
             LibraryApplicationError::Bookmark(err) => Self::from(err),
             LibraryApplicationError::Highlight(err) => Self::from(err),
@@ -39,6 +42,7 @@ impl From<&BookApplicationError> for ErrorCode {
             BookApplicationError::TitleUnchanged => Self::BookTitleUnchanged,
             BookApplicationError::AlreadyArchived => Self::BookAlreadyArchived,
             BookApplicationError::NotArchived => Self::BookNotArchived,
+            BookApplicationError::ArchivedWithGroup => Self::BookArchivedWithGroup,
             BookApplicationError::InvalidSubtitle => Self::BookInvalidSubtitle,
             BookApplicationError::InvalidAuthor => Self::BookInvalidAuthor,
             BookApplicationError::InvalidPublisher => Self::BookInvalidPublisher,
@@ -74,6 +78,29 @@ impl From<&BookFileApplicationError> for ErrorCode {
             BookFileApplicationError::RangeNotSatisfiable { .. } => Self::BookFileRangeNotSatisfiable,
             BookFileApplicationError::Unsupported => Self::BookFileUnsupported,
             BookFileApplicationError::Storage(_) => Self::CommonInternalServerError,
+        }
+    }
+}
+
+impl From<&GroupApplicationError> for ErrorCode {
+    fn from(value: &GroupApplicationError) -> Self {
+        match value {
+            GroupApplicationError::Domain(err) => match err {
+                GroupDomainError::InvalidId => Self::GroupInvalidId,
+                GroupDomainError::MissingName => Self::GroupMissingName,
+                GroupDomainError::InvalidNameFormat => Self::GroupInvalidNameFormat,
+                GroupDomainError::NameUnchanged => Self::GroupNameUnchanged,
+                GroupDomainError::NotFound => Self::GroupNotFound,
+                GroupDomainError::ParentNotFound => Self::GroupParentNotFound,
+                GroupDomainError::InvalidMove => Self::GroupInvalidMove,
+                GroupDomainError::InvalidTree => Self::CommonInternalServerError,
+                GroupDomainError::AlreadyArchived => Self::GroupAlreadyArchived,
+                GroupDomainError::NotArchived => Self::GroupNotArchived,
+                GroupDomainError::ArchivedWithParent => Self::GroupArchivedWithParent,
+            },
+            GroupApplicationError::ParentNotFound => Self::GroupParentNotFound,
+            GroupApplicationError::SiblingNameConflict => Self::GroupSiblingNameConflict,
+            GroupApplicationError::Storage(_) => Self::CommonInternalServerError,
         }
     }
 }
@@ -149,10 +176,12 @@ mod tests {
                 file::errors::BookFileApplicationError,
             },
             errors::LibraryApplicationError,
+            group::errors::GroupApplicationError,
             tag::errors::TagApplicationError,
         },
         domain::library::{
             book::errors::BookmarkDomainError,
+            group::errors::GroupDomainError,
             span::errors::BookSpanDomainError,
             tag::errors::TagDomainError,
         },
@@ -178,7 +207,89 @@ mod tests {
                 ErrorCode::BookLocatorFormatMismatch,
             ),
             (
+                LibraryApplicationError::Book(BookApplicationError::ArchivedWithGroup),
+                ErrorCode::BookArchivedWithGroup,
+            ),
+            (
                 LibraryApplicationError::Book(BookApplicationError::Storage(storage_err())),
+                ErrorCode::CommonInternalServerError,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::Domain(
+                    GroupDomainError::InvalidId,
+                )),
+                ErrorCode::GroupInvalidId,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::Domain(
+                    GroupDomainError::MissingName,
+                )),
+                ErrorCode::GroupMissingName,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::Domain(
+                    GroupDomainError::InvalidNameFormat,
+                )),
+                ErrorCode::GroupInvalidNameFormat,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::Domain(
+                    GroupDomainError::NameUnchanged,
+                )),
+                ErrorCode::GroupNameUnchanged,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::Domain(
+                    GroupDomainError::NotFound,
+                )),
+                ErrorCode::GroupNotFound,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::Domain(
+                    GroupDomainError::ParentNotFound,
+                )),
+                ErrorCode::GroupParentNotFound,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::Domain(
+                    GroupDomainError::InvalidMove,
+                )),
+                ErrorCode::GroupInvalidMove,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::Domain(
+                    GroupDomainError::InvalidTree,
+                )),
+                ErrorCode::CommonInternalServerError,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::Domain(
+                    GroupDomainError::AlreadyArchived,
+                )),
+                ErrorCode::GroupAlreadyArchived,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::Domain(
+                    GroupDomainError::NotArchived,
+                )),
+                ErrorCode::GroupNotArchived,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::Domain(
+                    GroupDomainError::ArchivedWithParent,
+                )),
+                ErrorCode::GroupArchivedWithParent,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::ParentNotFound),
+                ErrorCode::GroupParentNotFound,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::SiblingNameConflict),
+                ErrorCode::GroupSiblingNameConflict,
+            ),
+            (
+                LibraryApplicationError::Group(GroupApplicationError::Storage(storage_err())),
                 ErrorCode::CommonInternalServerError,
             ),
             (

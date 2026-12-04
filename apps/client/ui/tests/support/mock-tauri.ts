@@ -10,11 +10,12 @@ import type {
 } from "@shiro/ui-shared/features/reader/contracts/annotations"
 import type { RustErrorEvent } from "@shiro/ui-shared/lib/error-notifications"
 import type {
-  ArchivedBook,
+  ArchivedItem,
   Book,
   BookDetail,
   BookSyncState,
   BookTagIndexEntry,
+  GroupTreeNode,
   TagTreeNode,
 } from "@shiro/ui-shared/lib/types"
 import { getRegionItemKey } from "@shiro/ui-shared/region/keyed-diff"
@@ -78,7 +79,8 @@ function isChannelSink(
 
 export interface LibraryRegionProvider {
   projectBookshelf(): Book[]
-  projectArchivedBooks(): ArchivedBook[]
+  projectArchivedItems(): ArchivedItem[]
+  projectGroupTree?(): GroupTreeNode[]
   projectTagTree(): TagTreeNode[]
   projectBookshelfTagIndex(): BookTagIndexEntry[]
   projectBookDetail(bookId: string): BookDetail | null
@@ -296,6 +298,16 @@ class TauriTestHost implements RegionHostController {
 
     const rev = this.snapshotRevs.get(key) ?? 1
     this.snapshotRevs.set(key, rev)
+    if (region.kind === "group_tree") {
+      const data = this.libraryProvider?.projectGroupTree?.() ?? []
+      this.activeChannel?.onmessage({
+        frame: "snapshot",
+        region,
+        rev,
+        data,
+      })
+      return
+    }
     if (region.kind === "tag_tree") {
       const data = this.libraryProvider?.projectTagTree() ?? []
       this.activeChannel?.onmessage({
@@ -415,7 +427,15 @@ class TauriTestHost implements RegionHostController {
 
       const rev = (this.snapshotRevs.get(key) ?? 0) + 1
       this.snapshotRevs.set(key, rev)
-      if (region.kind === "tag_tree") {
+      if (region.kind === "group_tree") {
+        const data = this.libraryProvider?.projectGroupTree?.() ?? []
+        this.activeChannel.onmessage({
+          frame: "snapshot",
+          region,
+          rev,
+          data,
+        })
+      } else if (region.kind === "tag_tree") {
         const data = this.libraryProvider?.projectTagTree() ?? []
         this.activeChannel.onmessage({
           frame: "snapshot",
@@ -477,8 +497,8 @@ class TauriTestHost implements RegionHostController {
     switch (region.kind) {
       case "bookshelf":
         return this.libraryProvider?.projectBookshelf() ?? []
-      case "archived_books":
-        return this.libraryProvider?.projectArchivedBooks() ?? []
+      case "archived_items":
+        return this.libraryProvider?.projectArchivedItems() ?? []
       case "bookshelf_tag_index":
         return this.libraryProvider?.projectBookshelfTagIndex() ?? []
       case "book_bookmarks": {

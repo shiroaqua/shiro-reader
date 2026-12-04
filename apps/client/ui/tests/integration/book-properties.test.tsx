@@ -131,6 +131,7 @@ describe("BookPropertiesDialog integration", () => {
       "Published date",
       "Date added",
       "Date updated",
+      "Group",
     ])
     expect(within(dl).queryByText("Subtitle")).not.toBeInTheDocument()
     expect(within(dl).queryByText("Author")).not.toBeInTheDocument()
@@ -371,6 +372,7 @@ describe("BookPropertiesDialog integration", () => {
       "Published date",
       "Date added",
       "Date updated",
+      "Group",
     ])
     expect(within(pdfDl).queryByText("Subtitle")).not.toBeInTheDocument()
     expect(within(pdfDl).queryByText("Author")).not.toBeInTheDocument()

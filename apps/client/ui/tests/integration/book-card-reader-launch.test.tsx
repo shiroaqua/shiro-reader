@@ -361,7 +361,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     }
   })
 
-  it("renders Not downloaded badge, skips cover request, and disables open/delete on cloud_synced !has_local_file until downloaded", async () => {
+  it("renders Not downloaded badge, skips cover request, and disables open while keeping delete enabled on cloud_synced !has_local_file until downloaded", async () => {
     tauriTestHost.setPlatform("linux")
     const library = new FakeLibrary()
     const cloudBook = library.registerCloudBook({
@@ -394,7 +394,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     await user.click(card)
     expect(openBookSpy).not.toHaveBeenCalled()
 
-    // 3. Desktop right-click ContextMenu disables Open in New Window & Delete while keeping Rename, Tags, Properties enabled
+    // 3. Desktop right-click ContextMenu disables Open in New Window while keeping Delete, Rename, Tags, Properties enabled
     fireEvent.contextMenu(card)
     const openNewWindowItem = await screen.findByRole("menuitem", {
       name: "Open in New Window",
@@ -405,7 +405,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     const propertiesItem = screen.getByRole("menuitem", { name: "Properties" })
 
     expect(openNewWindowItem).toHaveAttribute("aria-disabled", "true")
-    expect(deleteItem).toHaveAttribute("aria-disabled", "true")
+    expect(deleteItem).not.toHaveAttribute("aria-disabled", "true")
     expect(renameItem).not.toHaveAttribute("aria-disabled", "true")
     expect(tagsItem).not.toHaveAttribute("aria-disabled", "true")
     expect(propertiesItem).not.toHaveAttribute("aria-disabled", "true")
@@ -425,7 +425,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     expect(openBookSpy).toHaveBeenCalledTimes(1)
     unmount()
 
-    // 5. Touch/mobile ActionSheet also disables Open in New Window & Delete while keeping Rename, Tags, Properties enabled
+    // 5. Touch/mobile ActionSheet also disables Open in New Window while keeping Delete, Rename, Tags, Properties enabled
     tauriTestHost.setPlatform("windows")
     tauriTestHost.onInvoke("trigger_long_press_haptic", () => undefined)
     const prevMatchMedia = window.matchMedia
@@ -471,7 +471,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
       expect(
         await screen.findByRole("button", { name: "Open in New Window" })
       ).toBeDisabled()
-      expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled()
+      expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled()
       expect(screen.getByRole("button", { name: "Rename" })).toBeEnabled()
       expect(screen.getByRole("button", { name: "Tags" })).toBeEnabled()
       expect(screen.getByRole("button", { name: "Properties" })).toBeEnabled()

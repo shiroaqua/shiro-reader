@@ -7,8 +7,9 @@ use std::{
 use shiro_core::{
     application::library::{
         book::dto::{
-            ArchivedBookDto, BookDetailDto, BookSummaryDto, BookmarkOutput, HighlightOutput,
+            ArchivedItemDto, BookDetailDto, BookSummaryDto, BookmarkOutput, HighlightOutput,
         },
+        group::dto::GroupTreeNodeOutput,
         tag::dto::BookTagIndexEntryDto,
     },
     domain::library::book::value_objects::BookId,
@@ -36,11 +37,14 @@ impl KeyedItem for BookSummaryDto {
     }
 }
 
-impl KeyedItem for ArchivedBookDto {
+impl KeyedItem for ArchivedItemDto {
     type Key = String;
 
     fn item_key(&self) -> Self::Key {
-        self.book.id.clone()
+        match self {
+            Self::Book(item) => format!("book:{}", item.book.id),
+            Self::Group(group) => format!("group:{}", group.id),
+        }
     }
 }
 
@@ -216,7 +220,8 @@ impl<T: Clone + PartialEq> SnapshotRegionCache<T> {
 #[derive(Debug, Default)]
 pub(crate) struct RegionCacheStore {
     pub(crate) bookshelf: Option<KeyedCollectionCache<BookSummaryDto>>,
-    pub(crate) archived_books: Option<KeyedCollectionCache<ArchivedBookDto>>,
+    pub(crate) archived_items: Option<KeyedCollectionCache<ArchivedItemDto>>,
+    pub(crate) group_tree: Option<SnapshotRegionCache<Vec<GroupTreeNodeOutput>>>,
     pub(crate) tag_tree: Option<SnapshotRegionCache<Vec<TagTreeNodeDto>>>,
     pub(crate) bookshelf_tag_index: Option<KeyedCollectionCache<BookTagIndexEntryDto>>,
     pub(crate) book_details: HashMap<BookId, SnapshotRegionCache<Option<Box<BookDetailDto>>>>,
@@ -228,7 +233,8 @@ impl RegionCacheStore {
     pub(crate) fn contains(&self, region: &LibraryRegion) -> bool {
         match region {
             LibraryRegion::Bookshelf => self.bookshelf.is_some(),
-            LibraryRegion::ArchivedBooks => self.archived_books.is_some(),
+            LibraryRegion::ArchivedItems => self.archived_items.is_some(),
+            LibraryRegion::GroupTree => self.group_tree.is_some(),
             LibraryRegion::TagTree => self.tag_tree.is_some(),
             LibraryRegion::BookshelfTagIndex => self.bookshelf_tag_index.is_some(),
             LibraryRegion::BookDetail { book_id } => self.book_details.contains_key(book_id),
@@ -247,12 +253,20 @@ impl RegionCacheStore {
                     data: WireSnapshotData::Bookshelf(cache.snapshot_items()),
                 })))
             }
-            LibraryRegion::ArchivedBooks => {
-                let cache = self.archived_books.as_ref()?;
+            LibraryRegion::ArchivedItems => {
+                let cache = self.archived_items.as_ref()?;
                 Some(SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
                     region: WireLibraryRegion::from(region),
                     rev: cache.rev(),
-                    data: WireSnapshotData::ArchivedBooks(cache.snapshot_items()),
+                    data: WireSnapshotData::ArchivedItems(cache.snapshot_items()),
+                })))
+            }
+            LibraryRegion::GroupTree => {
+                let cache = self.group_tree.as_ref()?;
+                Some(SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                    region: WireLibraryRegion::from(region),
+                    rev: cache.rev(),
+                    data: WireSnapshotData::GroupTree(cache.snapshot_value()),
                 })))
             }
             LibraryRegion::TagTree => {
@@ -303,8 +317,11 @@ impl RegionCacheStore {
             LibraryRegion::Bookshelf => {
                 self.bookshelf = None;
             }
-            LibraryRegion::ArchivedBooks => {
-                self.archived_books = None;
+            LibraryRegion::ArchivedItems => {
+                self.archived_items = None;
+            }
+            LibraryRegion::GroupTree => {
+                self.group_tree = None;
             }
             LibraryRegion::TagTree => {
                 self.tag_tree = None;
@@ -326,7 +343,8 @@ impl RegionCacheStore {
 
     pub(crate) fn clear(&mut self) {
         self.bookshelf = None;
-        self.archived_books = None;
+        self.archived_items = None;
+        self.group_tree = None;
         self.tag_tree = None;
         self.bookshelf_tag_index = None;
         self.book_details.clear();
@@ -336,7 +354,8 @@ impl RegionCacheStore {
 
     pub(crate) fn cached_region_count(&self) -> usize {
         usize::from(self.bookshelf.is_some())
-            + usize::from(self.archived_books.is_some())
+            + usize::from(self.archived_items.is_some())
+            + usize::from(self.group_tree.is_some())
             + usize::from(self.tag_tree.is_some())
             + usize::from(self.bookshelf_tag_index.is_some())
             + self.book_details.len()
@@ -434,5 +453,49 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn archived_item_keyed_collection_cache_disambiguates_book_and_group_with_same_uuid() {
+        use shiro_core::application::library::{
+            book::dto::{ArchivedBookDto, BookSyncState},
+            group::dto::ArchivedGroupDto,
+        };
+
+        let shared_uuid = uuid::Uuid::now_v7().to_string();
+        let book_item = ArchivedItemDto::Book(ArchivedBookDto {
+            book: BookSummaryDto {
+                id: shared_uuid.clone(),
+                title: "Same UUID Book".into(),
+                file_hash: "a".repeat(64),
+                book_type: "EPUB".into(),
+                file_size: 1024,
+                sync_state: BookSyncState::LocalOnly,
+                has_local_file: true,
+                group_id: None,
+                created_at: "2026-12-04T00:00:00Z".into(),
+                updated_at: "2026-12-04T00:00:00Z".into(),
+            },
+            archived_at: "2026-12-04T01:00:00Z".into(),
+        });
+        let group_item = ArchivedItemDto::Group(ArchivedGroupDto {
+            id: shared_uuid.clone(),
+            name: "Same UUID Group".into(),
+            parent_id: None,
+            created_at: "2026-12-04T00:00:00Z".into(),
+            updated_at: "2026-12-04T00:00:00Z".into(),
+            archived_at: "2026-12-04T01:00:00Z".into(),
+            child_group_count: 0,
+            book_count: 0,
+            preview_books: vec![],
+        });
+
+        let mut cache = KeyedCollectionCache::new(vec![book_item.clone(), group_item.clone()]);
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.reconcile(vec![book_item, group_item.clone()]), None);
+
+        let diff = cache.reconcile(vec![group_item]).expect("book removed");
+        assert!(diff.upserts.is_empty());
+        assert_eq!(diff.removed, vec![format!("book:{shared_uuid}")]);
     }
 }

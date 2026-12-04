@@ -59,6 +59,12 @@ export interface UpdateSettingsRequest {
   localLibraryRoot: string | null
 }
 
+export interface GroupCreateInput {
+  id?: string | undefined
+  name: string
+  parent_id: string | null
+}
+
 export type ImportActiveStage = "staging" | "finalizing"
 
 export type ImportTaskStatus =
@@ -213,10 +219,32 @@ export const tauriBridge = {
   bookMetadataEdit: (id: string, metadata: EditableBookMetadata) =>
     invokeTauri<void>("book_metadata_edit", { id, metadata }),
   booksArchive: (ids: string[]) => invokeTauri<void>("books_archive", { ids }),
+  booksMoveToGroup: (bookIds: string[], groupId: string | null) =>
+    invokeTauri<void>("books_move_to_group", { bookIds, groupId }),
   archivedBooksRestore: (ids: string[]) =>
     invokeTauri<void>("archived_books_restore", { ids }),
   archivedBooksPurge: (ids: string[]) =>
     invokeTauri<void>("archived_books_purge", { ids }),
+
+  // Book groups & archived group write commands
+  groupCreate: (input: GroupCreateInput) => {
+    const id = input.id ?? crypto.randomUUID()
+    return invokeTauri<void>("group_create", {
+      id,
+      name: input.name,
+      parentId: input.parent_id,
+    })
+  },
+  groupRename: (id: string, name: string) =>
+    invokeTauri<void>("group_rename", { id, name }),
+  groupMove: (id: string, parentId: string | null) =>
+    invokeTauri<void>("group_move", { id, parentId }),
+  groupDissolve: (id: string) => invokeTauri<void>("group_dissolve", { id }),
+  groupArchive: (id: string) => invokeTauri<void>("group_archive", { id }),
+  archivedGroupsRestore: (ids: string[]) =>
+    invokeTauri<void>("archived_groups_restore", { ids }),
+  archivedGroupsPurge: (ids: string[]) =>
+    invokeTauri<void>("archived_groups_purge", { ids }),
 
   // Tags & book-tag binding write commands
   tagDefine: (definition: TagDefinitionInput) => {

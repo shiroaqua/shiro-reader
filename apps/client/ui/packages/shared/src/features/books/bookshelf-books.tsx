@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { createPortal } from "react-dom"
 import {
   CheckCheck,
+  FolderInput,
+  FolderPlus,
   LibraryBig,
   LoaderCircle,
   SearchX,
@@ -26,10 +28,20 @@ import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
 import { BookCard } from "@shiro/ui-shared/features/books/book-card"
 import { ActiveSearchFilters } from "@shiro/ui-shared/features/books/book-search"
+import { GroupCard } from "@shiro/ui-shared/features/books/group-card"
+import {
+  ArchiveGroupDialog,
+  CreateGroupDialog,
+  DissolveGroupDialog,
+  MoveBooksToGroupDialog,
+  MoveGroupDialog,
+} from "@shiro/ui-shared/features/books/group-dialogs"
 import { ImportBookButton } from "@shiro/ui-shared/features/books/import-book-button"
 import { useBookTagIndex } from "@shiro/ui-shared/features/books/use-book-tag-index"
-import { isUndownloadedCloudBook } from "@shiro/ui-shared/features/reader/workspace/book-launch"
+import { useBookshelfDrag } from "@shiro/ui-shared/features/books/use-bookshelf-drag"
 import { BatchBookTagDialog } from "@shiro/ui-shared/features/tags/book-tag-dialog"
+import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
+import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
 import {
   matchesBookSearch,
   parseBookSearch,
@@ -44,10 +56,17 @@ import {
   sortBooks,
   type BookSort,
 } from "@shiro/ui-shared/lib/book-sort"
+import {
+  buildGroupSummaries,
+  collectGroupSubtreeIds,
+  collectScopeGroupIds,
+  getDirectChildGroups,
+  getGroupPath,
+  sortGroups,
+  type GroupSummary,
+} from "@shiro/ui-shared/lib/group-tree"
 import { formatCountMessage, useTranslation } from "@shiro/ui-shared/lib/i18n"
-import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
-import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
-import type { Book } from "@shiro/ui-shared/lib/types"
+import type { Book, GroupTreeNode } from "@shiro/ui-shared/lib/types"
 import { useLibraryRegion } from "@shiro/ui-shared/region"
 
 type SelectionAnchor = {
@@ -55,11 +74,28 @@ type SelectionAnchor = {
   action: "select" | "deselect"
 }
 
+type MoveBooksTarget = {
+  readonly books: readonly Book[]
+  readonly clearSelectionOnSuccess: boolean
+}
+
+const EMPTY_GROUPS: GroupTreeNode[] = []
+
+const EMPTY_GROUP_SUMMARY: GroupSummary = {
+  directBookCount: 0,
+  totalBookCount: 0,
+  childGroupCount: 0,
+  totalSubgroupCount: 0,
+  previewBooks: [],
+}
+
 export function BookshelfBooks({
   headerOverlay = null,
   search = "",
   onSearchChange,
   onSearchTag,
+  currentGroupId,
+  onCurrentGroupIdChange,
   onOpenBook,
   onOpenBookInNewWindow,
   onBooksArchived,
@@ -68,33 +104,101 @@ export function BookshelfBooks({
   search?: string
   onSearchChange?: (search: string) => void
   onSearchTag?: ((query: string) => void) | undefined
+  currentGroupId?: string | null | undefined
+  onCurrentGroupIdChange?: ((groupId: string | null) => void) | undefined
   onOpenBook?: ((book: Book) => void) | undefined
   onOpenBookInNewWindow?: ((book: Book) => void) | undefined
   onBooksArchived?: ((bookIds: readonly string[]) => void) | undefined
 }) {
   const { t, locale } = useTranslation()
   const bookshelfRegion = useLibraryRegion({ kind: "bookshelf" })
+  const groupTreeRegion = useLibraryRegion({ kind: "group_tree" })
   useLibraryRegion({ kind: "tag_tree" })
+
+  const [internalGroupId, setInternalGroupId] = useState<string | null>(null)
+  const rawGroupId =
+    currentGroupId !== undefined ? currentGroupId : internalGroupId
+  const setActiveGroupId = useCallback(
+    (next: string | null) => {
+      if (onCurrentGroupIdChange) onCurrentGroupIdChange(next)
+      else setInternalGroupId(next)
+    },
+    [onCurrentGroupIdChange]
+  )
+
   const books = bookshelfRegion.data
-  const isPending = bookshelfRegion.isLoading
+  const groupTree = groupTreeRegion.data ?? EMPTY_GROUPS
+  const isPending = bookshelfRegion.isLoading || groupTreeRegion.isLoading
   const [sort, setSort] = useState<BookSort>(loadBookSort)
   const sortedBooks = useMemo(
     () => (books ? sortBooks(books, sort, locale) : []),
     [books, sort, locale]
   )
+
+  const rawPath = useMemo(
+    () => (rawGroupId ? getGroupPath(groupTree, rawGroupId) : []),
+    [groupTree, rawGroupId]
+  )
+  const isGroupMissing =
+    groupTreeRegion.isReady && rawGroupId !== null && rawPath.length === 0
+  const activeGroupId = isGroupMissing ? null : rawGroupId
+  const currentPath = isGroupMissing ? EMPTY_GROUPS : rawPath
+  const currentGroup = currentPath[currentPath.length - 1] ?? null
+
+  if (currentGroupId === undefined && isGroupMissing) {
+    setInternalGroupId(null)
+  }
+
+  useEffect(() => {
+    if (currentGroupId !== undefined && isGroupMissing) {
+      onCurrentGroupIdChange?.(null)
+    }
+  }, [currentGroupId, isGroupMissing, onCurrentGroupIdChange])
+
+  const groupSummaries = useMemo(
+    () => buildGroupSummaries(groupTree, sortedBooks),
+    [groupTree, sortedBooks]
+  )
+  const scopeGroupIds = useMemo(
+    () => collectScopeGroupIds(groupTree, activeGroupId),
+    [groupTree, activeGroupId]
+  )
+  const scopedBooks = useMemo(
+    () =>
+      activeGroupId === null
+        ? sortedBooks
+        : sortedBooks.filter(
+            (book) =>
+              book.group_id !== null &&
+              scopeGroupIds !== null &&
+              scopeGroupIds.has(book.group_id)
+          ),
+    [sortedBooks, activeGroupId, scopeGroupIds]
+  )
+  const directChildGroups = useMemo(
+    () =>
+      sortGroups(getDirectChildGroups(groupTree, activeGroupId), sort, locale),
+    [groupTree, activeGroupId, sort, locale]
+  )
+  const directBooks = useMemo(
+    () => sortedBooks.filter((book) => book.group_id === activeGroupId),
+    [sortedBooks, activeGroupId]
+  )
+
   const parsedSearch = useMemo(() => parseBookSearch(search), [search])
+  const isSearching = !parsedSearch.isEmpty
   const {
     index: tagIndex,
     isLoading: isTagIndexLoading,
-  } = useBookTagIndex(parsedSearch.tagFilters.length > 0)
+  } = useBookTagIndex(parsedSearch.tagFilters.length > 0, activeGroupId)
   const visibleBooks = useMemo(
     () =>
-      parsedSearch.isEmpty
-        ? sortedBooks
-        : sortedBooks.filter((book) =>
+      isSearching
+        ? scopedBooks.filter((book) =>
             matchesBookSearch(book, parsedSearch, tagIndex)
-          ),
-    [sortedBooks, parsedSearch, tagIndex]
+          )
+        : directBooks,
+    [isSearching, scopedBooks, directBooks, parsedSearch, tagIndex]
   )
   const activeTagSegments = useMemo(
     () =>
@@ -107,17 +211,31 @@ export function BookshelfBooks({
 
   const [selectionState, setSelectionState] = useState<{
     search: string
+    groupId: string | null
     ids: ReadonlySet<string>
-  }>(() => ({ search, ids: EMPTY_ID_SET }))
+  }>(() => ({ search, groupId: activeGroupId, ids: EMPTY_ID_SET }))
   const selectedDraft =
-    selectionState.search === search ? selectionState.ids : EMPTY_ID_SET
+    selectionState.search === search && selectionState.groupId === activeGroupId
+      ? selectionState.ids
+      : EMPTY_ID_SET
   const setSelectedDraft = (ids: ReadonlySet<string>) =>
-    setSelectionState({ search, ids })
+    setSelectionState({ search, groupId: activeGroupId, ids })
+
   const [anchor, setAnchor] = useState<SelectionAnchor | null>(null)
   const [hoveredBookId, setHoveredBookId] = useState<string | null>(null)
   const [shiftPressed, setShiftPressed] = useState(false)
   const [batchTagOpen, setBatchTagOpen] = useState(false)
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+  const [createGroupOpen, setCreateGroupOpen] = useState(false)
+  const [moveGroupTarget, setMoveGroupTarget] = useState<GroupTreeNode | null>(
+    null
+  )
+  const [dissolveGroupTarget, setDissolveGroupTarget] =
+    useState<GroupTreeNode | null>(null)
+  const [archiveGroupTarget, setArchiveGroupTarget] =
+    useState<GroupTreeNode | null>(null)
+  const [moveBooksTarget, setMoveBooksTarget] =
+    useState<MoveBooksTarget | null>(null)
 
   const validBookIds = useMemo(
     () => new Set(visibleBooks.map((book) => book.id)),
@@ -146,6 +264,13 @@ export function BookshelfBooks({
     setShiftPressed(false)
   }
   useBackHandler(isSelectionMode, BACK_PRIORITY.selection, clearSelection)
+  useBackHandler(
+    activeGroupId !== null,
+    BACK_PRIORITY.groupNavigation,
+    () => {
+      setActiveGroupId(currentGroup?.parent_id ?? null)
+    }
+  )
 
   const toggleSelectAll = () => {
     if (isAllSelected) {
@@ -219,11 +344,22 @@ export function BookshelfBooks({
     if (!isSelectionMode) return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Shift") setShiftPressed(true)
-      if (batchTagOpen || batchDeleteOpen || event.defaultPrevented) return
+      if (
+        batchTagOpen ||
+        batchDeleteOpen ||
+        moveBooksTarget !== null ||
+        event.defaultPrevented
+      ) {
+        return
+      }
       if (isEditableTarget(event.target) || hasOpenOverlay()) return
       if (event.key === "Escape") {
         event.preventDefault()
-        setSelectionState({ search, ids: EMPTY_ID_SET })
+        setSelectionState({
+          search,
+          groupId: activeGroupId,
+          ids: EMPTY_ID_SET,
+        })
         setAnchor(null)
         setHoveredBookId(null)
         setShiftPressed(false)
@@ -234,6 +370,7 @@ export function BookshelfBooks({
         event.preventDefault()
         setSelectionState({
           search,
+          groupId: activeGroupId,
           ids: new Set(visibleBooks.map((book) => book.id)),
         })
         setAnchor(null)
@@ -251,16 +388,21 @@ export function BookshelfBooks({
       window.removeEventListener("keyup", handleKeyUp)
       window.removeEventListener("blur", handleBlur)
     }
-  }, [isSelectionMode, batchTagOpen, batchDeleteOpen, visibleBooks, search])
+  }, [
+    isSelectionMode,
+    batchTagOpen,
+    batchDeleteOpen,
+    moveBooksTarget,
+    visibleBooks,
+    search,
+    activeGroupId,
+  ])
 
   const [isBatchDeleting, setIsBatchDeleting] = useState(false)
-  const hasUndownloadedSelection = useMemo(
-    () => selectedBooks.some((book) => isUndownloadedCloudBook(book)),
-    [selectedBooks]
-  )
+  const [isDragMoving, setIsDragMoving] = useState(false)
 
   const handleBatchDelete = async (ids: string[]) => {
-    if (ids.length === 0 || isBatchDeleting || hasUndownloadedSelection) return
+    if (ids.length === 0 || isBatchDeleting) return
     setIsBatchDeleting(true)
     try {
       await library.bookshelf.book.archiveBatch(ids)
@@ -274,10 +416,104 @@ export function BookshelfBooks({
     }
   }
 
+  const handleDropBooks = async (
+    bookIds: readonly string[],
+    targetGroupId: string | null
+  ) => {
+    if (bookIds.length === 0 || isDragMoving) return
+    setIsDragMoving(true)
+    try {
+      await library.bookshelf.book.moveBatchToGroup([...bookIds], targetGroupId)
+      if (bookIds.some((id) => selectedIds.has(id))) {
+        clearSelection()
+      }
+    } catch {
+      // Error notification handled by global shiro://error stream.
+    } finally {
+      setIsDragMoving(false)
+    }
+  }
+
+  const handleDropGroup = async (
+    groupId: string,
+    targetParentId: string | null
+  ) => {
+    if (isDragMoving) return
+    setIsDragMoving(true)
+    try {
+      await library.group.move(groupId, targetParentId)
+    } catch {
+      // Error notification handled by global shiro://error stream.
+    } finally {
+      setIsDragMoving(false)
+    }
+  }
+
+  const { activeDrag, startDrag, consumeDragClick } = useBookshelfDrag({
+    disabled: isBatchDeleting || isDragMoving,
+    onDropBooks: (bookIds, targetGroupId) => {
+      void handleDropBooks(bookIds, targetGroupId)
+    },
+    onDropGroup: (groupId, targetParentId) => {
+      void handleDropGroup(groupId, targetParentId)
+    },
+  })
+
+  const archiveSubtreeBookIds = useMemo(() => {
+    if (!archiveGroupTarget || !books) return []
+    const subtreeIds = new Set(collectGroupSubtreeIds(archiveGroupTarget))
+    return books
+      .filter(
+        (book) => book.group_id !== null && subtreeIds.has(book.group_id)
+      )
+      .map((book) => book.id)
+  }, [archiveGroupTarget, books])
+
   const changeSort = (next: BookSort) => {
     setSort(next)
     saveBookSort(next)
   }
+
+  const hasCurrentContent =
+    directChildGroups.length > 0 || directBooks.length > 0
+
+  const searchSummaryNode = isSearching ? (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <span className="flex items-center gap-1.5 tabular-nums">
+        {isTagIndexLoading && (
+          <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" />
+        )}
+        {t("local.search.result_count")
+          .replace("{count}", String(visibleBooks.length))
+          .replace("{total}", String(scopedBooks.length))}
+      </span>
+      <ActiveSearchFilters
+        segments={activeTagSegments}
+        index={tagIndex}
+        onRemove={(segment) => onSearchChange?.(removeSegment(search, segment))}
+        onClear={() => onSearchChange?.(removeTagSegments(search))}
+      />
+    </div>
+  ) : null
+
+  const toolbarStart = isSearching
+    ? activeGroupId !== null || (books && books.length > 0)
+      ? searchSummaryNode
+      : null
+    : activeGroupId === null &&
+        directChildGroups.length === 0 &&
+        directBooks.length > 0
+      ? (
+          <span className="tabular-nums">
+            {formatCountMessage(
+              directBooks.length,
+              "local.book.count_one",
+              "local.book.count",
+              t
+            )}
+          </span>
+        )
+      : null
 
   return (
     <PageSection aria-label={t("local.dashboard.bookshelf")}>
@@ -288,12 +524,16 @@ export function BookshelfBooks({
             selectedCount={selectedIds.size}
             isAllSelected={isAllSelected}
             disabled={isBatchDeleting}
-            deleteDisabled={hasUndownloadedSelection}
             onClear={clearSelection}
             onToggleSelectAll={toggleSelectAll}
             onTag={() => setBatchTagOpen(true)}
+            onMoveToGroup={() =>
+              setMoveBooksTarget({
+                books: selectedBooks,
+                clearSelectionOnSuccess: true,
+              })
+            }
             onDelete={() => {
-              if (hasUndownloadedSelection) return
               if (selectedBookIds.length === 1) {
                 void handleBatchDelete(selectedBookIds)
               } else {
@@ -304,44 +544,19 @@ export function BookshelfBooks({
           headerOverlay
         )}
       <PageToolbar
-        start={
-          books &&
-          books.length > 0 &&
-          (parsedSearch.isEmpty ? (
-            <span className="tabular-nums">
-              {formatCountMessage(
-                books.length,
-                "local.book.count_one",
-                "local.book.count",
-                t
-              )}
-            </span>
-          ) : (
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="flex items-center gap-1.5 tabular-nums">
-                {isTagIndexLoading && (
-                  <LoaderCircle
-                    aria-hidden="true"
-                    className="size-3.5 animate-spin"
-                  />
-                )}
-                {t("local.search.result_count")
-                  .replace("{count}", String(visibleBooks.length))
-                  .replace("{total}", String(books.length))}
-              </span>
-              <ActiveSearchFilters
-                segments={activeTagSegments}
-                index={tagIndex}
-                onRemove={(segment) =>
-                  onSearchChange?.(removeSegment(search, segment))
-                }
-                onClear={() => onSearchChange?.(removeTagSegments(search))}
-              />
-            </div>
-          ))
-        }
+        start={toolbarStart}
         end={
           <>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              aria-label={t("local.group.new")}
+              title={t("local.group.new")}
+              onClick={() => setCreateGroupOpen(true)}
+            >
+              <FolderPlus aria-hidden="true" />
+            </Button>
             <SortMenu
               fields={[
                 { value: "title", label: t("local.book.sort.title") },
@@ -351,7 +566,7 @@ export function BookshelfBooks({
               sort={sort}
               onChange={changeSort}
             />
-            <ImportBookButton />
+            <ImportBookButton iconOnly />
           </>
         }
       />
@@ -368,14 +583,32 @@ export function BookshelfBooks({
             </div>
           ))}
         </div>
-      ) : !books || books.length === 0 ? (
-        <EmptyState
-          icon={<LibraryBig aria-hidden="true" />}
-          title={t("local.book.empty")}
-          description={t("local.book.empty_hint")}
-          action={<ImportBookButton />}
-        />
-      ) : visibleBooks.length === 0 ? (
+      ) : !isSearching && !hasCurrentContent ? (
+        activeGroupId !== null ? (
+          <EmptyState
+            icon={<LibraryBig aria-hidden="true" />}
+            title={t("local.group.empty")}
+            description={t("local.group.empty_hint")}
+            action={
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setCreateGroupOpen(true)}
+              >
+                <FolderPlus aria-hidden="true" />
+                {t("local.group.new")}
+              </Button>
+            }
+          />
+        ) : (
+          <EmptyState
+            icon={<LibraryBig aria-hidden="true" />}
+            title={t("local.book.empty")}
+            description={t("local.book.empty_hint")}
+            action={<ImportBookButton />}
+          />
+        )
+      ) : isSearching && visibleBooks.length === 0 ? (
         <EmptyState
           icon={
             isTagIndexLoading ? (
@@ -394,7 +627,7 @@ export function BookshelfBooks({
           }
           action={
             !isTagIndexLoading && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button
                   type="button"
                   variant="outline"
@@ -404,12 +637,54 @@ export function BookshelfBooks({
                   <X aria-hidden="true" />
                   {t("local.search.clear")}
                 </Button>
+                {activeGroupId !== null && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setActiveGroupId(null)}
+                  >
+                    <LibraryBig aria-hidden="true" />
+                    {t("local.group.back_to_root_search")}
+                  </Button>
+                )}
               </div>
             )
           }
         />
       ) : (
         <ul aria-label={t("local.book.list")} className={GRID_CLASS_NAME}>
+          {!isSearching &&
+            directChildGroups.map((group) => (
+              <GroupCard
+                key={`group:${group.id}`}
+                group={group}
+                summary={groupSummaries.get(group.id) ?? EMPTY_GROUP_SUMMARY}
+                isSelectionMode={isSelectionMode}
+                isDragged={
+                  activeDrag?.kind === "group" &&
+                  activeDrag.groupId === group.id
+                }
+                onOpenGroup={(id) => setActiveGroupId(id)}
+                onRequestMove={setMoveGroupTarget}
+                onRequestDissolve={setDissolveGroupTarget}
+                onRequestArchive={setArchiveGroupTarget}
+                consumeDragClick={consumeDragClick}
+                onDragPointerDown={(event) => {
+                  if (isSelectionMode) return
+                  startDrag(
+                    {
+                      kind: "group",
+                      groupId: group.id,
+                      currentParentId: group.parent_id,
+                      descendantIds: new Set(collectGroupSubtreeIds(group)),
+                      label: group.name,
+                    },
+                    event
+                  )
+                }}
+              />
+            ))}
           {visibleBooks.map((book) => (
             <BookCard
               key={book.id}
@@ -418,6 +693,10 @@ export function BookshelfBooks({
               isSelectionMode={isSelectionMode}
               selectionPreview={
                 previewRange?.ids.has(book.id) ? previewRange.action : null
+              }
+              isDragged={
+                activeDrag?.kind === "books" &&
+                activeDrag.bookIds.includes(book.id)
               }
               onToggleSelect={(shiftKey) => toggleSelectBook(book.id, shiftKey)}
               onHoverChange={
@@ -435,10 +714,98 @@ export function BookshelfBooks({
               onOpenBookInNewWindow={onOpenBookInNewWindow}
               onBooksArchived={onBooksArchived}
               onSearchTag={onSearchTag ?? onSearchChange}
+              onMoveToGroup={(targetBook) =>
+                setMoveBooksTarget({
+                  books: [targetBook],
+                  clearSelectionOnSuccess: false,
+                })
+              }
+              onNavigateGroup={(groupId) => setActiveGroupId(groupId)}
+              consumeDragClick={consumeDragClick}
+              onDragPointerDown={(event) => {
+                const draggedBooks = selectedIds.has(book.id)
+                  ? selectedBooks
+                  : [book]
+                const label =
+                  draggedBooks.length > 1
+                    ? t("local.group.drag_books_count").replace(
+                        "{count}",
+                        String(draggedBooks.length)
+                      )
+                    : book.title
+                startDrag(
+                  {
+                    kind: "books",
+                    bookIds: draggedBooks.map((item) => item.id),
+                    sourceGroupIds: new Set(
+                      draggedBooks.map((item) => item.group_id)
+                    ),
+                    label,
+                  },
+                  event
+                )
+              }}
             />
           ))}
         </ul>
       )}
+
+      <CreateGroupDialog
+        open={createGroupOpen}
+        onOpenChange={setCreateGroupOpen}
+        parentId={activeGroupId}
+        parentPath={currentPath}
+        groupTree={groupTree}
+      />
+
+      <MoveGroupDialog
+        group={moveGroupTarget}
+        groupTree={groupTree}
+        onClose={() => setMoveGroupTarget(null)}
+      />
+
+      <MoveBooksToGroupDialog
+        books={moveBooksTarget?.books ?? []}
+        open={moveBooksTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setMoveBooksTarget(null)
+        }}
+        groupTree={groupTree}
+        onSuccess={() => {
+          if (moveBooksTarget?.clearSelectionOnSuccess) {
+            clearSelection()
+          }
+        }}
+      />
+
+      <DissolveGroupDialog
+        group={dissolveGroupTarget}
+        onClose={() => setDissolveGroupTarget(null)}
+        onDissolved={(group) => {
+          if (group.id === activeGroupId) {
+            setActiveGroupId(group.parent_id)
+          }
+        }}
+      />
+
+      <ArchiveGroupDialog
+        group={archiveGroupTarget}
+        summary={
+          archiveGroupTarget
+            ? groupSummaries.get(archiveGroupTarget.id)
+            : undefined
+        }
+        subtreeBookIds={archiveSubtreeBookIds}
+        onClose={() => setArchiveGroupTarget(null)}
+        onArchived={(group, archivedBookIds) => {
+          if (archivedBookIds.length > 0) {
+            onBooksArchived?.(archivedBookIds)
+          }
+          if (group.id === activeGroupId) {
+            setActiveGroupId(group.parent_id)
+          }
+        }}
+      />
 
       <BatchBookTagDialog
         bookIds={selectedBookIds}
@@ -448,11 +815,7 @@ export function BookshelfBooks({
       />
 
       <AlertDialog
-        open={
-          batchDeleteOpen &&
-          selectedBookIds.length > 1 &&
-          !hasUndownloadedSelection
-        }
+        open={batchDeleteOpen && selectedBookIds.length > 1}
         onOpenChange={(open) => {
           if (!isBatchDeleting) setBatchDeleteOpen(open)
         }}
@@ -478,11 +841,7 @@ export function BookshelfBooks({
             </AlertDialogClose>
             <Button
               variant="destructive"
-              disabled={
-                isBatchDeleting ||
-                selectedBookIds.length === 0 ||
-                hasUndownloadedSelection
-              }
+              disabled={isBatchDeleting || selectedBookIds.length === 0}
               aria-busy={isBatchDeleting}
               onClick={() => {
                 void handleBatchDelete(selectedBookIds)
@@ -504,19 +863,19 @@ function BookshelfSelectionBar({
   selectedCount,
   isAllSelected,
   disabled,
-  deleteDisabled = false,
   onClear,
   onToggleSelectAll,
   onTag,
+  onMoveToGroup,
   onDelete,
 }: {
   selectedCount: number
   isAllSelected: boolean
   disabled: boolean
-  deleteDisabled?: boolean | undefined
   onClear: () => void
   onToggleSelectAll: () => void
   onTag: () => void
+  onMoveToGroup: () => void
   onDelete: () => void
 }) {
   const { t } = useTranslation()
@@ -577,9 +936,23 @@ function BookshelfSelectionBar({
         </Button>
         <Button
           type="button"
+          variant="outline"
+          size="sm"
+          disabled={disabled}
+          aria-label={t("local.book.move_to_group")}
+          title={t("local.book.move_to_group")}
+          onClick={onMoveToGroup}
+        >
+          <FolderInput aria-hidden="true" />
+          <span className="hidden sm:inline">
+            {t("local.book.move_to_group_short")}
+          </span>
+        </Button>
+        <Button
+          type="button"
           variant="destructive"
           size="sm"
-          disabled={disabled || deleteDisabled}
+          disabled={disabled}
           aria-label={t("local.book.delete")}
           title={t("local.book.delete")}
           onClick={onDelete}

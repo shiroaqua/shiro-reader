@@ -36,6 +36,7 @@ import {
   normalizeAuthorInputs,
 } from "@shiro/ui-shared/lib/book-metadata"
 import { formatBookTagSearchQuery } from "@shiro/ui-shared/lib/book-search"
+import { getGroupPath } from "@shiro/ui-shared/lib/group-tree"
 import {
   formatBookDateTime,
   formatBookPublishedDate,
@@ -47,6 +48,7 @@ import type {
   Book,
   BookDetail,
   BookMetadata,
+  GroupTreeNode,
   Tag,
   TagTreeNode,
 } from "@shiro/ui-shared/lib/types"
@@ -158,12 +160,14 @@ export function BookPropertiesDialog({
   onOpenChange,
   onBookArchived,
   onSearchTag,
+  onNavigateGroup,
 }: {
   book: Book
   open: boolean
   onOpenChange: (open: boolean) => void
   onBookArchived?: (() => void) | undefined
   onSearchTag?: ((query: string) => void) | undefined
+  onNavigateGroup?: ((groupId: string | null) => void) | undefined
 }) {
   const { t } = useTranslation()
   const [mode, setMode] = useState<"view" | "edit">("view")
@@ -181,6 +185,7 @@ export function BookPropertiesDialog({
     open && book.id ? { kind: "book_detail", bookId: book.id } : null
   )
   const tagTreeRegion = useLibraryRegion(open ? { kind: "tag_tree" } : null)
+  const groupTreeRegion = useLibraryRegion(open ? { kind: "group_tree" } : null)
   const isDetailMissing =
     open && detailRegion.status === "ready" && detailRegion.data === null
 
@@ -236,6 +241,7 @@ export function BookPropertiesDialog({
               book={book}
               detailRegion={detailRegion}
               tagTreeRegion={tagTreeRegion}
+              groupTreeRegion={groupTreeRegion}
               mode={mode}
               isMobile={isMobile}
               onModeChange={setMode}
@@ -243,6 +249,7 @@ export function BookPropertiesDialog({
               onClose={() => onOpenChange(false)}
               onBookArchived={onBookArchived}
               onSearchTag={onSearchTag}
+              onNavigateGroup={onNavigateGroup}
             />
           )}
         </DialogPrimitive.Popup>
@@ -255,6 +262,7 @@ function BookPropertiesBody({
   book,
   detailRegion,
   tagTreeRegion,
+  groupTreeRegion,
   mode,
   isMobile,
   onModeChange,
@@ -262,10 +270,12 @@ function BookPropertiesBody({
   onClose,
   onBookArchived,
   onSearchTag,
+  onNavigateGroup,
 }: {
   book: Book
   detailRegion: LibraryRegionState<BookDetail | null>
   tagTreeRegion: LibraryRegionState<TagTreeNode[]>
+  groupTreeRegion: LibraryRegionState<GroupTreeNode[]>
   mode: "view" | "edit"
   isMobile: boolean
   onModeChange: (mode: "view" | "edit") => void
@@ -273,6 +283,7 @@ function BookPropertiesBody({
   onClose: () => void
   onBookArchived?: (() => void) | undefined
   onSearchTag?: ((query: string) => void) | undefined
+  onNavigateGroup?: ((groupId: string | null) => void) | undefined
 }) {
   const { t, locale } = useTranslation()
   const formIdPrefix = useId()
@@ -284,9 +295,17 @@ function BookPropertiesBody({
   const detail = detailRegion.data ?? null
   const displayTitle = detail?.title ?? book.title
   const hasLocalFile = detail ? detail.has_local_file : book.has_local_file
+  const groupId = detail ? detail.group_id : book.group_id
   const metadata = detail?.metadata
   const isDetailLoading = detailRegion.status !== "ready"
   const [isSaving, setIsSaving] = useState(false)
+
+  const groupPathLabel = useMemo(() => {
+    if (groupId === null) return null
+    if (!groupTreeRegion.data) return undefined
+    const path = getGroupPath(groupTreeRegion.data, groupId)
+    return path.length > 0 ? path.map((item) => item.name).join(" / ") : null
+  }, [groupId, groupTreeRegion.data])
 
   const [draft, setDraft] = useState<MetadataFormDraft>(() => ({
     title: displayTitle,
@@ -619,6 +638,37 @@ function BookPropertiesBody({
                   value={formatBookDateTime(metadata.updated_at, locale)}
                   fallback={t("local.book.metadata.unknown")}
                 />
+                <dt className="font-semibold text-foreground">
+                  {t("local.book.group")}
+                </dt>
+                <dd className="min-w-0 wrap-break-word text-foreground">
+                  {groupId === null ? (
+                    <span className="text-muted-foreground">
+                      {t("local.group.ungrouped")}
+                    </span>
+                  ) : groupPathLabel === undefined ? (
+                    <span className="text-muted-foreground">
+                      {t("local.common.loading")}
+                    </span>
+                  ) : groupPathLabel === null ? (
+                    <span className="text-muted-foreground">
+                      {t("local.group.ungrouped")}
+                    </span>
+                  ) : onNavigateGroup ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose()
+                        onNavigateGroup(groupId)
+                      }}
+                      className="inline-flex max-w-full cursor-pointer items-center rounded text-left text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    >
+                      <span className="truncate">{groupPathLabel}</span>
+                    </button>
+                  ) : (
+                    groupPathLabel
+                  )}
+                </dd>
               </dl>
             )}
 

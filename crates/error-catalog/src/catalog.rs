@@ -93,6 +93,7 @@ define_error_catalog! {
     BookInvalidIdentifier => (2015, "library.book.invalid_identifier", "图书编号格式无效或校验失败。", "Invalid book identifier."),
     BookInvalidSubtitle => (2021, "library.book.invalid_subtitle", "副标题格式无效。", "Invalid book subtitle format."),
     BookInvalidAuthor => (2022, "library.book.invalid_author", "作者格式无效。", "Invalid book author format."),
+    BookArchivedWithGroup => (2023, "library.book.archived_with_group", "该书籍随所属分组一同在回收站中，请直接恢复或清理该分组。", "This book was moved to the recycle bin as part of a group. Restore or delete the group instead."),
 
     // Library book file (2101..2109, 2116)
     BookFileImportConflict => (2101, "library.book.file.import.conflict", "文件导入冲突，请重试。", "File import conflict. Please try again."),
@@ -124,6 +125,19 @@ define_error_catalog! {
     TagParentNotFound => (2215, "library.tag.parent_not_found", "父标签不存在，请刷新后重试。", "Parent tag not found. Please refresh and try again."),
     TagInvalidMove => (2216, "library.tag.invalid_move", "不能将标签移动到自身或其子标签下。", "A tag cannot be moved under itself or one of its descendants."),
     TagSiblingNameConflict => (2218, "library.tag.sibling_name_conflict", "同级标签不能使用相同名称。", "Tags at the same level must have different names."),
+
+    // Library group (2251..2261)
+    GroupInvalidId => (2251, "library.group.invalid_id", "分组 ID 无效。", "Invalid group ID."),
+    GroupMissingName => (2252, "library.group.missing_name", "请输入分组名称。", "Please enter a group name."),
+    GroupInvalidNameFormat => (2253, "library.group.invalid_name_format", "分组名称格式无效，不能包含斜杠、反斜杠、控制字符或首尾空白。", "Invalid group name. Names cannot contain slashes, backslashes, control characters, or leading/trailing whitespace."),
+    GroupNameUnchanged => (2254, "library.group.name_unchanged", "分组名称未发生变化。", "The group name has not changed."),
+    GroupNotFound => (2255, "library.group.not_found", "分组不存在。", "Group not found."),
+    GroupParentNotFound => (2256, "library.group.parent_not_found", "父分组不存在，请刷新后重试。", "Parent group not found. Please refresh and try again."),
+    GroupInvalidMove => (2257, "library.group.invalid_move", "不能将分组移动到自身或其子分组下。", "A group cannot be moved under itself or one of its descendants."),
+    GroupSiblingNameConflict => (2258, "library.group.sibling_name_conflict", "同级分组不能使用相同名称。", "Groups at the same level must have different names."),
+    GroupAlreadyArchived => (2259, "library.group.already_archived", "分组已在回收站中。", "The group is already in the recycle bin."),
+    GroupNotArchived => (2260, "library.group.not_archived", "分组不在回收站中。", "The group is not in the recycle bin."),
+    GroupArchivedWithParent => (2261, "library.group.archived_with_parent", "该子分组随父分组一同在回收站中，请直接恢复或清理顶层归档分组。", "This subgroup was moved to the recycle bin with a parent group. Restore or delete the top-level archived group instead."),
 
     // Library book locator (2301..2308, 2310)
     BookInvalidReadingUnitOffset => (2301, "library.book.invalid_reading_unit_offset", "阅读单元偏移无效，必须在 [0.0, 1.0] 范围内。", "Invalid reading unit offset. Must be within [0.0, 1.0]."),

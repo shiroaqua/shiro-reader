@@ -1,4 +1,5 @@
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     sync::Arc,
 };
@@ -13,14 +14,14 @@ use crate::{
                 AddBookCommand, AddBookmarkCommand, AddHighlightCommand, ArchiveBookCommand,
                 ArchiveBooksCommand, ChangeBookmarkLabelCommand, ClearBookmarkLabelCommand,
                 EditBookMetadataCommand, MarkBookCloudSyncedCommand, MarkBookLocalOnlyCommand,
-                PurgeArchivedBooksCommand, RegisterCloudBookCommand, RemoveBookmarkCommand,
-                RemoveHighlightCommand, RenameBookCommand, RestoreBookCommand,
-                RestyleHighlightCommand,
+                MoveBooksToGroupCommand, PurgeArchivedBooksCommand, RegisterCloudBookCommand,
+                RemoveBookmarkCommand, RemoveHighlightCommand, RenameBookCommand,
+                RestoreBookCommand, RestyleHighlightCommand,
             },
             dto::{
-                ArchivedBookDto, BookDetailDto, BookFileDescriptor, BookMetadataOutput,
-                BookNavigationOutput, BookSummaryDto, BookmarkOutput, HighlightAppearanceDto,
-                HighlightOutput, HighlightStyleDto,
+                ArchivedBookDto, ArchivedItemDto, BookDetailDto, BookFileDescriptor,
+                BookMetadataOutput, BookNavigationOutput, BookSummaryDto, BookmarkOutput,
+                HighlightAppearanceDto, HighlightOutput, HighlightStyleDto,
             },
             errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
             file::{errors::BookFileApplicationError, service::BookFileService},
@@ -30,6 +31,7 @@ use crate::{
             },
         },
         errors::LibraryApplicationError,
+        group::dto::{ArchivedGroupDto, ArchivedGroupPreviewBookDto},
         ports::{
             BookFileMetadata, BookFileStore, BookRepository, BookTransaction, CoverByteStream,
             InvalidationSink, LibraryInvalidation, NoopInvalidationSink, OpenedBookFile,
@@ -47,6 +49,10 @@ use crate::{
                 BookTitle, BookmarkId, BookmarkLabel,
             },
         },
+        group::{
+            errors::GroupDomainError,
+            value_objects::{GroupId, GroupStatus},
+        },
         span::{
             entity::BookSpan,
             errors::BookSpanDomainError,
@@ -56,7 +62,8 @@ use crate::{
     },
     infrastructure::db::{
         models::{
-            BookBookmarkRecord, BookMetadataRecord, BookRecord, BookSpanRecord, BookTagRecord,
+            BookBookmarkRecord, BookGroupRecord, BookMetadataRecord, BookRecord, BookSpanRecord,
+            BookTagRecord,
         },
         scalars::{
             DbBookAuthors, DbBookSyncState, DbBookType, DbBookmarkLocator, DbFileSize,
@@ -143,6 +150,7 @@ where
     pub async fn add_book(&self, command: AddBookCommand) -> Result<(), LibraryApplicationError> {
         let id = BookId::parse(command.id)?;
         let title = BookTitle::parse(command.title)?;
+        let group_id = command.group_id.map(GroupId::parse).transpose()?;
         let hash = self.bookfile.parse_existing_hash(&command.file_hash)?;
         let file_metadata = self
             .bookfile
@@ -158,6 +166,7 @@ where
             book_type,
             file_size,
             BookSyncState::LocalOnly,
+            group_id.clone(),
         );
         let metadata = BookMetadata::new(
             id.clone(),
@@ -172,6 +181,15 @@ where
         );
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
+        if let Some(ref gid) = group_id {
+            match tx.group_status(gid).await? {
+                None => return Err(GroupDomainError::NotFound.into()),
+                Some(GroupStatus::Archived { .. }) => {
+                    return Err(GroupDomainError::AlreadyArchived.into());
+                }
+                Some(GroupStatus::Active) => {}
+            }
+        }
         tx.create_book(book).await?;
         tx.create_metadata(metadata).await?;
         tx.commit().await?;
@@ -188,6 +206,7 @@ where
     ) -> Result<(), LibraryApplicationError> {
         let id = BookId::parse(command.id)?;
         let title = BookTitle::parse(command.title)?;
+        let group_id = command.group_id.map(GroupId::parse).transpose()?;
         let hash = Hash::from_hex(&command.file_hash)
             .map_err(|_| BookFileApplicationError::InvalidHashFormat)?;
         let subtitle = command.subtitle.map(BookSubtitle::parse).transpose()?;
@@ -224,6 +243,7 @@ where
             command.book_type,
             command.file_size,
             BookSyncState::CloudSynced,
+            group_id.clone(),
         );
         let metadata = BookMetadata::new(
             id.clone(),
@@ -239,6 +259,15 @@ where
 
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
+        if let Some(ref gid) = group_id {
+            match tx.group_status(gid).await? {
+                None => return Err(GroupDomainError::NotFound.into()),
+                Some(GroupStatus::Archived { .. }) => {
+                    return Err(GroupDomainError::AlreadyArchived.into());
+                }
+                Some(GroupStatus::Active) => {}
+            }
+        }
         tx.create_book(book).await?;
         tx.create_metadata(metadata).await?;
         tx.commit().await?;
@@ -246,6 +275,80 @@ where
             book_id: id,
             has_tags: false,
         });
+        Ok(())
+    }
+
+    pub async fn move_books_to_group(
+        &self,
+        command: MoveBooksToGroupCommand,
+    ) -> Result<(), LibraryApplicationError> {
+        let mut seen = HashSet::with_capacity(command.book_ids.len());
+        let mut unique_ids = Vec::with_capacity(command.book_ids.len());
+        for raw in &command.book_ids {
+            let id = BookId::parse(raw)?;
+            if seen.insert(id.clone()) {
+                unique_ids.push(id);
+            }
+        }
+        let target_group_id = command.group_id.map(GroupId::parse).transpose()?;
+
+        let mut repository = self.repository.clone();
+        let mut tx = repository.begin_transaction().await?;
+        if let Some(ref gid) = target_group_id {
+            match tx.group_status(gid).await? {
+                None => return Err(GroupDomainError::NotFound.into()),
+                Some(GroupStatus::Archived { .. }) => {
+                    return Err(GroupDomainError::AlreadyArchived.into());
+                }
+                Some(GroupStatus::Active) => {}
+            }
+        }
+        if unique_ids.is_empty() {
+            return Ok(());
+        }
+
+        let mut books_by_id: HashMap<BookId, Book> = tx
+            .find_by_ids(&unique_ids)
+            .await?
+            .into_iter()
+            .map(|book| (book.id().clone(), book))
+            .collect();
+        let mut books_to_move = Vec::new();
+        for id in &unique_ids {
+            let Some(book) = books_by_id.remove(id) else {
+                return Err(BookApplicationError::NotFound.into());
+            };
+            if book.status() != BookStatus::Active {
+                return Err(BookDomainError::AlreadyArchived.into());
+            }
+            if book.group_id() != target_group_id.as_ref() {
+                books_to_move.push(book);
+            }
+        }
+        if books_to_move.is_empty() {
+            return Ok(());
+        }
+
+        let mut occupied = tx
+            .list_active_titles_in_group(target_group_id.as_ref())
+            .await?;
+        for book in &books_to_move {
+            if !occupied.insert(book.title().as_str().to_owned()) {
+                return Err(BookApplicationError::TitleConflict.into());
+            }
+        }
+
+        let mut moved_book_ids = Vec::with_capacity(books_to_move.len());
+        for mut book in books_to_move {
+            let change = book.move_to_group(target_group_id.clone())?;
+            tx.apply_book_change(change).await?;
+            moved_book_ids.push(book.id().clone());
+        }
+        tx.commit().await?;
+        self.invalidation_sink
+            .invalidate(LibraryInvalidation::BooksGroupChanged {
+                book_ids: moved_book_ids,
+            });
         Ok(())
     }
 
@@ -325,11 +428,6 @@ where
             if book.status() != BookStatus::Active {
                 return Err(BookDomainError::AlreadyArchived.into());
             }
-            if book.sync_state() == BookSyncState::CloudSynced
-                && !self.bookfile.has_book_file(book.hash())
-            {
-                return Err(BookFileApplicationError::NotDownloaded.into());
-            }
         }
         for id in &ids {
             let change = books
@@ -365,9 +463,23 @@ where
         if book.status() == BookStatus::Active {
             return Err(BookDomainError::NotArchived.into());
         }
-        let occupied = tx.list_active_titles().await?;
+        if book.archived_root_group_id().is_some() {
+            return Err(BookDomainError::ArchivedWithGroup.into());
+        }
+        let target_group_id = if let Some(group_id) = book.group_id() {
+            if matches!(tx.group_status(group_id).await?, Some(GroupStatus::Active)) {
+                Some(group_id.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let occupied = tx
+            .list_active_titles_in_group(target_group_id.as_ref())
+            .await?;
         let restored_title = available_restore_title(&occupied, book.title())?;
-        let change = book.restore(restored_title)?;
+        let change = book.restore(restored_title, target_group_id)?;
         tx.apply_book_change(change).await?;
         let mut metadata = tx.find_metadata_by_book_id(&id).await?;
         let change = metadata.restore()?;
@@ -388,11 +500,14 @@ where
         &self,
         command: PurgeArchivedBooksCommand,
     ) -> Result<(), LibraryApplicationError> {
-        let ids = command
-            .ids
-            .iter()
-            .map(BookId::parse)
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut seen = HashSet::with_capacity(command.ids.len());
+        let mut ids = Vec::with_capacity(command.ids.len());
+        for raw in &command.ids {
+            let id = BookId::parse(raw)?;
+            if seen.insert(id.clone()) {
+                ids.push(id);
+            }
+        }
         if ids.is_empty() {
             return Ok(());
         }
@@ -405,6 +520,12 @@ where
         }
         if books.iter().any(|book| book.status() == BookStatus::Active) {
             return Err(BookApplicationError::NotFound.into());
+        }
+        if books
+            .iter()
+            .any(|book| book.archived_root_group_id().is_some())
+        {
+            return Err(BookDomainError::ArchivedWithGroup.into());
         }
         tx.delete_books(books).await?;
         tx.commit().await?;
@@ -738,7 +859,7 @@ where
         let bf = BookRecord::fields();
         let mut rows = BookRecord::filter(bf.archived_at().is_none())
             .select((
-                (bf.id(), bf.title(), bf.file_hash(), bf.book_type()),
+                (bf.id(), bf.title(), bf.file_hash(), bf.book_type(), bf.group_id()),
                 (
                     bf.file_size(),
                     bf.sync_state(),
@@ -754,7 +875,7 @@ where
         rows.into_iter()
             .map(
                 |(
-                    (id, title, file_hash, DbBookType(book_type)),
+                    (id, title, file_hash, DbBookType(book_type), group_id),
                     (
                         DbFileSize(file_size),
                         DbBookSyncState(sync_state),
@@ -772,6 +893,7 @@ where
                         file_size,
                         sync_state,
                         has_local_file,
+                        group_id: group_id.map(|gid| gid.to_string()),
                         created_at: created_at.to_string(),
                         updated_at: updated_at.to_string(),
                     })
@@ -780,61 +902,172 @@ where
             .collect()
     }
 
-    pub async fn project_archived_books(
+    pub async fn project_archived_items(
         &self,
-    ) -> Result<Vec<ArchivedBookDto>, LibraryApplicationError> {
+    ) -> Result<Vec<ArchivedItemDto>, LibraryApplicationError> {
         let mut db = self.db.clone();
         let bf = BookRecord::fields();
-        let mut rows = BookRecord::filter(bf.archived_at().is_some())
-            .select((
-                (bf.id(), bf.title(), bf.file_hash(), bf.book_type()),
-                (
-                    bf.file_size(),
-                    bf.sync_state(),
-                    bf.created_at(),
-                    bf.updated_at(),
-                    bf.archived_at(),
-                ),
-            ))
-            .exec(&mut db)
-            .await
-            .map_err(map_query_db_err)?;
-        rows.sort_by_key(|a| a.0.0);
+        let book_rows = BookRecord::filter(
+            bf.archived_at()
+                .is_some()
+                .and(bf.archived_root_group_id().is_none()),
+        )
+        .select((
+            (bf.id(), bf.title(), bf.file_hash(), bf.book_type(), bf.group_id()),
+            (
+                bf.file_size(),
+                bf.sync_state(),
+                bf.created_at(),
+                bf.updated_at(),
+                bf.archived_at(),
+            ),
+        ))
+        .exec(&mut db)
+        .await
+        .map_err(map_query_db_err)?;
 
-        rows.into_iter()
-            .map(
-                |(
-                    (id, title, file_hash, DbBookType(book_type)),
-                    (
-                        DbFileSize(file_size),
-                        DbBookSyncState(sync_state),
-                        DbTimestamp(created_at),
-                        DbTimestamp(updated_at),
-                        archived_at,
-                    ),
-                )| {
-                    let Some(DbTimestamp(archived_at)) = archived_at else {
-                        return Err(BookApplicationError::NotArchived.into());
-                    };
-                    let hash = decode_stored_file_hash(&file_hash)?;
-                    let has_local_file = self.bookfile.has_book_file(&hash);
-                    Ok(ArchivedBookDto {
-                        book: BookSummaryDto {
-                            id: id.to_string(),
-                            title,
-                            file_hash,
-                            book_type: book_type.to_string(),
-                            file_size,
-                            sync_state,
+        let gf = BookGroupRecord::fields();
+        let group_rows = BookGroupRecord::filter(
+            gf.archived_at()
+                .is_some()
+                .and(gf.archived_root_group_id().is_none()),
+        )
+        .select((
+            (gf.id(), gf.name(), gf.parent_id()),
+            (gf.created_at(), gf.updated_at(), gf.archived_at()),
+        ))
+        .exec(&mut db)
+        .await
+        .map_err(map_query_db_err)?;
+
+        type ArchivedGroupBookRow = ((Uuid, Option<Uuid>, Option<Uuid>), (String, DbTimestamp));
+        struct PreviewCandidate {
+            depth_rank: u8,
+            updated_at: Reverse<jiff::Timestamp>,
+            book_id: Uuid,
+            dto: ArchivedGroupPreviewBookDto,
+        }
+
+        let mut child_group_counts: HashMap<Uuid, u64> = HashMap::new();
+        let mut book_counts: HashMap<Uuid, u64> = HashMap::new();
+        let mut preview_candidates: HashMap<Uuid, Vec<PreviewCandidate>> = HashMap::new();
+        if !group_rows.is_empty() {
+            let child_group_roots: Vec<(Uuid, Option<Uuid>)> =
+                BookGroupRecord::filter(gf.archived_root_group_id().is_some())
+                    .select((gf.id(), gf.archived_root_group_id()))
+                    .exec(&mut db)
+                    .await
+                    .map_err(map_query_db_err)?;
+            for (_, root_id) in child_group_roots {
+                if let Some(root_id) = root_id {
+                    *child_group_counts.entry(root_id).or_default() += 1;
+                }
+            }
+
+            let grouped_books: Vec<ArchivedGroupBookRow> =
+                BookRecord::filter(bf.archived_root_group_id().is_some())
+                    .select((
+                        (bf.id(), bf.group_id(), bf.archived_root_group_id()),
+                        (bf.file_hash(), bf.updated_at()),
+                    ))
+                    .exec(&mut db)
+                    .await
+                    .map_err(map_query_db_err)?;
+            for ((book_id, group_id, root_id), (file_hash, DbTimestamp(updated_at))) in
+                grouped_books
+            {
+                let Some(root_id) = root_id else {
+                    continue;
+                };
+                *book_counts.entry(root_id).or_default() += 1;
+                let hash = decode_stored_file_hash(&file_hash)?;
+                let has_local_file = self.bookfile.has_book_file(&hash);
+                let depth_rank = u8::from(group_id != Some(root_id));
+                preview_candidates
+                    .entry(root_id)
+                    .or_default()
+                    .push(PreviewCandidate {
+                        depth_rank,
+                        updated_at: Reverse(updated_at),
+                        book_id,
+                        dto: ArchivedGroupPreviewBookDto {
+                            id: book_id.to_string(),
                             has_local_file,
-                            created_at: created_at.to_string(),
-                            updated_at: updated_at.to_string(),
                         },
-                        archived_at: archived_at.to_string(),
-                    })
-                },
-            )
-            .collect()
+                    });
+            }
+        }
+
+        let mut items: Vec<(jiff::Timestamp, u8, Uuid, ArchivedItemDto)> =
+            Vec::with_capacity(book_rows.len() + group_rows.len());
+
+        for (
+            (id, title, file_hash, DbBookType(book_type), group_id),
+            (
+                DbFileSize(file_size),
+                DbBookSyncState(sync_state),
+                DbTimestamp(created_at),
+                DbTimestamp(updated_at),
+                archived_at,
+            ),
+        ) in book_rows
+        {
+            let Some(DbTimestamp(archived_at)) = archived_at else {
+                return Err(BookApplicationError::NotArchived.into());
+            };
+            let hash = decode_stored_file_hash(&file_hash)?;
+            let has_local_file = self.bookfile.has_book_file(&hash);
+            items.push((
+                archived_at,
+                1,
+                id,
+                ArchivedItemDto::Book(ArchivedBookDto {
+                    book: BookSummaryDto {
+                        id: id.to_string(),
+                        title,
+                        file_hash,
+                        book_type: book_type.to_string(),
+                        file_size,
+                        sync_state,
+                        has_local_file,
+                        group_id: group_id.map(|gid| gid.to_string()),
+                        created_at: created_at.to_string(),
+                        updated_at: updated_at.to_string(),
+                    },
+                    archived_at: archived_at.to_string(),
+                }),
+            ));
+        }
+
+        for ((id, name, parent_id), (DbTimestamp(created_at), DbTimestamp(updated_at), archived_at)) in
+            group_rows
+        {
+            let Some(DbTimestamp(archived_at)) = archived_at else {
+                return Err(BookApplicationError::NotArchived.into());
+            };
+            let mut previews = preview_candidates.remove(&id).unwrap_or_default();
+            previews.sort_by_key(|item| (item.depth_rank, item.updated_at, item.book_id));
+            let preview_books = previews.into_iter().take(4).map(|item| item.dto).collect();
+            items.push((
+                archived_at,
+                0,
+                id,
+                ArchivedItemDto::Group(ArchivedGroupDto {
+                    id: id.to_string(),
+                    name,
+                    parent_id: parent_id.map(|pid| pid.to_string()),
+                    created_at: created_at.to_string(),
+                    updated_at: updated_at.to_string(),
+                    archived_at: archived_at.to_string(),
+                    child_group_count: child_group_counts.get(&id).copied().unwrap_or(0),
+                    book_count: book_counts.get(&id).copied().unwrap_or(0),
+                    preview_books,
+                }),
+            ));
+        }
+
+        items.sort_by_key(|(ts, kind_rank, id, _)| (*ts, *kind_rank, *id));
+        Ok(items.into_iter().map(|(_, _, _, item)| item).collect())
     }
 
     pub async fn project_book_detail(
@@ -845,7 +1078,7 @@ where
         let mut db = self.db.clone();
         let bf = BookRecord::fields();
         let Some((
-            (title, file_hash, DbBookType(book_type), DbFileSize(file_size)),
+            (title, file_hash, DbBookType(book_type), DbFileSize(file_size), group_id),
             (
                 DbBookSyncState(sync_state),
                 DbTimestamp(book_created_at),
@@ -853,7 +1086,13 @@ where
             ),
         )) = BookRecord::filter(bf.id().eq(book_uuid).and(bf.archived_at().is_none()))
             .select((
-                (bf.title(), bf.file_hash(), bf.book_type(), bf.file_size()),
+                (
+                    bf.title(),
+                    bf.file_hash(),
+                    bf.book_type(),
+                    bf.file_size(),
+                    bf.group_id(),
+                ),
                 (bf.sync_state(), bf.created_at(), bf.updated_at()),
             ))
             .first()
@@ -938,6 +1177,7 @@ where
         Ok(Some(BookDetailDto {
             title,
             file_hash,
+            group_id: group_id.map(|gid| gid.to_string()),
             metadata,
             tags,
             sync_state,

@@ -160,7 +160,16 @@ mod tests {
             assert_eq!(ErrorCode::from_code(entry.code), Some(*error_code));
             assert_eq!(ErrorCode::from_key(entry.key), Some(*error_code));
         }
-        assert_eq!(ErrorCode::ALL.len(), 85);
+        assert_eq!(ErrorCode::ALL.len(), 97);
+        assert_eq!(
+            ErrorCode::from_code(2023),
+            Some(ErrorCode::BookArchivedWithGroup)
+        );
+        assert_eq!(ErrorCode::from_code(2251), Some(ErrorCode::GroupInvalidId));
+        assert_eq!(
+            ErrorCode::from_code(2261),
+            Some(ErrorCode::GroupArchivedWithParent)
+        );
         assert_eq!(ErrorCode::from_code(0), None);
         assert_eq!(ErrorCode::from_code(2309), None);
         assert_eq!(

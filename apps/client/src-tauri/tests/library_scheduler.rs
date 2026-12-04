@@ -8,15 +8,19 @@ use shiro_core::{
             commands::{
                 AddBookCommand, AddBookmarkCommand, AddHighlightCommand, ArchiveBooksCommand,
                 ChangeBookmarkLabelCommand, EditBookMetadataCommand, MarkBookLocalOnlyCommand,
-                PurgeArchivedBooksCommand, RegisterCloudBookCommand, RemoveBookmarkCommand,
-                RemoveHighlightCommand, RenameBookCommand, RestoreBookCommand,
-                RestyleHighlightCommand,
+                MoveBooksToGroupCommand, PurgeArchivedBooksCommand, RegisterCloudBookCommand,
+                RemoveBookmarkCommand, RemoveHighlightCommand, RenameBookCommand,
+                RestoreBookCommand, RestyleHighlightCommand,
             },
             dto::{
-                BookSyncState, BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto,
-                HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto, NormalizedRectDto,
-                PdfDestDto, PdfSelectionTargetDto,
+                ArchivedItemDto, BookSyncState, BookmarkLocatorDto, EpubPointTargetDto,
+                EpubRangeTargetDto, HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
+                NormalizedRectDto, PdfDestDto, PdfSelectionTargetDto,
             },
+        },
+        group::commands::{
+            ArchiveGroupCommand, CreateGroupCommand, DissolveGroupCommand, MoveGroupCommand,
+            PurgeArchivedGroupsCommand, RenameGroupCommand, RestoreGroupCommand,
         },
         tag::commands::{
             BindBookTagCommand, DefineTagCommand, RenameTagCommand, UnbindBookTagCommand,
@@ -118,7 +122,7 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
 
     scheduler.subscribe("shelf", LibraryRegion::Bookshelf).await;
     scheduler
-        .subscribe("archived", LibraryRegion::ArchivedBooks)
+        .subscribe("archived", LibraryRegion::ArchivedItems)
         .await;
     scheduler.subscribe("tags", LibraryRegion::TagTree).await;
     scheduler
@@ -165,7 +169,7 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
     match &*recv_frame_timeout(&mut rx_archived).await.0 {
         WireLibraryRegionFrame::Snapshot {
             rev: 1,
-            data: WireSnapshotData::ArchivedBooks(books),
+            data: WireSnapshotData::ArchivedItems(books),
             ..
         } => assert!(books.is_empty()),
         other => panic!("unexpected archived snapshot: {other:?}"),
@@ -539,15 +543,18 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
         WireLibraryRegionFrame::KeyedDiff {
             base_rev: 1,
             rev: 2,
-            upserts: WireDiffUpserts::ArchivedBooks(upserts),
+            upserts: WireDiffUpserts::ArchivedItems(upserts),
             removed,
             ..
         } => {
             assert!(removed.is_empty());
             assert_eq!(upserts.len(), 1);
-            assert_eq!(upserts[0].book.id, pdf_book_id);
+            let ArchivedItemDto::Book(ref archived) = upserts[0] else {
+                panic!("expected archived book");
+            };
+            assert_eq!(archived.book.id, pdf_book_id);
         }
-        other => panic!("unexpected archived books diff: {other:?}"),
+        other => panic!("unexpected archived items diff: {other:?}"),
     }
 
     library
@@ -561,14 +568,14 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
         WireLibraryRegionFrame::KeyedDiff {
             base_rev: 2,
             rev: 3,
-            upserts: WireDiffUpserts::ArchivedBooks(upserts),
+            upserts: WireDiffUpserts::ArchivedItems(upserts),
             removed,
             ..
         } => {
             assert!(upserts.is_empty());
-            assert_eq!(removed, &vec![pdf_book_id]);
+            assert_eq!(removed, &vec![format!("book:{pdf_book_id}")]);
         }
-        other => panic!("unexpected archived books purge diff: {other:?}"),
+        other => panic!("unexpected archived items purge diff: {other:?}"),
     }
 
     scheduler.shutdown().await;
@@ -819,7 +826,7 @@ async fn cloud_book_upload_archive_downgrade_and_restore_region_flow() {
 
     scheduler.subscribe("shelf", LibraryRegion::Bookshelf).await;
     scheduler
-        .subscribe("archived", LibraryRegion::ArchivedBooks)
+        .subscribe("archived", LibraryRegion::ArchivedItems)
         .await;
     scheduler
         .subscribe(
@@ -1015,15 +1022,18 @@ async fn cloud_book_upload_archive_downgrade_and_restore_region_flow() {
         WireLibraryRegionFrame::KeyedDiff {
             base_rev: 1,
             rev: 2,
-            upserts: WireDiffUpserts::ArchivedBooks(upserts),
+            upserts: WireDiffUpserts::ArchivedItems(upserts),
             removed,
             ..
         } => {
             assert!(removed.is_empty());
             assert_eq!(upserts.len(), 1);
-            assert_eq!(upserts[0].book.id, cloud_id_str);
-            assert_eq!(upserts[0].book.sync_state, BookSyncState::CloudSynced);
-            assert!(upserts[0].book.has_local_file);
+            let ArchivedItemDto::Book(ref archived) = upserts[0] else {
+                panic!("expected archived book");
+            };
+            assert_eq!(archived.book.id, cloud_id_str);
+            assert_eq!(archived.book.sync_state, BookSyncState::CloudSynced);
+            assert!(archived.book.has_local_file);
         }
         other => panic!("unexpected archived frame after archive_books: {other:?}"),
     }
@@ -1075,18 +1085,21 @@ async fn cloud_book_upload_archive_downgrade_and_restore_region_flow() {
         WireLibraryRegionFrame::KeyedDiff {
             base_rev: 2,
             rev: 3,
-            upserts: WireDiffUpserts::ArchivedBooks(upserts),
+            upserts: WireDiffUpserts::ArchivedItems(upserts),
             removed,
             ..
         } => {
             assert!(removed.is_empty());
             assert_eq!(upserts.len(), 1);
-            assert_eq!(upserts[0].book.sync_state, BookSyncState::LocalOnly);
+            let ArchivedItemDto::Book(ref archived) = upserts[0] else {
+                panic!("expected archived book");
+            };
+            assert_eq!(archived.book.sync_state, BookSyncState::LocalOnly);
         }
         other => panic!("unexpected archived frame after mark_book_local_only: {other:?}"),
     }
 
-    // 5. restore_book -> removed from ArchivedBooks, restored to Bookshelf & BookDetail as LocalOnly.
+    // 5. restore_book -> removed from ArchivedItems, restored to Bookshelf & BookDetail as LocalOnly.
     library
         .book_command_service()
         .restore_book(RestoreBookCommand {
@@ -1115,12 +1128,12 @@ async fn cloud_book_upload_archive_downgrade_and_restore_region_flow() {
         WireLibraryRegionFrame::KeyedDiff {
             base_rev: 3,
             rev: 4,
-            upserts: WireDiffUpserts::ArchivedBooks(upserts),
+            upserts: WireDiffUpserts::ArchivedItems(upserts),
             removed,
             ..
         } => {
             assert!(upserts.is_empty());
-            assert_eq!(removed, &vec![cloud_id_str]);
+            assert_eq!(removed, &vec![format!("book:{cloud_id_str}")]);
         }
         other => panic!("unexpected archived frame after restore_book: {other:?}"),
     }
@@ -1357,4 +1370,255 @@ async fn cache_evicts_immediately_on_zero_subscribers_or_disconnect_and_wal_chec
         .await
         .unwrap();
     assert_eq!(persisted.len(), 2);
+}
+
+#[tokio::test]
+async fn group_tree_and_archived_items_react_to_all_group_and_book_group_invalidations() {
+    let dir = tempfile::tempdir().unwrap();
+    let epub_bytes = smoke_cover_epub();
+    let (library, attached) = open_client_local_library(dir.path(), None).await.unwrap();
+    let scheduler = LibrarySchedulerHandle::new(Some(attached));
+    let epub_hash = upload_bytes(&library, &epub_bytes).await;
+    let book_id_str = add_book_returning_id(&library, "Grouped EPUB", &epub_hash).await;
+    let book_id = BookId::parse(&book_id_str).unwrap();
+
+    let mut rx_groups = scheduler.connect_memory_channel("groups").await;
+    let mut rx_shelf = scheduler.connect_memory_channel("shelf").await;
+    let mut rx_archived = scheduler.connect_memory_channel("archived").await;
+    let mut rx_detail = scheduler.connect_memory_channel("detail").await;
+
+    scheduler.subscribe("groups", LibraryRegion::GroupTree).await;
+    scheduler.subscribe("shelf", LibraryRegion::Bookshelf).await;
+    scheduler
+        .subscribe("archived", LibraryRegion::ArchivedItems)
+        .await;
+    scheduler
+        .subscribe(
+            "detail",
+            LibraryRegion::BookDetail {
+                book_id: book_id.clone(),
+            },
+        )
+        .await;
+
+    let _ = recv_frame_timeout(&mut rx_groups).await;
+    let _ = recv_frame_timeout(&mut rx_shelf).await;
+    let _ = recv_frame_timeout(&mut rx_archived).await;
+    let _ = recv_frame_timeout(&mut rx_detail).await;
+
+    // 1. Create + Rename + Move group -> GroupTree emits snapshot updates.
+    let g1_cmd = CreateGroupCommand::new("Root Group".into(), None);
+    let g1_id = g1_cmd.id().to_owned();
+    library
+        .group_command_service()
+        .create_group(g1_cmd)
+        .await
+        .unwrap();
+    match &*recv_frame_timeout(&mut rx_groups).await.0 {
+        WireLibraryRegionFrame::Snapshot {
+            rev: 2,
+            data: WireSnapshotData::GroupTree(nodes),
+            ..
+        } => {
+            assert_eq!(nodes.len(), 1);
+            assert_eq!(nodes[0].group.id, g1_id);
+        }
+        other => panic!("unexpected GroupTree after create: {other:?}"),
+    }
+
+    let g2_cmd = CreateGroupCommand::new("Child Group".into(), Some(g1_id.clone()));
+    let g2_id = g2_cmd.id().to_owned();
+    library
+        .group_command_service()
+        .create_group(g2_cmd)
+        .await
+        .unwrap();
+    let _ = recv_frame_timeout(&mut rx_groups).await;
+
+    library
+        .group_command_service()
+        .rename_group(RenameGroupCommand {
+            id: g2_id.clone(),
+            name: "Child Renamed".into(),
+        })
+        .await
+        .unwrap();
+    let _ = recv_frame_timeout(&mut rx_groups).await;
+
+    // 2. Move book into g2 -> Bookshelf KeyedDiff & BookDetail Snapshot carry group_id.
+    library
+        .book_command_service()
+        .move_books_to_group(MoveBooksToGroupCommand {
+            book_ids: vec![book_id_str.clone()],
+            group_id: Some(g2_id.clone()),
+        })
+        .await
+        .unwrap();
+    match &*recv_frame_timeout(&mut rx_shelf).await.0 {
+        WireLibraryRegionFrame::KeyedDiff {
+            upserts: WireDiffUpserts::Bookshelf(items),
+            ..
+        } => {
+            assert_eq!(items[0].group_id.as_deref(), Some(g2_id.as_str()));
+        }
+        other => panic!("unexpected Bookshelf after move_books_to_group: {other:?}"),
+    }
+    match &*recv_frame_timeout(&mut rx_detail).await.0 {
+        WireLibraryRegionFrame::Snapshot {
+            data: WireSnapshotData::BookDetail(Some(detail)),
+            ..
+        } => {
+            assert_eq!(detail.group_id.as_deref(), Some(g2_id.as_str()));
+        }
+        other => panic!("unexpected BookDetail after move_books_to_group: {other:?}"),
+    }
+
+    // 3. Dissolve g2 -> GroupTree updates, Bookshelf & BookDetail update group_id -> g1_id!
+    library
+        .group_command_service()
+        .dissolve_group(DissolveGroupCommand { id: g2_id.clone() })
+        .await
+        .unwrap();
+    match &*recv_frame_timeout(&mut rx_groups).await.0 {
+        WireLibraryRegionFrame::Snapshot {
+            data: WireSnapshotData::GroupTree(nodes),
+            ..
+        } => {
+            assert_eq!(nodes.len(), 1);
+            assert!(nodes[0].children.is_empty());
+        }
+        other => panic!("unexpected GroupTree after dissolve: {other:?}"),
+    }
+    match &*recv_frame_timeout(&mut rx_shelf).await.0 {
+        WireLibraryRegionFrame::KeyedDiff {
+            upserts: WireDiffUpserts::Bookshelf(items),
+            ..
+        } => {
+            assert_eq!(items[0].group_id.as_deref(), Some(g1_id.as_str()));
+        }
+        other => panic!("unexpected Bookshelf after dissolve: {other:?}"),
+    }
+    match &*recv_frame_timeout(&mut rx_detail).await.0 {
+        WireLibraryRegionFrame::Snapshot {
+            data: WireSnapshotData::BookDetail(Some(detail)),
+            ..
+        } => {
+            assert_eq!(detail.group_id.as_deref(), Some(g1_id.as_str()));
+        }
+        other => panic!("unexpected BookDetail after dissolve: {other:?}"),
+    }
+
+    // 4. Archive g1 -> GroupTree empty, Bookshelf removes book, ArchivedItems adds group:<g1_id>, BookDetail None.
+    let _ = library
+        .group_command_service()
+        .archive_group(ArchiveGroupCommand { id: g1_id.clone() })
+        .await
+        .unwrap();
+    match &*recv_frame_timeout(&mut rx_groups).await.0 {
+        WireLibraryRegionFrame::Snapshot {
+            data: WireSnapshotData::GroupTree(nodes),
+            ..
+        } => assert!(nodes.is_empty()),
+        other => panic!("unexpected GroupTree after archive_group: {other:?}"),
+    }
+    match &*recv_frame_timeout(&mut rx_shelf).await.0 {
+        WireLibraryRegionFrame::KeyedDiff { removed, .. } => {
+            assert_eq!(removed, &vec![book_id_str.clone()]);
+        }
+        other => panic!("unexpected Bookshelf after archive_group: {other:?}"),
+    }
+    match &*recv_frame_timeout(&mut rx_archived).await.0 {
+        WireLibraryRegionFrame::KeyedDiff {
+            upserts: WireDiffUpserts::ArchivedItems(items),
+            ..
+        } => {
+            assert_eq!(items.len(), 1);
+            assert!(matches!(
+                &items[0],
+                ArchivedItemDto::Group(g) if g.id == g1_id && g.book_count == 1
+            ));
+        }
+        other => panic!("unexpected ArchivedItems after archive_group: {other:?}"),
+    }
+    match &*recv_frame_timeout(&mut rx_detail).await.0 {
+        WireLibraryRegionFrame::Snapshot {
+            data: WireSnapshotData::BookDetail(None),
+            ..
+        } => {}
+        other => panic!("unexpected BookDetail after archive_group: {other:?}"),
+    }
+
+    // 5. Restore g1 -> GroupTree restored, ArchivedItems removes group:<g1_id>, Bookshelf & BookDetail restored.
+    library
+        .group_command_service()
+        .restore_group(RestoreGroupCommand { id: g1_id.clone() })
+        .await
+        .unwrap();
+    let _ = recv_frame_timeout(&mut rx_groups).await;
+    let _ = recv_frame_timeout(&mut rx_shelf).await;
+    match &*recv_frame_timeout(&mut rx_archived).await.0 {
+        WireLibraryRegionFrame::KeyedDiff {
+            upserts: WireDiffUpserts::ArchivedItems(items),
+            removed,
+            ..
+        } => {
+            assert!(items.is_empty());
+            assert_eq!(removed, &vec![format!("group:{g1_id}")]);
+        }
+        other => panic!("unexpected ArchivedItems after restore_group: {other:?}"),
+    }
+    let _ = recv_frame_timeout(&mut rx_detail).await;
+
+    // 6. Move g1 under new root, archive new root, then purge -> ArchivedItems removes group:<new_root>.
+    let g_outer_cmd = CreateGroupCommand::new("Outer".into(), None);
+    let g_outer_id = g_outer_cmd.id().to_owned();
+    library
+        .group_command_service()
+        .create_group(g_outer_cmd)
+        .await
+        .unwrap();
+    let _ = recv_frame_timeout(&mut rx_groups).await;
+    library
+        .group_command_service()
+        .move_group(MoveGroupCommand {
+            id: g1_id,
+            parent_id: Some(g_outer_id.clone()),
+        })
+        .await
+        .unwrap();
+    let _ = recv_frame_timeout(&mut rx_groups).await;
+
+    let _ = library
+        .group_command_service()
+        .archive_group(ArchiveGroupCommand {
+            id: g_outer_id.clone(),
+        })
+        .await
+        .unwrap();
+    let _ = recv_frame_timeout(&mut rx_groups).await;
+    let _ = recv_frame_timeout(&mut rx_shelf).await;
+    let _ = recv_frame_timeout(&mut rx_archived).await;
+    let _ = recv_frame_timeout(&mut rx_detail).await;
+
+    let _ = library
+        .group_command_service()
+        .purge_archived_groups(PurgeArchivedGroupsCommand {
+            ids: vec![g_outer_id.clone()],
+        })
+        .await
+        .unwrap();
+    match &*recv_frame_timeout(&mut rx_archived).await.0 {
+        WireLibraryRegionFrame::KeyedDiff {
+            upserts: WireDiffUpserts::ArchivedItems(items),
+            removed,
+            ..
+        } => {
+            assert!(items.is_empty());
+            assert_eq!(removed, &vec![format!("group:{g_outer_id}")]);
+        }
+        other => panic!("unexpected ArchivedItems after purge_archived_groups: {other:?}"),
+    }
+
+    scheduler.shutdown().await;
+    drop(library);
 }

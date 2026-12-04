@@ -28,6 +28,7 @@ import {
   useBookImportState,
 } from "@shiro/ui-shared/features/books/book-import-store"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
+import { BookshelfHeaderTitle } from "@shiro/ui-shared/features/books/bookshelf-header-title"
 import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-list"
 import { isUndownloadedCloudBook } from "@shiro/ui-shared/features/reader/workspace/book-launch"
 import { SettingsDialog } from "@shiro/ui-shared/features/settings/settings-dialog"
@@ -45,6 +46,7 @@ export function MobileDashboardScreen() {
     null
   )
   const [bookSearch, setBookSearch] = useState("")
+  const [currentGroupId, setCurrentGroupId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
 
@@ -62,6 +64,7 @@ export function MobileDashboardScreen() {
       isActive: activeMenu === "bookshelf",
       onSelect: () => {
         setActiveMenu("bookshelf")
+        setCurrentGroupId(null)
       },
     },
     {
@@ -111,15 +114,23 @@ export function MobileDashboardScreen() {
             <BookSearch
               value={bookSearch}
               onChange={setBookSearch}
+              groupId={currentGroupId}
               autoFocus
               fullWidth
             />
           </div>
         ) : (
           <div className="flex min-w-0 flex-1 items-center gap-2 group-has-data-[slot=selection-bar]/header:hidden">
-            <h1 className="truncate text-base font-semibold tracking-tight">
-              {activeTitle}
-            </h1>
+            {activeMenu === "bookshelf" ? (
+              <BookshelfHeaderTitle
+                currentGroupId={currentGroupId}
+                onSelectGroup={setCurrentGroupId}
+              />
+            ) : (
+              <h1 className="truncate text-base font-semibold tracking-tight">
+                {activeTitle}
+              </h1>
+            )}
           </div>
         )}
         <div
@@ -164,6 +175,8 @@ export function MobileDashboardScreen() {
             headerOverlay={headerOverlay}
             search={bookSearch}
             onSearchChange={setBookSearch}
+            currentGroupId={currentGroupId}
+            onCurrentGroupIdChange={setCurrentGroupId}
             onSearchTag={(query) => {
               setBookSearch(query)
               setSearchOpen(true)

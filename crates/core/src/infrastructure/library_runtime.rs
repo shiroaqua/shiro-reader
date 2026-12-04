@@ -14,12 +14,16 @@ use crate::{
             service::{BookCommandService, BookQueryService},
         },
         context::LibraryContext,
+        group::service::{GroupCommandService, GroupQueryService},
         ports::{InvalidationSink, NoopInvalidationSink},
         tag::service::{TagCommandService, TagQueryService},
     },
     infrastructure::{
         db::pool::connect_library,
-        repositories::{book_repository::SqliteBookRepository, tag_repository::SqliteTagRepository},
+        repositories::{
+            book_repository::SqliteBookRepository, group_repository::SqliteGroupRepository,
+            tag_repository::SqliteTagRepository,
+        },
         storage::book_file_storage::LocalBookFileStorage,
     },
 };
@@ -28,13 +32,21 @@ pub type SqliteBookCommandService<'a, S = NoopInvalidationSink> =
     BookCommandService<'a, SqliteBookRepository, LocalBookFileStorage, S>;
 pub type SqliteBookQueryService<S = NoopInvalidationSink> =
     BookQueryService<LocalBookFileStorage, S>;
+pub type SqliteGroupCommandService<'a, S = NoopInvalidationSink> =
+    GroupCommandService<'a, SqliteGroupRepository, S>;
+pub type SqliteGroupQueryService = GroupQueryService;
 pub type SqliteTagCommandService<'a, S = NoopInvalidationSink> =
     TagCommandService<'a, SqliteTagRepository, S>;
 pub type SqliteTagQueryService = TagQueryService;
 pub type SqliteBookFileService<S = NoopInvalidationSink> =
     BookFileService<LocalBookFileStorage, S>;
-pub type SqliteLibraryContext<S = NoopInvalidationSink> =
-    LibraryContext<SqliteBookRepository, SqliteTagRepository, LocalBookFileStorage, S>;
+pub type SqliteLibraryContext<S = NoopInvalidationSink> = LibraryContext<
+    SqliteBookRepository,
+    SqliteGroupRepository,
+    SqliteTagRepository,
+    LocalBookFileStorage,
+    S,
+>;
 
 /// Standalone local-mode library runtime.
 ///
@@ -108,6 +120,7 @@ impl<S: InvalidationSink + Clone> LocalLibrary<S> {
         let context = LibraryContext::with_invalidation_sink(
             db.clone(),
             SqliteBookRepository::new(db.clone()),
+            SqliteGroupRepository::new(db.clone()),
             SqliteTagRepository::new(db),
             book_files,
             invalidation_sink,
@@ -142,6 +155,14 @@ impl<S: InvalidationSink> LocalLibrary<S> {
 
     pub fn book_query_service(&self) -> SqliteBookQueryService<S> {
         self.context.book_query_service()
+    }
+
+    pub fn group_command_service(&self) -> SqliteGroupCommandService<'_, S> {
+        self.context.group_command_service()
+    }
+
+    pub fn group_query_service(&self) -> SqliteGroupQueryService {
+        self.context.group_query_service()
     }
 
     pub fn tag_command_service(&self) -> SqliteTagCommandService<'_, S> {

@@ -22,10 +22,16 @@ import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Checkbox } from "@shiro/ui-shared/components/ui/checkbox"
 import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
 import { BookCover } from "@shiro/ui-shared/features/books/book-cover"
+import { GroupCover } from "@shiro/ui-shared/features/books/group-cover"
 import { formatBookDate } from "@shiro/ui-shared/lib/format"
+import { formatGroupContentsSummary } from "@shiro/ui-shared/lib/group-tree"
 import { formatCountMessage, useTranslation } from "@shiro/ui-shared/lib/i18n"
-import type { ArchivedBook } from "@shiro/ui-shared/lib/types"
-import { useLibraryRegion } from "@shiro/ui-shared/region"
+import type {
+  ArchivedBookItem,
+  ArchivedGroupItem,
+  ArchivedItem,
+} from "@shiro/ui-shared/lib/types"
+import { getRegionItemKey, useLibraryRegion } from "@shiro/ui-shared/region"
 import { cn } from "cn"
 
 type SortField = "title" | "archived_at"
@@ -33,14 +39,17 @@ type ArchiveSort = { field: SortField; order: SortOrder }
 
 const DEFAULT_SORT: ArchiveSort = { field: "archived_at", order: "desc" }
 
-const compareArchivedAt = (a: ArchivedBook, b: ArchivedBook) =>
+const getArchivedItemName = (item: ArchivedItem) =>
+  item.kind === "book" ? item.title : item.name
+
+const compareArchivedAt = (a: ArchivedItem, b: ArchivedItem) =>
   (Date.parse(a.archived_at) || 0) - (Date.parse(b.archived_at) || 0)
 
-function sortArchivedBooks(
-  books: readonly ArchivedBook[],
+function sortArchivedItems(
+  items: readonly ArchivedItem[],
   sort: ArchiveSort,
   locale: string
-): ArchivedBook[] {
+): ArchivedItem[] {
   const collator = new Intl.Collator(locale, {
     numeric: true,
     sensitivity: "base",
@@ -48,13 +57,27 @@ function sortArchivedBooks(
   const direction = sort.order === "asc" ? 1 : -1
   const compare =
     sort.field === "title"
-      ? (a: ArchivedBook, b: ArchivedBook) =>
-          direction * collator.compare(a.title, b.title) ||
+      ? (a: ArchivedItem, b: ArchivedItem) =>
+          direction *
+            collator.compare(getArchivedItemName(a), getArchivedItemName(b)) ||
           compareArchivedAt(b, a)
-      : (a: ArchivedBook, b: ArchivedBook) =>
+      : (a: ArchivedItem, b: ArchivedItem) =>
           direction * compareArchivedAt(a, b) ||
-          collator.compare(a.title, b.title)
-  return [...books].sort(compare)
+          collator.compare(getArchivedItemName(a), getArchivedItemName(b))
+  return [...items].sort(compare)
+}
+
+function partitionArchivedItems(items: readonly ArchivedItem[]): {
+  bookIds: string[]
+  groupIds: string[]
+} {
+  const bookIds: string[] = []
+  const groupIds: string[] = []
+  for (const item of items) {
+    if (item.kind === "book") bookIds.push(item.id)
+    else groupIds.push(item.id)
+  }
+  return { bookIds, groupIds }
 }
 
 export interface ArchivedBookListProps {
@@ -70,128 +93,206 @@ export function ArchivedBookList({
   )
   const [sort, setSort] = useState<ArchiveSort>(DEFAULT_SORT)
   const [purgeConfirmOpen, setPurgeConfirmOpen] = useState(false)
-  const [itemToPurge, setItemToPurge] = useState<ArchivedBook | null>(null)
-  const [idsToPurge, setIdsToPurge] = useState<string[]>([])
+  const [itemsToPurge, setItemsToPurge] = useState<readonly ArchivedItem[]>([])
   const [isRestoring, setIsRestoring] = useState(false)
   const [isPurging, setIsPurging] = useState(false)
 
-  const archivedRegion = useLibraryRegion({ kind: "archived_books" })
-  const archivedBooks = archivedRegion.data
+  const archivedRegion = useLibraryRegion({ kind: "archived_items" })
+  const archivedItems = archivedRegion.data
   const isPending = archivedRegion.isLoading
 
-  const sortedArchivedBooks = useMemo(
-    () => (archivedBooks ? sortArchivedBooks(archivedBooks, sort, locale) : []),
-    [archivedBooks, sort, locale]
+  const sortedArchivedItems = useMemo(
+    () => (archivedItems ? sortArchivedItems(archivedItems, sort, locale) : []),
+    [archivedItems, sort, locale]
   )
-  const validArchivedIds = useMemo(
-    () => new Set(sortedArchivedBooks.map((item) => item.id)),
-    [sortedArchivedBooks]
+  const itemByKey = useMemo(() => {
+    const map = new Map<string, ArchivedItem>()
+    for (const item of sortedArchivedItems) {
+      map.set(getRegionItemKey("archived_items", item), item)
+    }
+    return map
+  }, [sortedArchivedItems])
+  const validArchivedKeys = useMemo(
+    () => new Set(itemByKey.keys()),
+    [itemByKey]
   )
-  const selectedIds = useMemo(
-    () => new Set([...selectedDraft].filter((id) => validArchivedIds.has(id))),
-    [selectedDraft, validArchivedIds]
+  const selectedKeys = useMemo(
+    () => new Set([...selectedDraft].filter((key) => validArchivedKeys.has(key))),
+    [selectedDraft, validArchivedKeys]
   )
-  if (archivedRegion.isReady && selectedIds.size !== selectedDraft.size) {
-    setSelectedDraft(selectedIds)
+  if (archivedRegion.isReady && selectedKeys.size !== selectedDraft.size) {
+    setSelectedDraft(selectedKeys)
   }
 
-  const runRestore = async (ids: string[]) => {
-    if (ids.length === 0 || isRestoring || isPurging) return
+  const runRestore = async (items: readonly ArchivedItem[]) => {
+    if (items.length === 0 || isRestoring || isPurging) return
+    const { bookIds, groupIds } = partitionArchivedItems(items)
     setIsRestoring(true)
     try {
-      await library.bookshelf.archive.restoreBatch(ids)
-    } catch {
-      // Error notification handled by global shiro://error stream.
+      const operations: Promise<void>[] = []
+      if (bookIds.length > 0) {
+        operations.push(library.bookshelf.archive.restoreBatch(bookIds))
+      }
+      if (groupIds.length > 0) {
+        operations.push(library.bookshelf.archive.restoreGroupsBatch(groupIds))
+      }
+      await Promise.allSettled(operations)
     } finally {
       setIsRestoring(false)
     }
   }
 
-  const runPurge = async (ids: string[]) => {
-    if (ids.length === 0 || isPurging || isRestoring) return
+  const runPurge = async (items: readonly ArchivedItem[]) => {
+    if (items.length === 0 || isPurging || isRestoring) return
+    const { bookIds, groupIds } = partitionArchivedItems(items)
     setIsPurging(true)
     try {
-      await library.bookshelf.archive.purgeBatch(ids)
-      onBooksPurged?.(ids)
-      const purged = new Set(ids)
-      setSelectedDraft(
-        (selected) => new Set([...selected].filter((id) => !purged.has(id)))
-      )
-      setPurgeConfirmOpen(false)
-      setItemToPurge(null)
-      setIdsToPurge([])
-    } catch {
-      // Error notification handled by global shiro://error stream.
+      const purgedKeys = new Set<string>()
+      let anyFailed = false
+
+      const tasks: Promise<void>[] = []
+      if (bookIds.length > 0) {
+        tasks.push(
+          library.bookshelf.archive.purgeBatch(bookIds).then(
+            () => {
+              onBooksPurged?.(bookIds)
+              for (const id of bookIds) purgedKeys.add(`book:${id}`)
+            },
+            () => {
+              anyFailed = true
+            }
+          )
+        )
+      }
+      if (groupIds.length > 0) {
+        tasks.push(
+          library.bookshelf.archive.purgeGroupsBatch(groupIds).then(
+            () => {
+              for (const id of groupIds) purgedKeys.add(`group:${id}`)
+            },
+            () => {
+              anyFailed = true
+            }
+          )
+        )
+      }
+
+      await Promise.all(tasks)
+
+      if (purgedKeys.size > 0) {
+        setSelectedDraft(
+          (selected) =>
+            new Set([...selected].filter((key) => !purgedKeys.has(key)))
+        )
+      }
+      if (!anyFailed) {
+        setPurgeConfirmOpen(false)
+        setItemsToPurge([])
+      }
     } finally {
       setIsPurging(false)
     }
   }
 
   const handleSelectAll = (checked: boolean) => {
-    if (checked && archivedBooks) {
-      setSelectedDraft(new Set(archivedBooks.map((item) => item.id)))
+    if (checked && sortedArchivedItems.length > 0) {
+      setSelectedDraft(new Set(validArchivedKeys))
     } else {
       setSelectedDraft(new Set())
     }
   }
 
-  const handleSelectItem = (id: string, checked: boolean) => {
-    const newSelected = new Set(selectedIds)
+  const handleSelectItem = (key: string, checked: boolean) => {
+    const newSelected = new Set(selectedKeys)
     if (checked) {
-      newSelected.add(id)
+      newSelected.add(key)
     } else {
-      newSelected.delete(id)
+      newSelected.delete(key)
     }
     setSelectedDraft(newSelected)
   }
 
+  const getSelectedItems = (): ArchivedItem[] => {
+    const items: ArchivedItem[] = []
+    for (const key of selectedKeys) {
+      const item = itemByKey.get(key)
+      if (item) items.push(item)
+    }
+    return items
+  }
+
   const handleRestoreSelected = () => {
-    if (selectedIds.size > 0) {
-      void runRestore(Array.from(selectedIds))
+    const items = getSelectedItems()
+    if (items.length > 0) {
+      void runRestore(items)
     }
   }
 
-  const handlePurge = (item: ArchivedBook) => {
-    setItemToPurge(item)
-    setIdsToPurge([item.id])
+  const handlePurge = (item: ArchivedItem) => {
+    setItemsToPurge([item])
     setPurgeConfirmOpen(true)
   }
 
   const handlePurgeSelected = () => {
-    const ids = Array.from(selectedIds)
-    setItemToPurge(
-      ids.length === 1
-        ? (archivedBooks?.find((item) => item.id === ids[0]) ?? null)
-        : null
-    )
-    setIdsToPurge(ids)
+    const items = getSelectedItems()
+    if (items.length === 0) return
+    setItemsToPurge(items)
     setPurgeConfirmOpen(true)
   }
 
-  const singlePurgeItem =
-    itemToPurge ??
-    (idsToPurge.length === 1
-      ? (archivedBooks?.find((item) => item.id === idsToPurge[0]) ?? null)
-      : null)
-
   const confirmPurge = () => {
-    if (idsToPurge.length > 0) {
-      void runPurge(idsToPurge)
+    if (itemsToPurge.length > 0) {
+      void runPurge(itemsToPurge)
     }
   }
 
   const isAllSelected =
-    !!archivedBooks &&
-    archivedBooks.length > 0 &&
-    selectedIds.size === archivedBooks.length
-  const isSomeSelected = selectedIds.size > 0 && !isAllSelected
+    !!archivedItems &&
+    archivedItems.length > 0 &&
+    selectedKeys.size === archivedItems.length
+  const isSomeSelected = selectedKeys.size > 0 && !isAllSelected
+
+  const singlePurgeItem = itemsToPurge.length === 1 ? itemsToPurge[0]! : null
+  const hasGroupInPurgeSelection = itemsToPurge.some(
+    (item) => item.kind === "group"
+  )
+
+  const purgeConfirmTitle = singlePurgeItem
+    ? t(
+        singlePurgeItem.kind === "group"
+          ? "local.trash.permanently_delete_group_confirm_title"
+          : "local.trash.permanently_delete_confirm_title"
+      )
+    : t(
+        hasGroupInPurgeSelection
+          ? "local.trash.permanently_delete_mixed_batch_confirm_title"
+          : "local.trash.permanently_delete_batch_confirm_title"
+      )
+
+  const purgeConfirmDescription = singlePurgeItem
+    ? singlePurgeItem.kind === "group"
+      ? t(
+          singlePurgeItem.child_group_count > 0 ||
+            singlePurgeItem.book_count > 0
+            ? "local.trash.permanently_delete_group_confirm_description"
+            : "local.trash.permanently_delete_group_empty_confirm_description"
+        ).replace("{name}", singlePurgeItem.name)
+      : t("local.trash.permanently_delete_confirm_description").replace(
+          "{title}",
+          singlePurgeItem.title
+        )
+    : t(
+        hasGroupInPurgeSelection
+          ? "local.trash.permanently_delete_mixed_batch_confirm_description"
+          : "local.trash.permanently_delete_batch_confirm_description"
+      ).replace("{count}", String(itemsToPurge.length))
 
   return (
     <PageSection aria-label={t("local.dashboard.trash")}>
       <PageToolbar
         start={
-          archivedBooks &&
-          archivedBooks.length > 0 && (
+          archivedItems &&
+          archivedItems.length > 0 && (
             <label className="flex cursor-pointer items-center gap-2.5 select-none">
               <Checkbox
                 checked={isAllSelected}
@@ -200,13 +301,13 @@ export function ArchivedBookList({
                 aria-label={t("local.trash.select_all")}
               />
               <span className="tabular-nums">
-                {selectedIds.size > 0
+                {selectedKeys.size > 0
                   ? t("local.trash.selected_count").replace(
                       "{count}",
-                      String(selectedIds.size)
+                      String(selectedKeys.size)
                     )
                   : formatCountMessage(
-                      archivedBooks.length,
+                      archivedItems.length,
                       "local.trash.count_one",
                       "local.trash.count",
                       t
@@ -217,7 +318,7 @@ export function ArchivedBookList({
         }
         end={
           <>
-            {selectedIds.size > 0 && (
+            {selectedKeys.size > 0 && (
               <>
                 <Button
                   type="button"
@@ -249,7 +350,10 @@ export function ArchivedBookList({
             <SortMenu
               fields={[
                 { value: "title", label: t("local.book.sort.title") },
-                { value: "archived_at", label: t("local.trash.sort.deleted_date") },
+                {
+                  value: "archived_at",
+                  label: t("local.trash.sort.deleted_date"),
+                },
               ]}
               sort={sort}
               onChange={setSort}
@@ -276,7 +380,7 @@ export function ArchivedBookList({
             </div>
           ))}
         </div>
-      ) : !archivedBooks || archivedBooks.length === 0 ? (
+      ) : !archivedItems || archivedItems.length === 0 ? (
         <EmptyState
           icon={<Trash aria-hidden="true" />}
           title={t("local.trash.empty")}
@@ -284,19 +388,34 @@ export function ArchivedBookList({
         />
       ) : (
         <ul aria-label={t("local.trash.list")} className={LIST_CLASS_NAME}>
-          {sortedArchivedBooks.map((item) => (
-            <ArchivedBookListItem
-              key={item.id}
-              item={item}
-              selected={selectedIds.has(item.id)}
-              onSelectChange={(checked) => handleSelectItem(item.id, checked)}
-              onRestore={() => {
-                void runRestore([item.id])
-              }}
-              onPurge={() => handlePurge(item)}
-              disabled={isRestoring || isPurging}
-            />
-          ))}
+          {sortedArchivedItems.map((item) => {
+            const key = getRegionItemKey("archived_items", item)
+            return item.kind === "book" ? (
+              <ArchivedBookListItem
+                key={key}
+                item={item}
+                selected={selectedKeys.has(key)}
+                onSelectChange={(checked) => handleSelectItem(key, checked)}
+                onRestore={() => {
+                  void runRestore([item])
+                }}
+                onPurge={() => handlePurge(item)}
+                disabled={isRestoring || isPurging}
+              />
+            ) : (
+              <ArchivedGroupListItem
+                key={key}
+                item={item}
+                selected={selectedKeys.has(key)}
+                onSelectChange={(checked) => handleSelectItem(key, checked)}
+                onRestore={() => {
+                  void runRestore([item])
+                }}
+                onPurge={() => handlePurge(item)}
+                disabled={isRestoring || isPurging}
+              />
+            )
+          })}
         </ul>
       )}
 
@@ -305,28 +424,15 @@ export function ArchivedBookList({
         onOpenChange={(open) => {
           if (!isPurging) {
             setPurgeConfirmOpen(open)
-            if (!open) setItemToPurge(null)
-            if (!open) setIdsToPurge([])
+            if (!open) setItemsToPurge([])
           }
         }}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t(idsToPurge.length > 1
-                ? "local.trash.permanently_delete_batch_confirm_title"
-                : "local.trash.permanently_delete_confirm_title")}
-            </AlertDialogTitle>
+            <AlertDialogTitle>{purgeConfirmTitle}</AlertDialogTitle>
             <AlertDialogDescription>
-              {idsToPurge.length > 1
-                ? t("local.trash.permanently_delete_batch_confirm_description").replace(
-                    "{count}",
-                    String(idsToPurge.length)
-                  )
-                : t("local.trash.permanently_delete_confirm_description").replace(
-                    "{title}",
-                    singlePurgeItem?.title ?? ""
-                  )}
+              {purgeConfirmDescription}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -367,7 +473,7 @@ function ArchivedBookListItem({
   onPurge,
   disabled,
 }: {
-  item: ArchivedBook
+  item: ArchivedBookItem
   selected: boolean
   onSelectChange: (checked: boolean) => void
   onRestore: () => void
@@ -411,32 +517,124 @@ function ArchivedBookListItem({
         </p>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="px-2 sm:px-2.5"
-          onClick={onRestore}
-          disabled={disabled}
-          title={t("local.trash.restore")}
-          aria-label={t("local.trash.restore")}
-        >
-          <RotateCcw aria-hidden="true" />
-          <span className="hidden sm:inline">{t("local.trash.restore")}</span>
-        </Button>
-        <Button
-          type="button"
-          variant="destructive"
-          size="icon-sm"
-          onClick={onPurge}
-          disabled={disabled}
-          title={t("local.trash.permanently_delete")}
-          aria-label={t("local.trash.permanently_delete")}
-        >
-          <Trash2 aria-hidden="true" />
-        </Button>
-      </div>
+      <ArchivedItemActions
+        onRestore={onRestore}
+        onPurge={onPurge}
+        disabled={disabled}
+      />
     </li>
+  )
+}
+
+function ArchivedGroupListItem({
+  item,
+  selected,
+  onSelectChange,
+  onRestore,
+  onPurge,
+  disabled,
+}: {
+  item: ArchivedGroupItem
+  selected: boolean
+  onSelectChange: (checked: boolean) => void
+  onRestore: () => void
+  onPurge: () => void
+  disabled: boolean
+}) {
+  const { t } = useTranslation()
+  const contentsSummary =
+    formatGroupContentsSummary(item.child_group_count, item.book_count, t) ??
+    t("local.group.empty_contents")
+
+  return (
+    <li
+      data-selected={selected || undefined}
+      className={cn(
+        ITEM_CLASS_NAME,
+        "bg-card transition-colors hover:bg-accent/50 data-selected:bg-accent"
+      )}
+    >
+      <Checkbox
+        checked={selected}
+        onCheckedChange={onSelectChange}
+        aria-label={t("local.trash.select_group").replace("{name}", item.name)}
+        disabled={disabled}
+        className="shrink-0"
+      />
+
+      <GroupCover
+        previewBooks={item.preview_books}
+        className="h-14 w-[42px] shrink-0 rounded-md p-0.5"
+        gridClassName="gap-0.5"
+        coverClassName="rounded-[2px] border-0"
+        iconClassName="size-2.5"
+      />
+
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <h3 title={item.name} className="truncate text-sm font-medium">
+            {item.name}
+          </h3>
+          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+            {t("local.group.badge")}
+          </span>
+        </div>
+        <p className="mt-1 truncate text-xs text-muted-foreground">
+          {t("local.trash.deleted_at")}{" "}
+          <time dateTime={item.archived_at} className="tabular-nums">
+            {formatBookDate(item.archived_at)}
+          </time>
+          {" · "}
+          <span>{contentsSummary}</span>
+        </p>
+      </div>
+
+      <ArchivedItemActions
+        onRestore={onRestore}
+        onPurge={onPurge}
+        disabled={disabled}
+      />
+    </li>
+  )
+}
+
+function ArchivedItemActions({
+  onRestore,
+  onPurge,
+  disabled,
+}: {
+  onRestore: () => void
+  onPurge: () => void
+  disabled: boolean
+}) {
+  const { t } = useTranslation()
+
+  return (
+    <div className="flex shrink-0 items-center gap-1.5">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="px-2 sm:px-2.5"
+        onClick={onRestore}
+        disabled={disabled}
+        title={t("local.trash.restore")}
+        aria-label={t("local.trash.restore")}
+      >
+        <RotateCcw aria-hidden="true" />
+        <span className="hidden sm:inline">{t("local.trash.restore")}</span>
+      </Button>
+      <Button
+        type="button"
+        variant="destructive"
+        size="icon-sm"
+        onClick={onPurge}
+        disabled={disabled}
+        title={t("local.trash.permanently_delete")}
+        aria-label={t("local.trash.permanently_delete")}
+      >
+        <Trash2 aria-hidden="true" />
+      </Button>
+    </div>
   )
 }

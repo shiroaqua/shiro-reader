@@ -62,23 +62,28 @@ describe("tauri-bridge", () => {
       expect(localBook.file_size).toBe(1_048_576)
       expect(localBook.sync_state).toBe("local_only")
       expect(localBook.has_local_file).toBe(true)
+      expect(localBook.group_id).toBeNull()
 
       const cloudArchived = buildArchivedBook({
         id: "b-cloud",
         sync_state: "cloud_synced",
         has_local_file: false,
+        group_id: "g-1",
       })
       expect(cloudArchived.sync_state).toBe("cloud_synced")
       expect(cloudArchived.has_local_file).toBe(false)
+      expect(cloudArchived.group_id).toBe("g-1")
 
       const detail = buildBookDetail({
         book_id: "b-local",
         sync_state: "cloud_synced",
         has_local_file: false,
+        group_id: "g-1",
       })
       expect(detail.metadata.book_id).toBe("b-local")
       expect(detail.sync_state).toBe("cloud_synced")
       expect(detail.has_local_file).toBe(false)
+      expect(detail.group_id).toBe("g-1")
 
       const tagIndex = buildBookTagIndexEntry({
         book_id: "b-local",
@@ -175,7 +180,8 @@ describe("tauri-bridge", () => {
 
       const allRegions: readonly LibraryRegion[] = [
         { kind: "bookshelf" },
-        { kind: "archived_books" },
+        { kind: "archived_items" },
+        { kind: "group_tree" },
         { kind: "tag_tree" },
         { kind: "bookshelf_tag_index" },
         { kind: "book_detail", bookId: "book-42" },
@@ -381,6 +387,81 @@ describe("tauri-bridge", () => {
         bookId: "b1",
         tagId: "t1",
       })
+    })
+
+    it("maps group, archived-group, and book-move commands with pre-generated UUIDs and camelCase args", async () => {
+      tauriTestHost.onInvoke("group_create", () => undefined)
+      tauriTestHost.onInvoke("group_rename", () => undefined)
+      tauriTestHost.onInvoke("group_move", () => undefined)
+      tauriTestHost.onInvoke("group_dissolve", () => undefined)
+      tauriTestHost.onInvoke("group_archive", () => undefined)
+      tauriTestHost.onInvoke("archived_groups_restore", () => undefined)
+      tauriTestHost.onInvoke("archived_groups_purge", () => undefined)
+      tauriTestHost.onInvoke("books_move_to_group", () => undefined)
+
+      expect(
+        await library.group.create({
+          name: "Fiction",
+          parent_id: null,
+        })
+      ).toBeUndefined()
+      expect(
+        await library.group.create({
+          id: "preset-group-id",
+          name: "SciFi",
+          parent_id: "g-root",
+        })
+      ).toBeUndefined()
+      await library.group.rename("g1", "Novels")
+      await library.group.move("g1", "g-parent")
+      await library.group.move("g1", null)
+      await library.group.dissolve("g1")
+      await library.group.archive("g1")
+      await library.bookshelf.archive.restoreGroupsBatch(["g1"])
+      await library.bookshelf.archive.purgeGroupsBatch(["g1"])
+      await library.bookshelf.book.moveToGroup("b1", "g2")
+      await library.bookshelf.book.moveBatchToGroup(["b1", "b2"], null)
+
+      const createCalls = tauriTestHost.invokeCalls("group_create")
+      expect(createCalls).toHaveLength(2)
+      expect(createCalls[0]!.args?.["id"]).toMatch(UUID_V4_REGEX)
+      expect(createCalls[0]!.args).toMatchObject({
+        name: "Fiction",
+        parentId: null,
+      })
+      expect(createCalls[1]!.args).toEqual({
+        id: "preset-group-id",
+        name: "SciFi",
+        parentId: "g-root",
+      })
+      expect(tauriTestHost.invokeCalls("group_rename")[0]!.args).toEqual({
+        id: "g1",
+        name: "Novels",
+      })
+      expect(
+        tauriTestHost.invokeCalls("group_move").map((call) => call.args)
+      ).toEqual([
+        { id: "g1", parentId: "g-parent" },
+        { id: "g1", parentId: null },
+      ])
+      expect(tauriTestHost.invokeCalls("group_dissolve")[0]!.args).toEqual({
+        id: "g1",
+      })
+      expect(tauriTestHost.invokeCalls("group_archive")[0]!.args).toEqual({
+        id: "g1",
+      })
+      expect(
+        tauriTestHost.invokeCalls("archived_groups_restore")[0]!.args
+      ).toEqual({ ids: ["g1"] })
+      expect(
+        tauriTestHost.invokeCalls("archived_groups_purge")[0]!.args
+      ).toEqual({ ids: ["g1"] })
+      expect(
+        tauriTestHost.invokeCalls("books_move_to_group").map((call) => call.args)
+      ).toEqual([
+        { bookIds: ["b1"], groupId: "g2" },
+        { bookIds: ["b1", "b2"], groupId: null },
+      ])
     })
 
     it("invokes concurrent import queue IPC commands with exact argument payloads", async () => {

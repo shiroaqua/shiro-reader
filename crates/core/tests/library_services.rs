@@ -22,7 +22,8 @@ use shiro_core::{
                 RemoveHighlightCommand, RestoreBookCommand, RestyleHighlightCommand,
             },
             dto::{
-                BookFileDescriptor, BookMetadataOutput, BookNavigationOutput, BookSyncState,
+                ArchivedBookDto, ArchivedItemDto, BookDetailDto, BookFileDescriptor,
+                BookMetadataOutput, BookNavigationOutput, BookSummaryDto, BookSyncState,
                 BookmarkLocatorDto, EpubNavTargetDto, EpubPointTargetDto, EpubRangeTargetDto,
                 HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
                 NavigationLocatorDto, NormalizedRectDto, PdfDestDto, PdfPageRectsDto,
@@ -41,11 +42,14 @@ use shiro_core::{
         },
         context::LibraryContext,
         errors::LibraryApplicationError,
+        group::dto::{
+            ArchivedGroupDto, ArchivedGroupPreviewBookDto, GroupOutput, GroupTreeNodeOutput,
+        },
         ports::{
             BookFileMetadata, BookFileStorageError, BookFileStore, BookRepository,
             BookRepositoryError, BookTransaction, BookWriteGuard, CoverByteStream,
-            InvalidationSink, LibraryInvalidation, OpenedBookFile, TagRepository,
-            TagRepositoryError, TagTransaction,
+            GroupRepository, GroupRepositoryError, GroupTransaction, InvalidationSink,
+            LibraryInvalidation, OpenedBookFile, TagRepository, TagRepositoryError, TagTransaction,
         },
         tag::{
             commands::{BindBookTagCommand, DefineTagCommand, UndefineTagCommand},
@@ -72,6 +76,10 @@ use shiro_core::{
                 BookmarkId, TocEntryFlags,
             },
         },
+        group::{
+            entity::{BookGroup, BookGroupChange},
+            value_objects::{GroupId, GroupStatus},
+        },
         span::{
             entity::{BookSpan, BookSpanChange, BookSpanFields},
             errors::BookSpanDomainError,
@@ -85,7 +93,7 @@ use shiro_core::{
     },
     infrastructure::db::{
         models::{
-            BookBookmarkRecord, BookMetadataRecord, BookRecord, BookSpanRecord,
+            BookBookmarkRecord, BookGroupRecord, BookMetadataRecord, BookRecord, BookSpanRecord,
             BookSpanSectionRecord, BookTagRecord, TagDefinitionRecord,
         },
         scalars::{
@@ -454,6 +462,7 @@ impl BookFileStore for MockBookFileStore {
 async fn new_test_db() -> toasty::Db {
     let db = toasty::Db::builder()
         .models(toasty::models!(
+            BookGroupRecord,
             BookRecord,
             BookMetadataRecord,
             TagDefinitionRecord,
@@ -470,6 +479,19 @@ async fn new_test_db() -> toasty::Db {
     db
 }
 
+fn to_book_group_record(group: &BookGroup) -> BookGroupRecord {
+    let inner = group.clone().into_inner();
+    BookGroupRecord {
+        id: inner.id.as_uuid(),
+        name: inner.name.into_inner(),
+        parent_id: inner.parent_id.map(|id| id.as_uuid()),
+        created_at: DbTimestamp(inner.created_at),
+        updated_at: DbTimestamp(inner.updated_at),
+        archived_at: inner.archived_at.map(DbTimestamp),
+        archived_root_group_id: inner.archived_root_group_id.map(|id| id.as_uuid()),
+    }
+}
+
 fn to_book_record(book: &Book) -> BookRecord {
     let inner = book.clone().into_inner();
     BookRecord {
@@ -479,9 +501,11 @@ fn to_book_record(book: &Book) -> BookRecord {
         book_type: DbBookType(inner.book_type),
         file_size: DbFileSize(inner.file_size),
         sync_state: DbBookSyncState(inner.sync_state),
+        group_id: inner.group_id.map(|id| id.as_uuid()),
         created_at: DbTimestamp(inner.created_at),
         updated_at: DbTimestamp(inner.updated_at),
         archived_at: inner.archived_at.map(DbTimestamp),
+        archived_root_group_id: inner.archived_root_group_id.map(|id| id.as_uuid()),
     }
 }
 
@@ -587,8 +611,10 @@ fn to_span_records(span: &BookSpan) -> (BookSpanRecord, Vec<BookSpanSectionRecor
     (record, sections)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sync_all_to_db(
     db: &toasty::Db,
+    groups: Vec<BookGroup>,
     books: Vec<Book>,
     metadata: Vec<BookMetadata>,
     tag_defs: Vec<TagDefinition>,
@@ -603,7 +629,41 @@ async fn sync_all_to_db(
     BookTagRecord::all().delete().exec(&mut db).await.unwrap();
     BookMetadataRecord::all().delete().exec(&mut db).await.unwrap();
     BookRecord::all().delete().exec(&mut db).await.unwrap();
+    BookGroupRecord::all().delete().exec(&mut db).await.unwrap();
     TagDefinitionRecord::all().delete().exec(&mut db).await.unwrap();
+
+    let mut inserted_groups = HashSet::new();
+    let mut remaining_groups = groups;
+    while !remaining_groups.is_empty() {
+        let before = remaining_groups.len();
+        let mut deferred = Vec::new();
+        for group in remaining_groups {
+            if group
+                .parent_id()
+                .is_none_or(|pid| inserted_groups.contains(pid))
+            {
+                inserted_groups.insert(group.id().clone());
+                to_book_group_record(&group)
+                    .into_create()
+                    .exec(&mut db)
+                    .await
+                    .unwrap();
+            } else {
+                deferred.push(group);
+            }
+        }
+        if deferred.len() == before {
+            for group in deferred {
+                to_book_group_record(&group)
+                    .into_create()
+                    .exec(&mut db)
+                    .await
+                    .unwrap();
+            }
+            break;
+        }
+        remaining_groups = deferred;
+    }
 
     let mut inserted_tags = HashSet::new();
     let mut remaining_tags = tag_defs;
@@ -651,6 +711,7 @@ async fn sync_all_to_db(
 #[derive(Clone)]
 struct MockBookRepository {
     db: toasty::Db,
+    groups: Arc<Mutex<Vec<BookGroup>>>,
     books: Arc<Mutex<Vec<Book>>>,
     metadata: Arc<Mutex<HashMap<BookId, BookMetadata>>>,
     occupied_titles: Arc<Mutex<HashSet<String>>>,
@@ -679,6 +740,7 @@ impl MockBookRepository {
             .collect();
         let repo = Self {
             db,
+            groups: Arc::new(Mutex::new(Vec::new())),
             books: Arc::new(Mutex::new(books)),
             metadata: Arc::new(Mutex::new(metadata)),
             occupied_titles: Arc::new(Mutex::new(occupied_titles)),
@@ -695,9 +757,23 @@ impl MockBookRepository {
         self.db.clone()
     }
 
+    fn group_repo(&self) -> MockGroupRepository {
+        MockGroupRepository {
+            db: self.db.clone(),
+            groups: Arc::clone(&self.groups),
+            books: Arc::clone(&self.books),
+            metadata: Arc::clone(&self.metadata),
+            tag_definitions: Arc::clone(&self.tag_definitions),
+            tag_bindings: Arc::clone(&self.tag_bindings),
+            bookmarks: Arc::clone(&self.bookmarks),
+            spans: Arc::clone(&self.spans),
+        }
+    }
+
     fn tag_repo(&self) -> MockTagRepository {
         MockTagRepository {
             db: Some(self.db.clone()),
+            groups: Arc::clone(&self.groups),
             definitions: Arc::clone(&self.tag_definitions),
             books: Arc::clone(&self.books),
             metadata: Arc::clone(&self.metadata),
@@ -708,8 +784,9 @@ impl MockBookRepository {
     }
 
     async fn sync_db(&self) {
-        let (books, metadata, tag_defs, tag_bindings, bookmarks, spans) = {
+        let (groups, books, metadata, tag_defs, tag_bindings, bookmarks, spans) = {
             (
+                self.groups.lock().unwrap().clone(),
                 self.books.lock().unwrap().clone(),
                 self.metadata.lock().unwrap().values().cloned().collect(),
                 self.tag_definitions.lock().unwrap().clone(),
@@ -720,6 +797,7 @@ impl MockBookRepository {
         };
         sync_all_to_db(
             &self.db,
+            groups,
             books,
             metadata,
             tag_defs,
@@ -740,6 +818,7 @@ impl BookRepository for MockBookRepository {
         let staged_spans = self.spans.lock().unwrap().clone();
         Ok(MockBookTransaction {
             db: self.db.clone(),
+            groups: Arc::clone(&self.groups),
             books: Arc::clone(&self.books),
             metadata: Arc::clone(&self.metadata),
             occupied_titles: Arc::clone(&self.occupied_titles),
@@ -761,6 +840,7 @@ impl BookRepository for MockBookRepository {
 
 struct MockBookTransaction {
     db: toasty::Db,
+    groups: Arc<Mutex<Vec<BookGroup>>>,
     books: Arc<Mutex<Vec<Book>>>,
     metadata: Arc<Mutex<HashMap<BookId, BookMetadata>>>,
     occupied_titles: Arc<Mutex<HashSet<String>>>,
@@ -863,8 +943,34 @@ impl BookTransaction for MockBookTransaction {
             .collect())
     }
 
-    async fn list_active_titles(&mut self) -> Result<HashSet<String>, BookRepositoryError> {
-        Ok(self.occupied_titles.lock().unwrap().clone())
+    async fn list_active_titles_in_group(
+        &mut self,
+        group_id: Option<&GroupId>,
+    ) -> Result<HashSet<String>, BookRepositoryError> {
+        let mut titles = if group_id.is_none() {
+            self.occupied_titles.lock().unwrap().clone()
+        } else {
+            HashSet::new()
+        };
+        for book in self.books.lock().unwrap().iter() {
+            if book.status() == BookStatus::Active && book.group_id() == group_id {
+                titles.insert(book.title().as_str().to_owned());
+            }
+        }
+        Ok(titles)
+    }
+
+    async fn group_status(
+        &mut self,
+        id: &GroupId,
+    ) -> Result<Option<GroupStatus>, BookRepositoryError> {
+        Ok(self
+            .groups
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|g| g.id() == id)
+            .map(BookGroup::status))
     }
 
     async fn apply_book_change(&mut self, change: BookChange<'_>) -> Result<(), BookRepositoryError> {
@@ -1068,7 +1174,7 @@ impl BookTransaction for MockBookTransaction {
     }
 
     async fn commit(mut self) -> Result<(), BookRepositoryError> {
-        let (books_snapshot, metadata_snapshot, tag_defs_snapshot, bindings_snapshot, bookmarks_snapshot, spans_snapshot) = {
+        let (groups_snapshot, books_snapshot, metadata_snapshot, tag_defs_snapshot, bindings_snapshot, bookmarks_snapshot, spans_snapshot) = {
             let mut books = self.books.lock().unwrap();
             books.extend(self.pending_books);
             for updated in self.updated_books {
@@ -1100,6 +1206,7 @@ impl BookTransaction for MockBookTransaction {
             *self.spans.lock().unwrap() = self.staged_spans.clone();
 
             (
+                self.groups.lock().unwrap().clone(),
                 books.clone(),
                 metadata.values().cloned().collect::<Vec<_>>(),
                 self.tag_definitions.lock().unwrap().clone(),
@@ -1110,6 +1217,7 @@ impl BookTransaction for MockBookTransaction {
         };
         sync_all_to_db(
             &self.db,
+            groups_snapshot,
             books_snapshot,
             metadata_snapshot,
             tag_defs_snapshot,
@@ -1122,9 +1230,333 @@ impl BookTransaction for MockBookTransaction {
     }
 }
 
+#[derive(Clone)]
+struct MockGroupRepository {
+    db: toasty::Db,
+    groups: Arc<Mutex<Vec<BookGroup>>>,
+    books: Arc<Mutex<Vec<Book>>>,
+    metadata: Arc<Mutex<HashMap<BookId, BookMetadata>>>,
+    tag_definitions: Arc<Mutex<Vec<TagDefinition>>>,
+    tag_bindings: Arc<Mutex<Vec<BookTag>>>,
+    bookmarks: Arc<Mutex<Vec<Bookmark>>>,
+    spans: Arc<Mutex<Vec<BookSpan>>>,
+}
+
+impl GroupRepository for MockGroupRepository {
+    type Tx<'a> = MockGroupTransaction;
+
+    async fn begin_transaction(&mut self) -> Result<Self::Tx<'_>, GroupRepositoryError> {
+        Ok(MockGroupTransaction {
+            db: self.db.clone(),
+            groups: Arc::clone(&self.groups),
+            books: Arc::clone(&self.books),
+            metadata: Arc::clone(&self.metadata),
+            tag_definitions: Arc::clone(&self.tag_definitions),
+            tag_bindings: Arc::clone(&self.tag_bindings),
+            bookmarks: Arc::clone(&self.bookmarks),
+            spans: Arc::clone(&self.spans),
+            staged_groups: self.groups.lock().unwrap().clone(),
+            staged_books: self.books.lock().unwrap().clone(),
+            staged_metadata: self.metadata.lock().unwrap().clone(),
+            staged_tag_bindings: self.tag_bindings.lock().unwrap().clone(),
+            staged_bookmarks: self.bookmarks.lock().unwrap().clone(),
+            staged_spans: self.spans.lock().unwrap().clone(),
+        })
+    }
+}
+
+struct MockGroupTransaction {
+    db: toasty::Db,
+    groups: Arc<Mutex<Vec<BookGroup>>>,
+    books: Arc<Mutex<Vec<Book>>>,
+    metadata: Arc<Mutex<HashMap<BookId, BookMetadata>>>,
+    tag_definitions: Arc<Mutex<Vec<TagDefinition>>>,
+    tag_bindings: Arc<Mutex<Vec<BookTag>>>,
+    bookmarks: Arc<Mutex<Vec<Bookmark>>>,
+    spans: Arc<Mutex<Vec<BookSpan>>>,
+    staged_groups: Vec<BookGroup>,
+    staged_books: Vec<Book>,
+    staged_metadata: HashMap<BookId, BookMetadata>,
+    staged_tag_bindings: Vec<BookTag>,
+    staged_bookmarks: Vec<Bookmark>,
+    staged_spans: Vec<BookSpan>,
+}
+
+impl GroupTransaction for MockGroupTransaction {
+    async fn create_group(&mut self, group: BookGroup) -> Result<(), GroupRepositoryError> {
+        if let Some(pid) = group.parent_id()
+            && !self.staged_groups.iter().any(|g| g.id() == pid && g.status().is_active())
+        {
+            return Err(GroupRepositoryError::ParentNotFound);
+        }
+        if self.staged_groups.iter().any(|g| {
+            g.status().is_active() && g.parent_id() == group.parent_id() && g.name() == group.name()
+        }) {
+            return Err(GroupRepositoryError::SiblingNameConflict);
+        }
+        self.staged_groups.push(group);
+        Ok(())
+    }
+
+    async fn find_group_by_id(&mut self, id: &GroupId) -> Result<BookGroup, GroupRepositoryError> {
+        self.staged_groups
+            .iter()
+            .find(|g| g.id() == id)
+            .cloned()
+            .ok_or(GroupRepositoryError::NotFound)
+    }
+
+    async fn find_groups_by_ids(
+        &mut self,
+        ids: &[GroupId],
+    ) -> Result<Vec<BookGroup>, GroupRepositoryError> {
+        let id_set: HashSet<&GroupId> = ids.iter().collect();
+        Ok(self
+            .staged_groups
+            .iter()
+            .filter(|g| id_set.contains(g.id()))
+            .cloned()
+            .collect())
+    }
+
+    async fn group_status(
+        &mut self,
+        id: &GroupId,
+    ) -> Result<Option<GroupStatus>, GroupRepositoryError> {
+        Ok(self
+            .staged_groups
+            .iter()
+            .find(|g| g.id() == id)
+            .map(BookGroup::status))
+    }
+
+    async fn list_active_groups(&mut self) -> Result<Vec<BookGroup>, GroupRepositoryError> {
+        Ok(self
+            .staged_groups
+            .iter()
+            .filter(|g| g.status().is_active())
+            .cloned()
+            .collect())
+    }
+
+    async fn list_active_group_names_under(
+        &mut self,
+        parent_id: Option<&GroupId>,
+    ) -> Result<HashSet<String>, GroupRepositoryError> {
+        Ok(self
+            .staged_groups
+            .iter()
+            .filter(|g| g.status().is_active() && g.parent_id() == parent_id)
+            .map(|g| g.name().as_str().to_owned())
+            .collect())
+    }
+
+    async fn list_independent_archived_child_groups(
+        &mut self,
+        parent_ids: &[GroupId],
+    ) -> Result<Vec<BookGroup>, GroupRepositoryError> {
+        let set: HashSet<&GroupId> = parent_ids.iter().collect();
+        Ok(self
+            .staged_groups
+            .iter()
+            .filter(|g| {
+                !g.status().is_active()
+                    && g.archived_root_group_id().is_none()
+                    && g.parent_id().is_some_and(|pid| set.contains(pid))
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn list_groups_archived_under_roots(
+        &mut self,
+        root_ids: &[GroupId],
+    ) -> Result<Vec<BookGroup>, GroupRepositoryError> {
+        let set: HashSet<&GroupId> = root_ids.iter().collect();
+        Ok(self
+            .staged_groups
+            .iter()
+            .filter(|g| g.archived_root_group_id().is_some_and(|rid| set.contains(rid)))
+            .cloned()
+            .collect())
+    }
+
+    async fn apply_group_change(
+        &mut self,
+        change: BookGroupChange<'_>,
+    ) -> Result<(), GroupRepositoryError> {
+        let entity = change.entity();
+        let slot = self
+            .staged_groups
+            .iter_mut()
+            .find(|g| g.id() == entity.id())
+            .ok_or(GroupRepositoryError::NotFound)?;
+        *slot = entity.clone();
+        Ok(())
+    }
+
+    async fn delete_groups(&mut self, groups: Vec<BookGroup>) -> Result<(), GroupRepositoryError> {
+        let set: HashSet<GroupId> = groups.into_iter().map(|g| g.id().clone()).collect();
+        self.staged_groups.retain(|g| !set.contains(g.id()));
+        Ok(())
+    }
+
+    async fn list_active_books_in_groups(
+        &mut self,
+        group_ids: &[GroupId],
+    ) -> Result<Vec<Book>, GroupRepositoryError> {
+        let set: HashSet<&GroupId> = group_ids.iter().collect();
+        Ok(self
+            .staged_books
+            .iter()
+            .filter(|b| b.status() == BookStatus::Active && b.group_id().is_some_and(|gid| set.contains(gid)))
+            .cloned()
+            .collect())
+    }
+
+    async fn list_independent_archived_books_in_groups(
+        &mut self,
+        group_ids: &[GroupId],
+    ) -> Result<Vec<Book>, GroupRepositoryError> {
+        let set: HashSet<&GroupId> = group_ids.iter().collect();
+        Ok(self
+            .staged_books
+            .iter()
+            .filter(|b| {
+                b.status() != BookStatus::Active
+                    && b.archived_root_group_id().is_none()
+                    && b.group_id().is_some_and(|gid| set.contains(gid))
+            })
+            .cloned()
+            .collect())
+    }
+
+    async fn list_books_archived_under_roots(
+        &mut self,
+        root_ids: &[GroupId],
+    ) -> Result<Vec<Book>, GroupRepositoryError> {
+        let set: HashSet<&GroupId> = root_ids.iter().collect();
+        Ok(self
+            .staged_books
+            .iter()
+            .filter(|b| b.archived_root_group_id().is_some_and(|rid| set.contains(rid)))
+            .cloned()
+            .collect())
+    }
+
+    async fn list_active_titles_in_group(
+        &mut self,
+        group_id: Option<&GroupId>,
+    ) -> Result<HashSet<String>, GroupRepositoryError> {
+        Ok(self
+            .staged_books
+            .iter()
+            .filter(|b| b.status() == BookStatus::Active && b.group_id() == group_id)
+            .map(|b| b.title().as_str().to_owned())
+            .collect())
+    }
+
+    async fn apply_book_change(
+        &mut self,
+        change: BookChange<'_>,
+    ) -> Result<(), GroupRepositoryError> {
+        let entity = change.entity();
+        let slot = self
+            .staged_books
+            .iter_mut()
+            .find(|b| b.id() == entity.id())
+            .ok_or(GroupRepositoryError::Storage(anyhow::anyhow!("book not found")))?;
+        *slot = entity.clone();
+        Ok(())
+    }
+
+    async fn delete_books(&mut self, books: Vec<Book>) -> Result<(), GroupRepositoryError> {
+        let set: HashSet<BookId> = books.into_iter().map(|b| b.id().clone()).collect();
+        self.staged_books.retain(|b| !set.contains(b.id()));
+        for id in &set {
+            self.staged_metadata.remove(id);
+        }
+        self.staged_tag_bindings.retain(|t| !set.contains(t.book_id()));
+        self.staged_bookmarks.retain(|b| !set.contains(b.book_id()));
+        self.staged_spans.retain(|s| !set.contains(s.book_id()));
+        Ok(())
+    }
+
+    async fn find_metadata_by_book_ids(
+        &mut self,
+        book_ids: &[BookId],
+    ) -> Result<Vec<BookMetadata>, GroupRepositoryError> {
+        Ok(book_ids
+            .iter()
+            .filter_map(|id| self.staged_metadata.get(id).cloned())
+            .collect())
+    }
+
+    async fn apply_metadata_change(
+        &mut self,
+        change: BookMetadataChange<'_>,
+    ) -> Result<(), GroupRepositoryError> {
+        let entity = change.entity();
+        self.staged_metadata
+            .insert(entity.book_id().clone(), entity.clone());
+        Ok(())
+    }
+
+    async fn list_tag_bindings(
+        &mut self,
+        book_ids: &[BookId],
+    ) -> Result<Vec<BookTag>, GroupRepositoryError> {
+        let set: HashSet<&BookId> = book_ids.iter().collect();
+        Ok(self
+            .staged_tag_bindings
+            .iter()
+            .filter(|t| set.contains(t.book_id()))
+            .cloned()
+            .collect())
+    }
+
+    async fn apply_tag_binding_change(
+        &mut self,
+        change: BookTagChange<'_>,
+    ) -> Result<(), GroupRepositoryError> {
+        let entity = change.entity();
+        if let Some(slot) = self.staged_tag_bindings.iter_mut().find(|t| {
+            t.book_id() == entity.book_id() && t.tag_id() == entity.tag_id()
+        }) {
+            *slot = entity.clone();
+        }
+        Ok(())
+    }
+
+    async fn commit(self) -> Result<(), GroupRepositoryError> {
+        let tag_defs = {
+            *self.groups.lock().unwrap() = self.staged_groups.clone();
+            *self.books.lock().unwrap() = self.staged_books.clone();
+            *self.metadata.lock().unwrap() = self.staged_metadata.clone();
+            *self.tag_bindings.lock().unwrap() = self.staged_tag_bindings.clone();
+            *self.bookmarks.lock().unwrap() = self.staged_bookmarks.clone();
+            *self.spans.lock().unwrap() = self.staged_spans.clone();
+            self.tag_definitions.lock().unwrap().clone()
+        };
+        sync_all_to_db(
+            &self.db,
+            self.staged_groups,
+            self.staged_books,
+            self.staged_metadata.into_values().collect(),
+            tag_defs,
+            self.staged_tag_bindings,
+            self.staged_bookmarks,
+            self.staged_spans,
+        )
+        .await;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Default)]
 struct MockTagRepository {
     db: Option<toasty::Db>,
+    groups: Arc<Mutex<Vec<BookGroup>>>,
     definitions: Arc<Mutex<Vec<TagDefinition>>>,
     books: Arc<Mutex<Vec<Book>>>,
     metadata: Arc<Mutex<HashMap<BookId, BookMetadata>>>,
@@ -1168,6 +1600,7 @@ impl TagRepository for MockTagRepository {
         let staged_bindings = self.tag_bindings.lock().unwrap().clone();
         Ok(MockTagTransaction {
             db: self.db.clone(),
+            groups: Arc::clone(&self.groups),
             definitions: Arc::clone(&self.definitions),
             books: Arc::clone(&self.books),
             metadata: Arc::clone(&self.metadata),
@@ -1182,6 +1615,7 @@ impl TagRepository for MockTagRepository {
 
 struct MockTagTransaction {
     db: Option<toasty::Db>,
+    groups: Arc<Mutex<Vec<BookGroup>>>,
     definitions: Arc<Mutex<Vec<TagDefinition>>>,
     books: Arc<Mutex<Vec<Book>>>,
     metadata: Arc<Mutex<HashMap<BookId, BookMetadata>>>,
@@ -1293,6 +1727,7 @@ impl TagTransaction for MockTagTransaction {
             self.db.map(|db| {
                 (
                     db,
+                    self.groups.lock().unwrap().clone(),
                     self.books.lock().unwrap().clone(),
                     self.metadata.lock().unwrap().values().cloned().collect::<Vec<_>>(),
                     self.staged_definitions,
@@ -1302,8 +1737,8 @@ impl TagTransaction for MockTagTransaction {
                 )
             })
         };
-        if let Some((db, books, metadata, defs, bindings, bookmarks, spans)) = snapshot {
-            sync_all_to_db(&db, books, metadata, defs, bindings, bookmarks, spans).await;
+        if let Some((db, groups, books, metadata, defs, bindings, bookmarks, spans)) = snapshot {
+            sync_all_to_db(&db, groups, books, metadata, defs, bindings, bookmarks, spans).await;
         }
         Ok(())
     }
@@ -1705,10 +2140,13 @@ async fn book_service_restore_exhausted_suffixes_and_missing_file_projection_suc
         LibraryApplicationError::Book(BookApplicationError::TitleConflict)
     ));
 
-    let archived_items = query_service.project_archived_books().await.unwrap();
+    let archived_items = query_service.project_archived_items().await.unwrap();
     assert_eq!(archived_items.len(), 1);
-    assert!(!archived_items[0].book.has_local_file);
-    assert_eq!(archived_items[0].book.book_type, "EPUB");
+    let ArchivedItemDto::Book(ref archived_book) = archived_items[0] else {
+        panic!("expected archived book item");
+    };
+    assert!(!archived_book.book.has_local_file);
+    assert_eq!(archived_book.book.book_type, "EPUB");
 
     let active = Book::new_cloud_synced(
         BookId::from_uuid(Uuid::now_v7()),
@@ -2746,8 +3184,10 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
         BookType::EPUB,
         10,
         BookSyncState::LocalOnly,
+        None,
         "2025-01-01T00:00:00Z".parse().unwrap(),
         "2025-01-02T00:00:00Z".parse().unwrap(),
+        None,
         None,
     );
     let distinct_meta = BookMetadata::reconstruct(
@@ -2787,8 +3227,10 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
         BookType::EPUB,
         10,
         BookSyncState::LocalOnly,
+        None,
         "2025-01-01T00:00:00Z".parse().unwrap(),
         "2026-08-02T00:00:00Z".parse().unwrap(),
+        None,
         None,
     );
     let meta_older = BookMetadata::reconstruct(
@@ -2906,6 +3348,7 @@ async fn region_projections_reflect_active_archived_restored_and_purged_lifecycl
     let ctx = LibraryContext::new(
         book_repo.db(),
         book_repo.clone(),
+        book_repo.group_repo(),
         book_repo.tag_repo(),
         Arc::new(BookFileService::new(store)),
     );
@@ -2956,7 +3399,7 @@ async fn region_projections_reflect_active_archived_restored_and_purged_lifecycl
         .await
         .unwrap();
 
-    assert!(book_query.project_archived_books().await.unwrap().is_empty());
+    assert!(book_query.project_archived_items().await.unwrap().is_empty());
     let active_detail = book_query
         .project_book_detail(created_book_id.clone())
         .await
@@ -2971,7 +3414,7 @@ async fn region_projections_reflect_active_archived_restored_and_purged_lifecycl
         }]
     );
 
-    // Archiving moves book to project_archived_books and hides from active detail & bookshelf tag index.
+    // Archiving moves book to project_archived_items and hides from active detail & bookshelf tag index.
     book_cmd
         .archive_book(ArchiveBookCommand {
             id: created_id.clone(),
@@ -2988,13 +3431,16 @@ async fn region_projections_reflect_active_archived_restored_and_purged_lifecycl
             .unwrap(),
         None
     );
-    let archived_list = book_query.project_archived_books().await.unwrap();
+    let archived_list = book_query.project_archived_items().await.unwrap();
     assert_eq!(archived_list.len(), 1);
-    assert_eq!(archived_list[0].book.id, created_id);
-    assert_eq!(archived_list[0].book.title, "Lifecycle Book");
-    assert_eq!(archived_list[0].book.book_type, "PDF");
-    assert_eq!(archived_list[0].book.file_size, payload.len() as u64);
-    assert!(!archived_list[0].archived_at.is_empty());
+    let ArchivedItemDto::Book(ref archived_book) = archived_list[0] else {
+        panic!("expected archived book item");
+    };
+    assert_eq!(archived_book.book.id, created_id);
+    assert_eq!(archived_book.book.title, "Lifecycle Book");
+    assert_eq!(archived_book.book.book_type, "PDF");
+    assert_eq!(archived_book.book.file_size, payload.len() as u64);
+    assert!(!archived_book.archived_at.is_empty());
 
     // Restore returns metadata & tag bindings to active projections.
     book_cmd
@@ -3003,7 +3449,7 @@ async fn region_projections_reflect_active_archived_restored_and_purged_lifecycl
         })
         .await
         .unwrap();
-    assert!(book_query.project_archived_books().await.unwrap().is_empty());
+    assert!(book_query.project_archived_items().await.unwrap().is_empty());
     let restored_detail = book_query
         .project_book_detail(created_book_id.clone())
         .await
@@ -3041,7 +3487,7 @@ async fn region_projections_reflect_active_archived_restored_and_purged_lifecycl
         })
         .await
         .unwrap();
-    assert!(book_query.project_archived_books().await.unwrap().is_empty());
+    assert!(book_query.project_archived_items().await.unwrap().is_empty());
     assert_eq!(
         book_query.project_book_detail(created_book_id).await.unwrap(),
         None
@@ -3117,6 +3563,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
     let ctx = LibraryContext::new(
         book_repo.db(),
         book_repo.clone(),
+        book_repo.group_repo(),
         book_repo.tag_repo(),
         Arc::new(BookFileService::new(store)),
     );
@@ -3467,6 +3914,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     let ctx = LibraryContext::new(
         book_repo.db(),
         book_repo.clone(),
+        book_repo.group_repo(),
         book_repo.tag_repo(),
         Arc::new(BookFileService::new(store)),
     );
@@ -3939,8 +4387,6 @@ fn creation_commands_generate_uuid_v7_by_default() {
 
 #[tokio::test]
 async fn creation_commands_accept_external_id_and_reject_invalid_ids() {
-    use shiro_core::application::library::book::dto::{ArchivedBookDto, BookDetailDto, BookSummaryDto};
-
     let epub_hash = blake3::hash(b"external-id-epub-fixture");
     let epub_hash_hex = epub_hash.to_hex().to_string();
 
@@ -3951,6 +4397,7 @@ async fn creation_commands_accept_external_id_and_reject_invalid_ids() {
     let ctx = LibraryContext::new(
         repo.db(),
         repo.clone(),
+        repo.group_repo(),
         repo.tag_repo(),
         Arc::new(BookFileService::new(store)),
     );
@@ -4187,6 +4634,7 @@ async fn mock_services_enforce_cloud_sync_archival_guard_and_emit_exact_invalida
     let ctx = LibraryContext::with_invalidation_sink(
         repo.db(),
         repo.clone(),
+        repo.group_repo(),
         repo.tag_repo(),
         book_files,
         sink.clone(),
@@ -4239,20 +4687,32 @@ async fn mock_services_enforce_cloud_sync_archival_guard_and_emit_exact_invalida
     );
     let _ = sink.take();
 
-    // Archive rejected with 2109 NotDownloaded before file upload; zero invalidations emitted.
-    assert!(matches!(
-        ctx.book_command_service()
-            .archive_books(ArchiveBooksCommand {
-                ids: vec![cloud_id_str.clone()],
-            })
-            .await,
-        Err(LibraryApplicationError::BookFile(
-            BookFileApplicationError::NotDownloaded
-        ))
-    ));
-    assert!(sink.take().is_empty());
+    // Archiving & restoring an undownloaded CloudSynced book succeed directly and preserve CloudSynced.
+    ctx.book_command_service()
+        .archive_books(ArchiveBooksCommand {
+            ids: vec![cloud_id_str.clone()],
+        })
+        .await
+        .unwrap();
+    ctx.book_command_service()
+        .restore_book(RestoreBookCommand {
+            id: cloud_id_str.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        sink.take(),
+        vec![
+            LibraryInvalidation::BooksArchived {
+                book_ids: vec![cloud_id.clone()],
+            },
+            LibraryInvalidation::BookRestored {
+                book_id: cloud_id.clone(),
+            },
+        ]
+    );
 
-    // Upload matching book file -> emits BookFileStored and unlocks archive_books.
+    // Upload matching book file -> emits BookFileStored while book remains CloudSynced.
     ctx.book_file_service()
         .upload_book_file(hash_hex, payload.len() as u64, Cursor::new(payload.to_vec()))
         .await
@@ -4299,5 +4759,77 @@ async fn mock_services_enforce_cloud_sync_archival_guard_and_emit_exact_invalida
             },
             LibraryInvalidation::BookSyncStateChanged { book_id: cloud_id },
         ]
+    );
+}
+
+#[test]
+fn group_and_archived_item_dtos_roundtrip_serde_contracts() {
+    let book_summary = BookSummaryDto {
+        id: Uuid::now_v7().to_string(),
+        title: "Grouped Book".into(),
+        file_hash: "a".repeat(64),
+        book_type: "EPUB".into(),
+        file_size: 2048,
+        sync_state: BookSyncState::LocalOnly,
+        has_local_file: true,
+        group_id: Some(Uuid::now_v7().to_string()),
+        created_at: "2026-12-04T00:00:00Z".into(),
+        updated_at: "2026-12-04T00:00:00Z".into(),
+    };
+    let book_item = ArchivedItemDto::Book(ArchivedBookDto {
+        book: book_summary.clone(),
+        archived_at: "2026-12-04T01:00:00Z".into(),
+    });
+    let book_json = serde_json::to_value(&book_item).unwrap();
+    assert_eq!(book_json["kind"], "book");
+    assert_eq!(book_json["group_id"], book_summary.group_id.clone().unwrap());
+    assert_eq!(
+        serde_json::from_value::<ArchivedItemDto>(book_json).unwrap(),
+        book_item
+    );
+
+    let preview_id = Uuid::now_v7().to_string();
+    let group_item = ArchivedItemDto::Group(ArchivedGroupDto {
+        id: Uuid::now_v7().to_string(),
+        name: "Archived Shelf".into(),
+        parent_id: None,
+        created_at: "2026-12-04T00:00:00Z".into(),
+        updated_at: "2026-12-04T00:00:00Z".into(),
+        archived_at: "2026-12-04T01:00:00Z".into(),
+        child_group_count: 3,
+        book_count: 7,
+        preview_books: vec![ArchivedGroupPreviewBookDto {
+            id: preview_id.clone(),
+            has_local_file: true,
+        }],
+    });
+    let group_json = serde_json::to_value(&group_item).unwrap();
+    assert_eq!(group_json["kind"], "group");
+    assert_eq!(group_json["child_group_count"], 3);
+    assert_eq!(group_json["book_count"], 7);
+    assert_eq!(
+        group_json["preview_books"],
+        serde_json::json!([{ "id": preview_id, "has_local_file": true }])
+    );
+    assert_eq!(
+        serde_json::from_value::<ArchivedItemDto>(group_json).unwrap(),
+        group_item
+    );
+
+    let tree_node = GroupTreeNodeOutput {
+        group: GroupOutput {
+            id: Uuid::now_v7().to_string(),
+            name: "Parent".into(),
+            parent_id: None,
+            created_at: "2026-12-04T00:00:00Z".into(),
+            updated_at: "2026-12-04T00:00:00Z".into(),
+        },
+        children: vec![],
+    };
+    let tree_json = serde_json::to_value(&tree_node).unwrap();
+    assert_eq!(tree_json["name"], "Parent");
+    assert_eq!(
+        serde_json::from_value::<GroupTreeNodeOutput>(tree_json).unwrap(),
+        tree_node
     );
 }

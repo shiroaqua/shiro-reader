@@ -28,13 +28,23 @@ export function SortMenu<Field extends string>({
   const Icon = sort.order === "asc" ? ArrowUpNarrowWide : ArrowDownWideNarrow
   const current = fields.find((field) => field.value === sort.field)
 
+  const label = current?.label ?? t("local.book.sort")
+  const title = current ? `${t("local.book.sort")}: ${current.label}` : t("local.book.sort")
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        render={<Button type="button" variant="outline" size="sm" />}
+        render={
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            aria-label={label}
+            title={title}
+          />
+        }
       >
         <Icon aria-hidden="true" />
-        {current?.label}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" aria-label={t("local.book.sort")}>
         <DropdownMenuGroup>

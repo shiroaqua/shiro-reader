@@ -9,9 +9,13 @@ use crate::domain::library::{
         locator::SectionKey,
         navigation::BookNavigation,
         value_objects::{
-            BookAuthor, BookDescription, BookType, BookId, BookIdentifier, BookLanguage,
-            BookPublishedDate, BookPublisher, BookSubtitle, BookmarkId,
+            BookAuthor, BookDescription, BookId, BookIdentifier, BookLanguage, BookPublishedDate,
+            BookPublisher, BookSubtitle, BookType, BookmarkId,
         },
+    },
+    group::{
+        entity::{BookGroup, BookGroupChange},
+        value_objects::{GroupId, GroupStatus},
     },
     span::{
         entity::{BookSpan, BookSpanChange},
@@ -50,11 +54,29 @@ pub enum LibraryInvalidation {
     ArchivedBooksPurged {
         book_ids: Vec<BookId>,
     },
+    BooksGroupChanged {
+        book_ids: Vec<BookId>,
+    },
     BookBookmarksChanged {
         book_id: BookId,
     },
     BookHighlightsChanged {
         book_id: BookId,
+    },
+    GroupTreeChanged,
+    GroupDissolved {
+        moved_book_ids: Vec<BookId>,
+        archived_items_affected: bool,
+    },
+    GroupArchived {
+        book_ids: Vec<BookId>,
+    },
+    GroupRestored {
+        book_ids: Vec<BookId>,
+    },
+    ArchivedGroupsPurged {
+        group_ids: Vec<GroupId>,
+        book_ids: Vec<BookId>,
     },
     TagTreeChanged,
     TagUndefined,
@@ -82,6 +104,9 @@ impl InvalidationSink for NoopInvalidationSink {
 pub enum BookRepositoryError {
     #[error("book not found")]
     NotFound,
+
+    #[error("group not found")]
+    GroupNotFound,
 
     #[error("book title conflict")]
     TitleConflict,
@@ -153,9 +178,15 @@ pub trait BookTransaction: Send {
         book_ids: &[BookId],
     ) -> impl Future<Output = Result<Vec<BookMetadata>, BookRepositoryError>> + Send;
 
-    fn list_active_titles(
+    fn list_active_titles_in_group(
         &mut self,
+        group_id: Option<&GroupId>,
     ) -> impl Future<Output = Result<HashSet<String>, BookRepositoryError>> + Send;
+
+    fn group_status(
+        &mut self,
+        id: &GroupId,
+    ) -> impl Future<Output = Result<Option<GroupStatus>, BookRepositoryError>> + Send;
 
     fn apply_book_change(
         &mut self,
@@ -235,6 +266,137 @@ pub trait BookTransaction: Send {
     ) -> impl Future<Output = Result<(), BookRepositoryError>> + Send;
 
     fn commit(self) -> impl Future<Output = Result<(), BookRepositoryError>> + Send;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum GroupRepositoryError {
+    #[error("group not found")]
+    NotFound,
+
+    #[error("parent group not found")]
+    ParentNotFound,
+
+    #[error("a sibling group with this name already exists")]
+    SiblingNameConflict,
+
+    #[error("book title conflict")]
+    BookTitleConflict,
+
+    #[error(transparent)]
+    Storage(#[from] anyhow::Error),
+}
+
+pub trait GroupRepository: Clone + Send + Sync + 'static {
+    type Tx<'a>: GroupTransaction + Send + 'a
+    where
+        Self: 'a;
+
+    fn begin_transaction(
+        &mut self,
+    ) -> impl Future<Output = Result<Self::Tx<'_>, GroupRepositoryError>> + Send;
+}
+
+pub trait GroupTransaction: Send {
+    fn create_group(
+        &mut self,
+        group: BookGroup,
+    ) -> impl Future<Output = Result<(), GroupRepositoryError>> + Send;
+
+    fn find_group_by_id(
+        &mut self,
+        id: &GroupId,
+    ) -> impl Future<Output = Result<BookGroup, GroupRepositoryError>> + Send;
+
+    fn find_groups_by_ids(
+        &mut self,
+        ids: &[GroupId],
+    ) -> impl Future<Output = Result<Vec<BookGroup>, GroupRepositoryError>> + Send;
+
+    fn group_status(
+        &mut self,
+        id: &GroupId,
+    ) -> impl Future<Output = Result<Option<GroupStatus>, GroupRepositoryError>> + Send;
+
+    fn list_active_groups(
+        &mut self,
+    ) -> impl Future<Output = Result<Vec<BookGroup>, GroupRepositoryError>> + Send;
+
+    fn list_active_group_names_under(
+        &mut self,
+        parent_id: Option<&GroupId>,
+    ) -> impl Future<Output = Result<HashSet<String>, GroupRepositoryError>> + Send;
+
+    fn list_independent_archived_child_groups(
+        &mut self,
+        parent_ids: &[GroupId],
+    ) -> impl Future<Output = Result<Vec<BookGroup>, GroupRepositoryError>> + Send;
+
+    fn list_groups_archived_under_roots(
+        &mut self,
+        root_ids: &[GroupId],
+    ) -> impl Future<Output = Result<Vec<BookGroup>, GroupRepositoryError>> + Send;
+
+    fn apply_group_change(
+        &mut self,
+        change: BookGroupChange<'_>,
+    ) -> impl Future<Output = Result<(), GroupRepositoryError>> + Send;
+
+    fn delete_groups(
+        &mut self,
+        groups: Vec<BookGroup>,
+    ) -> impl Future<Output = Result<(), GroupRepositoryError>> + Send;
+
+    fn list_active_books_in_groups(
+        &mut self,
+        group_ids: &[GroupId],
+    ) -> impl Future<Output = Result<Vec<Book>, GroupRepositoryError>> + Send;
+
+    fn list_independent_archived_books_in_groups(
+        &mut self,
+        group_ids: &[GroupId],
+    ) -> impl Future<Output = Result<Vec<Book>, GroupRepositoryError>> + Send;
+
+    fn list_books_archived_under_roots(
+        &mut self,
+        root_ids: &[GroupId],
+    ) -> impl Future<Output = Result<Vec<Book>, GroupRepositoryError>> + Send;
+
+    fn list_active_titles_in_group(
+        &mut self,
+        group_id: Option<&GroupId>,
+    ) -> impl Future<Output = Result<HashSet<String>, GroupRepositoryError>> + Send;
+
+    fn apply_book_change(
+        &mut self,
+        change: BookChange<'_>,
+    ) -> impl Future<Output = Result<(), GroupRepositoryError>> + Send;
+
+    fn delete_books(
+        &mut self,
+        books: Vec<Book>,
+    ) -> impl Future<Output = Result<(), GroupRepositoryError>> + Send;
+
+    fn find_metadata_by_book_ids(
+        &mut self,
+        book_ids: &[BookId],
+    ) -> impl Future<Output = Result<Vec<BookMetadata>, GroupRepositoryError>> + Send;
+
+    fn apply_metadata_change(
+        &mut self,
+        change: BookMetadataChange<'_>,
+    ) -> impl Future<Output = Result<(), GroupRepositoryError>> + Send;
+
+    fn list_tag_bindings(
+        &mut self,
+        book_ids: &[BookId],
+    ) -> impl Future<Output = Result<Vec<BookTag>, GroupRepositoryError>> + Send;
+
+    fn apply_tag_binding_change(
+        &mut self,
+        change: BookTagChange<'_>,
+    ) -> impl Future<Output = Result<(), GroupRepositoryError>> + Send;
+
+    fn commit(self) -> impl Future<Output = Result<(), GroupRepositoryError>> + Send;
 }
 
 #[derive(Debug, thiserror::Error)]

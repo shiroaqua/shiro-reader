@@ -1,7 +1,8 @@
-import { useState } from "react"
+import { useState, type PointerEvent as ReactPointerEvent } from "react"
 import {
   Check,
   ExternalLink,
+  FolderInput,
   Info,
   Pencil,
   Tag,
@@ -39,23 +40,33 @@ export function BookCard({
   selected,
   isSelectionMode,
   selectionPreview = null,
+  isDragged = false,
   onToggleSelect,
   onHoverChange,
   onOpenBook,
   onOpenBookInNewWindow,
   onBooksArchived,
   onSearchTag,
+  onMoveToGroup,
+  onNavigateGroup,
+  onDragPointerDown,
+  consumeDragClick,
 }: {
   book: Book
   selected: boolean
   isSelectionMode: boolean
   selectionPreview?: SelectionPreview
+  isDragged?: boolean | undefined
   onToggleSelect: (shiftKey: boolean) => void
   onHoverChange?: ((hovering: boolean) => void) | undefined
   onOpenBook?: ((book: Book) => void) | undefined
   onOpenBookInNewWindow?: ((book: Book) => void) | undefined
   onBooksArchived?: ((bookIds: readonly string[]) => void) | undefined
   onSearchTag?: ((query: string) => void) | undefined
+  onMoveToGroup?: ((book: Book) => void) | undefined
+  onNavigateGroup?: ((groupId: string | null) => void) | undefined
+  onDragPointerDown?: ((event: ReactPointerEvent<HTMLElement>) => void) | undefined
+  consumeDragClick?: (() => boolean) | undefined
 }) {
   const { t } = useTranslation()
   const [renaming, setRenaming] = useState(false)
@@ -115,7 +126,7 @@ export function BookCard({
   }
 
   const handleDelete = async () => {
-    if (isUndownloaded || isDeletingPending) return
+    if (isDeletingPending) return
     setIsDeletingPending(true)
     try {
       await library.bookshelf.book.archive(book.id)
@@ -142,8 +153,13 @@ export function BookCard({
           if (isTouchMenu) event.preventDefault()
         }}
         {...longPress.handlers}
+        onPointerDown={(event) => {
+          longPress.handlers.onPointerDown(event)
+          onDragPointerDown?.(event)
+        }}
         onClick={(event) => {
           if (longPress.consumeClick()) return
+          if (consumeDragClick?.()) return
           if (isRenaming) return
           if (isSelectionMode) {
             onToggleSelect(event.shiftKey)
@@ -155,14 +171,15 @@ export function BookCard({
           }
         }}
         className={cn(
-          "group/card flex min-w-0 flex-col gap-1",
+          "group/card flex min-w-0 flex-col gap-1 transition-opacity",
           Boolean(onOpenBook) &&
             !isUndownloaded &&
             !isSelectionMode &&
             !isRenaming &&
             "cursor-pointer",
           isSelectionMode && "cursor-pointer select-none",
-          isTouchMenu && "[-webkit-touch-callout:none] select-none"
+          isTouchMenu && "[-webkit-touch-callout:none] select-none",
+          isDragged && "opacity-40"
         )}
       >
         <div
@@ -315,13 +332,19 @@ export function BookCard({
           <Tag aria-hidden="true" />
           {t("local.book.tags")}
         </ContextMenuItem>
+        {onMoveToGroup && (
+          <ContextMenuItem onClick={() => onMoveToGroup(book)}>
+            <FolderInput aria-hidden="true" />
+            {t("local.book.move_to_group")}
+          </ContextMenuItem>
+        )}
         <ContextMenuItem onClick={() => setPropertiesOpen(true)}>
           <Info aria-hidden="true" />
           {t("local.book.properties")}
         </ContextMenuItem>
         <ContextMenuItem
           variant="destructive"
-          disabled={isDeletingPending || isUndownloaded}
+          disabled={isDeletingPending}
           onClick={() => {
             void handleDelete()
           }}
@@ -363,6 +386,16 @@ export function BookCard({
             icon: <Tag aria-hidden="true" />,
             onSelect: () => setTagsOpen(true),
           },
+          ...(onMoveToGroup
+            ? [
+                {
+                  key: "move-to-group",
+                  label: t("local.book.move_to_group"),
+                  icon: <FolderInput aria-hidden="true" />,
+                  onSelect: () => onMoveToGroup(book),
+                },
+              ]
+            : []),
           {
             key: "properties",
             label: t("local.book.properties"),
@@ -374,7 +407,7 @@ export function BookCard({
             label: t("local.book.delete"),
             icon: <Trash2 aria-hidden="true" />,
             destructive: true,
-            disabled: isDeletingPending || isUndownloaded,
+            disabled: isDeletingPending,
             onSelect: () => {
               void handleDelete()
             },
@@ -392,6 +425,7 @@ export function BookCard({
         onOpenChange={setPropertiesOpen}
         onBookArchived={() => onBooksArchived?.([book.id])}
         onSearchTag={onSearchTag}
+        onNavigateGroup={onNavigateGroup}
       />
     </>
   )

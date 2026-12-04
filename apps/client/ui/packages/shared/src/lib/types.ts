@@ -11,6 +11,7 @@ export interface Book {
   file_size: number;
   sync_state: BookSyncState;
   has_local_file: boolean;
+  group_id: UUID | null;
   created_at: string;
   updated_at: string;
 }
@@ -41,9 +42,48 @@ export interface EditableBookMetadata {
   identifier: string;
 }
 
+export interface BookGroup {
+  id: UUID;
+  name: string;
+  parent_id: UUID | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GroupTreeNode extends BookGroup {
+  children: GroupTreeNode[];
+}
+
 export interface ArchivedBook extends Book {
   archived_at: string;
 }
+
+export interface ArchivedBookItem extends ArchivedBook {
+  kind: "book";
+}
+
+export interface ArchivedGroupPreviewBook {
+  id: UUID;
+  has_local_file: boolean;
+}
+
+export interface ArchivedGroup {
+  id: UUID;
+  name: string;
+  parent_id: UUID | null;
+  created_at: string;
+  updated_at: string;
+  archived_at: string;
+  child_group_count: number;
+  book_count: number;
+  preview_books: ArchivedGroupPreviewBook[];
+}
+
+export interface ArchivedGroupItem extends ArchivedGroup {
+  kind: "group";
+}
+
+export type ArchivedItem = ArchivedBookItem | ArchivedGroupItem;
 
 export type TagValueType =
   | "none"
@@ -91,6 +131,7 @@ export interface BookTagIndexEntry {
 export interface BookDetail {
   title: string;
   file_hash: string;
+  group_id: UUID | null;
   metadata: BookMetadata;
   tags: BookTag[];
   sync_state: BookSyncState;

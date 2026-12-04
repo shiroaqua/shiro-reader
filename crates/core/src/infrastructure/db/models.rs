@@ -9,6 +9,10 @@ use crate::domain::library::{
             BookPublishedDate, BookPublisher, BookSubtitle, BookTitle, BookmarkId, BookmarkLabel,
         },
     },
+    group::{
+        entity::BookGroup,
+        value_objects::{GroupId, GroupName},
+    },
     span::{
         entity::BookSpan,
         value_objects::{
@@ -36,19 +40,50 @@ use super::scalars::{
 };
 
 #[derive(Debug, Clone, toasty::Model)]
+#[table = "book_groups"]
+pub struct BookGroupRecord {
+    #[key]
+    pub id: Uuid,
+    pub name: String,
+    #[index]
+    pub parent_id: Option<Uuid>,
+    pub created_at: DbTimestamp,
+    pub updated_at: DbTimestamp,
+    pub archived_at: Option<DbTimestamp>,
+    #[index]
+    pub archived_root_group_id: Option<Uuid>,
+}
+
+impl BookGroupRecord {
+    pub fn into_create(self) -> <Self as toasty::codegen_support::Model>::Create {
+        Self::create()
+            .id(self.id)
+            .name(self.name)
+            .parent_id(self.parent_id)
+            .created_at(self.created_at)
+            .updated_at(self.updated_at)
+            .archived_at(self.archived_at)
+            .archived_root_group_id(self.archived_root_group_id)
+    }
+}
+
+#[derive(Debug, Clone, toasty::Model)]
 #[table = "books"]
 pub struct BookRecord {
     #[key]
     pub id: Uuid,
-    #[unique]
     pub title: String,
     pub file_hash: String,
     pub book_type: DbBookType,
     pub file_size: DbFileSize,
     pub sync_state: DbBookSyncState,
+    #[index]
+    pub group_id: Option<Uuid>,
     pub created_at: DbTimestamp,
     pub updated_at: DbTimestamp,
     pub archived_at: Option<DbTimestamp>,
+    #[index]
+    pub archived_root_group_id: Option<Uuid>,
 }
 
 impl BookRecord {
@@ -60,9 +95,11 @@ impl BookRecord {
             .book_type(self.book_type)
             .file_size(self.file_size)
             .sync_state(self.sync_state)
+            .group_id(self.group_id)
             .created_at(self.created_at)
             .updated_at(self.updated_at)
             .archived_at(self.archived_at)
+            .archived_root_group_id(self.archived_root_group_id)
     }
 }
 
@@ -311,6 +348,33 @@ impl AuthAccessTokenRecord {
     }
 }
 
+pub(in crate::infrastructure) fn book_group_to_record(group: BookGroup) -> BookGroupRecord {
+    let inner = group.into_inner();
+    BookGroupRecord {
+        id: inner.id.as_uuid(),
+        name: inner.name.into_inner(),
+        parent_id: inner.parent_id.map(|id| id.as_uuid()),
+        created_at: DbTimestamp(inner.created_at),
+        updated_at: DbTimestamp(inner.updated_at),
+        archived_at: inner.archived_at.map(DbTimestamp),
+        archived_root_group_id: inner.archived_root_group_id.map(|id| id.as_uuid()),
+    }
+}
+
+pub(in crate::infrastructure) fn record_to_book_group(
+    record: BookGroupRecord,
+) -> anyhow::Result<BookGroup> {
+    Ok(BookGroup::reconstruct(
+        GroupId::from_uuid(record.id),
+        GroupName::parse(record.name)?,
+        record.parent_id.map(GroupId::from_uuid),
+        record.created_at.0,
+        record.updated_at.0,
+        record.archived_at.map(|ts| ts.0),
+        record.archived_root_group_id.map(GroupId::from_uuid),
+    )?)
+}
+
 pub(in crate::infrastructure) fn book_to_record(book: Book) -> anyhow::Result<BookRecord> {
     let inner = book.into_inner();
     Ok(BookRecord {
@@ -320,9 +384,11 @@ pub(in crate::infrastructure) fn book_to_record(book: Book) -> anyhow::Result<Bo
         book_type: DbBookType(inner.book_type),
         file_size: DbFileSize::try_new(inner.file_size)?,
         sync_state: DbBookSyncState(inner.sync_state),
+        group_id: inner.group_id.map(|id| id.as_uuid()),
         created_at: DbTimestamp(inner.created_at),
         updated_at: DbTimestamp(inner.updated_at),
         archived_at: inner.archived_at.map(DbTimestamp),
+        archived_root_group_id: inner.archived_root_group_id.map(|id| id.as_uuid()),
     })
 }
 
@@ -337,9 +403,11 @@ pub(in crate::infrastructure) fn record_to_book(record: BookRecord) -> anyhow::R
         record.book_type.0,
         record.file_size.0,
         record.sync_state.0,
+        record.group_id.map(GroupId::from_uuid),
         record.created_at.0,
         record.updated_at.0,
         record.archived_at.map(|ts| ts.0),
+        record.archived_root_group_id.map(GroupId::from_uuid),
     ))
 }
 

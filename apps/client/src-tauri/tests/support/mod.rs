@@ -13,8 +13,11 @@ use std::{
 };
 
 use flate2::{Compression, Crc, write::DeflateEncoder};
-use shiro_core::application::library::book::dto::{
-    ArchivedBookDto, BookDetailDto, BookSummaryDto, BookmarkOutput, HighlightOutput,
+use shiro_core::application::library::{
+    book::dto::{
+        ArchivedItemDto, BookDetailDto, BookSummaryDto, BookmarkOutput, HighlightOutput,
+    },
+    group::dto::GroupTreeNodeOutput,
 };
 use shiro_error_catalog::ErrorEventPayload;
 use shiro_reader_client_lib::{
@@ -460,10 +463,17 @@ pub async fn snapshot_bookshelf(runtime: &ClientRuntime) -> Vec<BookSummaryDto> 
     }
 }
 
-pub async fn snapshot_archived_books(runtime: &ClientRuntime) -> Vec<ArchivedBookDto> {
-    match probe_region_snapshot(runtime, WireLibraryRegion::ArchivedBooks).await {
-        WireSnapshotData::ArchivedBooks(items) => items,
-        other => panic!("unexpected ArchivedBooks snapshot payload: {other:?}"),
+pub async fn snapshot_archived_items(runtime: &ClientRuntime) -> Vec<ArchivedItemDto> {
+    match probe_region_snapshot(runtime, WireLibraryRegion::ArchivedItems).await {
+        WireSnapshotData::ArchivedItems(items) => items,
+        other => panic!("unexpected ArchivedItems snapshot payload: {other:?}"),
+    }
+}
+
+pub async fn snapshot_group_tree(runtime: &ClientRuntime) -> Vec<GroupTreeNodeOutput> {
+    match probe_region_snapshot(runtime, WireLibraryRegion::GroupTree).await {
+        WireSnapshotData::GroupTree(nodes) => nodes,
+        other => panic!("unexpected GroupTree snapshot payload: {other:?}"),
     }
 }
 

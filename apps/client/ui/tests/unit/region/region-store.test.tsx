@@ -1,9 +1,15 @@
 import { StrictMode, useState } from "react"
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import { BOOK_FILE_ERROR_CODES, setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
-import { CommandError, listenRustErrors, tauriBridge } from "@shiro/ui-shared/api/tauri-bridge"
-import type { Book, BookDetail } from "@shiro/ui-shared/lib/types"
+import { setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
+import { listenRustErrors, tauriBridge } from "@shiro/ui-shared/api/tauri-bridge"
+import type {
+  ArchivedBookItem,
+  ArchivedItem,
+  Book,
+  BookDetail,
+  GroupTreeNode,
+} from "@shiro/ui-shared/lib/types"
 import {
   REGION_UNSUBSCRIBE_GRACE_MS,
   getRegionSnapshot,
@@ -12,10 +18,12 @@ import {
   subscribeRegion,
   useLibraryRegion,
   type LibraryRegion,
+  type LibraryRegionFrame,
 } from "@shiro/ui-shared/region"
 import {
   buildArchivedBook,
   buildBook,
+  buildGroupTreeNode,
   buildTagNode,
 } from "../../support/builders"
 import { FakeLibrary } from "../../support/fake-library"
@@ -330,7 +338,7 @@ describe("RegionStore and useLibraryRegion", () => {
     unmount()
   })
 
-  it("drives full FakeLibrary invalidation matrix across all 7 regions, cloud sync states, and 2109 guard", async () => {
+  it("drives full FakeLibrary invalidation matrix across all 8 regions, cloud sync states, and 2109 guard", async () => {
     const bLocal = buildBook({
       id: "b-local",
       title: "Local Tea",
@@ -344,6 +352,10 @@ describe("RegionStore and useLibraryRegion", () => {
       sync_state: "cloud_synced",
       has_local_file: true,
     })
+    const rootGroup = buildGroupTreeNode({
+      id: "g-root",
+      name: "Shelf",
+    })
     const rootTag = buildTagNode({
       id: "t-root",
       name: "Topic",
@@ -353,6 +365,7 @@ describe("RegionStore and useLibraryRegion", () => {
     const fakeLibrary = new FakeLibrary()
       .seedBooks([bLocal])
       .seedArchive([bArchived])
+      .seedGroups([rootGroup])
       .seedTags([rootTag])
       .seedBindings("b-local", [{ tag_id: "t-root", value: null }])
 
@@ -364,7 +377,12 @@ describe("RegionStore and useLibraryRegion", () => {
     })
 
     let bookshelfSnap: Book[] | undefined
-    let archiveSnap = getRegionSnapshot({ kind: "archived_books" })
+    let archiveSnap: ArchivedItem[] | undefined = getRegionSnapshot({
+      kind: "archived_items",
+    })
+    let groupTreeSnap: GroupTreeNode[] | undefined = getRegionSnapshot({
+      kind: "group_tree",
+    })
     let tagTreeSnap = getRegionSnapshot({ kind: "tag_tree" })
     let tagIndexSnap = getRegionSnapshot({ kind: "bookshelf_tag_index" })
     let detailSnap: BookDetail | null | undefined
@@ -373,8 +391,11 @@ describe("RegionStore and useLibraryRegion", () => {
       subscribeRegion({ kind: "bookshelf" }, (s) => {
         if (s.isReady) bookshelfSnap = s.data
       }),
-      subscribeRegion({ kind: "archived_books" }, (s) => {
+      subscribeRegion({ kind: "archived_items" }, (s) => {
         if (s.isReady) archiveSnap = s.data
+      }),
+      subscribeRegion({ kind: "group_tree" }, (s) => {
+        if (s.isReady) groupTreeSnap = s.data
       }),
       subscribeRegion({ kind: "tag_tree" }, (s) => {
         if (s.isReady) tagTreeSnap = s.data
@@ -390,6 +411,7 @@ describe("RegionStore and useLibraryRegion", () => {
     await waitFor(() => {
       expect(bookshelfSnap?.map((b) => b.id)).toEqual(["b-local"])
       expect(archiveSnap?.map((b) => b.id)).toEqual(["b-arch"])
+      expect(groupTreeSnap?.map((g) => g.id)).toEqual(["g-root"])
       expect(tagTreeSnap?.map((t) => t.id)).toEqual(["t-root"])
       expect(tagIndexSnap).toEqual([
         { book_id: "b-local", tags: [{ tag_id: "t-root", value: null }] },
@@ -413,15 +435,23 @@ describe("RegionStore and useLibraryRegion", () => {
       has_local_file: false,
     })
 
-    // Archiving a not-downloaded cloud book fails with 2109 and leaves bookshelf untouched
-    await expect(
-      tauriBridge.booksArchive(["b-cloud"])
-    ).rejects.toSatisfy(
-      (err: unknown) =>
-        err instanceof CommandError &&
-        err.payload.code === BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED
-    )
+    // Archiving a not-downloaded cloud book moves it to archived_items while keeping cloud_synced; restoring preserves cloud_synced
+    await tauriBridge.booksArchive(["b-cloud"])
+    expect(bookshelfSnap?.map((b) => b.id)).toEqual(["b-local"])
+    expect(archiveSnap?.find((b) => b.id === "b-cloud")).toMatchObject({
+      kind: "book",
+      id: "b-cloud",
+      sync_state: "cloud_synced",
+      has_local_file: false,
+    })
+    await tauriBridge.archivedBooksRestore(["b-cloud"])
     expect(bookshelfSnap?.map((b) => b.id)).toEqual(["b-local", "b-cloud"])
+    expect(archiveSnap?.some((b) => b.id === "b-cloud")).toBe(false)
+    expect(bookshelfSnap?.find((b) => b.id === "b-cloud")).toMatchObject({
+      id: "b-cloud",
+      sync_state: "cloud_synced",
+      has_local_file: false,
+    })
 
     // Uploading cloud book file flips has_local_file -> true via keyed_diff
     fakeLibrary.uploadBookFile("hash-cloud")
@@ -434,22 +464,46 @@ describe("RegionStore and useLibraryRegion", () => {
     expect(tagIndexSnap).toEqual([])
     expect(detailSnap?.tags).toEqual([])
 
-    // Archiving b-local pushes null to book_detail("b-local") and moves book to archived_books
+    // Archiving b-local pushes null to book_detail("b-local") and moves book to archived_items
     await tauriBridge.booksArchive(["b-local"])
     expect(detailSnap).toBeNull()
     expect(bookshelfSnap?.map((b) => b.id)).toEqual(["b-cloud"])
     expect(archiveSnap?.map((b) => b.id)).toEqual(["b-arch", "b-local"])
 
-    // markBookLocalOnly on archived cloud book updates archived_books via keyed_diff
+    // markBookLocalOnly on archived cloud book updates archived_items via keyed_diff
     fakeLibrary.markBookLocalOnly("b-arch")
-    expect(
-      archiveSnap?.find((b) => b.id === "b-arch")?.sync_state
-    ).toBe("local_only")
+    const updatedArchived = archiveSnap?.find(
+      (item): item is ArchivedBookItem =>
+        item.kind === "book" && item.id === "b-arch"
+    )
+    expect(updatedArchived?.sync_state).toBe("local_only")
 
     // Restore batch: restores valid item and emits shiro://error for missing item without aborting
     await tauriBridge.archivedBooksRestore(["missing-id", "b-arch"])
     expect(bookshelfSnap?.map((b) => b.id)).toEqual(["b-cloud", "b-arch"])
     expect(rustErrors).toContain(2006)
+
+    // Purging b-local removes its book:<id> entry from archived_items via keyed_diff
+    const channel = tauriTestHost.getActiveChannel()!
+    const framesSincePurge: LibraryRegionFrame[] = []
+    const originalOnMessage = channel.onmessage
+    channel.onmessage = (frame) => {
+      framesSincePurge.push(frame)
+      originalOnMessage(frame)
+    }
+    await tauriBridge.archivedBooksPurge(["b-local"])
+    channel.onmessage = originalOnMessage
+    expect(archiveSnap).toEqual([])
+    const purgeFrame = framesSincePurge.find(
+      (frame) =>
+        frame.frame === "keyed_diff" &&
+        frame.region.kind === "archived_items"
+    )
+    expect(purgeFrame).toMatchObject({
+      frame: "keyed_diff",
+      region: { kind: "archived_items" },
+      removed: ["book:b-local"],
+    })
 
     // Define tag with caller-supplied UUID updates tag_tree snapshot
     await tauriBridge.tagDefine({

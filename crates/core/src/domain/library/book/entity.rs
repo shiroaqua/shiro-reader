@@ -2,14 +2,17 @@ use blake3::Hash;
 use entity_derive::Entity;
 use jiff::Timestamp;
 
-use crate::domain::library::book::{
-    errors::{BookDomainError, BookMetadataDomainError, BookmarkDomainError},
-    locator::{BookProgression, BookmarkLocator},
-    value_objects::{
-        BookAuthor, BookDescription, BookHash, BookId, BookIdentifier, BookLanguage,
-        BookPublishedDate, BookPublisher, BookStatus, BookSubtitle, BookSyncState, BookTitle,
-        BookType, BookmarkId, BookmarkLabel,
+use crate::domain::library::{
+    book::{
+        errors::{BookDomainError, BookMetadataDomainError, BookmarkDomainError},
+        locator::{BookProgression, BookmarkLocator},
+        value_objects::{
+            BookAuthor, BookDescription, BookHash, BookId, BookIdentifier, BookLanguage,
+            BookPublishedDate, BookPublisher, BookStatus, BookSubtitle, BookSyncState, BookTitle,
+            BookType, BookmarkId, BookmarkLabel,
+        },
     },
+    group::value_objects::GroupId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Entity)]
@@ -21,9 +24,11 @@ pub struct Book {
     book_type: BookType,
     file_size: u64,
     sync_state: BookSyncState,
+    group_id: Option<GroupId>,
     created_at: Timestamp,
     updated_at: Timestamp,
     archived_at: Option<Timestamp>,
+    archived_root_group_id: Option<GroupId>,
 }
 
 impl Book {
@@ -34,6 +39,7 @@ impl Book {
         book_type: BookType,
         file_size: u64,
         sync_state: BookSyncState,
+        group_id: Option<GroupId>,
     ) -> Self {
         let created_at = Timestamp::now();
         Self {
@@ -43,9 +49,11 @@ impl Book {
             book_type,
             file_size,
             sync_state,
+            group_id,
             created_at,
             updated_at: created_at,
             archived_at: None,
+            archived_root_group_id: None,
         }
     }
 
@@ -63,6 +71,7 @@ impl Book {
             book_type,
             file_size,
             BookSyncState::LocalOnly,
+            None,
         )
     }
 
@@ -80,6 +89,7 @@ impl Book {
             book_type,
             file_size,
             BookSyncState::CloudSynced,
+            None,
         )
     }
 
@@ -91,9 +101,11 @@ impl Book {
         book_type: BookType,
         file_size: u64,
         sync_state: BookSyncState,
+        group_id: Option<GroupId>,
         created_at: Timestamp,
         updated_at: Timestamp,
         archived_at: Option<Timestamp>,
+        archived_root_group_id: Option<GroupId>,
     ) -> Self {
         Self {
             id,
@@ -102,9 +114,11 @@ impl Book {
             book_type,
             file_size,
             sync_state,
+            group_id,
             created_at,
             updated_at,
             archived_at,
+            archived_root_group_id,
         }
     }
 
@@ -136,6 +150,10 @@ impl Book {
         self.sync_state
     }
 
+    pub fn group_id(&self) -> Option<&GroupId> {
+        self.group_id.as_ref()
+    }
+
     pub fn created_at(&self) -> Timestamp {
         self.created_at
     }
@@ -146,6 +164,10 @@ impl Book {
 
     pub fn archived_at(&self) -> Option<Timestamp> {
         self.archived_at
+    }
+
+    pub fn archived_root_group_id(&self) -> Option<&GroupId> {
+        self.archived_root_group_id.as_ref()
     }
 
     pub fn status(&self) -> BookStatus {
@@ -179,31 +201,118 @@ impl Book {
         BookChange::new(self, BookFields::SYNC_STATE | BookFields::UPDATED_AT)
     }
 
+    pub fn move_to_group(&mut self, group_id: Option<GroupId>) -> Result<BookChange<'_>, BookDomainError> {
+        if self.status() != BookStatus::Active {
+            return Err(BookDomainError::AlreadyArchived);
+        }
+        if self.group_id == group_id {
+            return Ok(BookChange::new(self, BookFields::empty()));
+        }
+        self.group_id = group_id;
+        self.updated_at = Timestamp::now();
+        Ok(BookChange::new(
+            self,
+            BookFields::GROUP_ID | BookFields::UPDATED_AT,
+        ))
+    }
+
+    /// Updates `group_id` for an independently archived book when its parent group is dissolved or purged.
+    pub fn reparent_while_archived(
+        &mut self,
+        group_id: Option<GroupId>,
+    ) -> Result<BookChange<'_>, BookDomainError> {
+        if self.status() == BookStatus::Active {
+            return Err(BookDomainError::NotArchived);
+        }
+        if self.archived_root_group_id.is_some() {
+            return Err(BookDomainError::ArchivedWithGroup);
+        }
+        if self.group_id == group_id {
+            return Ok(BookChange::new(self, BookFields::empty()));
+        }
+        self.group_id = group_id;
+        self.updated_at = Timestamp::now();
+        Ok(BookChange::new(
+            self,
+            BookFields::GROUP_ID | BookFields::UPDATED_AT,
+        ))
+    }
+
     pub fn archive(&mut self) -> Result<BookChange<'_>, BookDomainError> {
         if self.status() != BookStatus::Active {
             return Err(BookDomainError::AlreadyArchived);
         }
         let now = Timestamp::now();
         self.archived_at = Some(now);
+        self.archived_root_group_id = None;
         self.updated_at = now;
         Ok(BookChange::new(
             self,
-            BookFields::ARCHIVED_AT | BookFields::UPDATED_AT,
+            BookFields::ARCHIVED_AT | BookFields::ARCHIVED_ROOT_GROUP_ID | BookFields::UPDATED_AT,
         ))
     }
 
-    pub fn restore(&mut self, title: BookTitle) -> Result<BookChange<'_>, BookDomainError> {
+    pub fn archive_with_group(
+        &mut self,
+        root_group_id: GroupId,
+        now: Timestamp,
+    ) -> Result<BookChange<'_>, BookDomainError> {
+        if self.status() != BookStatus::Active {
+            return Err(BookDomainError::AlreadyArchived);
+        }
+        self.archived_at = Some(now);
+        self.archived_root_group_id = Some(root_group_id);
+        self.updated_at = now;
+        Ok(BookChange::new(
+            self,
+            BookFields::ARCHIVED_AT | BookFields::ARCHIVED_ROOT_GROUP_ID | BookFields::UPDATED_AT,
+        ))
+    }
+
+    pub fn restore(
+        &mut self,
+        title: BookTitle,
+        group_id: Option<GroupId>,
+    ) -> Result<BookChange<'_>, BookDomainError> {
         if self.status() == BookStatus::Active {
             return Err(BookDomainError::NotArchived);
+        }
+        if self.archived_root_group_id.is_some() {
+            return Err(BookDomainError::ArchivedWithGroup);
         }
         let mut fields = BookFields::ARCHIVED_AT | BookFields::UPDATED_AT;
         if self.title != title {
             self.title = title;
             fields |= BookFields::TITLE;
         }
+        if self.group_id != group_id {
+            self.group_id = group_id;
+            fields |= BookFields::GROUP_ID;
+        }
         self.archived_at = None;
+        self.archived_root_group_id = None;
         self.updated_at = Timestamp::now();
         Ok(BookChange::new(self, fields))
+    }
+
+    pub fn restore_with_group(
+        &mut self,
+        expected_root_group_id: &GroupId,
+        now: Timestamp,
+    ) -> Result<BookChange<'_>, BookDomainError> {
+        if self.status() == BookStatus::Active {
+            return Err(BookDomainError::NotArchived);
+        }
+        if self.archived_root_group_id.as_ref() != Some(expected_root_group_id) {
+            return Err(BookDomainError::NotArchived);
+        }
+        self.archived_at = None;
+        self.archived_root_group_id = None;
+        self.updated_at = now;
+        Ok(BookChange::new(
+            self,
+            BookFields::ARCHIVED_AT | BookFields::ARCHIVED_ROOT_GROUP_ID | BookFields::UPDATED_AT,
+        ))
     }
 
     pub fn rename(&mut self, new_title: BookTitle) -> Result<BookChange<'_>, BookDomainError> {

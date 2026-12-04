@@ -988,6 +988,111 @@ pub async fn book_tag_unbind(
 }
 
 // -----------------------------------------------------------------------------
+// Book Group IPC Commands
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn group_create(
+    state: State<'_, ClientAppState>,
+    id: String,
+    name: String,
+    parent_id: Option<String>,
+) -> Result<(), CommandErrorPayload> {
+    state.runtime.create_group(id, name, parent_id).await
+}
+
+#[tauri::command]
+pub async fn group_rename(
+    state: State<'_, ClientAppState>,
+    id: String,
+    name: String,
+) -> Result<(), CommandErrorPayload> {
+    state.runtime.rename_group(id, name).await
+}
+
+#[tauri::command]
+pub async fn group_move(
+    state: State<'_, ClientAppState>,
+    id: String,
+    parent_id: Option<String>,
+) -> Result<(), CommandErrorPayload> {
+    state.runtime.move_group(id, parent_id).await
+}
+
+#[tauri::command]
+pub async fn group_dissolve(
+    state: State<'_, ClientAppState>,
+    id: String,
+) -> Result<(), CommandErrorPayload> {
+    state.runtime.dissolve_group(id).await
+}
+
+#[tauri::command]
+pub async fn group_archive(
+    app: AppHandle,
+    state: State<'_, ClientAppState>,
+    id: String,
+) -> Result<(), CommandErrorPayload> {
+    group_archive_with_host(&app, &state, id).await
+}
+
+pub(crate) async fn group_archive_with_host<H: ReaderWindowHost>(
+    host: &H,
+    state: &ClientAppState,
+    id: String,
+) -> Result<(), CommandErrorPayload> {
+    let book_ids = state.runtime.archive_group(id).await?;
+    if !book_ids.is_empty() {
+        state
+            .reader_windows
+            .evict_books_with_host(host, &state.runtime, &book_ids)
+            .await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn archived_groups_restore(
+    state: State<'_, ClientAppState>,
+    ids: Vec<String>,
+) -> Result<(), CommandErrorPayload> {
+    state.runtime.restore_groups(ids).await
+}
+
+#[tauri::command]
+pub async fn archived_groups_purge(
+    app: AppHandle,
+    state: State<'_, ClientAppState>,
+    ids: Vec<String>,
+) -> Result<(), CommandErrorPayload> {
+    archived_groups_purge_with_host(&app, &state, ids).await
+}
+
+pub(crate) async fn archived_groups_purge_with_host<H: ReaderWindowHost>(
+    host: &H,
+    state: &ClientAppState,
+    ids: Vec<String>,
+) -> Result<(), CommandErrorPayload> {
+    let book_ids = state.runtime.purge_archived_groups(ids).await?;
+    if !book_ids.is_empty() {
+        state
+            .reader_windows
+            .evict_books_with_host(host, &state.runtime, &book_ids)
+            .await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn books_move_to_group(
+    state: State<'_, ClientAppState>,
+    book_ids: Vec<String>,
+    group_id: Option<String>,
+) -> Result<(), CommandErrorPayload> {
+    state.runtime.move_books_to_group(book_ids, group_id).await
+}
+
+// -----------------------------------------------------------------------------
 // Concurrent Local Book Import Queue Commands (Desktop Paths + SAF URIs)
 // -----------------------------------------------------------------------------
 
@@ -1581,7 +1686,8 @@ mod tests {
         use crate::{
             ClientAppState,
             commands::{
-                CommandEventHost, archived_books_purge_with_host, books_archive_with_host,
+                CommandEventHost, archived_books_purge_with_host, archived_groups_purge_with_host,
+                books_archive_with_host, group_archive_with_host,
                 reader_delete_custom_font_with_host, reader_reset_book_override_with_host,
                 reader_set_book_override_with_host, reader_update_global_settings_with_host,
                 repair_local_library_root_with_host, update_settings_with_host,
@@ -2291,6 +2397,130 @@ mod tests {
                 state
                     .runtime
                     .read_epub_entry(sess_purge, "mimetype")
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::ReaderSessionNotFound.code()
+            );
+
+            // group_archive_with_host and archived_groups_purge_with_host evict open reader windows & EPUB sessions.
+            let epub_group_book = state
+                .runtime
+                .import_stream(
+                    "op-cmd-group-evict",
+                    "group-evict.epub",
+                    Cursor::new(smoke_cover_epub()),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            let g_evict_id = uuid::Uuid::now_v7().to_string();
+            state
+                .runtime
+                .create_group(g_evict_id.clone(), "Evict Group".to_owned(), None)
+                .await
+                .unwrap();
+            state
+                .runtime
+                .move_books_to_group(vec![epub_group_book.id.clone()], Some(g_evict_id.clone()))
+                .await
+                .unwrap();
+            let win_group_arch = state
+                .reader_windows
+                .open_book_with_host(
+                    &host,
+                    &state.runtime,
+                    epub_group_book.id.clone(),
+                    None,
+                    None,
+                    None,
+                    true,
+                )
+                .await
+                .unwrap();
+            let sess_group_arch = state
+                .runtime
+                .open_epub(epub_group_book.id.clone())
+                .await
+                .unwrap()
+                .session_id;
+            state.reader_windows.update_tab_state(
+                &state.runtime,
+                &win_group_arch.window_id,
+                &win_group_arch.tabs[0].tab_id,
+                TabStateUpdate {
+                    session_id: Some(sess_group_arch),
+                    current_locator: None,
+                    fraction: None,
+                    translation_mode: None,
+                    target_language: None,
+                },
+            );
+            host.closed_labels.lock().unwrap().clear();
+
+            group_archive_with_host(&host, &state, g_evict_id.clone())
+                .await
+                .unwrap();
+            assert!(host.closed_labels().contains(&win_group_arch.window_label));
+            assert_eq!(
+                state
+                    .runtime
+                    .read_epub_entry(sess_group_arch, "mimetype")
+                    .await
+                    .unwrap_err()
+                    .code,
+                ErrorCode::ReaderSessionNotFound.code()
+            );
+
+            // Restore group, open book in a fresh window & session, archive via runtime, then purge via host.
+            state
+                .runtime
+                .restore_groups(vec![g_evict_id.clone()])
+                .await
+                .unwrap();
+            let win_group_purge = state
+                .reader_windows
+                .open_book_with_host(
+                    &host,
+                    &state.runtime,
+                    epub_group_book.id.clone(),
+                    None,
+                    None,
+                    None,
+                    true,
+                )
+                .await
+                .unwrap();
+            let sess_group_purge = state
+                .runtime
+                .open_epub(epub_group_book.id.clone())
+                .await
+                .unwrap()
+                .session_id;
+            state.reader_windows.update_tab_state(
+                &state.runtime,
+                &win_group_purge.window_id,
+                &win_group_purge.tabs[0].tab_id,
+                TabStateUpdate {
+                    session_id: Some(sess_group_purge),
+                    current_locator: None,
+                    fraction: None,
+                    translation_mode: None,
+                    target_language: None,
+                },
+            );
+            let _ = state.runtime.archive_group(g_evict_id.clone()).await.unwrap();
+            host.closed_labels.lock().unwrap().clear();
+
+            archived_groups_purge_with_host(&host, &state, vec![g_evict_id])
+                .await
+                .unwrap();
+            assert!(host.closed_labels().contains(&win_group_purge.window_label));
+            assert_eq!(
+                state
+                    .runtime
+                    .read_epub_entry(sess_group_purge, "mimetype")
                     .await
                     .unwrap_err()
                     .code,

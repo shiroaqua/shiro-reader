@@ -18,6 +18,9 @@ pub enum BookDomainError {
     #[error("book is not archived")]
     NotArchived,
 
+    #[error("book was archived as part of a group")]
+    ArchivedWithGroup,
+
     #[error("reading unit offset must be finite and within [0.0, 1.0]")]
     InvalidReadingUnitOffset,
 

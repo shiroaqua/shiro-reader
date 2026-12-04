@@ -10,6 +10,7 @@ use pdfium_render::prelude::Pdfium;
 use shiro_core::{
     application::library::{
         book::service::BookQueryService,
+        group::service::GroupQueryService,
         ports::{BookFileStore, InvalidationSink, LibraryInvalidation},
         tag::service::TagQueryService,
     },
@@ -61,6 +62,7 @@ impl InvalidationSink for LibraryInvalidationSender {
 /// Read-side query services and invalidation stream attached to [`LibrarySchedulerActor`].
 pub struct AttachedLibrary<F = LocalBookFileStorage, S = LibraryInvalidationSender> {
     book_queries: BookQueryService<F, S>,
+    group_queries: GroupQueryService,
     tag_queries: TagQueryService,
     invalidation_rx: Option<mpsc::UnboundedReceiver<LibraryInvalidation>>,
 }
@@ -68,11 +70,13 @@ pub struct AttachedLibrary<F = LocalBookFileStorage, S = LibraryInvalidationSend
 impl<F, S> AttachedLibrary<F, S> {
     pub fn new(
         book_queries: BookQueryService<F, S>,
+        group_queries: GroupQueryService,
         tag_queries: TagQueryService,
         invalidation_rx: mpsc::UnboundedReceiver<LibraryInvalidation>,
     ) -> Self {
         Self {
             book_queries,
+            group_queries,
             tag_queries,
             invalidation_rx: Some(invalidation_rx),
         }
@@ -93,6 +97,7 @@ pub async fn open_client_local_library(
         LocalLibrary::open_with_invalidation_sink(root_dir, pdfium, invalidation_tx).await?;
     let attached = AttachedLibrary::new(
         library.book_query_service(),
+        library.group_query_service(),
         library.tag_query_service(),
         invalidation_rx,
     );
@@ -605,7 +610,7 @@ where
             }
             LibraryInvalidation::BookRenamed { book_id } => {
                 self.mark_region_dirty(LibraryRegion::Bookshelf);
-                self.mark_region_dirty(LibraryRegion::ArchivedBooks);
+                self.mark_region_dirty(LibraryRegion::ArchivedItems);
                 self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
             }
             LibraryInvalidation::BookMetadataEdited { book_id } => {
@@ -613,12 +618,12 @@ where
             }
             LibraryInvalidation::BookSyncStateChanged { book_id } => {
                 self.mark_region_dirty(LibraryRegion::Bookshelf);
-                self.mark_region_dirty(LibraryRegion::ArchivedBooks);
+                self.mark_region_dirty(LibraryRegion::ArchivedItems);
                 self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
             }
             LibraryInvalidation::BooksArchived { book_ids } => {
                 self.mark_region_dirty(LibraryRegion::Bookshelf);
-                self.mark_region_dirty(LibraryRegion::ArchivedBooks);
+                self.mark_region_dirty(LibraryRegion::ArchivedItems);
                 self.mark_region_dirty(LibraryRegion::BookshelfTagIndex);
                 for book_id in book_ids {
                     self.mark_region_dirty(LibraryRegion::BookDetail {
@@ -632,7 +637,7 @@ where
             }
             LibraryInvalidation::BookRestored { book_id } => {
                 self.mark_region_dirty(LibraryRegion::Bookshelf);
-                self.mark_region_dirty(LibraryRegion::ArchivedBooks);
+                self.mark_region_dirty(LibraryRegion::ArchivedItems);
                 self.mark_region_dirty(LibraryRegion::BookshelfTagIndex);
                 self.mark_region_dirty(LibraryRegion::BookDetail {
                     book_id: book_id.clone(),
@@ -643,13 +648,60 @@ where
                 self.mark_region_dirty(LibraryRegion::BookHighlights { book_id });
             }
             LibraryInvalidation::ArchivedBooksPurged { .. } => {
-                self.mark_region_dirty(LibraryRegion::ArchivedBooks);
+                self.mark_region_dirty(LibraryRegion::ArchivedItems);
+            }
+            LibraryInvalidation::BooksGroupChanged { book_ids } => {
+                if !book_ids.is_empty() {
+                    self.mark_region_dirty(LibraryRegion::Bookshelf);
+                    for book_id in book_ids {
+                        self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
+                    }
+                }
             }
             LibraryInvalidation::BookBookmarksChanged { book_id } => {
                 self.mark_region_dirty(LibraryRegion::BookBookmarks { book_id });
             }
             LibraryInvalidation::BookHighlightsChanged { book_id } => {
                 self.mark_region_dirty(LibraryRegion::BookHighlights { book_id });
+            }
+            LibraryInvalidation::GroupTreeChanged => {
+                self.mark_region_dirty(LibraryRegion::GroupTree);
+            }
+            LibraryInvalidation::GroupDissolved {
+                moved_book_ids,
+                archived_items_affected,
+            } => {
+                self.mark_region_dirty(LibraryRegion::GroupTree);
+                if !moved_book_ids.is_empty() {
+                    self.mark_region_dirty(LibraryRegion::Bookshelf);
+                    for book_id in moved_book_ids {
+                        self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
+                    }
+                }
+                if archived_items_affected {
+                    self.mark_region_dirty(LibraryRegion::ArchivedItems);
+                }
+            }
+            LibraryInvalidation::GroupArchived { book_ids }
+            | LibraryInvalidation::GroupRestored { book_ids } => {
+                self.mark_region_dirty(LibraryRegion::GroupTree);
+                self.mark_region_dirty(LibraryRegion::ArchivedItems);
+                if !book_ids.is_empty() {
+                    self.mark_region_dirty(LibraryRegion::Bookshelf);
+                    self.mark_region_dirty(LibraryRegion::BookshelfTagIndex);
+                    for book_id in book_ids {
+                        self.mark_region_dirty(LibraryRegion::BookDetail {
+                            book_id: book_id.clone(),
+                        });
+                        self.mark_region_dirty(LibraryRegion::BookBookmarks {
+                            book_id: book_id.clone(),
+                        });
+                        self.mark_region_dirty(LibraryRegion::BookHighlights { book_id });
+                    }
+                }
+            }
+            LibraryInvalidation::ArchivedGroupsPurged { .. } => {
+                self.mark_region_dirty(LibraryRegion::ArchivedItems);
             }
             LibraryInvalidation::TagTreeChanged => {
                 self.mark_region_dirty(LibraryRegion::TagTree);
@@ -665,7 +717,7 @@ where
             }
             LibraryInvalidation::BookFileStored { .. } => {
                 self.mark_region_dirty(LibraryRegion::Bookshelf);
-                self.mark_region_dirty(LibraryRegion::ArchivedBooks);
+                self.mark_region_dirty(LibraryRegion::ArchivedItems);
                 self.mark_all_subscribed_book_details_dirty();
             }
         }
@@ -725,12 +777,12 @@ where
                     }
                 }
             }
-            LibraryRegion::ArchivedBooks => {
+            LibraryRegion::ArchivedItems => {
                 let res = self
                     .attached
                     .as_ref()?
                     .book_queries
-                    .project_archived_books()
+                    .project_archived_items()
                     .await;
                 match res {
                     Ok(items) => {
@@ -738,13 +790,37 @@ where
                         let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
                             region: wire_region,
                             rev: cache.rev(),
-                            data: WireSnapshotData::ArchivedBooks(cache.snapshot_items()),
+                            data: WireSnapshotData::ArchivedItems(cache.snapshot_items()),
                         }));
-                        self.caches.archived_books = Some(cache);
+                        self.caches.archived_items = Some(cache);
                         Some(frame)
                     }
                     Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to project archived books snapshot");
+                        tracing::error!(?region, error = %err, "failed to project archived items snapshot");
+                        None
+                    }
+                }
+            }
+            LibraryRegion::GroupTree => {
+                let res = self
+                    .attached
+                    .as_ref()?
+                    .group_queries
+                    .project_group_tree()
+                    .await;
+                match res {
+                    Ok(nodes) => {
+                        let cache = SnapshotRegionCache::new(nodes);
+                        let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                            region: wire_region,
+                            rev: cache.rev(),
+                            data: WireSnapshotData::GroupTree(cache.snapshot_value()),
+                        }));
+                        self.caches.group_tree = Some(cache);
+                        Some(frame)
+                    }
+                    Err(err) => {
+                        tracing::error!(?region, error = %err, "failed to project group tree snapshot");
                         None
                     }
                 }
@@ -940,27 +1016,52 @@ where
                     }
                 }
             }
-            LibraryRegion::ArchivedBooks => {
+            LibraryRegion::ArchivedItems => {
                 match self
                     .attached
                     .as_ref()?
                     .book_queries
-                    .project_archived_books()
+                    .project_archived_items()
                     .await
                 {
                     Ok(items) => {
-                        let cache = self.caches.archived_books.as_mut()?;
+                        let cache = self.caches.archived_items.as_mut()?;
                         Some(build_keyed_flush_frames(
                             cache,
                             items,
                             region,
                             need_requester_snapshot,
-                            WireSnapshotData::ArchivedBooks,
-                            WireDiffUpserts::ArchivedBooks,
+                            WireSnapshotData::ArchivedItems,
+                            WireDiffUpserts::ArchivedItems,
                         ))
                     }
                     Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to flush archived books region");
+                        tracing::error!(?region, error = %err, "failed to flush archived items region");
+                        self.caches.evict(region);
+                        None
+                    }
+                }
+            }
+            LibraryRegion::GroupTree => {
+                match self
+                    .attached
+                    .as_ref()?
+                    .group_queries
+                    .project_group_tree()
+                    .await
+                {
+                    Ok(nodes) => {
+                        let cache = self.caches.group_tree.as_mut()?;
+                        Some(build_snapshot_flush_frames(
+                            cache,
+                            nodes,
+                            region,
+                            need_requester_snapshot,
+                            WireSnapshotData::GroupTree,
+                        ))
+                    }
+                    Err(err) => {
+                        tracing::error!(?region, error = %err, "failed to flush group tree region");
                         self.caches.evict(region);
                         None
                     }

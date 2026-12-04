@@ -3,9 +3,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize, Serializer};
 use shiro_core::{
     application::library::{
-        book::dto::{
-            ArchivedBookDto, BookDetailDto, BookSummaryDto, BookmarkOutput, HighlightOutput,
-        },
+        book::dto::{ArchivedItemDto, BookDetailDto, BookSummaryDto, BookmarkOutput, HighlightOutput},
+        group::dto::GroupTreeNodeOutput,
         tag::dto::BookTagIndexEntryDto,
     },
     domain::library::book::value_objects::BookId,
@@ -19,7 +18,8 @@ use crate::dto::TagTreeNodeDto;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LibraryRegion {
     Bookshelf,
-    ArchivedBooks,
+    ArchivedItems,
+    GroupTree,
     TagTree,
     BookshelfTagIndex,
     BookDetail { book_id: BookId },
@@ -30,13 +30,14 @@ pub enum LibraryRegion {
 impl LibraryRegion {
     pub(crate) fn sort_key(&self) -> (u8, Uuid) {
         match self {
-            Self::TagTree => (0, Uuid::nil()),
-            Self::Bookshelf => (1, Uuid::nil()),
-            Self::ArchivedBooks => (2, Uuid::nil()),
-            Self::BookshelfTagIndex => (3, Uuid::nil()),
-            Self::BookDetail { book_id } => (4, book_id.as_uuid()),
-            Self::BookBookmarks { book_id } => (5, book_id.as_uuid()),
-            Self::BookHighlights { book_id } => (6, book_id.as_uuid()),
+            Self::GroupTree => (0, Uuid::nil()),
+            Self::TagTree => (1, Uuid::nil()),
+            Self::Bookshelf => (2, Uuid::nil()),
+            Self::ArchivedItems => (3, Uuid::nil()),
+            Self::BookshelfTagIndex => (4, Uuid::nil()),
+            Self::BookDetail { book_id } => (5, book_id.as_uuid()),
+            Self::BookBookmarks { book_id } => (6, book_id.as_uuid()),
+            Self::BookHighlights { book_id } => (7, book_id.as_uuid()),
         }
     }
 }
@@ -46,7 +47,8 @@ impl LibraryRegion {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WireLibraryRegion {
     Bookshelf,
-    ArchivedBooks,
+    ArchivedItems,
+    GroupTree,
     TagTree,
     BookshelfTagIndex,
     BookDetail {
@@ -70,7 +72,8 @@ impl TryFrom<WireLibraryRegion> for LibraryRegion {
         let parse_id = |raw: &str| BookId::parse(raw).map_err(|_| ErrorCode::BookInvalidId);
         match value {
             WireLibraryRegion::Bookshelf => Ok(Self::Bookshelf),
-            WireLibraryRegion::ArchivedBooks => Ok(Self::ArchivedBooks),
+            WireLibraryRegion::ArchivedItems => Ok(Self::ArchivedItems),
+            WireLibraryRegion::GroupTree => Ok(Self::GroupTree),
             WireLibraryRegion::TagTree => Ok(Self::TagTree),
             WireLibraryRegion::BookshelfTagIndex => Ok(Self::BookshelfTagIndex),
             WireLibraryRegion::BookDetail { book_id } => Ok(Self::BookDetail {
@@ -90,7 +93,8 @@ impl From<&LibraryRegion> for WireLibraryRegion {
     fn from(region: &LibraryRegion) -> Self {
         match region {
             LibraryRegion::Bookshelf => Self::Bookshelf,
-            LibraryRegion::ArchivedBooks => Self::ArchivedBooks,
+            LibraryRegion::ArchivedItems => Self::ArchivedItems,
+            LibraryRegion::GroupTree => Self::GroupTree,
             LibraryRegion::TagTree => Self::TagTree,
             LibraryRegion::BookshelfTagIndex => Self::BookshelfTagIndex,
             LibraryRegion::BookDetail { book_id } => Self::BookDetail {
@@ -117,7 +121,8 @@ impl From<LibraryRegion> for WireLibraryRegion {
 #[serde(untagged)]
 pub enum WireSnapshotData {
     Bookshelf(Vec<BookSummaryDto>),
-    ArchivedBooks(Vec<ArchivedBookDto>),
+    ArchivedItems(Vec<ArchivedItemDto>),
+    GroupTree(Vec<GroupTreeNodeOutput>),
     TagTree(Vec<TagTreeNodeDto>),
     BookshelfTagIndex(Vec<BookTagIndexEntryDto>),
     BookDetail(Option<Box<BookDetailDto>>),
@@ -130,7 +135,7 @@ pub enum WireSnapshotData {
 #[serde(untagged)]
 pub enum WireDiffUpserts {
     Bookshelf(Vec<BookSummaryDto>),
-    ArchivedBooks(Vec<ArchivedBookDto>),
+    ArchivedItems(Vec<ArchivedItemDto>),
     BookshelfTagIndex(Vec<BookTagIndexEntryDto>),
     BookBookmarks(Vec<BookmarkOutput>),
     BookHighlights(Vec<HighlightOutput>),
@@ -211,9 +216,11 @@ pub struct SchedulerDiagnostics {
 mod tests {
     use shiro_core::application::library::{
         book::dto::{
-            BookMetadataOutput, BookSyncState, BookmarkLocatorDto, EpubPointTargetDto,
-            EpubRangeTargetDto, HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
+            ArchivedBookDto, BookMetadataOutput, BookSyncState, BookmarkLocatorDto,
+            EpubPointTargetDto, EpubRangeTargetDto, HighlightAppearanceDto, HighlightLocatorDto,
+            HighlightStyleDto,
         },
+        group::dto::{ArchivedGroupDto, ArchivedGroupPreviewBookDto, GroupOutput},
         tag::dto::{BookTagOutput, TagDefinitionOutput, TagTreeNodeOutput},
     };
     use uuid::Uuid;
@@ -222,7 +229,7 @@ mod tests {
     use crate::tag_value::TagValueType;
 
     #[test]
-    fn wire_library_region_roundtrips_all_seven_variants_and_validates_book_id() {
+    fn wire_library_region_roundtrips_all_eight_variants_and_validates_book_id() {
         let bid = Uuid::now_v7();
         let bid_str = bid.to_string();
 
@@ -233,9 +240,14 @@ mod tests {
                 LibraryRegion::Bookshelf,
             ),
             (
-                WireLibraryRegion::ArchivedBooks,
-                serde_json::json!({ "kind": "archived_books" }),
-                LibraryRegion::ArchivedBooks,
+                WireLibraryRegion::ArchivedItems,
+                serde_json::json!({ "kind": "archived_items" }),
+                LibraryRegion::ArchivedItems,
+            ),
+            (
+                WireLibraryRegion::GroupTree,
+                serde_json::json!({ "kind": "group_tree" }),
+                LibraryRegion::GroupTree,
             ),
             (
                 WireLibraryRegion::TagTree,
@@ -299,6 +311,8 @@ mod tests {
         let book_uuid = Uuid::now_v7();
         let book_id_str = book_uuid.to_string();
 
+        let group_id_str = Uuid::now_v7().to_string();
+
         let summary = BookSummaryDto {
             id: book_id_str.clone(),
             title: "Cloud Book".to_owned(),
@@ -307,6 +321,7 @@ mod tests {
             file_size: 4096,
             sync_state: BookSyncState::CloudSynced,
             has_local_file: false,
+            group_id: Some(group_id_str.clone()),
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             updated_at: "2026-01-02T00:00:00Z".to_owned(),
         };
@@ -340,18 +355,65 @@ mod tests {
         assert_eq!(vd["upserts"][0]["id"], book_id_str);
         assert_eq!(vd["removed"], serde_json::json!(["old-id"]));
 
-        // 2. ArchivedBooks Snapshot (flattened BookSummaryDto + archived_at)
+        // 2. ArchivedItems Snapshot (tagged Book & Group payloads)
         let archived_snap = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
-            region: WireLibraryRegion::ArchivedBooks,
+            region: WireLibraryRegion::ArchivedItems,
             rev: 3,
-            data: WireSnapshotData::ArchivedBooks(vec![ArchivedBookDto {
-                book: summary,
-                archived_at: "2026-01-03T00:00:00Z".to_owned(),
-            }]),
+            data: WireSnapshotData::ArchivedItems(vec![
+                ArchivedItemDto::Group(ArchivedGroupDto {
+                    id: group_id_str.clone(),
+                    name: "Fiction".to_owned(),
+                    parent_id: None,
+                    created_at: "2026-01-01T00:00:00Z".to_owned(),
+                    updated_at: "2026-01-02T00:00:00Z".to_owned(),
+                    archived_at: "2026-01-03T00:00:00Z".to_owned(),
+                    child_group_count: 1,
+                    book_count: 2,
+                    preview_books: vec![ArchivedGroupPreviewBookDto {
+                        id: book_id_str.clone(),
+                        has_local_file: true,
+                    }],
+                }),
+                ArchivedItemDto::Book(ArchivedBookDto {
+                    book: summary,
+                    archived_at: "2026-01-03T00:00:00Z".to_owned(),
+                }),
+            ]),
         }));
         let va = serde_json::to_value(&archived_snap).unwrap();
-        assert_eq!(va["data"][0]["id"], book_id_str);
-        assert_eq!(va["data"][0]["archived_at"], "2026-01-03T00:00:00Z");
+        assert_eq!(va["region"], serde_json::json!({ "kind": "archived_items" }));
+        assert_eq!(va["data"][0]["kind"], "group");
+        assert_eq!(va["data"][0]["id"], group_id_str);
+        assert_eq!(va["data"][0]["child_group_count"], 1);
+        assert_eq!(va["data"][0]["book_count"], 2);
+        assert_eq!(
+            va["data"][0]["preview_books"],
+            serde_json::json!([{ "id": book_id_str, "has_local_file": true }])
+        );
+        assert_eq!(va["data"][1]["kind"], "book");
+        assert_eq!(va["data"][1]["id"], book_id_str);
+        assert_eq!(va["data"][1]["archived_at"], "2026-01-03T00:00:00Z");
+
+        // 2b. GroupTree Snapshot
+        let group_snap = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+            region: WireLibraryRegion::GroupTree,
+            rev: 3,
+            data: WireSnapshotData::GroupTree(vec![GroupTreeNodeOutput {
+                group: GroupOutput {
+                    id: group_id_str.clone(),
+                    name: "Fiction".to_owned(),
+                    parent_id: None,
+                    created_at: "2026-01-01T00:00:00Z".to_owned(),
+                    updated_at: "2026-01-01T00:00:00Z".to_owned(),
+                },
+                children: vec![],
+            }]),
+        }));
+        let vg = serde_json::to_value(&group_snap).unwrap();
+        assert_eq!(vg["region"], serde_json::json!({ "kind": "group_tree" }));
+        assert_eq!(vg["data"][0]["id"], group_id_str);
+        assert_eq!(vg["data"][0]["name"], "Fiction");
+        assert_eq!(vg["data"][0]["children"], serde_json::json!([]));
 
         // 3. TagTree Snapshot converts TagTreeNodeOutput -> TagTreeNodeDto with value_type
         let tag_node = TagTreeNodeDto::from(TagTreeNodeOutput {
@@ -419,6 +481,7 @@ mod tests {
             data: WireSnapshotData::BookDetail(Some(Box::new(BookDetailDto {
                 title: "Cloud Book".to_owned(),
                 file_hash: "a".repeat(64),
+                group_id: Some(group_id_str),
                 metadata: BookMetadataOutput {
                     book_id: book_id_str.clone(),
                     subtitle: None,

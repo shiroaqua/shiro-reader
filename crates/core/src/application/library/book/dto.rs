@@ -1,7 +1,10 @@
 use blake3::Hash;
 use serde::{Deserialize, Serialize};
 use crate::{
-    application::library::tag::dto::BookTagOutput,
+    application::library::{
+        group::dto::ArchivedGroupDto,
+        tag::dto::BookTagOutput,
+    },
     domain::library::{
         book::{
             errors::BookDomainError,
@@ -31,6 +34,7 @@ pub struct BookSummaryDto {
     pub file_size: u64,
     pub sync_state: BookSyncState,
     pub has_local_file: bool,
+    pub group_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -43,10 +47,18 @@ pub struct ArchivedBookDto {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ArchivedItemDto {
+    Book(ArchivedBookDto),
+    Group(ArchivedGroupDto),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BookDetailDto {
     pub title: String,
     pub file_hash: String,
+    pub group_id: Option<String>,
     pub metadata: BookMetadataOutput,
     pub tags: Vec<BookTagOutput>,
     pub sync_state: BookSyncState,

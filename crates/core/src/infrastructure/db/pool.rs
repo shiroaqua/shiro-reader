@@ -5,8 +5,8 @@ use toasty::{Db, sql};
 use toasty_driver_sqlite::Sqlite;
 
 use super::models::{
-    BookBookmarkRecord, BookMetadataRecord, BookRecord, BookSpanRecord, BookSpanSectionRecord,
-    BookTagRecord, TagDefinitionRecord,
+    BookBookmarkRecord, BookGroupRecord, BookMetadataRecord, BookRecord, BookSpanRecord,
+    BookSpanSectionRecord, BookTagRecord, TagDefinitionRecord,
 };
 
 #[cfg(feature = "identity")]
@@ -84,6 +84,7 @@ pub async fn connect_library(path: &Path) -> anyhow::Result<Db> {
     // are configured directly.
     let mut db = Db::builder()
         .models(toasty::models!(
+            BookGroupRecord,
             BookRecord,
             BookMetadataRecord,
             TagDefinitionRecord,
@@ -104,11 +105,12 @@ pub async fn connect_library(path: &Path) -> anyhow::Result<Db> {
     migrate(
         &mut db,
         &[
-            include_str!("../../../migrations/library/01_create_books.sql"),
-            include_str!("../../../migrations/library/02_create_tags.sql"),
-            include_str!("../../../migrations/library/03_create_book_metadata.sql"),
-            include_str!("../../../migrations/library/04_create_book_bookmarks.sql"),
-            include_str!("../../../migrations/library/05_create_book_spans.sql"),
+            include_str!("../../../migrations/library/01_create_groups.sql"),
+            include_str!("../../../migrations/library/02_create_books.sql"),
+            include_str!("../../../migrations/library/03_create_tags.sql"),
+            include_str!("../../../migrations/library/04_create_book_metadata.sql"),
+            include_str!("../../../migrations/library/05_create_book_bookmarks.sql"),
+            include_str!("../../../migrations/library/06_create_book_spans.sql"),
         ],
     )
     .await?;

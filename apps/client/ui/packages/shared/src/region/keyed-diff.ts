@@ -24,9 +24,13 @@ export type KeyedDiffOutcome<T> =
     }
 
 export function getRegionItemKey<K extends KeyedRegionKind>(
-  _kind: K,
+  kind: K,
   item: RegionItemMap[K]
 ): string {
+  if (kind === "archived_items") {
+    const archived = item as RegionItemMap["archived_items"]
+    return `${archived.kind}:${archived.id}`
+  }
   return "id" in item ? item.id : item.book_id
 }
 

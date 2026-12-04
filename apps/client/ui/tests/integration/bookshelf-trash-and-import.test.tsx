@@ -13,6 +13,7 @@ import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import {
   makeArchivedBook,
+  makeArchivedGroupItem,
   makeBook,
   makeBookTag,
   makeImportSnapshot,
@@ -177,7 +178,7 @@ describe("Bookshelf, Trash, and Import integration", () => {
       ).toBeInTheDocument()
     })
 
-    it("disables batch Delete while keeping batch Tags enabled when selection includes an undownloaded cloud book", async () => {
+    it("keeps both batch Delete and batch Tags enabled when selection includes an undownloaded cloud book and supports batch archiving", async () => {
       const tag = makeTagNode({ id: "t-cloud-bind", name: "ReadingList" })
       const localBook = makeBook({ id: "b-local", title: "Downloaded Book" })
       const library = new FakeLibrary().seedBooks([localBook]).seedTags([tag])
@@ -206,11 +207,10 @@ describe("Bookshelf, Trash, and Import integration", () => {
         name: "Selection actions",
       })
       expect(within(selectionToolbar).getByText("2 selected")).toBeInTheDocument()
-      // Batch Delete MUST be disabled because selection contains an undownloaded cloud book
+      // Both batch Delete and batch Tags remain enabled when selection includes an undownloaded cloud book
       expect(
         within(selectionToolbar).getByRole("button", { name: "Delete" })
-      ).toBeDisabled()
-      // Batch Tags MUST remain enabled and bind tags to both books!
+      ).toBeEnabled()
       const batchTagBtn = within(selectionToolbar).getByRole("button", {
         name: "Tags",
       })
@@ -234,6 +234,29 @@ describe("Bookshelf, Trash, and Import integration", () => {
       expect(library.getBookTags(cloudBook.id)).toEqual([
         { tag_id: "t-cloud-bind", value: null },
       ])
+
+      // Re-select both and confirm batch Delete archives both books
+      await user.click(
+        screen.getByRole("button", { name: 'Select "Downloaded Book"' })
+      )
+      await user.click(
+        screen.getByRole("heading", { name: "Undownloaded Cloud Book" }).closest("li")!
+      )
+      await user.click(
+        within(screen.getByRole("toolbar", { name: "Selection actions" })).getByRole(
+          "button",
+          { name: "Delete" }
+        )
+      )
+      const confirmDialog = await screen.findByRole("alertdialog")
+      await user.click(
+        within(confirmDialog).getByRole("button", { name: "Delete" })
+      )
+      await waitFor(() => {
+        expect(
+          screen.getByText("Bookshelf has no books yet.")
+        ).toBeInTheDocument()
+      })
     })
 
     it("filters books by title text and #tag queries", async () => {
@@ -514,13 +537,23 @@ describe("Bookshelf, Trash, and Import integration", () => {
     it("restores single items and purges single items after confirmation", async () => {
       const t1 = makeArchivedBook({ id: "b1", title: "Restorable Book" })
       const t2 = makeArchivedBook({ id: "b2", title: "Doomed Book" })
-      const library = new FakeLibrary().seedArchive([t1, t2])
+      const archivedGroup = makeArchivedGroupItem({
+        id: "g1",
+        name: "Archived Group",
+        book_count: 3,
+      })
+      const library = new FakeLibrary()
+        .seedArchive([t1, t2])
+        .seedArchivedGroups([archivedGroup])
       tauriTestHost.attachLibrary(library)
 
       const { user } = renderWithProviders(<ArchivedBookList />)
 
       expect(await screen.findByText("Restorable Book")).toBeInTheDocument()
       expect(screen.getByText("Doomed Book")).toBeInTheDocument()
+      expect(screen.getByText("Archived Group")).toBeInTheDocument()
+      expect(screen.getByText(/Contains 3 books/)).toBeInTheDocument()
+      expect(screen.getByText("3 items")).toBeInTheDocument()
 
       const firstItem = screen.getByText("Restorable Book").closest("li")!
       await user.click(
@@ -543,9 +576,27 @@ describe("Bookshelf, Trash, and Import integration", () => {
       )
 
       await waitFor(() => {
-        expect(screen.getByText("Trash is empty.")).toBeInTheDocument()
+        expect(screen.queryByText("Doomed Book")).not.toBeInTheDocument()
       })
       expect(library.getArchive()).toHaveLength(0)
+      expect(screen.getByText("1 item")).toBeInTheDocument()
+
+      const groupItem = screen.getByText("Archived Group").closest("li")!
+      await user.click(
+        within(groupItem).getByRole("button", { name: "Permanently delete" })
+      )
+
+      const groupAlertDialog = await screen.findByRole("alertdialog")
+      await user.click(
+        within(groupAlertDialog).getByRole("button", {
+          name: "Permanently delete",
+        })
+      )
+
+      await waitFor(() => {
+        expect(screen.getByText("Trash is empty.")).toBeInTheDocument()
+      })
+      expect(library.getArchivedGroups()).toHaveLength(0)
     })
 
     it("switches Trash sorting, handles batch restore with Title (1) duplicate suffix & partial failure, and purges batch selections", async () => {

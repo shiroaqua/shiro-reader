@@ -51,12 +51,14 @@ import { formatCountMessage, useTranslation } from "@shiro/ui-shared/lib/i18n"
 export function BookSearch({
   value,
   onChange,
+  groupId = null,
   className,
   autoFocus = false,
   fullWidth = false,
 }: {
   value: string
   onChange: (value: string) => void
+  groupId?: string | null | undefined
   className?: string
   /** Focus the field on mount (phone search mode). */
   autoFocus?: boolean
@@ -78,8 +80,10 @@ export function BookSearch({
   const [activeKey, setActiveKey] = useState<string | null>(null)
   const [indexRequested, setIndexRequested] = useState(false)
 
-  const { books, index, loaded, total, isLoading } =
-    useBookTagIndex(indexRequested || value.includes("#"))
+  const { books, index, loaded, total, isLoading } = useBookTagIndex(
+    indexRequested || value.includes("#"),
+    groupId
+  )
   const { chips, draft, prefixLength } = useMemo(
     () => partitionSearchChips(value, index, focused, editingTagStart),
     [value, index, focused, editingTagStart]

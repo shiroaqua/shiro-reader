@@ -439,18 +439,19 @@ async fn missing_local_book_file_distinguishes_2109_not_downloaded_vs_2105_not_f
         .await
         .unwrap();
 
-    // 1. Undownloaded CloudSynced book returns 2109 (BookFileNotDownloaded) across open_epub,
-    //    attach_or_open_epub, and archive_books.
+    // 1. Undownloaded CloudSynced book returns 2109 (BookFileNotDownloaded) on open_epub and
+    //    attach_or_open_epub, while archive/restore succeed without requiring a local file.
     for err in [
         rt.open_epub(cloud_id.clone()).await.unwrap_err(),
         rt.attach_or_open_epub(cloud_id.clone(), None)
             .await
             .unwrap_err(),
-        rt.archive_books(vec![cloud_id.clone()]).await.unwrap_err(),
     ] {
         assert_eq!(err.code, 2109);
         assert_eq!(err.code, ErrorCode::BookFileNotDownloaded.code());
     }
+    rt.archive_books(vec![cloud_id.clone()]).await.unwrap();
+    rt.restore_books(vec![cloud_id.clone()]).await.unwrap();
 
     // 2. LocalOnly book missing physical file returns 2105 (BookFileNotFound).
     let local_missing_id = uuid::Uuid::now_v7().to_string();

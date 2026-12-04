@@ -5,6 +5,7 @@
  */
 export const BACK_PRIORITY = {
   navigation: 10,
+  groupNavigation: 20,
   selection: 30,
   search: 40,
   readerWorkspace: 42,

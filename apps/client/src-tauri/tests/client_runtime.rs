@@ -4,8 +4,8 @@ use std::{fs, io::Cursor, sync::Arc};
 
 use futures_util::TryStreamExt;
 use shiro_core::application::library::book::dto::{
-    BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto, HighlightAppearanceDto,
-    HighlightLocatorDto, HighlightStyleDto,
+    ArchivedItemDto, BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto,
+    HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
 };
 use shiro_error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{
@@ -16,8 +16,8 @@ use shiro_reader_client_lib::{
 };
 use support::{
     RecordingSink, android_caps, desktop_caps, sample_document_epub, smoke_cover_epub,
-    smoke_pattern_pdf, snapshot_archived_books, snapshot_book_bookmarks, snapshot_book_detail,
-    snapshot_bookshelf, snapshot_tag_tree,
+    smoke_pattern_pdf, snapshot_archived_items, snapshot_book_bookmarks, snapshot_book_detail,
+    snapshot_bookshelf, snapshot_group_tree, snapshot_tag_tree,
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -438,13 +438,13 @@ async fn streaming_import_cancellation_restore_pairing_and_tag_value_adapter() {
     assert_eq!(emitted[0].code, ErrorCode::BookNotFound.code());
     assert_eq!(emitted[0].item_id.as_deref(), Some(missing_id.as_str()));
     assert_eq!(snapshot_bookshelf(&runtime).await.len(), 1);
-    assert_eq!(snapshot_archived_books(&runtime).await.len(), 1);
+    assert_eq!(snapshot_archived_items(&runtime).await.len(), 1);
 
     runtime
         .purge_archived_books(vec![book2.id])
         .await
         .unwrap();
-    assert!(snapshot_archived_books(&runtime).await.is_empty());
+    assert!(snapshot_archived_items(&runtime).await.is_empty());
 }
 
 #[tokio::test]
@@ -770,4 +770,111 @@ async fn set_locale_theme_and_update_settings_emit_runtime_state() {
             (AppLocale::En, AppTheme::Blue),
         ]
     );
+}
+
+#[tokio::test]
+async fn client_runtime_group_commands_and_best_effort_restore_work_end_to_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sink = Arc::new(RecordingSink::default());
+    let runtime = ClientRuntime::initialize(
+        tmp.path().join("cfg"),
+        desktop_caps(tmp.path().join("lib")),
+        AppLocale::En,
+        None,
+        sink.clone(),
+    )
+    .await;
+
+    let b1 = runtime
+        .import_stream(
+            "op-g1",
+            "GroupBook1.epub",
+            Cursor::new(sample_document_epub()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let b2 = runtime
+        .import_stream(
+            "op-g2",
+            "GroupBook2.epub",
+            Cursor::new(smoke_cover_epub()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let g_root = Uuid::now_v7().to_string();
+    let g_child = Uuid::now_v7().to_string();
+    runtime
+        .create_group(g_root.clone(), "Shelf".into(), None)
+        .await
+        .unwrap();
+    runtime
+        .create_group(g_child.clone(), "Sub".into(), Some(g_root.clone()))
+        .await
+        .unwrap();
+    runtime
+        .rename_group(g_child.clone(), "Sub Renamed".into())
+        .await
+        .unwrap();
+
+    runtime
+        .move_books_to_group(vec![b1.id.clone(), b2.id.clone()], Some(g_child.clone()))
+        .await
+        .unwrap();
+    let shelf = snapshot_bookshelf(&runtime).await;
+    assert!(shelf.iter().all(|b| b.group_id.as_deref() == Some(g_child.as_str())));
+
+    // Dissolve g_child -> promotes b1 & b2 into g_root.
+    runtime.dissolve_group(g_child.clone()).await.unwrap();
+    let tree = snapshot_group_tree(&runtime).await;
+    assert_eq!(tree.len(), 1);
+    assert_eq!(tree[0].group.id, g_root);
+    assert!(tree[0].children.is_empty());
+
+    // Archive g_root -> archives both books and g_root.
+    let archived_books = runtime.archive_group(g_root.clone()).await.unwrap();
+    assert_eq!(archived_books.len(), 2);
+    assert!(snapshot_bookshelf(&runtime).await.is_empty());
+    let recycled = snapshot_archived_items(&runtime).await;
+    assert!(matches!(
+        recycled.as_slice(),
+        [ArchivedItemDto::Group(g)] if g.id == g_root && g.book_count == 2
+    ));
+
+    // Best-effort restore_groups emits shiro://error for invalid IDs while restoring valid g_root.
+    sink.clear();
+    let missing_id = Uuid::now_v7().to_string();
+    runtime
+        .restore_groups(vec![missing_id.clone(), g_root.clone()])
+        .await
+        .unwrap();
+    let errs = sink.errors();
+    assert_eq!(errs.len(), 1);
+    assert_eq!(errs[0].code, ErrorCode::GroupNotFound.code());
+    assert_eq!(errs[0].item_id.as_deref(), Some(missing_id.as_str()));
+    assert_eq!(snapshot_bookshelf(&runtime).await.len(), 2);
+    assert!(snapshot_archived_items(&runtime).await.is_empty());
+
+    // Move g_root? Create second root and move g_root under it, archive second root, purge it!
+    let g_outer = Uuid::now_v7().to_string();
+    runtime
+        .create_group(g_outer.clone(), "Outer".into(), None)
+        .await
+        .unwrap();
+    runtime
+        .move_group(g_root.clone(), Some(g_outer.clone()))
+        .await
+        .unwrap();
+    let archived_outer_books = runtime.archive_group(g_outer.clone()).await.unwrap();
+    assert_eq!(archived_outer_books.len(), 2);
+    let purged_outer_books = runtime
+        .purge_archived_groups(vec![g_outer])
+        .await
+        .unwrap();
+    assert_eq!(purged_outer_books.len(), 2);
+    assert!(snapshot_archived_items(&runtime).await.is_empty());
 }

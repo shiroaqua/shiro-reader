@@ -29,6 +29,9 @@ pub enum BookApplicationError {
     #[error("book is not archived")]
     NotArchived,
 
+    #[error("book was archived as part of a group")]
+    ArchivedWithGroup,
+
     #[error("invalid book subtitle")]
     InvalidSubtitle,
 

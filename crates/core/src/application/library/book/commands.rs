@@ -12,6 +12,7 @@ pub struct AddBookCommand {
     pub id: String,
     pub title: String,
     pub file_hash: String,
+    pub group_id: Option<String>,
 }
 
 impl AddBookCommand {
@@ -24,7 +25,13 @@ impl AddBookCommand {
             id,
             title,
             file_hash,
+            group_id: None,
         }
+    }
+
+    pub fn with_group_id(mut self, group_id: Option<String>) -> Self {
+        self.group_id = group_id;
+        self
     }
 
     pub fn id(&self) -> &str {
@@ -40,6 +47,7 @@ pub struct RegisterCloudBookCommand {
     pub book_type: BookType,
     pub file_size: u64,
     pub page_count: Option<u32>,
+    pub group_id: Option<String>,
     pub subtitle: Option<String>,
     pub authors: Vec<String>,
     pub publisher: Option<String>,
@@ -82,6 +90,7 @@ impl RegisterCloudBookCommand {
             book_type,
             file_size,
             page_count,
+            group_id: None,
             subtitle: None,
             authors: Vec::new(),
             publisher: None,
@@ -92,9 +101,20 @@ impl RegisterCloudBookCommand {
         }
     }
 
+    pub fn with_group_id(mut self, group_id: Option<String>) -> Self {
+        self.group_id = group_id;
+        self
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct MoveBooksToGroupCommand {
+    pub book_ids: Vec<String>,
+    pub group_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]

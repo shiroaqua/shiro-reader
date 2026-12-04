@@ -1,6 +1,6 @@
 import { Channel } from "@tauri-apps/api/core"
 import { tauriBridge } from "@shiro/ui-shared/api/tauri-bridge"
-import type { TagTreeNode } from "@shiro/ui-shared/lib/types"
+import type { GroupTreeNode, TagTreeNode } from "@shiro/ui-shared/lib/types"
 import {
   applyKeyedDiff,
   createKeyedSnapshotState,
@@ -413,6 +413,15 @@ class RegionStoreController {
           isLoading: false,
           isReady: true,
           data: cache.items,
+          rev: frame.rev,
+        })
+      } else if (frame.region.kind === "group_tree") {
+        slot.keyedCache = null
+        slot.state = Object.freeze({
+          status: "ready",
+          isLoading: false,
+          isReady: true,
+          data: Array.from(frame.data as readonly GroupTreeNode[]),
           rev: frame.rev,
         })
       } else if (frame.region.kind === "tag_tree") {
