@@ -21,10 +21,10 @@ use shiro_reader_client_lib::{
     config::PlatformCapabilities,
     dto::{BootstrapStateDto, ImportPanelSnapshotDto, TagTreeNodeDto},
     error_sink::ErrorSink,
-    runtime::ClientRuntime,
-    session_bridge::{
+    library_scheduler::{
         SharedWireFrame, WireLibraryRegion, WireLibraryRegionFrame, WireSnapshotData,
     },
+    runtime::ClientRuntime,
 };
 use tokio::{
     sync::{Notify, mpsc},
@@ -435,7 +435,7 @@ async fn probe_region_snapshot(
 ) -> WireSnapshotData {
     let label = format!("test-probe-{}", Uuid::now_v7());
     let mut rx = runtime
-        .session_bridge()
+        .library_scheduler()
         .connect_memory_channel(&label)
         .await;
     runtime
@@ -444,7 +444,7 @@ async fn probe_region_snapshot(
         .expect("subscribe test probe region");
     let frame = recv_frame_timeout(&mut rx).await;
     runtime
-        .session_bridge()
+        .library_scheduler()
         .remove_window_and_wait(&label)
         .await;
     match &*frame.0 {

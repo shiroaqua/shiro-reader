@@ -216,7 +216,7 @@ async fn local_library_operates_without_identity_or_axum_and_persists_across_res
         .expect("bind tag");
 
     // Restart library at the same root directory.
-    library.close().await;
+    drop(library);
     let reopened = LocalLibrary::open(dir.path(), None)
         .await
         .expect("reopen local library");
@@ -315,7 +315,7 @@ async fn local_library_wal_checkpoint_keeps_database_self_contained_for_offline_
     let book_id = add_book_returning_id(&library, "WAL Checkpoint Book", hash).await;
 
     let db_path = library.db_path().to_path_buf();
-    library.close().await;
+    drop(library);
     shiro_core::infrastructure::db::pool::checkpoint_library_wal(&db_path)
         .await
         .expect("checkpoint WAL after close");
@@ -610,7 +610,7 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
         .expect("update metadata");
 
     // Restart library and verify persisted values & canonicalization.
-    library.close().await;
+    drop(library);
     let reopened = LocalLibrary::open(dir.path(), None)
         .await
         .expect("reopen local library");
@@ -1003,7 +1003,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     assert_eq!(all_pdf_hl[0].id, pdf_hl_id);
 
     // 5. Reopen library, verify persistence, and test permanent hard deletes.
-    library.close().await;
+    drop(library);
     let reopened = LocalLibrary::open(dir.path(), None)
         .await
         .expect("reopen local library");
@@ -1049,7 +1049,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
         .await
         .expect("hard delete pdf bookmark");
 
-    reopened.close().await;
+    drop(reopened);
     let reopened_again = LocalLibrary::open(dir.path(), None)
         .await
         .expect("reopen local library second time");

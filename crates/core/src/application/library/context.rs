@@ -6,7 +6,6 @@ use crate::application::library::{
         service::{BookCommandService, BookQueryService},
     },
     ports::{BookFileStore, BookRepository, InvalidationSink, NoopInvalidationSink, TagRepository},
-    scheduler::{LibrarySchedulerHandle, SchedulerActor},
     tag::service::{TagCommandService, TagQueryService},
 };
 
@@ -47,39 +46,6 @@ where
         book_files: Arc<BookFileService<F, NoopInvalidationSink>>,
     ) -> Self {
         Self::with_invalidation_sink(db, books, tags, book_files, NoopInvalidationSink)
-    }
-}
-
-impl<B, T, F> LibraryContext<B, T, F, LibrarySchedulerHandle>
-where
-    B: BookRepository,
-    T: TagRepository,
-    F: BookFileStore + Send + Sync + 'static,
-{
-    /// Assembles a `LibraryContext` wired to a newly spawned background `SchedulerActor`.
-    pub fn with_scheduler(
-        db: toasty::Db,
-        books: B,
-        tags: T,
-        storage: F,
-    ) -> (Self, tokio::task::JoinHandle<()>) {
-        let (scheduler, command_rx) = LibrarySchedulerHandle::channel();
-        let book_files = Arc::new(BookFileService::with_invalidation_sink(
-            storage,
-            scheduler.weak_clone(),
-        ));
-        let actor = SchedulerActor::new(
-            command_rx,
-            BookQueryService::new(db.clone(), Arc::clone(&book_files)),
-            TagQueryService::new(db.clone()),
-        );
-        let scheduler_task = tokio::spawn(actor.run());
-        let context = Self::with_invalidation_sink(db, books, tags, book_files, scheduler);
-        (context, scheduler_task)
-    }
-
-    pub fn scheduler(&self) -> &LibrarySchedulerHandle {
-        &self.invalidation_sink
     }
 }
 

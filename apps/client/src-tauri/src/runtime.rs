@@ -22,14 +22,13 @@ use shiro_core::{
             queries::{GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookNavigationQuery},
         },
         ports::CoverByteStream,
-        scheduler::LibraryRegion as CoreLibraryRegion,
         tag::commands::{
             BindBookTagCommand, DefineTagCommand, MoveTagCommand, RecolorTagCommand,
             RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
         },
     },
     domain::library::book::value_objects::{BookId, BookType},
-    infrastructure::{db::pool::checkpoint_library_wal, library_runtime::LocalLibrary},
+    infrastructure::db::pool::checkpoint_library_wal,
 };
 use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorCode, PairedClientError};
 use tokio::{io::AsyncRead, sync::Mutex as AsyncMutex};
@@ -65,6 +64,10 @@ use crate::{
     },
     error_sink::{ErrorDispatcher, ErrorSink},
     import_manager::{EnqueueImportItem, ImportManager, ImportSourceOpener, StdFsSourceOpener},
+    library_scheduler::{
+        ClientLocalLibrary, LibraryRegion, LibrarySchedulerHandle, SharedWireFrame,
+        WireLibraryRegion, open_client_local_library,
+    },
     local_import::{ImportProgressCallback, ImportTarget, ImportedBookInfo, import_reader_into_local},
     reader_config::{
         CustomFontFormat, ReaderConfigStore, ReaderProfileDto, ReaderProfilePatchDto,
@@ -77,12 +80,11 @@ use crate::{
         list_system_fonts as list_host_system_fonts,
         read_custom_font_bytes as read_stored_custom_font_bytes,
     },
-    session_bridge::{SessionBridgeHandle, SharedWireFrame, WireLibraryRegion},
     tag_value::TagValueType,
 };
 
 enum ActiveRuntimeState {
-    Ready(Arc<LocalLibrary>),
+    Ready(Arc<ClientLocalLibrary>),
     StartupFailed {
         diagnostic: StartupDiagnostic,
         config_corrupted: bool,
@@ -106,7 +108,7 @@ pub struct ClientRuntime {
     lifecycle_lock: AsyncMutex<()>,
     inner: RwLock<RuntimeInner>,
     import_manager: OnceLock<ImportManager>,
-    session_bridge: SessionBridgeHandle,
+    library_scheduler: LibrarySchedulerHandle,
     epub_sessions: EpubSessionManager,
 }
 
@@ -146,7 +148,7 @@ impl ClientRuntime {
             ReaderConfigStore::load_or_default(&config_dir, !capabilities.can_enumerate_system_fonts);
         let error_dispatcher = Arc::new(ErrorDispatcher::new(detected_locale, error_sink));
 
-        let inner = match config_store.load() {
+        let (inner, initial_attached) = match config_store.load() {
             Err(err) => {
                 error!(error = %err, "client config load failed");
                 let paired = error_dispatcher.dispatch_startup(ErrorCode::ConfigInvalid);
@@ -155,29 +157,35 @@ impl ClientRuntime {
                     Some(err.reason),
                     Some(err.path.display().to_string()),
                 );
-                RuntimeInner {
-                    config: ClientConfig::initial(detected_locale),
-                    state: ActiveRuntimeState::StartupFailed {
-                        diagnostic,
-                        config_corrupted: true,
+                (
+                    RuntimeInner {
+                        config: ClientConfig::initial(detected_locale),
+                        state: ActiveRuntimeState::StartupFailed {
+                            diagnostic,
+                            config_corrupted: true,
+                        },
                     },
-                }
+                    None,
+                )
             }
             Ok(maybe_cfg) => {
                 let is_first_launch = maybe_cfg.is_none();
                 let config = maybe_cfg.unwrap_or_else(|| ClientConfig::initial(detected_locale));
                 error_dispatcher.set_locale(config.locale);
                 let effective_root = config.effective_local_root(&capabilities);
-                match LocalLibrary::open(effective_root.clone(), pdfium.clone()).await {
-                    Ok(library) => {
+                match open_client_local_library(effective_root.clone(), pdfium.clone()).await {
+                    Ok((library, attached)) => {
                         if is_first_launch {
                             let _ = config_store.save_atomic(&config);
                         }
                         info!(root = %effective_root.display(), "local library initialized");
-                        RuntimeInner {
-                            config,
-                            state: ActiveRuntimeState::Ready(Arc::new(library)),
-                        }
+                        (
+                            RuntimeInner {
+                                config,
+                                state: ActiveRuntimeState::Ready(Arc::new(library)),
+                            },
+                            Some(attached),
+                        )
                     }
                     Err(err) => {
                         let code = classify_local_startup_error(&err);
@@ -188,13 +196,16 @@ impl ClientRuntime {
                             Some(err.to_string()),
                             Some(effective_root.display().to_string()),
                         );
-                        RuntimeInner {
-                            config,
-                            state: ActiveRuntimeState::StartupFailed {
-                                diagnostic,
-                                config_corrupted: false,
+                        (
+                            RuntimeInner {
+                                config,
+                                state: ActiveRuntimeState::StartupFailed {
+                                    diagnostic,
+                                    config_corrupted: false,
+                                },
                             },
-                        }
+                            None,
+                        )
                     }
                 }
             }
@@ -204,11 +215,7 @@ impl ClientRuntime {
         let initial_locale = error_dispatcher.locale();
         let can_import_books = capabilities.can_import_books;
         let retain_completed_imports = capabilities.retain_completed_imports;
-        let initial_scheduler = match &inner.state {
-            ActiveRuntimeState::Ready(lib) => Some(lib.scheduler().clone()),
-            ActiveRuntimeState::StartupFailed { .. } | ActiveRuntimeState::ShutDown => None,
-        };
-        let session_bridge = SessionBridgeHandle::new(initial_scheduler);
+        let library_scheduler = LibrarySchedulerHandle::new(initial_attached);
 
         let runtime = Arc::new(Self {
             config_store,
@@ -219,7 +226,7 @@ impl ClientRuntime {
             lifecycle_lock: AsyncMutex::new(()),
             inner: RwLock::new(inner),
             import_manager: OnceLock::new(),
-            session_bridge,
+            library_scheduler,
             epub_sessions: EpubSessionManager::new(),
         });
 
@@ -249,12 +256,12 @@ impl ClientRuntime {
             .expect("import_manager initialized during ClientRuntime::initialize")
     }
 
-    pub fn session_bridge(&self) -> &SessionBridgeHandle {
-        &self.session_bridge
+    pub fn library_scheduler(&self) -> &LibrarySchedulerHandle {
+        &self.library_scheduler
     }
 
     #[doc(hidden)]
-    pub fn debug_ready_library(&self) -> Option<Arc<LocalLibrary>> {
+    pub fn debug_ready_library(&self) -> Option<Arc<ClientLocalLibrary>> {
         self.ready_library().ok()
     }
 
@@ -263,7 +270,7 @@ impl ClientRuntime {
         window_label: impl Into<String>,
         channel: tauri::ipc::Channel<SharedWireFrame>,
     ) -> Result<(), CommandErrorPayload> {
-        self.session_bridge.connect(window_label, channel).await;
+        self.library_scheduler.connect(window_label, channel).await;
         Ok(())
     }
 
@@ -272,9 +279,9 @@ impl ClientRuntime {
         window_label: impl Into<String>,
         wire_region: WireLibraryRegion,
     ) -> Result<(), CommandErrorPayload> {
-        let region = CoreLibraryRegion::try_from(wire_region)
+        let region = LibraryRegion::try_from(wire_region)
             .map_err(|code| self.error_dispatcher.dispatch_operation(code))?;
-        self.session_bridge.subscribe(window_label, region).await;
+        self.library_scheduler.subscribe(window_label, region).await;
         Ok(())
     }
 
@@ -283,9 +290,11 @@ impl ClientRuntime {
         window_label: impl Into<String>,
         wire_region: WireLibraryRegion,
     ) -> Result<(), CommandErrorPayload> {
-        let region = CoreLibraryRegion::try_from(wire_region)
+        let region = LibraryRegion::try_from(wire_region)
             .map_err(|code| self.error_dispatcher.dispatch_operation(code))?;
-        self.session_bridge.unsubscribe(window_label, region).await;
+        self.library_scheduler
+            .unsubscribe(window_label, region)
+            .await;
         Ok(())
     }
 
@@ -494,29 +503,30 @@ impl ClientRuntime {
         };
 
         let effective_root = next_config.effective_local_root(&self.capabilities);
-        let library = match LocalLibrary::open(effective_root.clone(), self.pdfium.clone()).await {
-            Ok(lib) => Arc::new(lib),
-            Err(err) => {
-                let code = classify_local_startup_error(&err);
-                warn!(
-                    root = %effective_root.display(),
-                    error = %err,
-                    "reset corrupted settings failed to open default local library"
-                );
-                return Err(self.error_dispatcher.dispatch_operation(code));
-            }
-        };
+        let (library, attached) =
+            match open_client_local_library(effective_root.clone(), self.pdfium.clone()).await {
+                Ok((lib, attached)) => (Arc::new(lib), attached),
+                Err(err) => {
+                    let code = classify_local_startup_error(&err);
+                    warn!(
+                        root = %effective_root.display(),
+                        error = %err,
+                        "reset corrupted settings failed to open default local library"
+                    );
+                    return Err(self.error_dispatcher.dispatch_operation(code));
+                }
+            };
 
         if let Err(err) = self.config_store.save_atomic(&next_config) {
             error!(error = %err, "failed to save reset client config");
-            Self::close_library_arc(library).await;
+            drop(attached);
+            drop(library);
             return Err(self
                 .error_dispatcher
                 .dispatch_operation(ErrorCode::ConfigSaveFailed));
         }
 
         let applied_locale = next_config.locale;
-        let scheduler = library.scheduler().clone();
         let prev_ready = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.config = next_config;
@@ -530,7 +540,7 @@ impl ClientRuntime {
         if let Some(old_lib) = prev_ready {
             self.detach_and_close_ready_library(old_lib).await;
         }
-        self.session_bridge.attach_library(scheduler).await;
+        self.library_scheduler.attach_library(attached).await;
         self.error_dispatcher.set_locale(applied_locale);
         self.import_manager().relocalize_errors(applied_locale);
         self.error_dispatcher.clear_buffer();
@@ -565,26 +575,27 @@ impl ClientRuntime {
             guard.config.clone()
         };
 
-        let library = match LocalLibrary::open(new_root.clone(), self.pdfium.clone()).await {
-            Ok(lib) => Arc::new(lib),
-            Err(err) => {
-                let code = classify_local_startup_error(&err);
-                warn!(root = %new_root.display(), error = %err, "repair local library root failed");
-                return Err(self.error_dispatcher.dispatch_operation(code));
-            }
-        };
+        let (library, attached) =
+            match open_client_local_library(new_root.clone(), self.pdfium.clone()).await {
+                Ok((lib, attached)) => (Arc::new(lib), attached),
+                Err(err) => {
+                    let code = classify_local_startup_error(&err);
+                    warn!(root = %new_root.display(), error = %err, "repair local library root failed");
+                    return Err(self.error_dispatcher.dispatch_operation(code));
+                }
+            };
 
         next_config.local_library_root = Some(new_root);
 
         if let Err(err) = self.config_store.save_atomic(&next_config) {
             error!(error = %err, "failed to save repaired library root");
-            Self::close_library_arc(library).await;
+            drop(attached);
+            drop(library);
             return Err(self
                 .error_dispatcher
                 .dispatch_operation(ErrorCode::ConfigSaveFailed));
         }
 
-        let scheduler = library.scheduler().clone();
         let prev_ready = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.config = next_config;
@@ -598,7 +609,7 @@ impl ClientRuntime {
         if let Some(old_lib) = prev_ready {
             self.detach_and_close_ready_library(old_lib).await;
         }
-        self.session_bridge.attach_library(scheduler).await;
+        self.library_scheduler.attach_library(attached).await;
         self.error_dispatcher.clear_buffer();
 
         let state = self.bootstrap_state();
@@ -652,12 +663,11 @@ impl ClientRuntime {
         };
 
         let target_root = config_snapshot.effective_local_root(&self.capabilities);
-        match LocalLibrary::open(target_root.clone(), self.pdfium.clone()).await {
-            Ok(library) => {
+        match open_client_local_library(target_root.clone(), self.pdfium.clone()).await {
+            Ok((library, attached)) => {
                 if persist_recovered_default || !self.config_store.exists() {
                     let _ = self.config_store.save_atomic(&config_snapshot);
                 }
-                let scheduler = library.scheduler().clone();
                 let prev_ready = {
                     let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
                     let prev = std::mem::replace(
@@ -673,7 +683,7 @@ impl ClientRuntime {
                 if let Some(old_lib) = prev_ready {
                     self.detach_and_close_ready_library(old_lib).await;
                 }
-                self.session_bridge.attach_library(scheduler).await;
+                self.library_scheduler.attach_library(attached).await;
                 self.error_dispatcher.clear_buffer();
                 let state = self.bootstrap_state();
                 self.error_dispatcher.emit_runtime_state(&state);
@@ -716,25 +726,24 @@ impl ClientRuntime {
         if let Some(old_lib) = prev_ready {
             self.detach_and_close_ready_library(old_lib).await;
         } else {
-            self.session_bridge.detach_library().await;
+            self.library_scheduler.detach_library().await;
         }
     }
 
-    async fn detach_and_close_ready_library(&self, old_lib: Arc<LocalLibrary>) {
-        self.session_bridge.detach_library().await;
+    async fn detach_and_close_ready_library(&self, old_lib: Arc<ClientLocalLibrary>) {
+        self.library_scheduler.detach_library().await;
         let db_path = old_lib.db_path().to_path_buf();
-        Self::close_library_arc(old_lib).await;
+        Self::drop_library_arc(old_lib).await;
         if let Err(err) = checkpoint_library_wal(&db_path).await {
             warn!(error = %err, "WAL checkpoint failed");
         }
     }
 
-    async fn close_library_arc(mut lib: Arc<LocalLibrary>) {
-        lib.scheduler().shutdown();
+    async fn drop_library_arc(mut lib: Arc<ClientLocalLibrary>) {
         for _ in 0..50 {
             match Arc::try_unwrap(lib) {
                 Ok(owned) => {
-                    owned.close().await;
+                    drop(owned);
                     return;
                 }
                 Err(shared) => {
@@ -746,14 +755,14 @@ impl ClientRuntime {
         drop(lib);
     }
 
-    fn require_ready_library(&self) -> Result<Arc<LocalLibrary>, CommandErrorPayload> {
+    fn require_ready_library(&self) -> Result<Arc<ClientLocalLibrary>, CommandErrorPayload> {
         self.ready_library()
             .map_err(|code| self.error_dispatcher.dispatch_operation(code))
     }
 
     fn require_ready_library_with_session_token(
         &self,
-    ) -> Result<(Arc<LocalLibrary>, SessionGuardToken), CommandErrorPayload> {
+    ) -> Result<(Arc<ClientLocalLibrary>, SessionGuardToken), CommandErrorPayload> {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let library = Self::ready_library_from_state(&guard.state)
             .map_err(|code| self.error_dispatcher.dispatch_operation(code))?;
@@ -769,14 +778,14 @@ impl ClientRuntime {
         })
     }
 
-    fn ready_library(&self) -> Result<Arc<LocalLibrary>, ErrorCode> {
+    fn ready_library(&self) -> Result<Arc<ClientLocalLibrary>, ErrorCode> {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
         Self::ready_library_from_state(&guard.state)
     }
 
     fn ready_library_from_state(
         state: &ActiveRuntimeState,
-    ) -> Result<Arc<LocalLibrary>, ErrorCode> {
+    ) -> Result<Arc<ClientLocalLibrary>, ErrorCode> {
         match state {
             ActiveRuntimeState::Ready(lib) => Ok(Arc::clone(lib)),
             ActiveRuntimeState::StartupFailed { .. } | ActiveRuntimeState::ShutDown => {
@@ -1046,7 +1055,7 @@ impl ClientRuntime {
 
     async fn resolve_book_file_descriptor(
         &self,
-        lib: &LocalLibrary,
+        lib: &ClientLocalLibrary,
         book_id: &str,
     ) -> Result<BookFileDescriptor, CommandErrorPayload> {
         lib.book_query_service()
@@ -1076,7 +1085,7 @@ impl ClientRuntime {
 
     async fn resolve_epub_byte_source(
         &self,
-        lib: &LocalLibrary,
+        lib: &ClientLocalLibrary,
         book_id: &str,
     ) -> Result<(BookByteSource, blake3::Hash, u64), CommandErrorPayload> {
         let descriptor = self.resolve_book_file_descriptor(lib, book_id).await?;

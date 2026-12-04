@@ -3,15 +3,12 @@ mod support;
 use std::{fs, io::Cursor, sync::Arc, time::Duration};
 
 use shiro_core::{
-    application::library::{
-        book::{
-            commands::{MarkBookLocalOnlyCommand, RegisterCloudBookCommand},
-            dto::{
-                BookSyncState, BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto,
-                HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
-            },
+    application::library::book::{
+        commands::{MarkBookLocalOnlyCommand, RegisterCloudBookCommand},
+        dto::{
+            BookSyncState, BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto,
+            HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
         },
-        scheduler::LibraryRegion as CoreLibraryRegion,
     },
     domain::library::book::value_objects::BookType,
     infrastructure::{db::pool::checkpoint_library_wal, library_runtime::LocalLibrary},
@@ -19,11 +16,11 @@ use shiro_core::{
 use shiro_error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{
     dto::{ImportTaskStatusDto, StartupPhase, UndefineTagStrategyDto, UpdateSettingsRequest},
-    runtime::{ClientRuntime, EditableBookMetadata},
-    session_bridge::{
-        SessionBridgeHandle, WireDiffUpserts, WireLibraryRegion, WireLibraryRegionFrame,
-        WireSnapshotData,
+    library_scheduler::{
+        LibraryRegion, LibrarySchedulerHandle, WireDiffUpserts, WireLibraryRegion,
+        WireLibraryRegionFrame, WireSnapshotData, open_client_local_library,
     },
+    runtime::{ClientRuntime, EditableBookMetadata},
     tag_value::TagValueType,
 };
 use support::{
@@ -56,11 +53,11 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
         .expect("seed epub");
 
     let mut main_rx = runtime
-        .session_bridge()
+        .library_scheduler()
         .connect_memory_channel("main")
         .await;
     let mut reader_rx = runtime
-        .session_bridge()
+        .library_scheduler()
         .connect_memory_channel("reader-win-1")
         .await;
 
@@ -151,9 +148,8 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
 
     // 2. Multi-window fan-out: renaming the book executes 1 Bookshelf SQLite query and shares
     //    the exact same Arc<WireLibraryRegionFrame> across "main" and "reader-win-1"!
-    let lib = runtime.debug_ready_library().unwrap();
-    let queries_before = lib
-        .scheduler()
+    let queries_before = runtime
+        .library_scheduler()
         .diagnostics()
         .await
         .unwrap()
@@ -193,8 +189,8 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     );
 
     // Only Bookshelf (shared across 2 windows!) + ArchivedBooks + BookDetail were queried (1 query per dirty subscribed region, not per window).
-    let queries_after = lib
-        .scheduler()
+    let queries_after = runtime
+        .library_scheduler()
         .diagnostics()
         .await
         .unwrap()
@@ -370,7 +366,7 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
 
     // 5. Re-subscribing an already subscribed region unconditionally pushes a fresh Snapshot
     //    without duplicating active session/region counts.
-    let diag_before_resub = lib.scheduler().diagnostics().await.unwrap();
+    let diag_before_resub = runtime.library_scheduler().diagnostics().await.unwrap();
     runtime
         .subscribe_library_region("main", WireLibraryRegion::Bookshelf)
         .await
@@ -380,7 +376,7 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
         serde_json::to_value(&forced_snap).unwrap()["frame"],
         "snapshot"
     );
-    let diag_after_resub = lib.scheduler().diagnostics().await.unwrap();
+    let diag_after_resub = runtime.library_scheduler().diagnostics().await.unwrap();
     assert_eq!(
         diag_after_resub.active_sessions,
         diag_before_resub.active_sessions
@@ -402,7 +398,6 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
         .unwrap_err();
     assert_eq!(bad_err.code, ErrorCode::BookInvalidId.code());
 
-    drop(lib);
     runtime.shutdown().await;
 }
 
@@ -417,10 +412,9 @@ async fn window_f5_reconnect_clears_previous_subscriptions_and_destroy_frees_sch
         Arc::new(RecordingSink::default()),
     )
     .await;
-    let lib = runtime.debug_ready_library().unwrap();
 
     let mut rx1 = runtime
-        .session_bridge()
+        .library_scheduler()
         .connect_memory_channel("main")
         .await;
     runtime
@@ -434,7 +428,7 @@ async fn window_f5_reconnect_clears_previous_subscriptions_and_destroy_frees_sch
     let _ = recv_frame_timeout(&mut rx1).await;
     let _ = recv_frame_timeout(&mut rx1).await;
 
-    let diag1 = lib.scheduler().diagnostics().await.unwrap();
+    let diag1 = runtime.library_scheduler().diagnostics().await.unwrap();
     assert_eq!(diag1.active_sessions, 1);
     assert_eq!(diag1.subscribed_regions, 2);
     assert_eq!(diag1.cached_regions, 2);
@@ -442,10 +436,10 @@ async fn window_f5_reconnect_clears_previous_subscriptions_and_destroy_frees_sch
     // Simulate F5 reload on "main" (connect again without WindowEvent::Destroyed):
     // must immediately clear old subscriptions & release scheduler caches!
     let mut rx2 = runtime
-        .session_bridge()
+        .library_scheduler()
         .connect_memory_channel("main")
         .await;
-    let diag_reloaded = lib.scheduler().diagnostics().await.unwrap();
+    let diag_reloaded = runtime.library_scheduler().diagnostics().await.unwrap();
     assert_eq!(diag_reloaded.active_sessions, 1);
     assert_eq!(diag_reloaded.subscribed_regions, 0);
     assert_eq!(diag_reloaded.cached_regions, 0);
@@ -459,7 +453,7 @@ async fn window_f5_reconnect_clears_previous_subscriptions_and_destroy_frees_sch
     let _ = recv_frame_timeout(&mut rx2).await;
 
     let mut reader_rx = runtime
-        .session_bridge()
+        .library_scheduler()
         .connect_memory_channel("reader-99")
         .await;
     runtime
@@ -468,14 +462,22 @@ async fn window_f5_reconnect_clears_previous_subscriptions_and_destroy_frees_sch
         .unwrap();
     let _ = recv_frame_timeout(&mut reader_rx).await;
     assert_eq!(
-        lib.scheduler().diagnostics().await.unwrap().cached_regions,
+        runtime
+            .library_scheduler()
+            .diagnostics()
+            .await
+            .unwrap()
+            .cached_regions,
         2
     );
 
     // Simulate WindowEvent::Destroyed via remove_window.
-    runtime.session_bridge().remove_window("reader-99");
-    runtime.session_bridge().remove_window_and_wait("main").await;
-    let diag_empty = lib.scheduler().diagnostics().await.unwrap();
+    runtime.library_scheduler().remove_window("reader-99");
+    runtime
+        .library_scheduler()
+        .remove_window_and_wait("main")
+        .await;
+    let diag_empty = runtime.library_scheduler().diagnostics().await.unwrap();
     assert_eq!(diag_empty.active_sessions, 0);
     assert_eq!(diag_empty.subscribed_regions, 0);
     assert_eq!(diag_empty.cached_regions, 0);
@@ -504,7 +506,6 @@ async fn window_f5_reconnect_clears_previous_subscriptions_and_destroy_frees_sch
     assert_eq!(parsed["frame"], "snapshot");
     assert_eq!(parsed["region"]["kind"], "bookshelf");
 
-    drop(lib);
     runtime.shutdown().await;
 }
 
@@ -538,7 +539,7 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
             .await
             .unwrap();
         let db_path = seeded.db_path().to_path_buf();
-        seeded.close().await;
+        drop(seeded);
         checkpoint_library_wal(&db_path).await.unwrap();
     }
 
@@ -567,7 +568,7 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
     assert_eq!(runtime.bootstrap_state().phase, StartupPhase::StartupFailed);
 
     let mut rx = runtime
-        .session_bridge()
+        .library_scheduler()
         .connect_memory_channel("main")
         .await;
     runtime
@@ -621,10 +622,10 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
         );
     }
 
-    // 4. Also directly verify live SessionBridge detach_library -> close().await -> checkpoint_library_wal -> attach_library
+    // 4. Also directly verify live LibraryScheduler detach_library -> drop(lib_a) -> checkpoint_library_wal -> attach_library
     //    seamless rebinding onto a second LocalLibrary without reconnecting windows!
-    let lib_a = LocalLibrary::open(&repaired_root, None).await.unwrap();
-    let lib_b = LocalLibrary::open(&next_root, None).await.unwrap();
+    let (lib_a, attached_a) = open_client_local_library(&repaired_root, None).await.unwrap();
+    let (lib_b, attached_b) = open_client_local_library(&next_root, None).await.unwrap();
     let book_b_id = Uuid::now_v7().to_string();
     lib_b
         .book_command_service()
@@ -639,31 +640,31 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
         .await
         .unwrap();
 
-    let bridge = SessionBridgeHandle::new(Some(lib_a.scheduler().clone()));
-    let mut live_rx = bridge.connect_memory_channel("main").await;
-    bridge.subscribe("main", CoreLibraryRegion::Bookshelf).await;
+    let scheduler = LibrarySchedulerHandle::new(Some(attached_a));
+    let mut live_rx = scheduler.connect_memory_channel("main").await;
+    scheduler.subscribe("main", LibraryRegion::Bookshelf).await;
     let snap_a = recv_frame_timeout(&mut live_rx).await;
     assert_eq!(
         serde_json::to_value(&snap_a).unwrap()["data"][0]["title"],
         "Preseeded Recovery Book"
     );
 
-    // Strictly ordered: ① detach_library -> ② lib_a.close().await -> ③ checkpoint_library_wal -> ④ attach_library(lib_b)
-    bridge.detach_library().await;
+    // Strictly ordered: ① detach_library -> ② drop(lib_a) -> ③ checkpoint_library_wal -> ④ attach_library(attached_b)
+    scheduler.detach_library().await;
     let db_a = lib_a.db_path().to_path_buf();
-    lib_a.close().await;
+    drop(lib_a);
     checkpoint_library_wal(&db_a).await.unwrap();
 
-    bridge.attach_library(lib_b.scheduler().clone()).await;
+    scheduler.attach_library(attached_b).await;
     let snap_b = recv_frame_timeout(&mut live_rx).await;
     let snap_b_json = serde_json::to_value(&snap_b).unwrap();
     assert_eq!(snap_b_json["frame"], "snapshot");
     assert_eq!(snap_b_json["data"][0]["id"], book_b_id);
     assert_eq!(snap_b_json["data"][0]["title"], "New Library Cloud Book");
 
-    bridge.detach_library().await;
+    scheduler.detach_library().await;
     let db_b = lib_b.db_path().to_path_buf();
-    lib_b.close().await;
+    drop(lib_b);
     checkpoint_library_wal(&db_b).await.unwrap();
 }
 
@@ -684,7 +685,7 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
     .await;
 
     let mut main_rx = runtime
-        .session_bridge()
+        .library_scheduler()
         .connect_memory_channel("main")
         .await;
     runtime

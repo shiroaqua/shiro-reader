@@ -21,11 +21,11 @@ use crate::{
     },
     epub_reader::{EpubSessionId, OpenEpubResponseDto},
     import_manager::{EnqueueImportItem, ImportSourceLocator},
+    library_scheduler::{SharedWireFrame, WireLibraryRegion},
     reader_config::{ReaderProfileDto, ReaderProfilePatchDto, ReaderSettingsSnapshotDto},
     reader_fonts::SystemFontFamilyDto,
     reader_windows::{ReaderWindowHost, ReaderWindowSnapshotDto, TabStateUpdate},
     runtime::EditableBookMetadata,
-    session_bridge::{SharedWireFrame, WireLibraryRegion},
     tag_value::TagValueType,
 };
 

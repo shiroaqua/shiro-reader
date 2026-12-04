@@ -14,6 +14,7 @@ use shiro_core::{
     application::library::{
         book::{commands::AddBookCommand, file::errors::BookFileApplicationError},
         errors::LibraryApplicationError,
+        ports::InvalidationSink,
     },
     infrastructure::{
         library_runtime::LocalLibrary,
@@ -27,6 +28,8 @@ use tokio::{
 };
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use uuid::Uuid;
+
+use crate::library_scheduler::ClientLocalLibrary;
 
 pub(crate) const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -46,7 +49,7 @@ pub(crate) enum FileProbeStatus {
 }
 
 #[derive(Clone)]
-pub(crate) struct ImportTarget(pub(crate) Arc<LocalLibrary>);
+pub(crate) struct ImportTarget(pub(crate) Arc<ClientLocalLibrary>);
 
 impl ImportTarget {
     pub(crate) fn staging_temp_dir(&self) -> PathBuf {
@@ -381,8 +384,8 @@ where
     })
 }
 
-pub async fn import_reader_into_local<R>(
-    library: &LocalLibrary,
+pub async fn import_reader_into_local<R, S>(
+    library: &LocalLibrary<S>,
     file_name: &str,
     reader: R,
     cancel: Option<&CancellationToken>,
@@ -390,6 +393,7 @@ pub async fn import_reader_into_local<R>(
 ) -> Result<ImportedBookInfo, ErrorCode>
 where
     R: AsyncRead + Unpin + Send,
+    S: InvalidationSink,
 {
     let uncancelled = CancellationToken::new();
     let cancel = cancel.unwrap_or(&uncancelled);
@@ -490,7 +494,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(desc.book_type.as_str(), "PDF");
-        library.close().await;
+        drop(library);
     }
 
     #[tokio::test]

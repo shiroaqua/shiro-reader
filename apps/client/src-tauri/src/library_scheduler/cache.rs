@@ -4,15 +4,21 @@ use std::{
     sync::Arc,
 };
 
-use crate::{
+use shiro_core::{
     application::library::{
         book::dto::{
             ArchivedBookDto, BookDetailDto, BookSummaryDto, BookmarkOutput, HighlightOutput,
         },
-        scheduler::region::{CoreRegionFrame, CoreRegionSnapshot, LibraryRegion},
-        tag::dto::{BookTagIndexEntryDto, TagTreeNodeOutput},
+        tag::dto::BookTagIndexEntryDto,
     },
     domain::library::book::value_objects::BookId,
+};
+
+use crate::{
+    dto::TagTreeNodeDto,
+    library_scheduler::protocol::{
+        LibraryRegion, SharedWireFrame, WireLibraryRegion, WireLibraryRegionFrame, WireSnapshotData,
+    },
 };
 
 /// Trait implemented by flat collection DTOs that support O(N) keyed diffing.
@@ -62,7 +68,7 @@ impl KeyedItem for HighlightOutput {
     }
 }
 
-/// Non-empty incremental diff computed by `KeyedCollectionCache::reconcile`.
+/// Non-empty incremental diff computed by [`KeyedCollectionCache::reconcile`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyedDiffOutput<T: KeyedItem> {
     pub base_rev: u64,
@@ -71,7 +77,7 @@ pub struct KeyedDiffOutput<T: KeyedItem> {
     pub removed: Vec<T::Key>,
 }
 
-/// Generic monomorphized keyed collection cache owned exclusively by `SchedulerActor`.
+/// Generic monomorphized keyed collection cache owned exclusively by `LibrarySchedulerActor`.
 #[derive(Debug)]
 pub struct KeyedCollectionCache<T: KeyedItem> {
     rev: u64,
@@ -211,7 +217,7 @@ impl<T: Clone + PartialEq> SnapshotRegionCache<T> {
 pub(crate) struct RegionCacheStore {
     pub(crate) bookshelf: Option<KeyedCollectionCache<BookSummaryDto>>,
     pub(crate) archived_books: Option<KeyedCollectionCache<ArchivedBookDto>>,
-    pub(crate) tag_tree: Option<SnapshotRegionCache<Vec<TagTreeNodeOutput>>>,
+    pub(crate) tag_tree: Option<SnapshotRegionCache<Vec<TagTreeNodeDto>>>,
     pub(crate) bookshelf_tag_index: Option<KeyedCollectionCache<BookTagIndexEntryDto>>,
     pub(crate) book_details: HashMap<BookId, SnapshotRegionCache<Option<Box<BookDetailDto>>>>,
     pub(crate) book_bookmarks: HashMap<BookId, KeyedCollectionCache<BookmarkOutput>>,
@@ -231,65 +237,63 @@ impl RegionCacheStore {
         }
     }
 
-    pub(crate) fn snapshot_frame(&self, region: &LibraryRegion) -> Option<Arc<CoreRegionFrame>> {
+    pub(crate) fn snapshot_frame(&self, region: &LibraryRegion) -> Option<SharedWireFrame> {
         match region {
             LibraryRegion::Bookshelf => {
                 let cache = self.bookshelf.as_ref()?;
-                Some(Arc::new(CoreRegionFrame::Snapshot {
+                Some(SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                    region: WireLibraryRegion::from(region),
                     rev: cache.rev(),
-                    payload: CoreRegionSnapshot::Bookshelf(cache.snapshot_items()),
-                }))
+                    data: WireSnapshotData::Bookshelf(cache.snapshot_items()),
+                })))
             }
             LibraryRegion::ArchivedBooks => {
                 let cache = self.archived_books.as_ref()?;
-                Some(Arc::new(CoreRegionFrame::Snapshot {
+                Some(SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                    region: WireLibraryRegion::from(region),
                     rev: cache.rev(),
-                    payload: CoreRegionSnapshot::ArchivedBooks(cache.snapshot_items()),
-                }))
+                    data: WireSnapshotData::ArchivedBooks(cache.snapshot_items()),
+                })))
             }
             LibraryRegion::TagTree => {
                 let cache = self.tag_tree.as_ref()?;
-                Some(Arc::new(CoreRegionFrame::Snapshot {
+                Some(SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                    region: WireLibraryRegion::from(region),
                     rev: cache.rev(),
-                    payload: CoreRegionSnapshot::TagTree(cache.snapshot_value()),
-                }))
+                    data: WireSnapshotData::TagTree(cache.snapshot_value()),
+                })))
             }
             LibraryRegion::BookshelfTagIndex => {
                 let cache = self.bookshelf_tag_index.as_ref()?;
-                Some(Arc::new(CoreRegionFrame::Snapshot {
+                Some(SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                    region: WireLibraryRegion::from(region),
                     rev: cache.rev(),
-                    payload: CoreRegionSnapshot::BookshelfTagIndex(cache.snapshot_items()),
-                }))
+                    data: WireSnapshotData::BookshelfTagIndex(cache.snapshot_items()),
+                })))
             }
             LibraryRegion::BookDetail { book_id } => {
                 let cache = self.book_details.get(book_id)?;
-                Some(Arc::new(CoreRegionFrame::Snapshot {
+                Some(SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                    region: WireLibraryRegion::from(region),
                     rev: cache.rev(),
-                    payload: CoreRegionSnapshot::BookDetail {
-                        book_id: book_id.clone(),
-                        data: cache.snapshot_value(),
-                    },
-                }))
+                    data: WireSnapshotData::BookDetail(cache.snapshot_value()),
+                })))
             }
             LibraryRegion::BookBookmarks { book_id } => {
                 let cache = self.book_bookmarks.get(book_id)?;
-                Some(Arc::new(CoreRegionFrame::Snapshot {
+                Some(SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                    region: WireLibraryRegion::from(region),
                     rev: cache.rev(),
-                    payload: CoreRegionSnapshot::BookBookmarks {
-                        book_id: book_id.clone(),
-                        data: cache.snapshot_items(),
-                    },
-                }))
+                    data: WireSnapshotData::BookBookmarks(cache.snapshot_items()),
+                })))
             }
             LibraryRegion::BookHighlights { book_id } => {
                 let cache = self.book_highlights.get(book_id)?;
-                Some(Arc::new(CoreRegionFrame::Snapshot {
+                Some(SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                    region: WireLibraryRegion::from(region),
                     rev: cache.rev(),
-                    payload: CoreRegionSnapshot::BookHighlights {
-                        book_id: book_id.clone(),
-                        data: cache.snapshot_items(),
-                    },
-                }))
+                    data: WireSnapshotData::BookHighlights(cache.snapshot_items()),
+                })))
             }
         }
     }
@@ -318,6 +322,16 @@ impl RegionCacheStore {
                 self.book_highlights.remove(book_id);
             }
         }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.bookshelf = None;
+        self.archived_books = None;
+        self.tag_tree = None;
+        self.bookshelf_tag_index = None;
+        self.book_details.clear();
+        self.book_bookmarks.clear();
+        self.book_highlights.clear();
     }
 
     pub(crate) fn cached_region_count(&self) -> usize {

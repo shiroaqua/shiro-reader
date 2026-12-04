@@ -2,17 +2,16 @@ use std::sync::Arc;
 
 use blake3::Hash;
 use bytes::Bytes;
-use shiro_core::{
-    application::library::book::dto::BookSyncState,
-    infrastructure::library_runtime::SqliteBookFileService,
-};
+use shiro_core::application::library::book::dto::BookSyncState;
 use shiro_error_catalog::ErrorCode;
+
+use crate::library_scheduler::ClientBookFileService;
 
 /// Immutable random-access byte source backed by local book file storage.
 #[derive(Clone)]
 pub(crate) enum BookByteSource {
     Local {
-        book_files: Arc<SqliteBookFileService>,
+        book_files: Arc<ClientBookFileService>,
         hash: Hash,
         total_size: u64,
         sync_state: BookSyncState,

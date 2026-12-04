@@ -6,12 +6,12 @@ pub mod epub_reader;
 pub mod error_sink;
 mod font_protocol;
 pub mod import_manager;
+pub mod library_scheduler;
 pub mod local_import;
 pub mod reader_config;
 pub mod reader_fonts;
 pub mod reader_windows;
 pub mod runtime;
-pub mod session_bridge;
 pub mod tag_value;
 
 #[cfg(test)]
@@ -321,7 +321,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 let state = window.app_handle().state::<ClientAppState>();
-                state.runtime.session_bridge().remove_window(window.label());
+                state.runtime.library_scheduler().remove_window(window.label());
             }
             #[cfg(desktop)]
             {

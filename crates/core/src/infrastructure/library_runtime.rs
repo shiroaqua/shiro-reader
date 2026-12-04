@@ -14,7 +14,7 @@ use crate::{
             service::{BookCommandService, BookQueryService},
         },
         context::LibraryContext,
-        scheduler::LibrarySchedulerHandle,
+        ports::{InvalidationSink, NoopInvalidationSink},
         tag::service::{TagCommandService, TagQueryService},
     },
     infrastructure::{
@@ -24,16 +24,16 @@ use crate::{
     },
 };
 
-pub type SqliteBookCommandService<'a, S = LibrarySchedulerHandle> =
+pub type SqliteBookCommandService<'a, S = NoopInvalidationSink> =
     BookCommandService<'a, SqliteBookRepository, LocalBookFileStorage, S>;
-pub type SqliteBookQueryService<S = LibrarySchedulerHandle> =
+pub type SqliteBookQueryService<S = NoopInvalidationSink> =
     BookQueryService<LocalBookFileStorage, S>;
-pub type SqliteTagCommandService<'a, S = LibrarySchedulerHandle> =
+pub type SqliteTagCommandService<'a, S = NoopInvalidationSink> =
     TagCommandService<'a, SqliteTagRepository, S>;
 pub type SqliteTagQueryService = TagQueryService;
-pub type SqliteBookFileService<S = LibrarySchedulerHandle> =
+pub type SqliteBookFileService<S = NoopInvalidationSink> =
     BookFileService<LocalBookFileStorage, S>;
-pub type SqliteLibraryContext<S = LibrarySchedulerHandle> =
+pub type SqliteLibraryContext<S = NoopInvalidationSink> =
     LibraryContext<SqliteBookRepository, SqliteTagRepository, LocalBookFileStorage, S>;
 
 /// Standalone local-mode library runtime.
@@ -41,22 +41,31 @@ pub type SqliteLibraryContext<S = LibrarySchedulerHandle> =
 /// Opens a single SQLite library database (`<root>/library.db`) and book file storage
 /// (`<root>/books/`) without creating any identity database, user tables, sessions,
 /// or HTTP server.
-pub struct LocalLibrary {
+pub struct LocalLibrary<S = NoopInvalidationSink> {
     root_dir: PathBuf,
     db_path: PathBuf,
-    context: SqliteLibraryContext,
-    scheduler: LibrarySchedulerHandle,
-    scheduler_task: tokio::task::JoinHandle<()>,
+    context: SqliteLibraryContext<S>,
 }
 
-impl LocalLibrary {
-    /// Opens or initializes a local library rooted at `root_dir`.
+impl LocalLibrary<NoopInvalidationSink> {
+    /// Opens or initializes a local library rooted at `root_dir` with no invalidation sink.
     ///
     /// Fails explicitly if `root_dir` is a regular file, is read-only/unwritable,
     /// or contains a corrupted `library.db` so callers never silently mask a broken library.
     pub async fn open(
         root_dir: impl Into<PathBuf>,
         pdfium: Option<Arc<Mutex<Pdfium>>>,
+    ) -> anyhow::Result<Self> {
+        Self::open_with_invalidation_sink(root_dir, pdfium, NoopInvalidationSink).await
+    }
+}
+
+impl<S: InvalidationSink + Clone> LocalLibrary<S> {
+    /// Opens or initializes a local library rooted at `root_dir` wired to `invalidation_sink`.
+    pub async fn open_with_invalidation_sink(
+        root_dir: impl Into<PathBuf>,
+        pdfium: Option<Arc<Mutex<Pdfium>>>,
+        invalidation_sink: S,
     ) -> anyhow::Result<Self> {
         let root_dir = root_dir.into();
         validate_and_prepare_root(&root_dir)?;
@@ -92,23 +101,27 @@ impl LocalLibrary {
             .await
             .with_context(|| format!("failed to scan book files under {}", root_dir.display()))?;
 
-        let (context, scheduler_task) = LibraryContext::with_scheduler(
+        let book_files = Arc::new(BookFileService::with_invalidation_sink(
+            storage,
+            invalidation_sink.clone(),
+        ));
+        let context = LibraryContext::with_invalidation_sink(
             db.clone(),
             SqliteBookRepository::new(db.clone()),
             SqliteTagRepository::new(db),
-            storage,
+            book_files,
+            invalidation_sink,
         );
-        let scheduler = context.scheduler().clone();
 
         Ok(Self {
             root_dir,
             db_path,
             context,
-            scheduler,
-            scheduler_task,
         })
     }
+}
 
+impl<S> LocalLibrary<S> {
     pub fn root_dir(&self) -> &Path {
         &self.root_dir
     }
@@ -117,23 +130,21 @@ impl LocalLibrary {
         &self.db_path
     }
 
-    pub fn context(&self) -> &SqliteLibraryContext {
+    pub fn context(&self) -> &SqliteLibraryContext<S> {
         &self.context
     }
+}
 
-    pub fn scheduler(&self) -> &LibrarySchedulerHandle {
-        &self.scheduler
-    }
-
-    pub fn book_command_service(&self) -> SqliteBookCommandService<'_> {
+impl<S: InvalidationSink> LocalLibrary<S> {
+    pub fn book_command_service(&self) -> SqliteBookCommandService<'_, S> {
         self.context.book_command_service()
     }
 
-    pub fn book_query_service(&self) -> SqliteBookQueryService {
+    pub fn book_query_service(&self) -> SqliteBookQueryService<S> {
         self.context.book_query_service()
     }
 
-    pub fn tag_command_service(&self) -> SqliteTagCommandService<'_> {
+    pub fn tag_command_service(&self) -> SqliteTagCommandService<'_, S> {
         self.context.tag_command_service()
     }
 
@@ -141,24 +152,8 @@ impl LocalLibrary {
         self.context.tag_query_service()
     }
 
-    pub fn book_file_service(&self) -> &Arc<SqliteBookFileService> {
+    pub fn book_file_service(&self) -> &Arc<SqliteBookFileService<S>> {
         self.context.book_file_service()
-    }
-
-    /// Explicitly drains the background `SchedulerActor` and drops all `toasty::Db`
-    /// handles so subsequent operations such as `checkpoint_library_wal` observe zero
-    /// active database connections.
-    pub async fn close(self) {
-        let Self {
-            context,
-            scheduler,
-            scheduler_task,
-            ..
-        } = self;
-        scheduler.shutdown();
-        drop(context);
-        drop(scheduler);
-        let _ = scheduler_task.await;
     }
 }
 
