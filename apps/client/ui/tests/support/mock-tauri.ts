@@ -13,7 +13,6 @@ import type {
   ArchivedItem,
   Book,
   BookDetail,
-  BookSyncState,
   BookTagIndexEntry,
   GroupTreeNode,
   TagTreeNode,
@@ -87,10 +86,6 @@ export interface LibraryRegionProvider {
   projectBookBookmarks(bookId: string): BookmarkItem[]
   projectBookHighlights(bookId: string): HighlightItem[]
   isBookArchived(bookId: string): boolean
-  getBookFileState(bookId: string): {
-    readonly syncState: BookSyncState
-    readonly hasLocalFile: boolean
-  } | null
 }
 
 export interface ReaderAnnotationRegionProvider {
@@ -227,13 +222,6 @@ class TauriTestHost implements RegionHostController {
 
   getSubscribedRegions(): LibraryRegion[] {
     return [...this.subscribedRegions.values()]
-  }
-
-  getBookFileState(bookId: string): {
-    readonly syncState: BookSyncState
-    readonly hasLocalFile: boolean
-  } | null {
-    return this.libraryProvider?.getBookFileState(bookId) ?? null
   }
 
   attachLibrary(fakeLibrary: FakeLibrary) {

@@ -13,8 +13,6 @@ import {
 } from "@shiro/ui-shared/api/tauri-bridge"
 import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
-import { enLocal } from "@shiro/ui-shared/lib/locales/en/local"
-import { zhLocal } from "@shiro/ui-shared/lib/locales/zh/local"
 import type {
   LibraryRegion,
   LibraryRegionFrame,
@@ -49,41 +47,22 @@ describe("tauri-bridge", () => {
       )
     })
 
-    it("provides symmetric not-downloaded locales and upgraded DTO builders", () => {
-      expect(zhLocal["local.book.not_downloaded"]).toBe("未下载")
-      expect(enLocal["local.book.not_downloaded"]).toBe("Not downloaded")
-      expect(zhLocal["local.reader.error.book_file_not_downloaded"]).toBe(
-        "书籍文件尚未下载到本地。"
-      )
-      expect(enLocal["local.reader.error.book_file_not_downloaded"]).toBe(
-        "The book file has not been downloaded to this device."
-      )
-
+    it("provides DTO builders", () => {
       const localBook = buildBook({ id: "b-local" })
       expect(localBook.file_size).toBe(1_048_576)
-      expect(localBook.sync_state).toBe("local_only")
-      expect(localBook.has_local_file).toBe(true)
       expect(localBook.group_id).toBeNull()
 
-      const cloudArchived = buildArchivedBook({
-        id: "b-cloud",
-        sync_state: "cloud_synced",
-        has_local_file: false,
+      const archivedBook = buildArchivedBook({
+        id: "b-archived",
         group_id: "g-1",
       })
-      expect(cloudArchived.sync_state).toBe("cloud_synced")
-      expect(cloudArchived.has_local_file).toBe(false)
-      expect(cloudArchived.group_id).toBe("g-1")
+      expect(archivedBook.group_id).toBe("g-1")
 
       const detail = buildBookDetail({
         book_id: "b-local",
-        sync_state: "cloud_synced",
-        has_local_file: false,
         group_id: "g-1",
       })
       expect(detail.metadata.book_id).toBe("b-local")
-      expect(detail.sync_state).toBe("cloud_synced")
-      expect(detail.has_local_file).toBe(false)
       expect(detail.group_id).toBe("g-1")
 
       const tagIndex = buildBookTagIndexEntry({

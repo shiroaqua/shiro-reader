@@ -573,7 +573,6 @@ function isPatchEmpty(patch: ReaderProfilePatch): boolean {
 
 export interface MockReaderBridgeOptions {
   readonly isMobile?: boolean | undefined
-  readonly notDownloadedBookIds?: Iterable<string> | undefined
   readonly missingLocalFileBookIds?: Iterable<string> | undefined
 }
 
@@ -581,7 +580,6 @@ export function createMockReaderBridge(
   options?: MockReaderBridgeOptions
 ): ReaderBridge {
   const isMobile = options?.isMobile ?? false
-  const notDownloadedBookIds = new Set(options?.notDownloadedBookIds ?? [])
   const missingLocalFileBookIds = new Set(
     options?.missingLocalFileBookIds ?? []
   )
@@ -633,26 +631,7 @@ export function createMockReaderBridge(
   })
 
   const assertBookFileAvailable = (bookId: string) => {
-    if (notDownloadedBookIds.has(bookId)) {
-      throw createReaderCommandError(
-        BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED,
-        "library.book.file.not_downloaded"
-      )
-    }
     if (missingLocalFileBookIds.has(bookId)) {
-      throw createReaderCommandError(
-        BOOK_FILE_ERROR_CODES.NOT_FOUND,
-        "library.book.file.not_found"
-      )
-    }
-    const hostState = tauriTestHost.getBookFileState(bookId)
-    if (hostState && !hostState.hasLocalFile) {
-      if (hostState.syncState === "cloud_synced") {
-        throw createReaderCommandError(
-          BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED,
-          "library.book.file.not_downloaded"
-        )
-      }
       throw createReaderCommandError(
         BOOK_FILE_ERROR_CODES.NOT_FOUND,
         "library.book.file.not_found"

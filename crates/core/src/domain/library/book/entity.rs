@@ -8,8 +8,8 @@ use crate::domain::library::{
         locator::{BookProgression, BookmarkLocator},
         value_objects::{
             BookAuthor, BookDescription, BookHash, BookId, BookIdentifier, BookLanguage,
-            BookPublishedDate, BookPublisher, BookStatus, BookSubtitle, BookSyncState, BookTitle,
-            BookType, BookmarkId, BookmarkLabel,
+            BookPublishedDate, BookPublisher, BookStatus, BookSubtitle, BookTitle, BookType,
+            BookmarkId, BookmarkLabel,
         },
     },
     group::value_objects::GroupId,
@@ -23,7 +23,6 @@ pub struct Book {
     hash: BookHash,
     book_type: BookType,
     file_size: u64,
-    sync_state: BookSyncState,
     group_id: Option<GroupId>,
     created_at: Timestamp,
     updated_at: Timestamp,
@@ -38,7 +37,6 @@ impl Book {
         hash: BookHash,
         book_type: BookType,
         file_size: u64,
-        sync_state: BookSyncState,
         group_id: Option<GroupId>,
     ) -> Self {
         let created_at = Timestamp::now();
@@ -48,49 +46,12 @@ impl Book {
             hash,
             book_type,
             file_size,
-            sync_state,
             group_id,
             created_at,
             updated_at: created_at,
             archived_at: None,
             archived_root_group_id: None,
         }
-    }
-
-    pub fn new_local(
-        id: BookId,
-        title: BookTitle,
-        hash: BookHash,
-        book_type: BookType,
-        file_size: u64,
-    ) -> Self {
-        Self::new(
-            id,
-            title,
-            hash,
-            book_type,
-            file_size,
-            BookSyncState::LocalOnly,
-            None,
-        )
-    }
-
-    pub fn new_cloud_synced(
-        id: BookId,
-        title: BookTitle,
-        hash: BookHash,
-        book_type: BookType,
-        file_size: u64,
-    ) -> Self {
-        Self::new(
-            id,
-            title,
-            hash,
-            book_type,
-            file_size,
-            BookSyncState::CloudSynced,
-            None,
-        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -100,7 +61,6 @@ impl Book {
         hash: BookHash,
         book_type: BookType,
         file_size: u64,
-        sync_state: BookSyncState,
         group_id: Option<GroupId>,
         created_at: Timestamp,
         updated_at: Timestamp,
@@ -113,7 +73,6 @@ impl Book {
             hash,
             book_type,
             file_size,
-            sync_state,
             group_id,
             created_at,
             updated_at,
@@ -146,10 +105,6 @@ impl Book {
         self.file_size
     }
 
-    pub const fn sync_state(&self) -> BookSyncState {
-        self.sync_state
-    }
-
     pub fn group_id(&self) -> Option<&GroupId> {
         self.group_id.as_ref()
     }
@@ -175,30 +130,6 @@ impl Book {
             Some(archived_at) => BookStatus::Archived { archived_at },
             None => BookStatus::Active,
         }
-    }
-
-    pub fn mark_cloud_synced(&mut self) -> Result<BookChange<'_>, BookDomainError> {
-        if self.status() != BookStatus::Active {
-            return Err(BookDomainError::AlreadyArchived);
-        }
-        if self.sync_state == BookSyncState::CloudSynced {
-            return Ok(BookChange::new(self, BookFields::empty()));
-        }
-        self.sync_state = BookSyncState::CloudSynced;
-        self.updated_at = Timestamp::now();
-        Ok(BookChange::new(
-            self,
-            BookFields::SYNC_STATE | BookFields::UPDATED_AT,
-        ))
-    }
-
-    pub fn mark_local_only(&mut self) -> BookChange<'_> {
-        if self.sync_state == BookSyncState::LocalOnly {
-            return BookChange::new(self, BookFields::empty());
-        }
-        self.sync_state = BookSyncState::LocalOnly;
-        self.updated_at = Timestamp::now();
-        BookChange::new(self, BookFields::SYNC_STATE | BookFields::UPDATED_AT)
     }
 
     pub fn move_to_group(&mut self, group_id: Option<GroupId>) -> Result<BookChange<'_>, BookDomainError> {

@@ -21,10 +21,7 @@ import { Input } from "@shiro/ui-shared/components/ui/input"
 import { Separator } from "@shiro/ui-shared/components/ui/separator"
 import { BookCover } from "@shiro/ui-shared/features/books/book-cover"
 import { BookPropertiesDialog } from "@shiro/ui-shared/features/books/book-properties-dialog"
-import {
-  assertBookSupportedInReader,
-  isUndownloadedCloudBook,
-} from "@shiro/ui-shared/features/reader/workspace/book-launch"
+import { assertBookSupportedInReader } from "@shiro/ui-shared/features/reader/workspace/book-launch"
 import { useLongPress } from "@shiro/ui-shared/hooks/use-long-press"
 import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
 import { useIsTouch } from "@shiro/ui-shared/hooks/use-touch"
@@ -88,7 +85,6 @@ export function BookCard({
     }
   }
   const isRenaming = renaming && !isSelectionMode
-  const isUndownloaded = isUndownloadedCloudBook(book)
   // Touch / mobile: long press opens the book action menu when not in selection mode.
   const longPress = useLongPress(() => {
     setActionsOpen(true)
@@ -165,7 +161,6 @@ export function BookCard({
             onToggleSelect(event.shiftKey)
             return
           }
-          if (isUndownloaded) return
           if (onOpenBook && assertBookSupportedInReader(book)) {
             onOpenBook(book)
           }
@@ -173,7 +168,6 @@ export function BookCard({
         className={cn(
           "group/card flex min-w-0 flex-col gap-1 transition-opacity",
           Boolean(onOpenBook) &&
-            !isUndownloaded &&
             !isSelectionMode &&
             !isRenaming &&
             "cursor-pointer",
@@ -196,7 +190,6 @@ export function BookCard({
         >
           <BookCover
             bookId={book.id}
-            hasLocalFile={book.has_local_file}
             className={cn(
               "aspect-[5/7] w-full rounded-xl shadow-sm transition-shadow duration-200",
               !selected &&
@@ -205,14 +198,6 @@ export function BookCard({
                 "group-hover/card:shadow-lg group-hover/card:shadow-black/[0.08]"
             )}
           />
-          {isUndownloaded && (
-            <span
-              data-slot="book-not-downloaded"
-              className="pointer-events-none absolute right-2 bottom-2 z-10 rounded-md bg-background/90 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground shadow-xs ring-1 ring-border/60 backdrop-blur-[2px]"
-            >
-              {t("local.book.not_downloaded")}
-            </span>
-          )}
           {!isRenaming && (
             <>
               <button
@@ -310,9 +295,8 @@ export function BookCard({
       <ContextMenuContent finalFocus={false}>
         {onOpenBookInNewWindow && (
           <ContextMenuItem
-            disabled={isUndownloaded}
             onClick={() => {
-              if (!isUndownloaded && assertBookSupportedInReader(book)) {
+              if (assertBookSupportedInReader(book)) {
                 onOpenBookInNewWindow(book)
               }
             }}
@@ -365,9 +349,8 @@ export function BookCard({
                   key: "open-new-window",
                   label: t("local.reader.action.open_new_window"),
                   icon: <ExternalLink aria-hidden="true" />,
-                  disabled: isUndownloaded,
                   onSelect: () => {
-                    if (!isUndownloaded && assertBookSupportedInReader(book)) {
+                    if (assertBookSupportedInReader(book)) {
                       onOpenBookInNewWindow(book)
                     }
                   },

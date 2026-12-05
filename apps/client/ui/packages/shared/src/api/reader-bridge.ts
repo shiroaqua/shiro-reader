@@ -36,7 +36,6 @@ export const RUST_READER_TAB_DROP_PREVIEW_EVENT =
 
 export const BOOK_FILE_ERROR_CODES = {
   NOT_FOUND: 2105,
-  NOT_DOWNLOADED: 2109,
 } as const
 
 export const READER_ERROR_CODES = {

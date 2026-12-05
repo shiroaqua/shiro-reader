@@ -216,11 +216,10 @@ pub struct SchedulerDiagnostics {
 mod tests {
     use shiro_core::application::library::{
         book::dto::{
-            ArchivedBookDto, BookMetadataOutput, BookSyncState, BookmarkLocatorDto,
-            EpubPointTargetDto, EpubRangeTargetDto, HighlightAppearanceDto, HighlightLocatorDto,
-            HighlightStyleDto,
+            ArchivedBookDto, BookMetadataOutput, BookmarkLocatorDto, EpubPointTargetDto,
+            EpubRangeTargetDto, HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
         },
-        group::dto::{ArchivedGroupDto, ArchivedGroupPreviewBookDto, GroupOutput},
+        group::dto::{ArchivedGroupDto, GroupOutput},
         tag::dto::{BookTagOutput, TagDefinitionOutput, TagTreeNodeOutput},
     };
     use uuid::Uuid;
@@ -315,12 +314,10 @@ mod tests {
 
         let summary = BookSummaryDto {
             id: book_id_str.clone(),
-            title: "Cloud Book".to_owned(),
+            title: "Sample Book".to_owned(),
             file_hash: "a".repeat(64),
             book_type: "EPUB".to_owned(),
             file_size: 4096,
-            sync_state: BookSyncState::CloudSynced,
-            has_local_file: false,
             group_id: Some(group_id_str.clone()),
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             updated_at: "2026-01-02T00:00:00Z".to_owned(),
@@ -336,8 +333,6 @@ mod tests {
         assert_eq!(v["frame"], "snapshot");
         assert_eq!(v["region"], serde_json::json!({ "kind": "bookshelf" }));
         assert_eq!(v["rev"], 1);
-        assert_eq!(v["data"][0]["sync_state"], "cloud_synced");
-        assert_eq!(v["data"][0]["has_local_file"], false);
         assert_eq!(v["data"][0]["file_size"], 4096);
 
         let shelf_diff = SharedWireFrame(Arc::new(WireLibraryRegionFrame::KeyedDiff {
@@ -369,10 +364,7 @@ mod tests {
                     archived_at: "2026-01-03T00:00:00Z".to_owned(),
                     child_group_count: 1,
                     book_count: 2,
-                    preview_books: vec![ArchivedGroupPreviewBookDto {
-                        id: book_id_str.clone(),
-                        has_local_file: true,
-                    }],
+                    preview_book_ids: vec![book_id_str.clone()],
                 }),
                 ArchivedItemDto::Book(ArchivedBookDto {
                     book: summary,
@@ -387,8 +379,8 @@ mod tests {
         assert_eq!(va["data"][0]["child_group_count"], 1);
         assert_eq!(va["data"][0]["book_count"], 2);
         assert_eq!(
-            va["data"][0]["preview_books"],
-            serde_json::json!([{ "id": book_id_str, "has_local_file": true }])
+            va["data"][0]["preview_book_ids"],
+            serde_json::json!([book_id_str])
         );
         assert_eq!(va["data"][1]["kind"], "book");
         assert_eq!(va["data"][1]["id"], book_id_str);
@@ -479,7 +471,7 @@ mod tests {
             },
             rev: 7,
             data: WireSnapshotData::BookDetail(Some(Box::new(BookDetailDto {
-                title: "Cloud Book".to_owned(),
+                title: "Sample Book".to_owned(),
                 file_hash: "a".repeat(64),
                 group_id: Some(group_id_str),
                 metadata: BookMetadataOutput {
@@ -498,14 +490,10 @@ mod tests {
                     updated_at: "2026-01-01T00:00:00Z".to_owned(),
                 },
                 tags: vec![],
-                sync_state: BookSyncState::LocalOnly,
-                has_local_file: true,
             }))),
         }));
         let vds = serde_json::to_value(&detail_some).unwrap();
-        assert_eq!(vds["data"]["title"], "Cloud Book");
-        assert_eq!(vds["data"]["sync_state"], "local_only");
-        assert_eq!(vds["data"]["has_local_file"], true);
+        assert_eq!(vds["data"]["title"], "Sample Book");
         assert_eq!(vds["data"]["metadata"]["book_id"], book_id_str);
 
         // 6. BookBookmarks & BookHighlights KeyedDiff

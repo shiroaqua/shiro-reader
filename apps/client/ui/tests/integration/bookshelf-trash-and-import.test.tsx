@@ -178,36 +178,34 @@ describe("Bookshelf, Trash, and Import integration", () => {
       ).toBeInTheDocument()
     })
 
-    it("keeps both batch Delete and batch Tags enabled when selection includes an undownloaded cloud book and supports batch archiving", async () => {
-      const tag = makeTagNode({ id: "t-cloud-bind", name: "ReadingList" })
-      const localBook = makeBook({ id: "b-local", title: "Downloaded Book" })
-      const library = new FakeLibrary().seedBooks([localBook]).seedTags([tag])
-      const cloudBook = library.registerCloudBook({
-        id: "b-cloud",
-        title: "Undownloaded Cloud Book",
-      })
+    it("keeps both batch Delete and batch Tags enabled across multi-book selection and supports batch archiving", async () => {
+      const tag = makeTagNode({ id: "t-batch-bind", name: "ReadingList" })
+      const firstBook = makeBook({ id: "b-first", title: "First Book" })
+      const secondBook = makeBook({ id: "b-second", title: "Second Book" })
+      const library = new FakeLibrary()
+        .seedBooks([firstBook, secondBook])
+        .seedTags([tag])
       tauriTestHost.attachLibrary(library)
 
       const { user } = renderWithProviders(<BookshelfHarness />)
 
-      await screen.findByRole("heading", { name: "Downloaded Book" })
+      await screen.findByRole("heading", { name: "First Book" })
       expect(
-        screen.getByRole("heading", { name: "Undownloaded Cloud Book" })
+        screen.getByRole("heading", { name: "Second Book" })
       ).toBeInTheDocument()
 
-      // Select both the downloaded book and the undownloaded cloud book
+      // Select both books
       await user.click(
-        screen.getByRole("button", { name: 'Select "Downloaded Book"' })
+        screen.getByRole("button", { name: 'Select "First Book"' })
       )
       await user.click(
-        screen.getByRole("heading", { name: "Undownloaded Cloud Book" }).closest("li")!
+        screen.getByRole("heading", { name: "Second Book" }).closest("li")!
       )
 
       const selectionToolbar = screen.getByRole("toolbar", {
         name: "Selection actions",
       })
       expect(within(selectionToolbar).getByText("2 selected")).toBeInTheDocument()
-      // Both batch Delete and batch Tags remain enabled when selection includes an undownloaded cloud book
       expect(
         within(selectionToolbar).getByRole("button", { name: "Delete" })
       ).toBeEnabled()
@@ -228,19 +226,19 @@ describe("Bookshelf, Trash, and Import integration", () => {
       await waitFor(() => {
         expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
       })
-      expect(library.getBookTags(localBook.id)).toEqual([
-        { tag_id: "t-cloud-bind", value: null },
+      expect(library.getBookTags(firstBook.id)).toEqual([
+        { tag_id: "t-batch-bind", value: null },
       ])
-      expect(library.getBookTags(cloudBook.id)).toEqual([
-        { tag_id: "t-cloud-bind", value: null },
+      expect(library.getBookTags(secondBook.id)).toEqual([
+        { tag_id: "t-batch-bind", value: null },
       ])
 
       // Re-select both and confirm batch Delete archives both books
       await user.click(
-        screen.getByRole("button", { name: 'Select "Downloaded Book"' })
+        screen.getByRole("button", { name: 'Select "First Book"' })
       )
       await user.click(
-        screen.getByRole("heading", { name: "Undownloaded Cloud Book" }).closest("li")!
+        screen.getByRole("heading", { name: "Second Book" }).closest("li")!
       )
       await user.click(
         within(screen.getByRole("toolbar", { name: "Selection actions" })).getByRole(

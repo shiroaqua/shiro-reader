@@ -46,45 +46,6 @@ impl BookType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BookSyncState {
-    LocalOnly,
-    CloudSynced,
-}
-
-impl BookSyncState {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::LocalOnly => "local_only",
-            Self::CloudSynced => "cloud_synced",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "local_only" => Some(Self::LocalOnly),
-            "cloud_synced" => Some(Self::CloudSynced),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for BookSyncState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl std::str::FromStr for BookSyncState {
-    type Err = &'static str;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::parse(s).ok_or("invalid book sync state")
-    }
-}
-
-
 impl BookHash {
     pub const fn new(hash: blake3::Hash) -> Self {
         Self(hash)

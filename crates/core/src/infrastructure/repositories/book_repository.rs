@@ -30,7 +30,7 @@ use crate::{
             metadata_to_record, record_to_book, record_to_book_tag, record_to_bookmark,
             record_to_metadata, record_to_span, span_to_record,
         },
-        scalars::{DbBookAuthors, DbBookSyncState, DbBookType, DbFileSize, DbPageCount, DbTimestamp},
+        scalars::{DbBookAuthors, DbBookType, DbFileSize, DbPageCount, DbTimestamp},
         sqlite::sqlite_error,
     },
 };
@@ -398,9 +398,6 @@ pub(in crate::infrastructure::repositories) async fn apply_book_change_exec<E>(
     if fields.contains(BookFields::FILE_SIZE) {
         update.set_file_size(DbFileSize::try_new(entity.file_size()).map_err(map_other)?);
     }
-    if fields.contains(BookFields::SYNC_STATE) {
-        update.set_sync_state(DbBookSyncState(entity.sync_state()));
-    }
     if fields.contains(BookFields::GROUP_ID) {
         update.set_group_id(entity.group_id().map(GroupId::as_uuid));
     }
@@ -642,48 +639,6 @@ fn map_book_db_error(error: toasty::Error) -> BookRepositoryError {
     BookRepositoryError::Storage(error.into())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        domain::library::book::value_objects::{BookHash, BookSyncState, BookTitle, BookType},
-        infrastructure::db::pool::connect_library,
-    };
-
-    #[tokio::test]
-    async fn foreign_key_mapping_distinguishes_book_group_write_from_metadata_fk() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = connect_library(&dir.path().join("library.db")).await.unwrap();
-        let mut repo = SqliteBookRepository::new(db);
-
-        // create_book referencing a nonexistent group_id -> GroupNotFound.
-        let missing_group = GroupId::from_uuid(Uuid::now_v7());
-        let book = Book::new(
-            BookId::from_uuid(Uuid::now_v7()),
-            BookTitle::parse("Missing Group Book").unwrap(),
-            BookHash::new(blake3::hash(b"missing-group-book")),
-            BookType::EPUB,
-            128,
-            BookSyncState::LocalOnly,
-            Some(missing_group),
-        );
-        {
-            let mut tx = repo.begin_transaction().await.unwrap();
-            let err = tx.create_book(book).await.unwrap_err();
-            assert!(matches!(err, BookRepositoryError::GroupNotFound));
-        }
-
-        // create_metadata referencing a nonexistent book_id -> Storage, not GroupNotFound.
-        let missing_book_id = BookId::from_uuid(Uuid::now_v7());
-        let metadata = BookMetadata::empty(missing_book_id);
-        {
-            let mut tx = repo.begin_transaction().await.unwrap();
-            let err = tx.create_metadata(metadata).await.unwrap_err();
-            assert!(matches!(err, BookRepositoryError::Storage(_)));
-        }
-    }
-}
-
 async fn find_bookmark_by_id(
     executor: &mut impl Executor,
     id: &BookmarkId,
@@ -793,4 +748,45 @@ fn map_span_db_error(error: toasty::Error) -> BookRepositoryError {
         return BookRepositoryError::NotFound;
     }
     BookRepositoryError::Storage(error.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        domain::library::book::value_objects::{BookHash, BookTitle, BookType},
+        infrastructure::db::pool::connect_library,
+    };
+
+    #[tokio::test]
+    async fn foreign_key_mapping_distinguishes_book_group_write_from_metadata_fk() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = connect_library(&dir.path().join("library.db")).await.unwrap();
+        let mut repo = SqliteBookRepository::new(db);
+
+        // create_book referencing a nonexistent group_id -> GroupNotFound.
+        let missing_group = GroupId::from_uuid(Uuid::now_v7());
+        let book = Book::new(
+            BookId::from_uuid(Uuid::now_v7()),
+            BookTitle::parse("Missing Group Book").unwrap(),
+            BookHash::new(blake3::hash(b"missing-group-book")),
+            BookType::EPUB,
+            128,
+            Some(missing_group),
+        );
+        {
+            let mut tx = repo.begin_transaction().await.unwrap();
+            let err = tx.create_book(book).await.unwrap_err();
+            assert!(matches!(err, BookRepositoryError::GroupNotFound));
+        }
+
+        // create_metadata referencing a nonexistent book_id -> Storage, not GroupNotFound.
+        let missing_book_id = BookId::from_uuid(Uuid::now_v7());
+        let metadata = BookMetadata::empty(missing_book_id);
+        {
+            let mut tx = repo.begin_transaction().await.unwrap();
+            let err = tx.create_metadata(metadata).await.unwrap_err();
+            assert!(matches!(err, BookRepositoryError::Storage(_)));
+        }
+    }
 }

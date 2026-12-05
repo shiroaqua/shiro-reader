@@ -33,7 +33,6 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.book.count_one": "{count} book",
   "local.book.count": "{count} books",
   "local.book.import": "Import book",
-  "local.book.not_downloaded": "Not downloaded",
   "local.book.title": "Book title",
   "local.book.rename": "Rename",
   "local.book.properties": "Properties",
@@ -303,8 +302,6 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.reader.action.open_new_window": "Open in New Window",
   "local.reader.error.book_not_found": "Book not found.",
   "local.reader.error.book_file_not_found": "Book file not found.",
-  "local.reader.error.book_file_not_downloaded":
-    "The book file has not been downloaded to this device.",
   "local.reader.error.runtime_not_ready":
     "The library runtime is not ready. Resolve the startup error first.",
   "local.reader.error.session_not_found":

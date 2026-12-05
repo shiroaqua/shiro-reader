@@ -17,12 +17,6 @@ pub struct GroupTreeNodeOutput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ArchivedGroupPreviewBookDto {
-    pub id: String,
-    pub has_local_file: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchivedGroupDto {
     pub id: String,
     pub name: String,
@@ -32,5 +26,5 @@ pub struct ArchivedGroupDto {
     pub archived_at: String,
     pub child_group_count: u64,
     pub book_count: u64,
-    pub preview_books: Vec<ArchivedGroupPreviewBookDto>,
+    pub preview_book_ids: Vec<String>,
 }

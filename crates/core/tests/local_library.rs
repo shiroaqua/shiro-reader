@@ -10,17 +10,13 @@ use shiro_core::{
         book::{
             commands::BookCommand,
             dto::{
-                ArchivedItemDto, BookFileDescriptor, BookSyncState, BookmarkLocatorDto,
-                EpubPointTargetDto, EpubRangeTargetDto, HighlightAppearanceDto,
-                HighlightLocatorDto, HighlightStyleDto, NormalizedRectDto, PdfDestDto,
-                PdfPageRectsDto, PdfSelectionTargetDto,
+                ArchivedItemDto, BookFileDescriptor, BookmarkLocatorDto, EpubPointTargetDto,
+                EpubRangeTargetDto, HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
+                NormalizedRectDto, PdfDestDto, PdfPageRectsDto, PdfSelectionTargetDto,
             },
             errors::{BookApplicationError, BookmarkApplicationError},
             file::{errors::BookFileApplicationError, service::BookFileService},
-            queries::{
-                GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookNavigationQuery,
-                OpenBookFileRangeQuery,
-            },
+            queries::{GetBookCoverQuery, GetBookFileDescriptorQuery},
         },
         context::LibraryContext,
         errors::LibraryApplicationError,
@@ -170,8 +166,6 @@ async fn local_library_operates_without_identity_or_axum_and_persists_across_res
         .expect("pdf book in bookshelf");
     assert_eq!(pdf_book.book_type, "PDF");
     assert_eq!(pdf_book.file_size, pdf_bytes.len() as u64);
-    assert_eq!(pdf_book.sync_state, BookSyncState::LocalOnly);
-    assert!(pdf_book.has_local_file);
 
     let epub_book = bookshelf
         .iter()
@@ -179,8 +173,6 @@ async fn local_library_operates_without_identity_or_axum_and_persists_across_res
         .expect("epub book in bookshelf");
     assert_eq!(epub_book.book_type, "EPUB");
     assert_eq!(epub_book.file_size, epub_bytes.len() as u64);
-    assert_eq!(epub_book.sync_state, BookSyncState::LocalOnly);
-    assert!(epub_book.has_local_file);
 
     // Verify EPUB cover is the real embedded 128x192 PNG cover.
     let (epub_cover, epub_mime) = read_cover_bytes(&library, &epub_book_id).await;
@@ -2079,16 +2071,14 @@ impl InvalidationSink for RecordingInvalidationSink {
 }
 
 #[tokio::test]
-async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descriptor_end_to_end() {
-    use shiro_core::{
-        infrastructure::{
-            db::pool::connect_library,
-            repositories::{
-                book_repository::SqliteBookRepository, group_repository::SqliteGroupRepository,
-                tag_repository::SqliteTagRepository,
-            },
-            storage::book_file_storage::LocalBookFileStorage,
+async fn book_lifecycle_invalidation_sink_restyle_merge_and_file_descriptor_end_to_end() {
+    use shiro_core::infrastructure::{
+        db::pool::connect_library,
+        repositories::{
+            book_repository::SqliteBookRepository, group_repository::SqliteGroupRepository,
+            tag_repository::SqliteTagRepository,
         },
+        storage::book_file_storage::LocalBookFileStorage,
     };
     use std::{sync::Arc, time::Duration};
     use uuid::Uuid;
@@ -2120,10 +2110,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     .unwrap();
 
     let sink = RecordingInvalidationSink::default();
-    let book_files = Arc::new(BookFileService::with_invalidation_sink(
-        storage,
-        sink.clone(),
-    ));
+    let book_files = Arc::new(BookFileService::new(storage));
     let ctx = LibraryContext::with_invalidation_sink(
         db.clone(),
         SqliteBookRepository::new(db.clone()),
@@ -2133,110 +2120,69 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
         sink.clone(),
     );
 
-    // 1. register_cloud_book creates a CloudSynced book with no local physical file.
-    let cloud_id_str = Uuid::now_v7().to_string();
-    let cloud_id = BookId::parse(&cloud_id_str).unwrap();
+    // 1. Uploading the PDF file emits no invalidation; BookCommand::Add creates the book and emits BookAdded.
+    let pdf_len = pdf_bytes.len() as u64;
+    ctx.book_file_service()
+        .upload_book_file(pdf_hash_hex.clone(), pdf_len, Cursor::new(pdf_bytes))
+        .await
+        .unwrap();
+    assert!(sink.drain().is_empty());
+
+    let book_id_str = Uuid::now_v7().to_string();
+    let book_id = BookId::parse(&book_id_str).unwrap();
     ctx.book_command_service()
-        .execute(BookCommand::RegisterCloud {
-            id: cloud_id_str.clone(),
-            title: "Cloud Synced PDF".into(),
+        .execute(BookCommand::Add {
+            id: book_id_str.clone(),
+            title: "Sample PDF".into(),
             file_hash: pdf_hash_hex.clone(),
-            book_type: BookType::PDF,
-            file_size: pdf_bytes.len() as u64,
-            page_count: Some(10),
             group_id: None,
-            subtitle: Some("Remote Subtitle".into()),
-            authors: vec!["Cloud Author".into()],
-            publisher: None,
-            published_date: None,
-            language: None,
-            description: None,
-            identifier: None,
         })
         .await
-        .expect("register cloud book without local file");
+        .expect("add pdf book");
     assert_eq!(
         sink.drain(),
         vec![LibraryInvalidation::BookAdded {
-            book_id: cloud_id.clone(),
+            book_id: book_id.clone(),
             has_tags: false,
         }]
     );
 
     let shelf = ctx.book_query_service().project_bookshelf().await.unwrap();
     assert_eq!(shelf.len(), 1);
-    assert_eq!(shelf[0].id, cloud_id_str);
-    assert_eq!(shelf[0].sync_state, BookSyncState::CloudSynced);
-    assert!(!shelf[0].has_local_file);
+    assert_eq!(shelf[0].id, book_id_str);
     assert_eq!(shelf[0].book_type, "PDF");
-    assert_eq!(shelf[0].file_size, pdf_bytes.len() as u64);
+    assert_eq!(shelf[0].file_size, pdf_len);
 
     let detail = ctx
         .book_query_service()
-        .project_book_detail(cloud_id.clone())
+        .project_book_detail(book_id.clone())
         .await
         .unwrap()
-        .expect("cloud book detail");
-    assert_eq!(detail.sync_state, BookSyncState::CloudSynced);
-    assert!(!detail.has_local_file);
-    assert_eq!(detail.metadata.page_count, Some(10));
-    assert_eq!(detail.metadata.subtitle.as_deref(), Some("Remote Subtitle"));
+        .expect("book detail");
+    assert_eq!(detail.title, "Sample PDF");
+    assert_eq!(detail.metadata.book_type, "PDF");
+    assert_eq!(detail.metadata.file_size, pdf_len);
 
-    // O(1) get_book_file_descriptor succeeds with has_local_file == false; file stream calls return NotDownloaded (2109).
+    // O(1) get_book_file_descriptor and open_book_file_range work seamlessly.
     let desc = ctx
         .book_query_service()
         .get_book_file_descriptor(GetBookFileDescriptorQuery {
-            id: cloud_id_str.clone(),
+            id: book_id_str.clone(),
         })
         .await
         .unwrap();
     assert_eq!(
         desc,
         BookFileDescriptor {
-            title: "Cloud Synced PDF".into(),
+            title: "Sample PDF".into(),
             file_hash: pdf_hash_obj,
             book_type: BookType::PDF,
-            file_size: pdf_bytes.len() as u64,
-            sync_state: BookSyncState::CloudSynced,
+            file_size: pdf_len,
             is_archived: false,
-            has_local_file: false,
         }
     );
-    assert!(matches!(
-        ctx.book_query_service()
-            .open_book_file_range(OpenBookFileRangeQuery {
-                id: cloud_id_str.clone(),
-                offset: 0,
-                length: None,
-            })
-            .await,
-        Err(LibraryApplicationError::BookFile(
-            BookFileApplicationError::NotDownloaded
-        ))
-    ));
-    assert!(matches!(
-        ctx.book_query_service()
-            .get_cover(GetBookCoverQuery {
-                id: cloud_id_str.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::BookFile(
-            BookFileApplicationError::NotDownloaded
-        ))
-    ));
-    assert!(matches!(
-        ctx.book_query_service()
-            .get_book_navigation(GetBookNavigationQuery {
-                id: cloud_id_str.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::BookFile(
-            BookFileApplicationError::NotDownloaded
-        ))
-    ));
 
-    // 2. Undownloaded CloudSynced book supports tags, bookmarks, highlights (using DB page_count guard),
-    //    AND archive/restore without requiring the physical file locally!
+    // 2. Book supports tags, bookmarks, highlights (including restyle merge), and archive/restore.
     let tag_id = Uuid::now_v7().to_string();
     ctx.tag_command_service()
         .execute(TagCommand::Define {
@@ -2251,7 +2197,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
         .unwrap();
     ctx.tag_command_service()
         .execute(TagCommand::BindBook {
-            book_id: cloud_id_str.clone(),
+            book_id: book_id_str.clone(),
             tag_id: tag_id.clone(),
             value: None,
         })
@@ -2262,37 +2208,37 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     ctx.book_command_service()
         .execute(BookCommand::AddBookmark {
             id: bm_id.clone(),
-            book_id: cloud_id_str.clone(),
+            book_id: book_id_str.clone(),
             locator: BookmarkLocatorDto::Pdf {
-                page_index: 9,
+                page_index: 0,
                 target: PdfDestDto::PageOnly,
             },
-            progression: Some(0.9),
-            label: Some("Cloud BM".into()),
+            progression: Some(0.5),
+            label: Some("PDF BM".into()),
         })
         .await
-        .expect("bookmark on undownloaded cloud book");
-    // Out-of-bounds page_index >= 10 rejected purely from SQLite book_metadata.page_count!
+        .expect("bookmark on pdf book");
     assert!(matches!(
         ctx.book_command_service()
             .execute(BookCommand::AddBookmark {
                 id: Uuid::now_v7().to_string(),
-                book_id: cloud_id_str.clone(),
-                locator: BookmarkLocatorDto::Pdf {
-                    page_index: 10,
-                    target: PdfDestDto::PageOnly,
+                book_id: book_id_str.clone(),
+                locator: BookmarkLocatorDto::Epub {
+                    spine_index: Some(0),
+                    href: "OEBPS/ch1.xhtml".into(),
+                    target: EpubPointTargetDto::UnitOffset { offset: 0.25 },
                 },
                 progression: None,
                 label: None,
             })
             .await,
         Err(LibraryApplicationError::Book(
-            BookApplicationError::InvalidPdfDestination
+            BookApplicationError::LocatorFormatMismatch
         ))
     ));
 
     let shared_pdf_loc = HighlightLocatorDto::Pdf {
-        page_index: 1,
+        page_index: 0,
         target: PdfSelectionTargetDto {
             rects: vec![NormalizedRectDto {
                 left: 0.1,
@@ -2307,7 +2253,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     ctx.book_command_service()
         .execute(BookCommand::AddHighlight {
             id: hl_yellow_id.clone(),
-            book_id: cloud_id_str.clone(),
+            book_id: book_id_str.clone(),
             locator: shared_pdf_loc.clone(),
             progression: Some(0.2),
             quote: "Quote".into(),
@@ -2322,7 +2268,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     ctx.book_command_service()
         .execute(BookCommand::AddHighlight {
             id: hl_caller_id.clone(),
-            book_id: cloud_id_str.clone(),
+            book_id: book_id_str.clone(),
             locator: shared_pdf_loc,
             progression: Some(0.2),
             quote: "Quote".into(),
@@ -2337,7 +2283,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     // Restyle hl_caller_id onto the existing yellow appearance -> keeps hl_caller_id and removes hl_yellow_id!
     ctx.book_command_service()
         .execute(BookCommand::RestyleHighlight {
-            book_id: cloud_id_str.clone(),
+            book_id: book_id_str.clone(),
             highlight_id: hl_caller_id.clone(),
             appearance: HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
@@ -2348,7 +2294,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
         .expect("restyle merge preserves caller highlight_id");
     let highlights = ctx
         .book_query_service()
-        .project_book_highlights(cloud_id.clone())
+        .project_book_highlights(book_id.clone())
         .await
         .unwrap();
     assert_eq!(highlights.len(), 1);
@@ -2357,98 +2303,16 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
 
     let _ = sink.drain();
 
-    // Archiving an undownloaded CloudSynced book succeeds, preserves CloudSynced, and emits BooksArchived!
     ctx.book_command_service()
         .execute(BookCommand::Archive {
-            ids: vec![cloud_id_str.clone()],
+            ids: vec![book_id_str.clone()],
         })
         .await
         .unwrap();
     assert_eq!(
         sink.drain(),
         vec![LibraryInvalidation::BooksArchived {
-            book_ids: vec![cloud_id.clone()],
-        }]
-    );
-    let archived_undownloaded = ctx
-        .book_query_service()
-        .project_archived_items()
-        .await
-        .unwrap();
-    assert_eq!(archived_undownloaded.len(), 1);
-    let ArchivedItemDto::Book(ref archived_undownloaded_book) = archived_undownloaded[0] else {
-        panic!("expected archived book item");
-    };
-    assert_eq!(
-        archived_undownloaded_book.book.sync_state,
-        BookSyncState::CloudSynced
-    );
-    assert!(!archived_undownloaded_book.book.has_local_file);
-
-    // Restoring the undownloaded CloudSynced book returns it to Bookshelf with CloudSynced & !has_local_file.
-    ctx.book_command_service()
-        .execute(BookCommand::Restore {
-            id: cloud_id_str.clone(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        sink.drain(),
-        vec![LibraryInvalidation::BookRestored {
-            book_id: cloud_id.clone(),
-        }]
-    );
-    let restored_undownloaded = &ctx
-        .book_query_service()
-        .project_bookshelf()
-        .await
-        .unwrap()[0];
-    assert_eq!(restored_undownloaded.sync_state, BookSyncState::CloudSynced);
-    assert!(!restored_undownloaded.has_local_file);
-
-    // 3. Uploading matching <hash>.book emits BookFileStored and flips has_local_file to true!
-    ctx.book_file_service()
-        .upload_book_file(
-            pdf_hash_hex.clone(),
-            pdf_bytes.len() as u64,
-            Cursor::new(pdf_bytes),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        sink.drain(),
-        vec![LibraryInvalidation::BookFileStored {
-            file_hash: pdf_hash_obj,
-        }]
-    );
-    assert!(
-        ctx.book_query_service()
-            .project_bookshelf()
-            .await
-            .unwrap()[0]
-            .has_local_file
-    );
-
-    // Idempotent mark_book_cloud_synced on already-CloudSynced book emits NO invalidation!
-    ctx.book_command_service()
-        .execute(BookCommand::MarkCloudSynced {
-            id: cloud_id_str.clone(),
-        })
-        .await
-        .unwrap();
-    assert!(sink.drain().is_empty());
-
-    // Archiving now succeeds and preserves CloudSynced!
-    ctx.book_command_service()
-        .execute(BookCommand::Archive {
-            ids: vec![cloud_id_str.clone()],
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        sink.drain(),
-        vec![LibraryInvalidation::BooksArchived {
-            book_ids: vec![cloud_id.clone()],
+            book_ids: vec![book_id.clone()],
         }]
     );
     let archived = ctx
@@ -2457,115 +2321,32 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
         .await
         .unwrap();
     assert_eq!(archived.len(), 1);
-    let ArchivedItemDto::Book(ref archived_book) = archived[0] else {
-        panic!("expected archived book item");
-    };
-    assert_eq!(archived_book.book.sync_state, BookSyncState::CloudSynced);
-    assert!(archived_book.book.has_local_file);
+    assert!(matches!(archived[0], ArchivedItemDto::Book(_)));
 
-    // mark_book_cloud_synced on archived book fails with AlreadyArchived (2009).
-    assert!(matches!(
-        ctx.book_command_service()
-            .execute(BookCommand::MarkCloudSynced {
-                id: cloud_id_str.clone(),
-            })
-            .await,
-        Err(LibraryApplicationError::Book(
-            BookApplicationError::AlreadyArchived
-        ))
-    ));
-    assert!(sink.drain().is_empty());
+    let archived_desc = ctx
+        .book_query_service()
+        .get_book_file_descriptor(GetBookFileDescriptorQuery {
+            id: book_id_str.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(archived_desc.is_archived);
 
-    // Restoring while CloudSynced keeps CloudSynced; archiving again then downgrading via mark_book_local_only
-    // while archived emits BookSyncStateChanged and subsequently restores as LocalOnly!
     ctx.book_command_service()
         .execute(BookCommand::Restore {
-            id: cloud_id_str.clone(),
+            id: book_id_str.clone(),
         })
         .await
         .unwrap();
     assert_eq!(
         sink.drain(),
         vec![LibraryInvalidation::BookRestored {
-            book_id: cloud_id.clone(),
+            book_id: book_id.clone(),
         }]
     );
     assert_eq!(
-        ctx.book_query_service()
-            .project_bookshelf()
-            .await
-            .unwrap()[0]
-            .sync_state,
-        BookSyncState::CloudSynced
-    );
-
-    ctx.book_command_service()
-        .execute(BookCommand::Archive {
-            ids: vec![cloud_id_str.clone()],
-        })
-        .await
-        .unwrap();
-    let _ = sink.drain();
-
-    ctx.book_command_service()
-        .execute(BookCommand::MarkLocalOnly {
-            id: cloud_id_str.clone(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        sink.drain(),
-        vec![LibraryInvalidation::BookSyncStateChanged {
-            book_id: cloud_id.clone(),
-        }]
-    );
-    // Idempotent second mark_book_local_only emits NO invalidation.
-    ctx.book_command_service()
-        .execute(BookCommand::MarkLocalOnly {
-            id: cloud_id_str.clone(),
-        })
-        .await
-        .unwrap();
-    assert!(sink.drain().is_empty());
-
-    let archived_desc = ctx
-        .book_query_service()
-        .get_book_file_descriptor(GetBookFileDescriptorQuery {
-            id: cloud_id_str.clone(),
-        })
-        .await
-        .unwrap();
-    assert!(archived_desc.is_archived);
-    assert_eq!(archived_desc.sync_state, BookSyncState::LocalOnly);
-
-    ctx.book_command_service()
-        .execute(BookCommand::Restore {
-            id: cloud_id_str.clone(),
-        })
-        .await
-        .unwrap();
-    let _ = sink.drain();
-    assert_eq!(
-        ctx.book_query_service()
-            .project_bookshelf()
-            .await
-            .unwrap()[0]
-            .sync_state,
-        BookSyncState::LocalOnly
-    );
-
-    // Promote LocalOnly -> CloudSynced while active emits BookSyncStateChanged!
-    ctx.book_command_service()
-        .execute(BookCommand::MarkCloudSynced {
-            id: cloud_id_str.clone(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        sink.drain(),
-        vec![LibraryInvalidation::BookSyncStateChanged {
-            book_id: cloud_id.clone(),
-        }]
+        ctx.book_query_service().project_bookshelf().await.unwrap().len(),
+        1
     );
 
     // Verify remaining write commands emit expected invalidation sequence.
@@ -2612,7 +2393,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
         .unwrap();
     ctx.book_command_service()
         .execute(BookCommand::ChangeBookmarkLabel {
-            book_id: cloud_id_str.clone(),
+            book_id: book_id_str.clone(),
             bookmark_id: bm_id.clone(),
             label: "Relabeled".into(),
         })
@@ -2620,21 +2401,21 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
         .unwrap();
     ctx.book_command_service()
         .execute(BookCommand::ClearBookmarkLabel {
-            book_id: cloud_id_str.clone(),
+            book_id: book_id_str.clone(),
             bookmark_id: bm_id.clone(),
         })
         .await
         .unwrap();
     ctx.book_command_service()
         .execute(BookCommand::RemoveBookmark {
-            book_id: cloud_id_str.clone(),
+            book_id: book_id_str.clone(),
             bookmark_id: bm_id,
         })
         .await
         .unwrap();
     ctx.book_command_service()
         .execute(BookCommand::RemoveHighlight {
-            book_id: cloud_id_str.clone(),
+            book_id: book_id_str.clone(),
             highlight_id: hl_caller_id,
         })
         .await
@@ -2675,7 +2456,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
         .unwrap();
     ctx.tag_command_service()
         .execute(TagCommand::UnbindBook {
-            book_id: cloud_id_str.clone(),
+            book_id: book_id_str,
             tag_id: tag_id.clone(),
         })
         .await
@@ -2703,9 +2484,6 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     assert_eq!(
         sink.drain(),
         vec![
-            LibraryInvalidation::BookFileStored {
-                file_hash: epub_hash_obj,
-            },
             LibraryInvalidation::BookAdded {
                 book_id: local_id.clone(),
                 has_tags: false,
@@ -2717,22 +2495,22 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
                 book_id: local_id.clone(),
             },
             LibraryInvalidation::BookBookmarksChanged {
-                book_id: cloud_id.clone(),
+                book_id: book_id.clone(),
             },
             LibraryInvalidation::BookBookmarksChanged {
-                book_id: cloud_id.clone(),
+                book_id: book_id.clone(),
             },
             LibraryInvalidation::BookBookmarksChanged {
-                book_id: cloud_id.clone(),
+                book_id: book_id.clone(),
             },
             LibraryInvalidation::BookHighlightsChanged {
-                book_id: cloud_id.clone(),
+                book_id: book_id.clone(),
             },
             LibraryInvalidation::TagTreeChanged,
             LibraryInvalidation::TagTreeChanged,
             LibraryInvalidation::TagTreeChanged,
             LibraryInvalidation::TagTreeChanged,
-            LibraryInvalidation::BookTagBindingsChanged { book_id: cloud_id },
+            LibraryInvalidation::BookTagBindingsChanged { book_id },
             LibraryInvalidation::TagUndefined,
             LibraryInvalidation::BooksArchived {
                 book_ids: vec![local_id.clone()],
@@ -3229,25 +3007,14 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
         .await
         .unwrap();
 
-    // Add an undownloaded CloudSynced book into Child -> archive_group(Target) archives the whole
-    // subtree regardless of local file download status!
-    let cloud_id = Uuid::now_v7().to_string();
+    // Add a 3rd book into Child -> archive_group(Target) archives the whole subtree.
+    let child_book_id = Uuid::now_v7().to_string();
     book_cmd
-        .execute(BookCommand::RegisterCloud {
-            id: cloud_id.clone(),
-            title: "Cloud Undownloaded".into(),
-            file_hash: "c".repeat(64),
-            book_type: BookType::EPUB,
-            file_size: 1024,
-            page_count: None,
+        .execute(BookCommand::Add {
+            id: child_book_id.clone(),
+            title: "Child Book".into(),
+            file_hash: epub_hash.clone(),
             group_id: Some(child_id.clone()),
-            subtitle: None,
-            authors: Vec::new(),
-            publisher: None,
-            published_date: None,
-            language: None,
-            description: None,
-            identifier: None,
         })
         .await
         .unwrap();
@@ -3271,13 +3038,13 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
     assert_eq!(archived_book_id_strs.len(), 3);
     assert!(archived_book_id_strs.contains(&b1_id));
     assert!(archived_book_id_strs.contains(&b2_id));
-    assert!(archived_book_id_strs.contains(&cloud_id));
+    assert!(archived_book_id_strs.contains(&child_book_id));
 
-    // Archived Target, Child, b1, b2, and cloud_id are all hidden from active projections.
+    // Archived Target, Child, b1, b2, and child_book_id are all hidden from active projections.
     assert!(book_query.project_bookshelf().await.unwrap().is_empty());
     assert!(tag_query.project_bookshelf_tag_index().await.unwrap().is_empty());
 
-    // ArchivedItems contains Target (with child_group_count=1, book_count=3), plus independent b_ind & g_ind (NOT Child, NOT b1/b2/cloud_id).
+    // ArchivedItems contains Target (with child_group_count=1, book_count=3), plus independent b_ind & g_ind (NOT Child, NOT b1/b2/child_book_id).
     let recycled = book_query.project_archived_items().await.unwrap();
     assert_eq!(recycled.len(), 3);
     assert!(recycled.iter().any(|item| matches!(
@@ -3286,11 +3053,10 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
             if g.id == target_id
                 && g.child_group_count == 1
                 && g.book_count == 3
-                && g.preview_books.len() == 3
-                && g.preview_books[0].id == b1_id
-                && g.preview_books[0].has_local_file
-                && g.preview_books.iter().any(|p| p.id == b2_id && p.has_local_file)
-                && g.preview_books.iter().any(|p| p.id == cloud_id && !p.has_local_file)
+                && g.preview_book_ids.len() == 3
+                && g.preview_book_ids[0] == b1_id
+                && g.preview_book_ids.iter().any(|id| id == &b2_id)
+                && g.preview_book_ids.iter().any(|id| id == &child_book_id)
     )));
     assert!(recycled.iter().any(|item| matches!(
         item,
@@ -3298,7 +3064,7 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
             if g.id == g_ind_id
                 && g.child_group_count == 0
                 && g.book_count == 0
-                && g.preview_books.is_empty()
+                && g.preview_book_ids.is_empty()
     )));
     assert!(recycled.iter().any(|item| matches!(
         item,

@@ -931,16 +931,17 @@ describe("BookPropertiesDialog integration", () => {
     })
   })
 
-  it("disables Edit while book_detail snapshot is pending, skips cover request when !has_local_file, and loads cover once uploaded", async () => {
-    const library = new FakeLibrary()
-    const cloudBook = library.registerCloudBook({
-      id: "b-cloud-prop",
-      title: "Cloud Prop Book",
+  it("disables Edit while book_detail snapshot is pending and enables Edit once resolved", async () => {
+    const book = makeBook({
+      id: "b-pending-prop",
+      title: "Pending Prop Book",
       file_hash: "deadbeef".repeat(8),
-      metadata: {
-        publisher: "Cloud Press",
-      },
     })
+    const meta = makeBookMetadata({
+      book_id: book.id,
+      publisher: "Sample Press",
+    })
+    const library = new FakeLibrary().seedBooks([book]).seedMetadata([meta])
     tauriTestHost.attachLibrary(library)
 
     // Hold initial book_detail subscription in-flight briefly to verify loading skeleton & disabled Edit button
@@ -958,7 +959,7 @@ describe("BookPropertiesDialog integration", () => {
 
     renderWithProviders(
       <BookPropertiesDialog
-        book={cloudBook}
+        book={book}
         open
         onOpenChange={() => {}}
       />
@@ -966,24 +967,14 @@ describe("BookPropertiesDialog integration", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "Book Details" })
     expect(within(dialog).getByRole("button", { name: "Edit" })).toBeDisabled()
-    expect(dialog.querySelector("img")).toBeNull()
+    expect(dialog.querySelector("img")).not.toBeNull()
 
     await act(async () => {
       releaseDetailSubscribe()
     })
 
-    expect(await within(dialog).findByText("Cloud Press")).toBeInTheDocument()
+    expect(await within(dialog).findByText("Sample Press")).toBeInTheDocument()
     expect(within(dialog).getByRole("button", { name: "Edit" })).toBeEnabled()
-    // Still !has_local_file -> no cover <img> rendered
-    expect(dialog.querySelector("img")).toBeNull()
-
-    // Simulate background file download completion -> cover <img> mounts automatically!
-    act(() => {
-      library.uploadBookFile(cloudBook.file_hash)
-    })
-    await waitFor(() => {
-      expect(dialog.querySelector("img")).not.toBeNull()
-    })
   })
 
   it("returns from Edit Metadata to Book Details on first Escape and closes on second Escape, and enforces the 64-author limit", async () => {

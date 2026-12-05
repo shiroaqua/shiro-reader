@@ -24,8 +24,7 @@ use crate::{
         book::file::errors::BookFileApplicationError,
         errors::LibraryApplicationError,
         ports::{
-            BookFileStorageError, BookFileStore, CoverByteStream, InvalidationSink,
-            LibraryInvalidation, NoopInvalidationSink, OpenedBookFile,
+            BookFileStorageError, BookFileStore, CoverByteStream, OpenedBookFile,
         },
     },
     domain::library::book::{navigation::BookNavigation, value_objects::BookType},
@@ -114,40 +113,24 @@ impl fmt::Display for SizeMismatchError {
 
 impl std::error::Error for SizeMismatchError {}
 
-pub struct BookFileService<F, S = NoopInvalidationSink> {
+pub struct BookFileService<F> {
     storage: F,
     uploading: Arc<DashMap<Hash, UploadLease>>,
     next_lease_id: AtomicU64,
     timeout_policy: UploadTimeoutPolicy,
-    invalidation_sink: S,
 }
 
-impl<F: BookFileStore> BookFileService<F, NoopInvalidationSink> {
+impl<F: BookFileStore> BookFileService<F> {
     pub fn new(storage: F) -> Self {
         Self::with_timeout_policy(storage, UploadTimeoutPolicy::default())
     }
 
     pub fn with_timeout_policy(storage: F, timeout_policy: UploadTimeoutPolicy) -> Self {
-        Self::with_options(storage, timeout_policy, NoopInvalidationSink)
-    }
-}
-
-impl<F: BookFileStore, S: InvalidationSink> BookFileService<F, S> {
-    pub fn with_invalidation_sink(storage: F, invalidation_sink: S) -> Self {
-        Self::with_options(storage, UploadTimeoutPolicy::default(), invalidation_sink)
-    }
-
-    pub fn with_options(
-        storage: F,
-        timeout_policy: UploadTimeoutPolicy,
-        invalidation_sink: S,
-    ) -> Self {
         Self {
             storage,
             uploading: Arc::new(DashMap::new()),
             next_lease_id: AtomicU64::new(1),
             timeout_policy,
-            invalidation_sink,
         }
     }
 
@@ -189,13 +172,7 @@ impl<F: BookFileStore, S: InvalidationSink> BookFileService<F, S> {
         );
 
         match self.storage.import(&guard.hash, exact_reader).await {
-            Ok(()) => {
-                let file_hash = guard.hash;
-                drop(guard);
-                self.invalidation_sink
-                    .invalidate(LibraryInvalidation::BookFileStored { file_hash });
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(BookFileStorageError::Io(err)) => {
                 if err
                     .get_ref()
@@ -214,9 +191,7 @@ impl<F: BookFileStore, S: InvalidationSink> BookFileService<F, S> {
             Err(err) => Err(err.into()),
         }
     }
-}
 
-impl<F: BookFileStore, S> BookFileService<F, S> {
     pub fn has_book_file(&self, hash: &Hash) -> bool {
         self.storage.contains(hash)
     }

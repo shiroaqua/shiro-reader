@@ -21,7 +21,6 @@ import type {
   BookDetail,
   BookGroup,
   BookMetadata,
-  BookSyncState,
   BookTag,
   BookTagIndexEntry,
   EditableBookMetadata,
@@ -60,20 +59,6 @@ function normalizeBookFormat(bookType: string): BookFormat {
   return bookType.toUpperCase() === "PDF" ? "PDF" : "EPUB"
 }
 
-export interface RegisterCloudBookInput {
-  readonly id?: string | undefined
-  readonly title?: string | undefined
-  readonly file_hash?: string | undefined
-  readonly book_type?: BookFormat | undefined
-  readonly file_size?: number | undefined
-  readonly page_count?: number | null | undefined
-  readonly group_id?: string | null | undefined
-  readonly created_at?: string | undefined
-  readonly updated_at?: string | undefined
-  readonly metadata?: Partial<BookMetadata> | undefined
-  readonly tags?: readonly BookTag[] | undefined
-}
-
 export class FakeLibrary implements LibraryRegionProvider {
   private books = new Map<string, Book>()
   private metadata = new Map<string, BookMetadata>()
@@ -88,7 +73,6 @@ export class FakeLibrary implements LibraryRegionProvider {
   private bindings = new Map<string, Map<string, BookTag>>()
   private bookmarks = new Map<string, BookmarkItem[]>()
   private highlights = new Map<string, HighlightItem[]>()
-  private localFileHashes = new Set<string>()
   private regionHost: RegionHostController | null = null
   private importListeners = new Set<ImportListener>()
   private errorListeners = new Set<RustErrorListener>()
@@ -124,19 +108,11 @@ export class FakeLibrary implements LibraryRegionProvider {
     const affectedRegions: LibraryRegion[] = [{ kind: "bookshelf" }]
     for (const book of items) {
       const bookType = normalizeBookFormat(book.book_type)
-      const hasLocalFile = book.has_local_file ?? true
       const normalized: Book = {
         ...book,
         book_type: bookType,
         file_size: book.file_size ?? 1_048_576,
-        sync_state: book.sync_state ?? "local_only",
-        has_local_file: hasLocalFile,
         group_id: book.group_id ?? null,
-      }
-      if (hasLocalFile) {
-        this.localFileHashes.add(normalized.file_hash)
-      } else {
-        this.localFileHashes.delete(normalized.file_hash)
       }
       this.books.set(normalized.id, normalized)
       if (!this.metadata.has(normalized.id)) {
@@ -179,19 +155,11 @@ export class FakeLibrary implements LibraryRegionProvider {
   seedArchive(items: readonly ArchivedBook[]): this {
     const affectedRegions: LibraryRegion[] = [{ kind: "archived_items" }]
     for (const item of items) {
-      const hasLocalFile = item.has_local_file ?? true
       const normalized: ArchivedBook = {
         ...item,
         book_type: normalizeBookFormat(item.book_type),
         file_size: item.file_size ?? 1_048_576,
-        sync_state: item.sync_state ?? "local_only",
-        has_local_file: hasLocalFile,
         group_id: item.group_id ?? null,
-      }
-      if (hasLocalFile) {
-        this.localFileHashes.add(normalized.file_hash)
-      } else {
-        this.localFileHashes.delete(normalized.file_hash)
       }
       this.archive.set(normalized.id, normalized)
       affectedRegions.push({ kind: "book_detail", bookId: normalized.id })
@@ -272,16 +240,11 @@ export class FakeLibrary implements LibraryRegionProvider {
     metadataOverrides?: Partial<BookMetadata>
   ): Book {
     const imported = makeBook({
-      sync_state: "local_only",
-      has_local_file: true,
       ...bookOverrides,
     })
-    this.localFileHashes.add(imported.file_hash)
     const normalized: Book = {
       ...imported,
       book_type: normalizeBookFormat(imported.book_type),
-      has_local_file: true,
-      sync_state: "local_only",
     }
     this.books.set(normalized.id, normalized)
     this.metadata.set(normalized.id, {
@@ -305,171 +268,6 @@ export class FakeLibrary implements LibraryRegionProvider {
       { kind: "book_detail", bookId: normalized.id },
     ])
     return { ...normalized }
-  }
-
-  registerCloudBook(input: RegisterCloudBookInput = {}): Book {
-    const id = input.id ?? nextId("cloud-book")
-    const timestamp = input.updated_at ?? "2026-01-15T10:00:00.000Z"
-    const fileHash = input.file_hash ?? `cloud-hash-${id}`
-    const bookType = input.book_type ?? "EPUB"
-    const fileSize = input.file_size ?? 1_048_576
-    const hasLocalFile = this.localFileHashes.has(fileHash)
-    const created: Book = {
-      id,
-      title: input.title ?? `Cloud Book ${id}`,
-      file_hash: fileHash,
-      book_type: bookType,
-      file_size: fileSize,
-      sync_state: "cloud_synced",
-      has_local_file: hasLocalFile,
-      group_id: input.group_id ?? null,
-      created_at: input.created_at ?? timestamp,
-      updated_at: timestamp,
-    }
-    this.books.set(id, created)
-    this.metadata.set(id, {
-      book_id: id,
-      subtitle: null,
-      authors: [],
-      publisher: null,
-      published_date: null,
-      language: null,
-      description: null,
-      identifier: null,
-      book_type: bookType,
-      file_size: fileSize,
-      page_count:
-        input.page_count !== undefined
-          ? input.page_count
-          : bookType === "PDF"
-            ? 10
-            : null,
-      created_at: created.created_at,
-      updated_at: created.updated_at,
-      ...input.metadata,
-    })
-
-    const regions: LibraryRegion[] = [
-      { kind: "bookshelf" },
-      { kind: "book_detail", bookId: id },
-    ]
-    if (input.tags && input.tags.length > 0) {
-      const map = new Map<string, BookTag>()
-      for (const tag of input.tags) {
-        map.set(tag.tag_id, { ...tag })
-      }
-      this.bindings.set(id, map)
-      regions.push({ kind: "bookshelf_tag_index" })
-    }
-    this.notifyInvalidation(regions)
-    return { ...created }
-  }
-
-  uploadBookFile(fileHash: string): this {
-    this.localFileHashes.add(fileHash)
-    for (const [id, book] of this.books.entries()) {
-      if (book.file_hash === fileHash && !book.has_local_file) {
-        this.books.set(id, { ...book, has_local_file: true })
-      }
-    }
-    for (const [id, archived] of this.archive.entries()) {
-      if (archived.file_hash === fileHash && !archived.has_local_file) {
-        this.archive.set(id, { ...archived, has_local_file: true })
-      }
-    }
-    this.notifyInvalidation(
-      [{ kind: "bookshelf" }, { kind: "archived_items" }],
-      { includeAllActiveBookDetails: true }
-    )
-    return this
-  }
-
-  removeLocalBookFile(fileHash: string): this {
-    this.localFileHashes.delete(fileHash)
-    for (const [id, book] of this.books.entries()) {
-      if (book.file_hash === fileHash && book.has_local_file) {
-        this.books.set(id, { ...book, has_local_file: false })
-      }
-    }
-    for (const [id, archived] of this.archive.entries()) {
-      if (archived.file_hash === fileHash && archived.has_local_file) {
-        this.archive.set(id, { ...archived, has_local_file: false })
-      }
-    }
-    this.notifyInvalidation(
-      [{ kind: "bookshelf" }, { kind: "archived_items" }],
-      { includeAllActiveBookDetails: true }
-    )
-    return this
-  }
-
-  markBookCloudSynced(id: string): void {
-    if (this.archive.has(id)) {
-      throw this.dispatchCommandError({
-        key: "library.book.already_archived",
-        itemId: id,
-      })
-    }
-    const current = this.requireBook(id)
-    if (current.sync_state === "cloud_synced") {
-      return
-    }
-    const updatedAt = new Date().toISOString()
-    this.books.set(id, {
-      ...current,
-      sync_state: "cloud_synced",
-      updated_at: updatedAt,
-    })
-    this.notifyInvalidation([
-      { kind: "bookshelf" },
-      { kind: "archived_items" },
-      { kind: "book_detail", bookId: id },
-    ])
-  }
-
-  markBookLocalOnly(id: string): void {
-    const active = this.books.get(id)
-    if (active) {
-      if (active.sync_state === "local_only") {
-        return
-      }
-      const updatedAt = new Date().toISOString()
-      this.books.set(id, {
-        ...active,
-        sync_state: "local_only",
-        updated_at: updatedAt,
-      })
-      this.notifyInvalidation([
-        { kind: "bookshelf" },
-        { kind: "archived_items" },
-        { kind: "book_detail", bookId: id },
-      ])
-      return
-    }
-
-    const archived = this.archive.get(id)
-    if (archived) {
-      if (archived.sync_state === "local_only") {
-        return
-      }
-      const updatedAt = new Date().toISOString()
-      this.archive.set(id, {
-        ...archived,
-        sync_state: "local_only",
-        updated_at: updatedAt,
-      })
-      this.notifyInvalidation([
-        { kind: "bookshelf" },
-        { kind: "archived_items" },
-        { kind: "book_detail", bookId: id },
-      ])
-      return
-    }
-
-    throw this.dispatchCommandError({
-      key: "library.book.not_found",
-      itemId: id,
-    })
   }
 
   setImportSnapshot(snapshot: ImportPanelSnapshot): this {
@@ -626,8 +424,6 @@ export class FakeLibrary implements LibraryRegionProvider {
       group_id: book.group_id,
       metadata: this.ensureMetadataForBook(book),
       tags: this.getBookTags(bookId),
-      sync_state: book.sync_state,
-      has_local_file: book.has_local_file,
     }
   }
 
@@ -651,27 +447,6 @@ export class FakeLibrary implements LibraryRegionProvider {
 
   isBookArchived(bookId: string): boolean {
     return this.archive.has(bookId)
-  }
-
-  getBookFileState(bookId: string): {
-    readonly syncState: BookSyncState
-    readonly hasLocalFile: boolean
-  } | null {
-    const active = this.books.get(bookId)
-    if (active) {
-      return {
-        syncState: active.sync_state,
-        hasLocalFile: active.has_local_file,
-      }
-    }
-    const archived = this.archive.get(bookId)
-    if (archived) {
-      return {
-        syncState: archived.sync_state,
-        hasLocalFile: archived.has_local_file,
-      }
-    }
-    return null
   }
 
   librarySessionConnect = async (
@@ -1025,7 +800,7 @@ export class FakeLibrary implements LibraryRegionProvider {
         return { ...book, archived_at: archivedAt }
       }
     )
-    const previewBooks = [...archivedSubordinateBooks]
+    const previewBookIds = [...archivedSubordinateBooks]
       .sort((a, b) => {
         const aDepth = a.group_id === id ? 0 : 1
         const bDepth = b.group_id === id ? 0 : 1
@@ -1035,10 +810,7 @@ export class FakeLibrary implements LibraryRegionProvider {
         return timeDiff || a.id.localeCompare(b.id)
       })
       .slice(0, 4)
-      .map((book) => ({
-        id: book.id,
-        has_local_file: book.has_local_file,
-      }))
+      .map((book) => book.id)
 
     this.archivedGroups.set(id, {
       kind: "group",
@@ -1046,7 +818,7 @@ export class FakeLibrary implements LibraryRegionProvider {
       archived_at: archivedAt,
       child_group_count: childGroups.length,
       book_count: archivedSubordinateBooks.length,
-      preview_books: previewBooks,
+      preview_book_ids: previewBookIds,
     })
     this.archivedGroupSubtrees.set(id, {
       childGroups,
@@ -1122,8 +894,6 @@ export class FakeLibrary implements LibraryRegionProvider {
           file_hash: archivedBook.file_hash,
           book_type: archivedBook.book_type,
           file_size: archivedBook.file_size,
-          sync_state: archivedBook.sync_state,
-          has_local_file: archivedBook.has_local_file,
           group_id: archivedBook.group_id,
           created_at: archivedBook.created_at,
           updated_at: now,

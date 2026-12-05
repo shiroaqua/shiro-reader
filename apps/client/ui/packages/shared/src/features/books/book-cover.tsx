@@ -5,13 +5,11 @@ import { cn } from "cn"
 
 export function BookCover({
   bookId,
-  hasLocalFile = true,
   className,
   iconClassName,
   imageClassName,
 }: {
   bookId: string
-  hasLocalFile?: boolean | undefined
   className?: string | undefined
   iconClassName?: string | undefined
   imageClassName?: string | undefined
@@ -37,8 +35,7 @@ export function BookCover({
     return () => observer.disconnect()
   }, [visible])
 
-  const coverUrl =
-    visible && hasLocalFile ? getBookCoverProtocolUrl(bookId) : undefined
+  const coverUrl = visible ? getBookCoverProtocolUrl(bookId) : undefined
 
   return (
     <div

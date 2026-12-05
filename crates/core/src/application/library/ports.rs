@@ -42,9 +42,6 @@ pub enum LibraryInvalidation {
     BookMetadataEdited {
         book_id: BookId,
     },
-    BookSyncStateChanged {
-        book_id: BookId,
-    },
     BooksArchived {
         book_ids: Vec<BookId>,
     },
@@ -82,9 +79,6 @@ pub enum LibraryInvalidation {
     TagUndefined,
     BookTagBindingsChanged {
         book_id: BookId,
-    },
-    BookFileStored {
-        file_hash: Hash,
     },
 }
 

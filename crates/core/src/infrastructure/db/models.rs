@@ -35,8 +35,8 @@ use crate::domain::identity::{
 };
 
 use super::scalars::{
-    DbBookAuthors, DbBookSyncState, DbBookType, DbBookmarkLocator, DbFileSize, DbHighlightLocator,
-    DbPageCount, DbTagValueRule, DbTimestamp,
+    DbBookAuthors, DbBookType, DbBookmarkLocator, DbFileSize, DbHighlightLocator, DbPageCount,
+    DbTagValueRule, DbTimestamp,
 };
 
 #[derive(Debug, Clone, toasty::Model)]
@@ -76,7 +76,6 @@ pub struct BookRecord {
     pub file_hash: String,
     pub book_type: DbBookType,
     pub file_size: DbFileSize,
-    pub sync_state: DbBookSyncState,
     #[index]
     pub group_id: Option<Uuid>,
     pub created_at: DbTimestamp,
@@ -94,7 +93,6 @@ impl BookRecord {
             .file_hash(self.file_hash)
             .book_type(self.book_type)
             .file_size(self.file_size)
-            .sync_state(self.sync_state)
             .group_id(self.group_id)
             .created_at(self.created_at)
             .updated_at(self.updated_at)
@@ -383,7 +381,6 @@ pub(in crate::infrastructure) fn book_to_record(book: Book) -> anyhow::Result<Bo
         file_hash: inner.hash.as_hash().to_hex().to_string(),
         book_type: DbBookType(inner.book_type),
         file_size: DbFileSize::try_new(inner.file_size)?,
-        sync_state: DbBookSyncState(inner.sync_state),
         group_id: inner.group_id.map(|id| id.as_uuid()),
         created_at: DbTimestamp(inner.created_at),
         updated_at: DbTimestamp(inner.updated_at),
@@ -402,7 +399,6 @@ pub(in crate::infrastructure) fn record_to_book(record: BookRecord) -> anyhow::R
         BookHash::new(file_hash),
         record.book_type.0,
         record.file_size.0,
-        record.sync_state.0,
         record.group_id.map(GroupId::from_uuid),
         record.created_at.0,
         record.updated_at.0,

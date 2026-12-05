@@ -95,7 +95,7 @@ define_error_catalog! {
     BookInvalidAuthor => (2022, "library.book.invalid_author", "作者格式无效。", "Invalid book author format."),
     BookArchivedWithGroup => (2023, "library.book.archived_with_group", "该书籍随所属分组一同在回收站中，请直接恢复或清理该分组。", "This book was moved to the recycle bin as part of a group. Restore or delete the group instead."),
 
-    // Library book file (2101..2109, 2116)
+    // Library book file (2101..2108, 2116)
     BookFileImportConflict => (2101, "library.book.file.import.conflict", "文件导入冲突，请重试。", "File import conflict. Please try again."),
     BookFileAlreadyExists => (2102, "library.book.file.already_exists", "书籍文件已存在。", "The book file already exists."),
     BookFileInvalidHashFormat => (2103, "library.book.file.invalid_hash_format", "文件哈希格式无效。", "Invalid file hash format."),
@@ -104,7 +104,6 @@ define_error_catalog! {
     BookFileUnsupported => (2106, "library.book.file.unsupported", "不支持此书籍文件格式。", "This book file format is not supported."),
     BookFileImportTimeout => (2107, "library.book.file.import.timeout", "文件导入超时，请重试。", "File import timed out. Please try again."),
     BookFileSizeMismatch => (2108, "library.book.file.size_mismatch", "导入文件实际大小与声明大小不一致。", "The imported file size does not match the declared size."),
-    BookFileNotDownloaded => (2109, "library.book.file.not_downloaded", "书籍文件尚未下载到本地。", "The book file has not been downloaded to this device."),
     BookFileRangeNotSatisfiable => (2116, "library.book.file.range_not_satisfiable", "请求的文件字节范围超出有效长度。", "The requested file byte range is not satisfiable."),
 
     // Library tag (2201..2216, 2218)

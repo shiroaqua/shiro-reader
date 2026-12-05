@@ -6,11 +6,10 @@ use shiro_core::{
     application::library::book::{
         commands::BookCommand,
         dto::{
-            BookSyncState, BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto,
-            HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
+            BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto, HighlightAppearanceDto,
+            HighlightLocatorDto, HighlightStyleDto,
         },
     },
-    domain::library::book::value_objects::BookType,
     infrastructure::{db::pool::checkpoint_library_wal, library_runtime::LocalLibrary},
 };
 use shiro_error_catalog::{AppLocale, ErrorCode};
@@ -626,23 +625,24 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
     let (lib_a, attached_a) = open_client_local_library(&repaired_root, None).await.unwrap();
     let (lib_b, attached_b) = open_client_local_library(&next_root, None).await.unwrap();
     let book_b_id = Uuid::now_v7().to_string();
+    let book_b_bytes = sample_document_epub();
+    let book_b_hash = blake3::hash(&book_b_bytes).to_hex().to_string();
+    lib_b
+        .book_file_service()
+        .upload_book_file(
+            book_b_hash.clone(),
+            book_b_bytes.len() as u64,
+            Cursor::new(book_b_bytes),
+        )
+        .await
+        .unwrap();
     lib_b
         .book_command_service()
-        .execute(BookCommand::RegisterCloud {
+        .execute(BookCommand::Add {
             id: book_b_id.clone(),
-            title: "New Library Cloud Book".into(),
-            file_hash: "b".repeat(64),
-            book_type: BookType::EPUB,
-            file_size: 2048,
-            page_count: None,
+            title: "New Library Book".into(),
+            file_hash: book_b_hash,
             group_id: None,
-            subtitle: None,
-            authors: Vec::new(),
-            publisher: None,
-            published_date: None,
-            language: None,
-            description: None,
-            identifier: None,
         })
         .await
         .unwrap();
@@ -667,7 +667,7 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
     let snap_b_json = serde_json::to_value(&snap_b).unwrap();
     assert_eq!(snap_b_json["frame"], "snapshot");
     assert_eq!(snap_b_json["data"][0]["id"], book_b_id);
-    assert_eq!(snap_b_json["data"][0]["title"], "New Library Cloud Book");
+    assert_eq!(snap_b_json["data"][0]["title"], "New Library Book");
 
     scheduler.detach_library().await;
     let db_b = lib_b.db_path().to_path_buf();
@@ -734,8 +734,6 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
             assert_eq!(items.len(), 1);
             assert_eq!(items[0].id, queued_book_id);
             assert_eq!(items[0].title, queued_title);
-            assert_eq!(items[0].sync_state, BookSyncState::LocalOnly);
-            assert!(items[0].has_local_file);
         }
         other => panic!("expected Bookshelf KeyedDiff from import, got {other:?}"),
     }
@@ -813,75 +811,13 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
     assert!(removed_archive_ids.contains(&format!("book:{queued_book_id}")));
     assert!(removed_archive_ids.contains(&format!("book:{}", second.id)));
 
-    // Also verify reader_windows rejects archived books with 2005, undownloaded cloud books with 2109,
-    // and missing local files with 2105!
-    let lib = runtime.debug_ready_library().unwrap();
-    let cloud_id = Uuid::now_v7().to_string();
-    lib.book_command_service()
-        .execute(BookCommand::RegisterCloud {
-            id: cloud_id.clone(),
-            title: "Undownloaded Reader Target".into(),
-            file_hash: "c".repeat(64),
-            book_type: BookType::EPUB,
-            file_size: 4096,
-            page_count: None,
-            group_id: None,
-            subtitle: None,
-            authors: Vec::new(),
-            publisher: None,
-            published_date: None,
-            language: None,
-            description: None,
-            identifier: None,
-        })
-        .await
-        .unwrap();
-
-    let local_missing_id = Uuid::now_v7().to_string();
-    lib.book_command_service()
-        .execute(BookCommand::RegisterCloud {
-            id: local_missing_id.clone(),
-            title: "Missing Local Reader Target".into(),
-            file_hash: "d".repeat(64),
-            book_type: BookType::EPUB,
-            file_size: 4096,
-            page_count: None,
-            group_id: None,
-            subtitle: None,
-            authors: Vec::new(),
-            publisher: None,
-            published_date: None,
-            language: None,
-            description: None,
-            identifier: None,
-        })
-        .await
-        .unwrap();
-    lib.book_command_service()
-        .execute(BookCommand::MarkLocalOnly {
-            id: local_missing_id.clone(),
-        })
-        .await
-        .unwrap();
-
+    // Verify archived descriptor check directly through ClientRuntime:
     runtime
         .archive_books(vec![second.id.clone()])
         .await
         .unwrap();
-
-    // Verify descriptor checks directly through ClientRuntime / ReaderWindowCoordinator:
     let archived_desc = runtime.get_book_file_descriptor(&second.id).await.unwrap();
     assert!(archived_desc.is_archived);
-    let cloud_desc = runtime.get_book_file_descriptor(&cloud_id).await.unwrap();
-    assert!(!cloud_desc.has_local_file);
-    assert_eq!(cloud_desc.sync_state, BookSyncState::CloudSynced);
-    let local_desc = runtime
-        .get_book_file_descriptor(&local_missing_id)
-        .await
-        .unwrap();
-    assert!(!local_desc.has_local_file);
-    assert_eq!(local_desc.sync_state, BookSyncState::LocalOnly);
 
-    drop(lib);
     runtime.shutdown().await;
 }

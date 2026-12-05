@@ -142,11 +142,6 @@ const ERROR_CATALOG_DEFAULTS: Readonly<Record<string, CatalogErrorSpec>> = {
     zh: "不支持此书籍文件格式。",
     en: "This book file format is not supported.",
   },
-  "library.book.file.not_downloaded": {
-    code: 2109,
-    zh: "书籍文件尚未下载到本地。",
-    en: "The book file has not been downloaded to this device.",
-  },
   "library.tag.missing_name": {
     code: 2202,
     zh: "请输入标签名称。",
@@ -327,8 +322,6 @@ export function makeBook(overrides: Partial<Book> = {}): Book {
     file_hash: `hash-${id}`,
     book_type: "EPUB",
     file_size: 1_048_576,
-    sync_state: "local_only",
-    has_local_file: true,
     group_id: null,
     created_at: overrides.created_at ?? timestamp,
     updated_at: timestamp,
@@ -402,7 +395,7 @@ export function makeArchivedGroupItem(
     archived_at: overrides.archived_at ?? "2026-01-20T12:00:00.000Z",
     child_group_count: 0,
     book_count: 0,
-    preview_books: [],
+    preview_book_ids: [],
     ...overrides,
   }
 }
@@ -458,8 +451,6 @@ export function makeBookDetail(
     group_id: null,
     metadata,
     tags: tags ? tags.map((tag) => ({ ...tag })) : [],
-    sync_state: "local_only",
-    has_local_file: true,
     ...rest,
   }
 }

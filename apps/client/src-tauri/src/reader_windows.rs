@@ -1359,7 +1359,7 @@ impl ReaderWindowCoordinator {
                 .error_dispatcher()
                 .dispatch_operation(ErrorCode::BookNotFound));
         }
-        runtime.ensure_book_has_local_file(&descriptor)?;
+        runtime.ensure_book_file_exists(&descriptor.file_hash)?;
 
         let effective_format = format.unwrap_or_else(|| descriptor.book_type.to_string());
         if descriptor.book_type != BookType::EPUB

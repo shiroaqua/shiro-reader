@@ -1,6 +1,5 @@
 export type UUID = string;
 
-export type BookSyncState = "local_only" | "cloud_synced";
 export type BookFormatType = "EPUB" | "PDF";
 
 export interface Book {
@@ -9,8 +8,6 @@ export interface Book {
   file_hash: string;
   book_type: BookFormatType;
   file_size: number;
-  sync_state: BookSyncState;
-  has_local_file: boolean;
   group_id: UUID | null;
   created_at: string;
   updated_at: string;
@@ -62,11 +59,6 @@ export interface ArchivedBookItem extends ArchivedBook {
   kind: "book";
 }
 
-export interface ArchivedGroupPreviewBook {
-  id: UUID;
-  has_local_file: boolean;
-}
-
 export interface ArchivedGroup {
   id: UUID;
   name: string;
@@ -76,7 +68,7 @@ export interface ArchivedGroup {
   archived_at: string;
   child_group_count: number;
   book_count: number;
-  preview_books: ArchivedGroupPreviewBook[];
+  preview_book_ids: UUID[];
 }
 
 export interface ArchivedGroupItem extends ArchivedGroup {
@@ -132,8 +124,6 @@ export interface BookDetail {
   group_id: UUID | null;
   metadata: BookMetadata;
   tags: BookTag[];
-  sync_state: BookSyncState;
-  has_local_file: boolean;
 }
 
 export type UndefineTagStrategy = "CASCADE" | "PROMOTE";

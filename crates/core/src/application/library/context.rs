@@ -22,7 +22,7 @@ pub struct LibraryContext<B, G, T, F, S = NoopInvalidationSink> {
     books: B,
     groups: G,
     tags: T,
-    book_files: Arc<BookFileService<F, S>>,
+    book_files: Arc<BookFileService<F>>,
     invalidation_sink: S,
 }
 
@@ -51,7 +51,7 @@ where
         books: B,
         groups: G,
         tags: T,
-        book_files: Arc<BookFileService<F, NoopInvalidationSink>>,
+        book_files: Arc<BookFileService<F>>,
     ) -> Self {
         Self::with_invalidation_sink(db, books, groups, tags, book_files, NoopInvalidationSink)
     }
@@ -70,7 +70,7 @@ where
         books: B,
         groups: G,
         tags: T,
-        book_files: Arc<BookFileService<F, S>>,
+        book_files: Arc<BookFileService<F>>,
         invalidation_sink: S,
     ) -> Self {
         Self {
@@ -91,7 +91,7 @@ where
         )
     }
 
-    pub fn book_query_service(&self) -> BookQueryService<F, S> {
+    pub fn book_query_service(&self) -> BookQueryService<F> {
         BookQueryService::new(self.db.clone(), Arc::clone(&self.book_files))
     }
 
@@ -111,7 +111,7 @@ where
         TagQueryService::new(self.db.clone())
     }
 
-    pub fn book_file_service(&self) -> &Arc<BookFileService<F, S>> {
+    pub fn book_file_service(&self) -> &Arc<BookFileService<F>> {
         &self.book_files
     }
 

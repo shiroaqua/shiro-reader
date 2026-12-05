@@ -9,9 +9,6 @@ pub enum BookFileApplicationError {
     #[error("bookfile not found")]
     NotFound,
 
-    #[error("bookfile has not been downloaded to this device")]
-    NotDownloaded,
-
     #[error("bookfile already exists")]
     AlreadyExists,
 

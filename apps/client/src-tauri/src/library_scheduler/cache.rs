@@ -458,7 +458,7 @@ mod tests {
     #[test]
     fn archived_item_keyed_collection_cache_disambiguates_book_and_group_with_same_uuid() {
         use shiro_core::application::library::{
-            book::dto::{ArchivedBookDto, BookSyncState},
+            book::dto::ArchivedBookDto,
             group::dto::ArchivedGroupDto,
         };
 
@@ -470,8 +470,6 @@ mod tests {
                 file_hash: "a".repeat(64),
                 book_type: "EPUB".into(),
                 file_size: 1024,
-                sync_state: BookSyncState::LocalOnly,
-                has_local_file: true,
                 group_id: None,
                 created_at: "2026-12-04T00:00:00Z".into(),
                 updated_at: "2026-12-04T00:00:00Z".into(),
@@ -487,7 +485,7 @@ mod tests {
             archived_at: "2026-12-04T01:00:00Z".into(),
             child_group_count: 0,
             book_count: 0,
-            preview_books: vec![],
+            preview_book_ids: vec![],
         });
 
         let mut cache = KeyedCollectionCache::new(vec![book_item.clone(), group_item.clone()]);

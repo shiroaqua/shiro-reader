@@ -116,7 +116,6 @@ describe("reader-bridge", () => {
     expect("CONFLICTING_SECTION_FILTER" in LOCATOR_ERROR_CODES).toBe(false)
     expect(BOOK_FILE_ERROR_CODES).toEqual({
       NOT_FOUND: 2105,
-      NOT_DOWNLOADED: 2109,
     })
   })
 
@@ -566,30 +565,23 @@ describe("reader-bridge", () => {
     })
   })
 
-  it("rejects opening not-downloaded cloud books with 2109 and missing local-only files with 2105 in MockReaderBridge", async () => {
+  it("rejects opening missing local files with 2105 in MockReaderBridge", async () => {
     const bridge = createMockReaderBridge({
-      notDownloadedBookIds: ["cloud-1"],
       missingLocalFileBookIds: ["local-missing-1"],
     })
 
-    await expect(bridge.epubOpen("cloud-1")).rejects.toSatisfy(
-      (err: unknown) =>
-        err instanceof CommandError &&
-        err.payload.code === BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED &&
-        err.payload.key === "library.book.file.not_downloaded"
-    )
-    await expect(
-      bridge.readerOpenBook({ bookId: "cloud-1", newWindow: false })
-    ).rejects.toSatisfy(
-      (err: unknown) =>
-        err instanceof CommandError &&
-        err.payload.code === BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED
-    )
     await expect(bridge.epubOpen("local-missing-1")).rejects.toSatisfy(
       (err: unknown) =>
         err instanceof CommandError &&
         err.payload.code === BOOK_FILE_ERROR_CODES.NOT_FOUND &&
         err.payload.key === "library.book.file.not_found"
+    )
+    await expect(
+      bridge.readerOpenBook({ bookId: "local-missing-1", newWindow: false })
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof CommandError &&
+        err.payload.code === BOOK_FILE_ERROR_CODES.NOT_FOUND
     )
   })
 

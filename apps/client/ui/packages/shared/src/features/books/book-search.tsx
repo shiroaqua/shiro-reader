@@ -825,7 +825,6 @@ function SuggestionRow({
     leading = (
       <BookCover
         bookId={item.book.id}
-        hasLocalFile={item.book.has_local_file}
         className="h-10 w-7 shrink-0 rounded-[5px] shadow-xs"
         iconClassName="size-3.5"
       />

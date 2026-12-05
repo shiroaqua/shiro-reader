@@ -75,8 +75,6 @@ export const READER_COMMAND_ERROR_BY_CODE: Readonly<
 > = {
   2006: "local.reader.error.book_not_found",
   [BOOK_FILE_ERROR_CODES.NOT_FOUND]: "local.reader.error.book_file_not_found",
-  [BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED]:
-    "local.reader.error.book_file_not_downloaded",
   3005: "local.reader.error.runtime_not_ready",
   [READER_ERROR_CODES.SESSION_NOT_FOUND]:
     "local.reader.error.session_not_found",
@@ -96,8 +94,6 @@ export const READER_COMMAND_ERROR_BY_KEY: Readonly<
 > = {
   "library.book.not_found": "local.reader.error.book_not_found",
   "library.book.file.not_found": "local.reader.error.book_file_not_found",
-  "library.book.file.not_downloaded":
-    "local.reader.error.book_file_not_downloaded",
   "client.runtime.not_ready": "local.reader.error.runtime_not_ready",
   "client.reader.session_not_found": "local.reader.error.session_not_found",
   "client.reader.entry_not_found": "local.reader.error.entry_not_found",

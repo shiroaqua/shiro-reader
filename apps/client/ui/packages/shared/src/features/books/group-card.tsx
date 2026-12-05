@@ -121,7 +121,7 @@ export function GroupCard({
           )}
         >
           <GroupCover
-            previewBooks={summary.previewBooks}
+            previewBookIds={summary.previewBookIds}
             className={cn(
               "aspect-[5/7] w-full shadow-sm transition-all duration-200",
               !isSelectionMode &&

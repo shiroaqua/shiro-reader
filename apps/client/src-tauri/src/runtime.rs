@@ -11,7 +11,7 @@ use shiro_core::{
         book::{
             commands::BookCommand,
             dto::{
-                BookFileDescriptor, BookNavigationOutput, BookSyncState, BookmarkLocatorDto,
+                BookFileDescriptor, BookNavigationOutput, BookmarkLocatorDto,
                 HighlightAppearanceDto, HighlightLocatorDto,
             },
             queries::{GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookNavigationQuery},
@@ -1073,18 +1073,25 @@ impl ClientRuntime {
             })
     }
 
-    pub(crate) fn ensure_book_has_local_file(
+    pub(crate) fn ensure_book_file_exists(
         &self,
-        descriptor: &BookFileDescriptor,
+        file_hash: &blake3::Hash,
     ) -> Result<(), CommandErrorPayload> {
-        if descriptor.has_local_file {
+        let library = self.require_ready_library()?;
+        self.ensure_book_file_exists_in_library(&library, file_hash)
+    }
+
+    fn ensure_book_file_exists_in_library(
+        &self,
+        library: &ClientLocalLibrary,
+        file_hash: &blake3::Hash,
+    ) -> Result<(), CommandErrorPayload> {
+        if library.book_file_service().has_book_file(file_hash) {
             return Ok(());
         }
-        let code = match descriptor.sync_state {
-            BookSyncState::CloudSynced => ErrorCode::BookFileNotDownloaded,
-            BookSyncState::LocalOnly => ErrorCode::BookFileNotFound,
-        };
-        Err(self.error_dispatcher.dispatch_operation(code))
+        Err(self
+            .error_dispatcher
+            .dispatch_operation(ErrorCode::BookFileNotFound))
     }
 
     async fn resolve_epub_byte_source(
@@ -1093,7 +1100,7 @@ impl ClientRuntime {
         book_id: &str,
     ) -> Result<(BookByteSource, blake3::Hash, u64), CommandErrorPayload> {
         let descriptor = self.resolve_book_file_descriptor(lib, book_id).await?;
-        self.ensure_book_has_local_file(&descriptor)?;
+        self.ensure_book_file_exists_in_library(lib, &descriptor.file_hash)?;
         if descriptor.book_type != BookType::EPUB {
             return Err(self
                 .error_dispatcher
@@ -1103,7 +1110,6 @@ impl ClientRuntime {
             book_files: Arc::clone(lib.book_file_service()),
             hash: descriptor.file_hash,
             total_size: descriptor.file_size,
-            sync_state: descriptor.sync_state,
         };
         Ok((source, descriptor.file_hash, descriptor.file_size))
     }
@@ -1207,7 +1213,7 @@ impl ClientRuntime {
         let _ = BookId::parse(&book_id)
             .map_err(|_| self.error_dispatcher.dispatch_operation(ErrorCode::BookInvalidId))?;
         let descriptor = self.resolve_book_file_descriptor(&library, &book_id).await?;
-        self.ensure_book_has_local_file(&descriptor)?;
+        self.ensure_book_file_exists_in_library(&library, &descriptor.file_hash)?;
         if descriptor.book_type != BookType::EPUB {
             return Err(self
                 .error_dispatcher

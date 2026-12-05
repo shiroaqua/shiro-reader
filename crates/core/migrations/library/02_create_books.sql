@@ -4,7 +4,6 @@ CREATE TABLE IF NOT EXISTS books (
     file_hash TEXT NOT NULL,
     book_type TEXT NOT NULL CHECK (book_type IN ('EPUB', 'PDF')),
     file_size INTEGER NOT NULL CHECK (file_size >= 0),
-    sync_state TEXT NOT NULL CHECK (sync_state IN ('local_only', 'cloud_synced')),
     group_id BLOB REFERENCES book_groups(id) ON DELETE RESTRICT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,

@@ -294,7 +294,6 @@ function BookPropertiesBody({
 
   const detail = detailRegion.data ?? null
   const displayTitle = detail?.title ?? book.title
-  const hasLocalFile = detail ? detail.has_local_file : book.has_local_file
   const groupId = detail ? detail.group_id : book.group_id
   const metadata = detail?.metadata
   const isDetailLoading = detailRegion.status !== "ready"
@@ -550,7 +549,6 @@ function BookPropertiesBody({
             <div className="flex items-start gap-4">
               <BookCover
                 bookId={book.id}
-                hasLocalFile={hasLocalFile}
                 className="aspect-[5/7] w-24 shrink-0 rounded-xl shadow-sm sm:w-28"
               />
               <div className="flex min-w-0 flex-1 flex-col gap-1 pt-1">
@@ -731,7 +729,6 @@ function BookPropertiesBody({
             <div className="flex items-start gap-4">
               <BookCover
                 bookId={book.id}
-                hasLocalFile={hasLocalFile}
                 className="aspect-[5/7] w-24 shrink-0 rounded-xl shadow-sm sm:w-28"
               />
               <div className="flex min-w-0 flex-1 flex-col gap-3">

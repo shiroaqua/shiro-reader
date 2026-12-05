@@ -6,7 +6,7 @@ use toasty::{
 
 use crate::{
     application::library::book::dto::{BookmarkLocatorDto, HighlightLocatorDto},
-    domain::library::book::value_objects::{BookSyncState, BookType},
+    domain::library::book::value_objects::BookType,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -600,85 +600,6 @@ impl Field for DbBookType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DbBookSyncState(pub BookSyncState);
-
-impl From<BookSyncState> for DbBookSyncState {
-    fn from(value: BookSyncState) -> Self {
-        Self(value)
-    }
-}
-
-impl From<DbBookSyncState> for BookSyncState {
-    fn from(value: DbBookSyncState) -> Self {
-        value.0
-    }
-}
-
-impl Load for DbBookSyncState {
-    type Output = Self;
-
-    fn ty() -> stmt::Type {
-        stmt::Type::String
-    }
-
-    fn load(value: Value) -> toasty::Result<Self> {
-        let Value::String(encoded) = value else {
-            return Err(toasty::Error::invalid_result("book sync_state is not text"));
-        };
-        BookSyncState::parse(&encoded)
-            .map(Self)
-            .ok_or_else(|| toasty::Error::invalid_result("invalid book sync_state"))
-    }
-
-    fn reload(target: &mut Self, value: Value) -> toasty::Result<()> {
-        *target = Self::load(value)?;
-        Ok(())
-    }
-}
-
-impl IntoExpr<DbBookSyncState> for DbBookSyncState {
-    fn into_expr(self) -> Expr<DbBookSyncState> {
-        self.by_ref()
-    }
-
-    fn by_ref(&self) -> Expr<DbBookSyncState> {
-        Expr::from_untyped(Value::String(self.0.as_str().to_owned()))
-    }
-}
-
-impl Assign<DbBookSyncState> for DbBookSyncState {
-    fn into_assignment(self) -> Assignment<DbBookSyncState> {
-        stmt::set(self.into_expr())
-    }
-}
-
-impl Field for DbBookSyncState {
-    type ExprTarget = Self;
-    type Path<Origin> = Path<Origin, Self>;
-    type ListPath<Origin> = Path<Origin, List<Self>>;
-    type Update<'a> = ();
-    type Inner = Self;
-
-    fn new_path<Origin>(path: Path<Origin, Self>) -> Self::Path<Origin> {
-        path
-    }
-
-    fn new_list_path<Origin>(path: Path<Origin, List<Self>>) -> Self::ListPath<Origin> {
-        path
-    }
-
-    fn new_update<'a>(
-        _: &'a mut toasty_core::stmt::Assignments,
-        _: stmt::Projection,
-    ) -> Self::Update<'a> {
-    }
-
-    fn key_constraint<Origin>(&self, target: Path<Origin, Self::Inner>) -> Expr<bool> {
-        target.eq(*self)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -713,16 +634,6 @@ mod tests {
             DbBookType(BookType::PDF)
         );
         assert!(DbBookType::load(Value::String("MOBI".into())).is_err());
-
-        assert_eq!(
-            DbBookSyncState::load(Value::String("local_only".into())).unwrap(),
-            DbBookSyncState(BookSyncState::LocalOnly)
-        );
-        assert_eq!(
-            DbBookSyncState::load(Value::String("cloud_synced".into())).unwrap(),
-            DbBookSyncState(BookSyncState::CloudSynced)
-        );
-        assert!(DbBookSyncState::load(Value::String("unknown".into())).is_err());
 
         assert_eq!(DbPageCount::load(Value::I64(42)).unwrap(), DbPageCount(42));
         assert!(DbPageCount::load(Value::I64(-1)).is_err());

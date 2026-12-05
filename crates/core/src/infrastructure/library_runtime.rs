@@ -30,16 +30,14 @@ use crate::{
 
 pub type SqliteBookCommandService<'a, S = NoopInvalidationSink> =
     BookCommandService<'a, SqliteBookRepository, LocalBookFileStorage, S>;
-pub type SqliteBookQueryService<S = NoopInvalidationSink> =
-    BookQueryService<LocalBookFileStorage, S>;
+pub type SqliteBookQueryService = BookQueryService<LocalBookFileStorage>;
 pub type SqliteGroupCommandService<'a, S = NoopInvalidationSink> =
     GroupCommandService<'a, SqliteGroupRepository, S>;
 pub type SqliteGroupQueryService = GroupQueryService;
 pub type SqliteTagCommandService<'a, S = NoopInvalidationSink> =
     TagCommandService<'a, SqliteTagRepository, S>;
 pub type SqliteTagQueryService = TagQueryService;
-pub type SqliteBookFileService<S = NoopInvalidationSink> =
-    BookFileService<LocalBookFileStorage, S>;
+pub type SqliteBookFileService = BookFileService<LocalBookFileStorage>;
 pub type SqliteLibraryContext<S = NoopInvalidationSink> = LibraryContext<
     SqliteBookRepository,
     SqliteGroupRepository,
@@ -72,7 +70,7 @@ impl LocalLibrary<NoopInvalidationSink> {
     }
 }
 
-impl<S: InvalidationSink + Clone> LocalLibrary<S> {
+impl<S: InvalidationSink> LocalLibrary<S> {
     /// Opens or initializes a local library rooted at `root_dir` wired to `invalidation_sink`.
     pub async fn open_with_invalidation_sink(
         root_dir: impl Into<PathBuf>,
@@ -113,10 +111,7 @@ impl<S: InvalidationSink + Clone> LocalLibrary<S> {
             .await
             .with_context(|| format!("failed to scan book files under {}", root_dir.display()))?;
 
-        let book_files = Arc::new(BookFileService::with_invalidation_sink(
-            storage,
-            invalidation_sink.clone(),
-        ));
+        let book_files = Arc::new(BookFileService::new(storage));
         let context = LibraryContext::with_invalidation_sink(
             db.clone(),
             SqliteBookRepository::new(db.clone()),
@@ -153,7 +148,7 @@ impl<S: InvalidationSink> LocalLibrary<S> {
         self.context.book_command_service()
     }
 
-    pub fn book_query_service(&self) -> SqliteBookQueryService<S> {
+    pub fn book_query_service(&self) -> SqliteBookQueryService {
         self.context.book_query_service()
     }
 
@@ -173,7 +168,7 @@ impl<S: InvalidationSink> LocalLibrary<S> {
         self.context.tag_query_service()
     }
 
-    pub fn book_file_service(&self) -> &Arc<SqliteBookFileService<S>> {
+    pub fn book_file_service(&self) -> &Arc<SqliteBookFileService> {
         self.context.book_file_service()
     }
 }

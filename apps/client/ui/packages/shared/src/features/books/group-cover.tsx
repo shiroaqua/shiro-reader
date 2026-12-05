@@ -1,19 +1,14 @@
 import { BookCover } from "@shiro/ui-shared/features/books/book-cover"
 import { cn } from "cn"
 
-export interface GroupCoverPreviewBook {
-  readonly id: string
-  readonly has_local_file: boolean
-}
-
 export function GroupCover({
-  previewBooks,
+  previewBookIds,
   className,
   gridClassName,
   coverClassName,
   iconClassName,
 }: {
-  previewBooks: readonly GroupCoverPreviewBook[]
+  previewBookIds: readonly string[]
   className?: string | undefined
   gridClassName?: string | undefined
   coverClassName?: string | undefined
@@ -33,11 +28,10 @@ export function GroupCover({
           gridClassName
         )}
       >
-        {previewBooks.slice(0, 4).map((book) => (
+        {previewBookIds.slice(0, 4).map((bookId) => (
           <BookCover
-            key={book.id}
-            bookId={book.id}
-            hasLocalFile={book.has_local_file}
+            key={bookId}
+            bookId={bookId}
             className={cn(
               "size-full rounded-md border-border/60",
               coverClassName

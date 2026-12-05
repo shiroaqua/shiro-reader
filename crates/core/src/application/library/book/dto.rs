@@ -23,8 +23,6 @@ use crate::{
     },
 };
 
-pub use crate::domain::library::book::value_objects::BookSyncState;
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BookSummaryDto {
     pub id: String,
@@ -32,8 +30,6 @@ pub struct BookSummaryDto {
     pub file_hash: String,
     pub book_type: String,
     pub file_size: u64,
-    pub sync_state: BookSyncState,
-    pub has_local_file: bool,
     pub group_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -61,8 +57,6 @@ pub struct BookDetailDto {
     pub group_id: Option<String>,
     pub metadata: BookMetadataOutput,
     pub tags: Vec<BookTagOutput>,
-    pub sync_state: BookSyncState,
-    pub has_local_file: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,9 +65,7 @@ pub struct BookFileDescriptor {
     pub file_hash: Hash,
     pub book_type: BookType,
     pub file_size: u64,
-    pub sync_state: BookSyncState,
     pub is_archived: bool,
-    pub has_local_file: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

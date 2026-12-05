@@ -243,37 +243,7 @@ describe("input-commands and ReaderViewport states", () => {
     expect(alert3105).toHaveTextContent("书籍内部条目或目录体积超过安全限制。")
     expect(alert3105).not.toHaveTextContent("client.reader.entry_too_large")
 
-    // 3. 2109 BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED -> localized en & zh not-downloaded copy
-    setAppLocaleOverride("en")
-    openSpy.mockRejectedValueOnce(
-      new CommandError(
-        makeCommandErrorPayload({
-          code: BOOK_FILE_ERROR_CODES.NOT_DOWNLOADED,
-          key: "library.book.file.not_downloaded",
-        })
-      )
-    )
-    rerender(
-      <ReaderViewport
-        tabId="vp-err-2109"
-        bookId="book-err-2109"
-        bookHash={"d".repeat(64)}
-        format="EPUB"
-        title="Cloud Book Not Downloaded"
-        compiledStyle={makeCompiledStyle()}
-      />
-    )
-    const alert2109 = await screen.findByRole("alert")
-    expect(alert2109).toHaveTextContent(
-      "The book file has not been downloaded to this device."
-    )
-    expect(alert2109).not.toHaveTextContent("library.book.file.not_downloaded")
-    act(() => {
-      setAppLocaleOverride("zh")
-    })
-    expect(alert2109).toHaveTextContent("书籍文件尚未下载到本地。")
-
-    // 4. 2105 BOOK_FILE_ERROR_CODES.NOT_FOUND -> preserves existing file-not-found copy
+    // 3. 2105 BOOK_FILE_ERROR_CODES.NOT_FOUND -> localized en & zh file-not-found copy
     setAppLocaleOverride("en")
     openSpy.mockRejectedValueOnce(
       new CommandError(

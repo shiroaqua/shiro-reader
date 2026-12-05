@@ -86,7 +86,7 @@ const EMPTY_GROUP_SUMMARY: GroupSummary = {
   totalBookCount: 0,
   childGroupCount: 0,
   totalSubgroupCount: 0,
-  previewBooks: [],
+  previewBookIds: [],
 }
 
 export function BookshelfBooks({

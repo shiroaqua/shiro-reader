@@ -197,10 +197,8 @@ describe("Book Groups Frontend Integration", () => {
     const b1 = makeBook({ id: "b1", title: "Book One", group_id: "g-parent" })
     const b2 = makeBook({
       id: "b2",
-      title: "Cloud Book",
+      title: "Book Two",
       group_id: "g-sub",
-      sync_state: "cloud_synced",
-      has_local_file: false,
     })
     const b3 = makeBook({ id: "b3", title: "Book Three", group_id: "g-sub" })
     const rootBook = makeBook({
@@ -223,16 +221,13 @@ describe("Book Groups Frontend Integration", () => {
       .getByRole("heading", { name: "Empty" })
       .closest("li")!
 
-    // Literature has 3 books (1 undownloaded): renders 3 book-cover slots (no 4th placeholder), 2 cover imgs, no count badge or folder icon
+    // Literature has 3 books: renders 3 book-cover slots (no 4th placeholder), 3 cover imgs, no count badge or folder icon
     expect(within(parentCard).queryByText("3 books")).not.toBeInTheDocument()
     expect(
       parentCard.querySelectorAll('[data-slot="book-cover"]')
     ).toHaveLength(3)
     const coverImages = parentCard.querySelectorAll("img")
-    expect(coverImages).toHaveLength(2)
-    expect(
-      [...coverImages].some((img) => img.getAttribute("src")?.includes("b2"))
-    ).toBe(false)
+    expect(coverImages).toHaveLength(3)
 
     // Empty group has 0 cover images, 0 placeholder slots, and no folder icon svg
     expect(emptyCard.querySelectorAll('[data-slot="book-cover"]')).toHaveLength(0)
@@ -253,7 +248,7 @@ describe("Book Groups Frontend Integration", () => {
 
     await user.click(screen.getByRole("heading", { name: "Classic" }))
     expect(
-      await screen.findByRole("heading", { name: "Cloud Book" })
+      await screen.findByRole("heading", { name: "Book Two" })
     ).toBeInTheDocument()
     expect(
       screen.getByRole("heading", { name: "Book Three" })
@@ -845,10 +840,7 @@ describe("Book Groups Frontend Integration", () => {
       archived_at: "2026-01-21T00:00:00.000Z",
       child_group_count: 1,
       book_count: 2,
-      preview_books: [
-        { id: "p-local", has_local_file: true },
-        { id: "p-cloud", has_local_file: false },
-      ],
+      preview_book_ids: ["p-local", "p-second"],
     })
     const emptyArchivedGroup = makeArchivedGroupItem({
       id: "g-empty",
@@ -879,8 +871,9 @@ describe("Book Groups Frontend Integration", () => {
       groupTrashRow.querySelector('[data-slot="group-cover"]')
     ).toBeInTheDocument()
     const groupTrashCovers = groupTrashRow.querySelectorAll("img")
-    expect(groupTrashCovers).toHaveLength(1)
+    expect(groupTrashCovers).toHaveLength(2)
     expect(groupTrashCovers[0]!.getAttribute("src")).toContain("p-local")
+    expect(groupTrashCovers[1]!.getAttribute("src")).toContain("p-second")
     expect(screen.getByText("Contains 1 subgroup, 2 books")).toBeInTheDocument()
     expect(screen.getByText("Empty Folder")).toBeInTheDocument()
     expect(screen.getByText("Empty group")).toBeInTheDocument()

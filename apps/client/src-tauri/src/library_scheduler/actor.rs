@@ -16,7 +16,7 @@ use shiro_core::{
     },
     domain::library::book::value_objects::BookId,
     infrastructure::{
-        library_runtime::{LocalLibrary, SqliteBookFileService},
+        library_runtime::LocalLibrary,
         storage::book_file_storage::LocalBookFileStorage,
     },
 };
@@ -39,7 +39,7 @@ use crate::{
 /// Default micro-batch coalescing window for dirty region invalidations (`15ms`).
 pub const DEFAULT_COALESCE_WINDOW: Duration = Duration::from_millis(15);
 
-/// Cloneable static [`InvalidationSink`] forwarding post-commit / post-store notifications
+/// Cloneable static [`InvalidationSink`] forwarding post-commit notifications
 /// to the client-side [`LibrarySchedulerActor`].
 #[derive(Debug, Clone)]
 pub struct LibraryInvalidationSender {
@@ -61,16 +61,16 @@ impl InvalidationSink for LibraryInvalidationSender {
 }
 
 /// Read-side query services and invalidation stream attached to [`LibrarySchedulerActor`].
-pub struct AttachedLibrary<F = LocalBookFileStorage, S = LibraryInvalidationSender> {
-    book_queries: BookQueryService<F, S>,
+pub struct AttachedLibrary<F = LocalBookFileStorage> {
+    book_queries: BookQueryService<F>,
     group_queries: GroupQueryService,
     tag_queries: TagQueryService,
     invalidation_rx: Option<mpsc::UnboundedReceiver<LibraryInvalidation>>,
 }
 
-impl<F, S> AttachedLibrary<F, S> {
+impl<F> AttachedLibrary<F> {
     pub fn new(
-        book_queries: BookQueryService<F, S>,
+        book_queries: BookQueryService<F>,
         group_queries: GroupQueryService,
         tag_queries: TagQueryService,
         invalidation_rx: mpsc::UnboundedReceiver<LibraryInvalidation>,
@@ -85,7 +85,6 @@ impl<F, S> AttachedLibrary<F, S> {
 }
 
 pub type ClientLocalLibrary = LocalLibrary<LibraryInvalidationSender>;
-pub type ClientBookFileService = SqliteBookFileService<LibraryInvalidationSender>;
 
 /// Opens a local library wired with a fresh [`LibraryInvalidationSender`] and returns the
 /// matching [`AttachedLibrary`] bundle for [`LibrarySchedulerHandle`].
@@ -133,7 +132,7 @@ struct WindowSession {
 
 type BookEvictionHandler = Box<dyn Fn(&[String]) + Send + Sync>;
 
-enum SchedulerCommand<F, S> {
+enum SchedulerCommand<F> {
     Connect {
         window_label: String,
         sink: FrameSink,
@@ -161,7 +160,7 @@ enum SchedulerCommand<F, S> {
         ack: oneshot::Sender<()>,
     },
     AttachLibrary {
-        library: AttachedLibrary<F, S>,
+        library: AttachedLibrary<F>,
         ack: oneshot::Sender<()>,
     },
     DetachLibrary {
@@ -177,11 +176,11 @@ enum SchedulerCommand<F, S> {
 
 /// Cloneable handle to the single-owner [`LibrarySchedulerActor`].
 #[derive(Clone, Debug)]
-pub struct LibrarySchedulerHandle<F = LocalBookFileStorage, S = LibraryInvalidationSender> {
-    cmd_tx: mpsc::UnboundedSender<SchedulerCommand<F, S>>,
+pub struct LibrarySchedulerHandle<F = LocalBookFileStorage> {
+    cmd_tx: mpsc::UnboundedSender<SchedulerCommand<F>>,
 }
 
-impl LibrarySchedulerHandle<LocalBookFileStorage, LibraryInvalidationSender> {
+impl LibrarySchedulerHandle<LocalBookFileStorage> {
     pub fn new(initial_library: Option<AttachedLibrary>) -> Self {
         Self::with_coalesce_window(initial_library, DEFAULT_COALESCE_WINDOW)
     }
@@ -194,13 +193,12 @@ impl LibrarySchedulerHandle<LocalBookFileStorage, LibraryInvalidationSender> {
     }
 }
 
-impl<F, S> LibrarySchedulerHandle<F, S>
+impl<F> LibrarySchedulerHandle<F>
 where
     F: BookFileStore + Send + Sync + 'static,
-    S: Send + Sync + 'static,
 {
     pub fn spawn_generic(
-        initial_library: Option<AttachedLibrary<F, S>>,
+        initial_library: Option<AttachedLibrary<F>>,
         coalesce_window: Duration,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -305,7 +303,7 @@ where
 
     /// Attaches a ready library's query services and replays initial snapshots for all active
     /// window subscriptions.
-    pub async fn attach_library(&self, library: AttachedLibrary<F, S>) {
+    pub async fn attach_library(&self, library: AttachedLibrary<F>) {
         let (ack_tx, ack_rx) = oneshot::channel();
         if self
             .cmd_tx
@@ -395,9 +393,9 @@ where
 ///
 /// Exclusively owns window sessions, monomorphized region caches, dirty-region coalescing
 /// state, and attached read-side query services by value via `&mut self` without any locks.
-struct LibrarySchedulerActor<F, S> {
-    cmd_rx: mpsc::UnboundedReceiver<SchedulerCommand<F, S>>,
-    attached: Option<AttachedLibrary<F, S>>,
+struct LibrarySchedulerActor<F> {
+    cmd_rx: mpsc::UnboundedReceiver<SchedulerCommand<F>>,
+    attached: Option<AttachedLibrary<F>>,
     sessions: HashMap<String, WindowSession>,
     region_subscribers: HashMap<LibraryRegion, HashSet<String>>,
     caches: RegionCacheStore,
@@ -408,14 +406,13 @@ struct LibrarySchedulerActor<F, S> {
     book_eviction_handlers: Vec<BookEvictionHandler>,
 }
 
-impl<F, S> LibrarySchedulerActor<F, S>
+impl<F> LibrarySchedulerActor<F>
 where
     F: BookFileStore + Send + Sync + 'static,
-    S: Send + Sync + 'static,
 {
     fn new(
-        cmd_rx: mpsc::UnboundedReceiver<SchedulerCommand<F, S>>,
-        initial_library: Option<AttachedLibrary<F, S>>,
+        cmd_rx: mpsc::UnboundedReceiver<SchedulerCommand<F>>,
+        initial_library: Option<AttachedLibrary<F>>,
         coalesce_window: Duration,
     ) -> Self {
         Self {
@@ -470,7 +467,7 @@ where
         }
     }
 
-    async fn handle_command(&mut self, command: SchedulerCommand<F, S>) -> ControlFlow<()> {
+    async fn handle_command(&mut self, command: SchedulerCommand<F>) -> ControlFlow<()> {
         match command {
             SchedulerCommand::Connect {
                 window_label,
@@ -581,7 +578,7 @@ where
         }
     }
 
-    async fn handle_attach_library(&mut self, library: AttachedLibrary<F, S>) {
+    async fn handle_attach_library(&mut self, library: AttachedLibrary<F>) {
         self.prune_closed_sessions();
         self.attached = None;
         self.caches.clear();
@@ -666,11 +663,6 @@ where
                 self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
             }
             LibraryInvalidation::BookMetadataEdited { book_id } => {
-                self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
-            }
-            LibraryInvalidation::BookSyncStateChanged { book_id } => {
-                self.mark_region_dirty(LibraryRegion::Bookshelf);
-                self.mark_region_dirty(LibraryRegion::ArchivedItems);
                 self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
             }
             LibraryInvalidation::BooksArchived { book_ids } => {
@@ -786,11 +778,6 @@ where
             LibraryInvalidation::BookTagBindingsChanged { book_id } => {
                 self.mark_region_dirty(LibraryRegion::BookshelfTagIndex);
                 self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
-            }
-            LibraryInvalidation::BookFileStored { .. } => {
-                self.mark_region_dirty(LibraryRegion::Bookshelf);
-                self.mark_region_dirty(LibraryRegion::ArchivedItems);
-                self.mark_all_subscribed_book_details_dirty();
             }
         }
 
@@ -1419,9 +1406,7 @@ fn build_snapshot_flush_frames<T: Clone + PartialEq>(
     (update, requester)
 }
 
-async fn recv_invalidation<F, S>(
-    attached: &mut Option<AttachedLibrary<F, S>>,
-) -> LibraryInvalidation {
+async fn recv_invalidation<F>(attached: &mut Option<AttachedLibrary<F>>) -> LibraryInvalidation {
     let Some(lib) = attached.as_mut() else {
         return std::future::pending().await;
     };

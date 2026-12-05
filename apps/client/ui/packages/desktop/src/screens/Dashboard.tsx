@@ -38,10 +38,7 @@ import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
 import { BookshelfHeaderTitle } from "@shiro/ui-shared/features/books/bookshelf-header-title"
 import { DesktopDropImportOverlay } from "../components/desktop-drop-import-overlay"
 import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-list"
-import {
-  assertBookSupportedInReader,
-  isUndownloadedCloudBook,
-} from "@shiro/ui-shared/features/reader/workspace/book-launch"
+import { assertBookSupportedInReader } from "@shiro/ui-shared/features/reader/workspace/book-launch"
 import { SettingsDialog } from "@shiro/ui-shared/features/settings/settings-dialog"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import type { Book } from "@shiro/ui-shared/lib/types"
@@ -59,7 +56,6 @@ export function DesktopDashboardScreen() {
 
   const openDesktopBook = useCallback(
     async (book: Book, newWindow: boolean) => {
-      if (isUndownloadedCloudBook(book)) return
       if (!assertBookSupportedInReader(book)) return
       try {
         await readerBridge.readerOpenBook({

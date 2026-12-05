@@ -148,12 +148,12 @@ describe("group-tree helpers", () => {
       totalBookCount: 0,
       childGroupCount: 0,
       totalSubgroupCount: 0,
-      previewBooks: [],
+      previewBookIds: [],
     })
     expect(summaries.get("g-sub-a")).toMatchObject({
       directBookCount: 2,
       totalBookCount: 2,
-      previewBooks: [books[2], books[3]],
+      previewBookIds: ["b-a1", "b-a2"],
     })
     expect(summaries.get("g-parent")).toMatchObject({
       directBookCount: 1,
@@ -161,9 +161,12 @@ describe("group-tree helpers", () => {
       childGroupCount: 3,
       totalSubgroupCount: 3,
     })
-    expect(
-      summaries.get("g-parent")?.previewBooks.map((book) => book.id)
-    ).toEqual(["b-p1", "b-a1", "b-a2", "b-b1"])
+    expect(summaries.get("g-parent")?.previewBookIds).toEqual([
+      "b-p1",
+      "b-a1",
+      "b-a2",
+      "b-b1",
+    ])
   })
 
   it("flattens group targets with excluded subtrees and formats contents summary", () => {

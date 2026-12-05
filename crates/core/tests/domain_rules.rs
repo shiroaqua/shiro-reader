@@ -14,7 +14,7 @@ use shiro_core::domain::library::{
         value_objects::{
             BookAuthor, BookDescription, BookHash, BookId, BookIdentifier,
             BookIdentifierScheme, BookLanguage, BookPublishedDate, BookPublisher, BookStatus,
-            BookSubtitle, BookSyncState, BookTitle, BookType, BookmarkId, BookmarkLabel,
+            BookSubtitle, BookTitle, BookType, BookmarkId, BookmarkLabel,
             MAX_BOOKMARK_LABEL_CHARS, MAX_BOOK_AUTHORS, TocEntryFlags,
         },
     },
@@ -49,13 +49,11 @@ fn book_lifecycle_tracks_dirty_fields_and_enforces_state_invariants() {
         BookHash::new(hash),
         BookType::EPUB,
         4096,
-        BookSyncState::LocalOnly,
         None,
     );
     assert_eq!(book.status(), BookStatus::Active);
     assert_eq!(book.book_type(), BookType::EPUB);
     assert_eq!(book.file_size(), 4096);
-    assert_eq!(book.sync_state(), BookSyncState::LocalOnly);
 
     // Renaming to the same title is rejected.
     assert_eq!(
@@ -114,7 +112,6 @@ fn book_lifecycle_tracks_dirty_fields_and_enforces_state_invariants() {
         inner.hash,
         inner.book_type,
         inner.file_size,
-        inner.sync_state,
         inner.group_id,
         inner.created_at,
         inner.updated_at,
@@ -1777,7 +1774,6 @@ fn book_title_parse_enforces_whitespace_boundaries_and_restore_preserves_clean_t
         BookHash::new(blake3::hash(b"restore-unchanged-title")),
         BookType::PDF,
         8192,
-        BookSyncState::LocalOnly,
         None,
     );
     let _ = book.archive().unwrap();
@@ -2024,89 +2020,6 @@ fn tag_definition_and_book_tag_mutations_track_dirty_fields_and_invariants() {
 }
 
 #[test]
-fn book_sync_state_transitions_and_serde_roundtrip() {
-    assert_eq!(BookSyncState::LocalOnly.as_str(), "local_only");
-    assert_eq!(BookSyncState::CloudSynced.as_str(), "cloud_synced");
-    assert_eq!(BookSyncState::LocalOnly.to_string(), "local_only");
-    assert_eq!(BookSyncState::CloudSynced.to_string(), "cloud_synced");
-    assert_eq!(
-        "local_only".parse::<BookSyncState>().unwrap(),
-        BookSyncState::LocalOnly
-    );
-    assert_eq!(
-        "cloud_synced".parse::<BookSyncState>().unwrap(),
-        BookSyncState::CloudSynced
-    );
-    assert!("invalid".parse::<BookSyncState>().is_err());
-    assert_eq!(
-        serde_json::to_string(&BookSyncState::LocalOnly).unwrap(),
-        "\"local_only\""
-    );
-    assert_eq!(
-        serde_json::to_string(&BookSyncState::CloudSynced).unwrap(),
-        "\"cloud_synced\""
-    );
-
-    let mut book = Book::new_local(
-        BookId::from_uuid(Uuid::now_v7()),
-        BookTitle::parse("Sync State Book").unwrap(),
-        BookHash::new(blake3::hash(b"sync-state-bytes")),
-        BookType::PDF,
-        12_345,
-    );
-    assert_eq!(book.sync_state(), BookSyncState::LocalOnly);
-
-    // Already LocalOnly -> idempotent empty change, updated_at untouched.
-    let before_noop_local = book.updated_at();
-    let noop_local = book.mark_local_only();
-    assert!(noop_local.is_empty());
-    assert_eq!(book.updated_at(), before_noop_local);
-
-    // Active LocalOnly -> CloudSynced updates SYNC_STATE | UPDATED_AT.
-    let to_cloud = book.mark_cloud_synced().unwrap();
-    assert_eq!(
-        to_cloud.fields(),
-        BookFields::SYNC_STATE | BookFields::UPDATED_AT
-    );
-    assert_eq!(book.sync_state(), BookSyncState::CloudSynced);
-
-    // Already CloudSynced -> idempotent empty change.
-    let before_noop_cloud = book.updated_at();
-    let noop_cloud = book.mark_cloud_synced().unwrap();
-    assert!(noop_cloud.is_empty());
-    assert_eq!(book.updated_at(), before_noop_cloud);
-
-    // Archive preserves CloudSynced; mark_cloud_synced on archived book fails with AlreadyArchived.
-    let _ = book.archive().unwrap();
-    assert_eq!(book.sync_state(), BookSyncState::CloudSynced);
-    assert_eq!(
-        book.mark_cloud_synced().unwrap_err(),
-        BookDomainError::AlreadyArchived
-    );
-
-    // Restore directly from archived CloudSynced keeps CloudSynced.
-    let _ = book
-        .restore(BookTitle::parse("Sync State Book").unwrap(), None)
-        .unwrap();
-    assert_eq!(book.sync_state(), BookSyncState::CloudSynced);
-
-    // Archive again, then downgrade to LocalOnly while archived -> allowed!
-    let _ = book.archive().unwrap();
-    let downgrade_archived = book.mark_local_only();
-    assert_eq!(
-        downgrade_archived.fields(),
-        BookFields::SYNC_STATE | BookFields::UPDATED_AT
-    );
-    assert_eq!(book.sync_state(), BookSyncState::LocalOnly);
-
-    // Restore after downgrade keeps LocalOnly.
-    let _ = book
-        .restore(BookTitle::parse("Sync State Book").unwrap(), None)
-        .unwrap();
-    assert_eq!(book.sync_state(), BookSyncState::LocalOnly);
-}
-
-#[test]
 fn group_name_validation_accepts_valid_and_rejects_empty_whitespace_control_and_slashes() {
     for valid in [
         "Fiction",
@@ -2312,12 +2225,13 @@ fn book_group_entity_and_tree_enforce_invariants_moves_dissolve_and_subtrees() {
 fn book_group_transitions_enforce_archive_and_restore_rules() {
     let gid1 = GroupId::from_uuid(Uuid::now_v7());
     let gid2 = GroupId::from_uuid(Uuid::now_v7());
-    let mut book = Book::new_local(
+    let mut book = Book::new(
         BookId::from_uuid(Uuid::now_v7()),
         BookTitle::parse("Grouped Book").unwrap(),
         BookHash::new(blake3::hash(b"grouped-book")),
         BookType::EPUB,
         100,
+        None,
     );
 
     // Idempotent move to None does nothing.

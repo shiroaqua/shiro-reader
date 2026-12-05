@@ -500,7 +500,6 @@ function ArchivedBookListItem({
 
       <BookCover
         bookId={item.id}
-        hasLocalFile={item.has_local_file}
         className="h-14 w-[42px] shrink-0 rounded-md"
         iconClassName="size-5"
       />
@@ -563,7 +562,7 @@ function ArchivedGroupListItem({
       />
 
       <GroupCover
-        previewBooks={item.preview_books}
+        previewBookIds={item.preview_book_ids}
         className="h-14 w-[42px] shrink-0 rounded-md p-0.5"
         gridClassName="gap-0.5"
         coverClassName="rounded-[2px] border-0"

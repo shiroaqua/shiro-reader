@@ -3,7 +3,7 @@ import {
   formatCountMessage,
   type LocalTranslationKey,
 } from "@shiro/ui-shared/lib/i18n"
-import type { Book, GroupTreeNode } from "@shiro/ui-shared/lib/types"
+import type { Book, GroupTreeNode, UUID } from "@shiro/ui-shared/lib/types"
 
 export type GroupNameValidationError = "empty" | "invalid_format"
 
@@ -132,11 +132,11 @@ export interface GroupSummary {
   readonly totalBookCount: number
   readonly childGroupCount: number
   readonly totalSubgroupCount: number
-  readonly previewBooks: readonly Book[]
+  readonly previewBookIds: readonly UUID[]
 }
 
 /**
- * Computes direct/recursive counts and up to 4 preview books for each group in
+ * Computes direct/recursive counts and up to 4 preview book IDs for each group in
  * the tree, taking direct books first and then filling from descendant groups
  * while preserving the caller's book ordering.
  */
@@ -159,7 +159,9 @@ export function buildGroupSummaries(
 
   const visit = (node: GroupTreeNode): GroupSummary => {
     const directBooks = booksByGroup.get(node.id) ?? []
-    const previewBooks: Book[] = directBooks.slice(0, PREVIEW_BOOK_LIMIT)
+    const previewBookIds: UUID[] = directBooks
+      .slice(0, PREVIEW_BOOK_LIMIT)
+      .map((book) => book.id)
     let totalBookCount = directBooks.length
     let totalSubgroupCount = node.children.length
 
@@ -167,9 +169,9 @@ export function buildGroupSummaries(
       const childSummary = visit(child)
       totalBookCount += childSummary.totalBookCount
       totalSubgroupCount += childSummary.totalSubgroupCount
-      if (previewBooks.length < PREVIEW_BOOK_LIMIT) {
-        const remaining = PREVIEW_BOOK_LIMIT - previewBooks.length
-        previewBooks.push(...childSummary.previewBooks.slice(0, remaining))
+      if (previewBookIds.length < PREVIEW_BOOK_LIMIT) {
+        const remaining = PREVIEW_BOOK_LIMIT - previewBookIds.length
+        previewBookIds.push(...childSummary.previewBookIds.slice(0, remaining))
       }
     }
 
@@ -178,7 +180,7 @@ export function buildGroupSummaries(
       totalBookCount,
       childGroupCount: node.children.length,
       totalSubgroupCount,
-      previewBooks,
+      previewBookIds,
     }
     summaries.set(node.id, summary)
     return summary
