@@ -696,6 +696,46 @@ async fn editable_metadata_empty_string_conversion_and_error_sink_pairing() {
     assert!(snapshot_book_bookmarks(&runtime, epub.id.clone()).await.is_empty());
 
     sink.clear();
+    let valid_hl_locator = HighlightLocatorDto::Epub {
+        spine_index: Some(0),
+        href: "EPUB/chapter1.xhtml".into(),
+        target: EpubRangeTargetDto {
+            cfi: "epubcfi(/6/2!/4/2,/1:0,/1:4)".into(),
+        },
+    };
+    runtime
+        .add_highlight(
+            Uuid::now_v7().to_string(),
+            epub.id.clone(),
+            valid_hl_locator.clone(),
+            Some(0.2),
+            "Quote".into(),
+            HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#ffeb3b".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let dup_hl_err = runtime
+        .add_highlight(
+            Uuid::now_v7().to_string(),
+            epub.id.clone(),
+            valid_hl_locator,
+            Some(0.2),
+            "Quote".into(),
+            HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#FFEB3BFF".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(dup_hl_err.code, ErrorCode::HighlightAlreadyExists.code());
+    assert_eq!(sink.errors().len(), 1);
+    assert_eq!(sink.errors()[0].error_id, dup_hl_err.error_id);
+
+    sink.clear();
     let cfi_err = runtime
         .add_highlight(
             Uuid::now_v7().to_string(),

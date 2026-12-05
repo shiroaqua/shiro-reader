@@ -23,6 +23,7 @@ import {
 import { normalizeBookFormat } from "@shiro/ui-shared/features/reader/contracts/engine"
 import type { ReaderSettingsSnapshot } from "@shiro/ui-shared/features/reader/contracts/settings"
 import { getDefaultReaderProfile } from "@shiro/ui-shared/features/reader/settings/defaults"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import { enLocal } from "@shiro/ui-shared/lib/locales/en/local"
 import { zhLocal } from "@shiro/ui-shared/lib/locales/zh/local"
@@ -30,8 +31,8 @@ import { makeCommandErrorPayload } from "../../support/builders"
 import { createMockReaderBridge } from "../../support/fake-reader"
 import { tauriTestHost } from "../../support/mock-tauri"
 
-const UUID_V4_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const UUID_V7_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 interface CatalogParsedEntry {
   readonly variant: string
@@ -119,7 +120,7 @@ describe("reader-bridge", () => {
     })
   })
 
-  it("maps session, void annotation write commands with UUID pre-generation, settings/fonts, and multi-window/tab/drag IPC commands accurately", async () => {
+  it("maps session, void annotation write commands with caller-generated UUIDs, settings/fonts, and multi-window/tab/drag IPC commands accurately", async () => {
     const emptyWindowSnap: ReaderWindowSnapshot = {
       windowId: "win-1",
       windowLabel: "reader-win-1",
@@ -249,8 +250,12 @@ describe("reader-bridge", () => {
       id: "book-1",
     })
 
+    const generatedBmId = createCommandId()
+    expect(generatedBmId).toMatch(UUID_V7_REGEX)
+
     expect(
       await tauriReaderBridge.bookBookmarkAdd({
+        id: generatedBmId,
         bookId: "book-1",
         locator: sampleBookmarkLocator,
       })
@@ -267,8 +272,8 @@ describe("reader-bridge", () => {
 
     const bmAddCalls = tauriTestHost.invokeCalls("book_bookmark_add")
     expect(bmAddCalls).toHaveLength(2)
-    expect(bmAddCalls[0]!.args?.["id"]).toMatch(UUID_V4_REGEX)
-    expect(bmAddCalls[0]!.args).toMatchObject({
+    expect(bmAddCalls[0]!.args).toEqual({
+      id: generatedBmId,
       bookId: "book-1",
       locator: sampleBookmarkLocator,
       progression: null,
@@ -315,8 +320,12 @@ describe("reader-bridge", () => {
       bookmarkId: "bm-1",
     })
 
+    const generatedHlId = createCommandId()
+    expect(generatedHlId).toMatch(UUID_V7_REGEX)
+
     expect(
       await tauriReaderBridge.bookHighlightAdd({
+        id: generatedHlId,
         bookId: "book-1",
         locator: sampleHighlightLocator,
         quote: "Hello",
@@ -336,8 +345,8 @@ describe("reader-bridge", () => {
 
     const hlAddCalls = tauriTestHost.invokeCalls("book_highlight_add")
     expect(hlAddCalls).toHaveLength(2)
-    expect(hlAddCalls[0]!.args?.["id"]).toMatch(UUID_V4_REGEX)
-    expect(hlAddCalls[0]!.args).toMatchObject({
+    expect(hlAddCalls[0]!.args).toEqual({
+      id: generatedHlId,
       bookId: "book-1",
       locator: sampleHighlightLocator,
       progression: null,
@@ -750,7 +759,7 @@ describe("reader-bridge", () => {
       HIGHLIGHT_ERROR_CODES,
       "library.highlight.",
       2401,
-      2408
+      2409
     )
 
     for (const [name, code] of Object.entries(BOOK_FILE_ERROR_CODES)) {

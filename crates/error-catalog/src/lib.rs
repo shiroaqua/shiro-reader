@@ -160,7 +160,11 @@ mod tests {
             assert_eq!(ErrorCode::from_code(entry.code), Some(*error_code));
             assert_eq!(ErrorCode::from_key(entry.key), Some(*error_code));
         }
-        assert_eq!(ErrorCode::ALL.len(), 97);
+        assert_eq!(ErrorCode::ALL.len(), 98);
+        assert_eq!(
+            ErrorCode::from_code(2409),
+            Some(ErrorCode::HighlightAlreadyExists)
+        );
         assert_eq!(
             ErrorCode::from_code(2023),
             Some(ErrorCode::BookArchivedWithGroup)

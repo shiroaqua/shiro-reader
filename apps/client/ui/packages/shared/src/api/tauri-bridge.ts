@@ -11,6 +11,7 @@ import type {
   EditableBookMetadata,
   TagDefinitionInput,
   UndefineTagStrategy,
+  UUID,
 } from "@shiro/ui-shared/lib/types"
 import type {
   LibraryRegion,
@@ -60,7 +61,7 @@ export interface UpdateSettingsRequest {
 }
 
 export interface GroupCreateInput {
-  id?: string | undefined
+  id: UUID
   name: string
   parent_id: string | null
 }
@@ -227,14 +228,12 @@ export const tauriBridge = {
     invokeTauri<void>("archived_books_purge", { ids }),
 
   // Book groups & archived group write commands
-  groupCreate: (input: GroupCreateInput) => {
-    const id = input.id ?? crypto.randomUUID()
-    return invokeTauri<void>("group_create", {
-      id,
+  groupCreate: (input: GroupCreateInput) =>
+    invokeTauri<void>("group_create", {
+      id: input.id,
       name: input.name,
       parentId: input.parent_id,
-    })
-  },
+    }),
   groupRename: (id: string, name: string) =>
     invokeTauri<void>("group_rename", { id, name }),
   groupMove: (id: string, parentId: string | null) =>
@@ -247,16 +246,14 @@ export const tauriBridge = {
     invokeTauri<void>("archived_groups_purge", { ids }),
 
   // Tags & book-tag binding write commands
-  tagDefine: (definition: TagDefinitionInput) => {
-    const id = definition.id ?? crypto.randomUUID()
-    return invokeTauri<void>("tag_define", {
-      id,
+  tagDefine: (definition: TagDefinitionInput) =>
+    invokeTauri<void>("tag_define", {
+      id: definition.id,
       name: definition.name,
       parentId: definition.parent_id,
       color: definition.color,
       valueType: definition.value_type,
-    })
-  },
+    }),
   tagRename: (id: string, name: string) =>
     invokeTauri<void>("tag_rename", { id, name }),
   tagRecolor: (id: string, color: string) =>

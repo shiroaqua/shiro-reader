@@ -22,7 +22,11 @@ function draft(
   name: string,
   parentId: string | null = null
 ): PendingCreate {
+  const id = draftId.startsWith("draft:")
+    ? draftId.slice("draft:".length)
+    : draftId
   return {
+    id,
     draftId,
     name,
     parent_id: parentId,

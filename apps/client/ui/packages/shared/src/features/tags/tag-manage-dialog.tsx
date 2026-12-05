@@ -178,11 +178,10 @@ function TagManageForm({
   const pendingCount = countTagChanges(preparedChanges)
 
   const stageCreate = (definition: TagDefinitionInput) => {
-    const id = definition.id ?? crypto.randomUUID()
     if (definition.parent_id) expand(definition.parent_id)
     setPendingCreates((current) => [
       ...current,
-      { ...definition, id, draftId: `draft:${id}` },
+      { ...definition, draftId: `draft:${definition.id}` },
     ])
   }
 

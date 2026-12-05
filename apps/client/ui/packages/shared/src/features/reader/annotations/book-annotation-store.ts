@@ -6,6 +6,8 @@ import {
   type ReaderBridge,
 } from "@shiro/ui-shared/api/reader-bridge"
 import { isCommandErrorPayload } from "@shiro/ui-shared/api/tauri-bridge"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
+import { markRustErrorHandled } from "@shiro/ui-shared/lib/error-notifications"
 import {
   LOADING_REGION_STATE,
   REGION_UNSUBSCRIBE_GRACE_MS,
@@ -56,6 +58,15 @@ function getErrorCode(err: unknown): number | null {
   if (typeof err === "object" && err !== null && "code" in err) {
     const code = (err as { readonly code?: unknown }).code
     return typeof code === "number" ? code : null
+  }
+  return null
+}
+
+function getErrorId(err: unknown): string | null {
+  if (isCommandErrorPayload(err)) return err.errorId
+  if (typeof err === "object" && err !== null && "payload" in err) {
+    const payload = (err as { readonly payload?: unknown }).payload
+    if (isCommandErrorPayload(payload)) return payload.errorId
   }
   return null
 }
@@ -175,7 +186,7 @@ class BookAnnotationStoreController {
     input: AddBookmarkInput,
     bridge: ReaderBridge = readerBridge
   ): Promise<BookmarkItem> {
-    const id = input.id ?? crypto.randomUUID()
+    const id = input.id
     const entry = this.beginOperation(input.bookId)
     const now = new Date().toISOString()
     const normalizedLocator =
@@ -204,10 +215,7 @@ class BookAnnotationStoreController {
     this.recomputeSnapshot(entry, true)
 
     try {
-      await bridge.bookBookmarkAdd({
-        ...input,
-        id,
-      })
+      await bridge.bookBookmarkAdd(input)
       if (entry.bookmarksState.status !== "ready") {
         await this.waitForBookmarksReady(entry)
       }
@@ -251,7 +259,7 @@ class BookAnnotationStoreController {
     if (!locator) return null
 
     const entry = this.beginOperation(bookId)
-    const id = crypto.randomUUID()
+    const id = createCommandId()
     const now = new Date().toISOString()
     const optimistic: BookmarkItem = {
       id,
@@ -454,7 +462,7 @@ class BookAnnotationStoreController {
     input: AddHighlightInput,
     bridge: ReaderBridge = readerBridge
   ): Promise<HighlightItem> {
-    const id = input.id ?? crypto.randomUUID()
+    const id = input.id
     const entry = this.beginOperation(input.bookId)
     const normalizedLocator = normalizeHighlightLocatorValue(input.locator)
     const normalizedAppearance = normalizeHighlightAppearanceValue(
@@ -483,13 +491,7 @@ class BookAnnotationStoreController {
     }
 
     try {
-      await bridge.bookHighlightAdd({
-        ...input,
-        id,
-      })
-      if (entry.highlightsState.status !== "ready") {
-        await this.waitForHighlightsReady(entry)
-      }
+      await bridge.bookHighlightAdd(input)
       const activeServerHighlights = entry.cachedServerHighlights.filter(
         (item) => !entry.pendingHighlightRemovals.has(item.id)
       )
@@ -504,20 +506,6 @@ class BookAnnotationStoreController {
           exactServerMatch
         )
       }
-      const idempotentServerMatch = findMatchingHighlight(
-        activeServerHighlights,
-        normalizedLocator,
-        normalizedAppearance
-      )
-      if (idempotentServerMatch) {
-        entry.pendingHighlightAdds.delete(id)
-        this.recomputeSnapshot(entry, true)
-        return (
-          entry.snapshot.highlights.find(
-            (item) => item.id === idempotentServerMatch.id
-          ) ?? idempotentServerMatch
-        )
-      }
       const pending = entry.pendingHighlightAdds.get(id)
       if (pending) {
         pending.settled = true
@@ -530,6 +518,37 @@ class BookAnnotationStoreController {
       )
     } catch (err) {
       entry.pendingHighlightAdds.delete(id)
+      if (getErrorCode(err) === HIGHLIGHT_ERROR_CODES.ALREADY_EXISTS) {
+        if (entry.highlightsState.status !== "ready") {
+          await this.waitForHighlightsReady(entry)
+        }
+        this.recomputeSnapshot(entry, true)
+        const activeServerHighlights = entry.cachedServerHighlights.filter(
+          (item) => !entry.pendingHighlightRemovals.has(item.id)
+        )
+        const existingMatch =
+          findMatchingHighlight(
+            activeServerHighlights,
+            normalizedLocator,
+            normalizedAppearance
+          ) ??
+          findMatchingHighlight(
+            entry.snapshot.highlights,
+            normalizedLocator,
+            normalizedAppearance
+          )
+        if (existingMatch) {
+          const errorId = getErrorId(err)
+          if (errorId !== null) {
+            markRustErrorHandled(errorId)
+          }
+          return (
+            entry.snapshot.highlights.find(
+              (item) => item.id === existingMatch.id
+            ) ?? existingMatch
+          )
+        }
+      }
       this.recomputeSnapshot(entry, true)
       throw err
     } finally {
@@ -970,22 +989,8 @@ class BookAnnotationStoreController {
       }
     }
 
-    const activeServerItems = serverItems.filter(
-      (item) => !entry.pendingHighlightRemovals.has(item.id)
-    )
-    for (const [id, add] of [...entry.pendingHighlightAdds.entries()]) {
+    for (const [id] of [...entry.pendingHighlightAdds.entries()]) {
       if (serverById.has(id)) {
-        entry.pendingHighlightAdds.delete(id)
-        continue
-      }
-      if (
-        add.settled &&
-        findMatchingHighlight(
-          activeServerItems,
-          add.item.locator,
-          add.item.appearance
-        ) !== null
-      ) {
         entry.pendingHighlightAdds.delete(id)
       }
     }

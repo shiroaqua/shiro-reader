@@ -66,6 +66,11 @@ import {
 } from "@shiro/ui-shared/features/reader/engine/epub/overlayer-renderer"
 import { getDefaultReaderProfile } from "@shiro/ui-shared/features/reader/settings/defaults"
 import { compileReaderStyle } from "@shiro/ui-shared/features/reader/settings/style-compiler"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
+import {
+  getErrorNotifications,
+  notifyRustError,
+} from "@shiro/ui-shared/lib/error-notifications"
 import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
 import { REGION_UNSUBSCRIBE_GRACE_MS } from "@shiro/ui-shared/region"
 import { makeBook, makeCommandErrorPayload } from "../../../support/builders"
@@ -431,7 +436,16 @@ describe("Bookmarks & Highlights UI", () => {
     releaseCreate()
 
     await waitFor(() => {
+      expect(createSpy).toHaveBeenCalledTimes(1)
       expect(changeSpy).toHaveBeenCalledTimes(1)
+      expect(changeSpy).toHaveBeenCalledWith(
+        "book-hl-race",
+        createSpy.mock.calls[0]![0]!.id,
+        {
+          style: "underline",
+          color: HIGHLIGHT_PALETTE[2]!.hex,
+        }
+      )
       expect(
         bookAnnotationStore.getSnapshot("book-hl-race").highlights[0]
           ?.appearance
@@ -997,6 +1011,7 @@ describe("Bookmarks & Highlights UI", () => {
 
     // Jumping from Mobile TOC / Bookmarks / Highlights closes sheet and hides mobile chrome
     await bridge.bookBookmarkAdd({
+      id: createCommandId(),
       bookId: "mob-bm-1",
       locator: {
         kind: "epub",
@@ -1008,6 +1023,7 @@ describe("Bookmarks & Highlights UI", () => {
       label: "Mobile Bookmark",
     })
     await bridge.bookHighlightAdd({
+      id: createCommandId(),
       bookId: "mob-bm-1",
       locator: {
         kind: "epub",
@@ -1460,6 +1476,7 @@ describe("Bookmarks & Highlights UI", () => {
     // supports restyling & deleting via toggle, and dismisses via Escape
     const existingBlueUnderline = await bookAnnotationStore.addHighlight(
       {
+        id: createCommandId(),
         bookId: "book-mem-1",
         locator: {
           kind: "epub",
@@ -2129,6 +2146,7 @@ describe("Bookmarks & Highlights UI", () => {
     // 5. Highlight restyle & remove: 2407 APPEARANCE_UNCHANGED is idempotent, 9002 rolls back / preserves state, 2408 NOT_FOUND evicts locally
     const hl = await bookAnnotationStore.addHighlight(
       {
+        id: createCommandId(),
         bookId,
         locator: {
           kind: "epub",
@@ -2450,9 +2468,29 @@ describe("Bookmarks & Highlights UI", () => {
     ])
   })
 
-  it("aligns SelectionToolbar to existing authoritative highlight ID on idempotent addHighlight, retains caller ID across overlapping restyleHighlight merges, and manages RegionStore subscriptions", async () => {
+  it("aligns SelectionToolbar to existing authoritative highlight ID on 2409 ALREADY_EXISTS, retains caller ID across overlapping restyleHighlight merges, and manages RegionStore subscriptions", async () => {
     const bridge = createMockReaderBridge()
-    const addSpy = vi.spyOn(bridge, "bookHighlightAdd")
+    const origAdd = bridge.bookHighlightAdd.bind(bridge)
+    const addSpy = vi
+      .spyOn(bridge, "bookHighlightAdd")
+      .mockImplementation(async (input) => {
+        try {
+          return await origAdd(input)
+        } catch (err) {
+          if (err instanceof CommandError) {
+            notifyRustError({
+              operationId: err.payload.operationId,
+              errorId: err.payload.errorId,
+              code: err.payload.code,
+              key: err.payload.key,
+              locale: "en",
+              message: "Duplicate highlight",
+              itemId: err.payload.itemId,
+            })
+          }
+          throw err
+        }
+      })
     const restyleSpy = vi.spyOn(bridge, "bookHighlightRestyle")
     const removeSpy = vi.spyOn(bridge, "bookHighlightRemove")
     setReaderBridgeForTest(bridge)
@@ -2546,7 +2584,8 @@ describe("Bookmarks & Highlights UI", () => {
     restyleSpy.mockClear()
     removeSpy.mockClear()
 
-    // Clicking Highlight sends a newly generated UUID, hits backend idempotent void return,
+    // Clicking Highlight sends a newly generated UUID, gets 2409 ALREADY_EXISTS from backend,
+    // recovers existingYellowId strictly from subscribed highlights, suppresses the 2409 alert,
     // and aligns SelectionToolbar's committed highlight ID to existingYellowId!
     fireEvent.click(
       screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
@@ -2555,6 +2594,10 @@ describe("Bookmarks & Highlights UI", () => {
       expect(addSpy).toHaveBeenCalledTimes(1)
       expect(addSpy.mock.calls[0]![0]!.id).not.toBe(existingYellowId)
     })
+    await expect(addSpy.mock.results[0]!.value).rejects.toMatchObject({
+      payload: { code: HIGHLIGHT_ERROR_CODES.ALREADY_EXISTS },
+    })
+    expect(getErrorNotifications()).toHaveLength(0)
     expect(
       bookAnnotationStore
         .getSectionHighlights(bookId, { href: "OEBPS/ch1.xhtml" })
@@ -2852,5 +2895,124 @@ describe("Bookmarks & Highlights UI", () => {
     ).toBe(`${HIGHLIGHT_COLOR_RED}FF`)
 
     unsubscribe3()
+  })
+
+  it("throws 2409 ALREADY_EXISTS, preserves error notification, and rolls back SelectionToolbar without restyling when subscribed highlights have no match", async () => {
+    const bridge = createMockReaderBridge()
+    setReaderBridgeForTest(bridge)
+    const bookId = "book-hl-2409-missing"
+    const locator = {
+      kind: "epub" as const,
+      spine_index: 0,
+      href: "OEBPS/ch1.xhtml",
+      target: { cfi: "epubcfi(/6/2[ch1]!/4/2,/1:0,/1:8)" },
+    }
+    const restyleSpy = vi.spyOn(bridge, "bookHighlightRestyle")
+    const dupPayload = makeCommandErrorPayload({
+      code: HIGHLIGHT_ERROR_CODES.ALREADY_EXISTS,
+      key: "library.highlight.already_exists",
+      errorId: "err-2409-store",
+    })
+    vi.spyOn(bridge, "bookHighlightAdd").mockImplementationOnce(async () => {
+      notifyRustError({
+        operationId: dupPayload.operationId,
+        errorId: dupPayload.errorId,
+        code: dupPayload.code,
+        key: dupPayload.key,
+        locale: "en",
+        message: "Duplicate highlight",
+        itemId: null,
+      })
+      throw new CommandError(dupPayload)
+    })
+
+    // 1. Direct store call rethrows 2409 and keeps Rust error notification visible
+    await expect(
+      bookAnnotationStore.addHighlight(
+        {
+          id: createCommandId(),
+          bookId,
+          locator,
+          progression: 0.2,
+          quote: "Missing from region",
+          appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
+        },
+        bridge
+      )
+    ).rejects.toMatchObject({
+      payload: { code: HIGHLIGHT_ERROR_CODES.ALREADY_EXISTS },
+    })
+    expect(getErrorNotifications()).toHaveLength(1)
+    expect(getErrorNotifications()[0]!.errorId).toBe(dupPayload.errorId)
+
+    // 2. SelectionToolbar with pending color switch rolls back to inactive without calling restyle
+    let rejectToolbarAdd!: (err: unknown) => void
+    const toolbarDupPayload = makeCommandErrorPayload({
+      code: HIGHLIGHT_ERROR_CODES.ALREADY_EXISTS,
+      key: "library.highlight.already_exists",
+      errorId: "err-2409-toolbar",
+    })
+    vi.spyOn(bridge, "bookHighlightAdd").mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectToolbarAdd = reject
+        })
+    )
+
+    const selection: SelectionContext = {
+      tabId: "tab-2409-missing",
+      bookId,
+      bookHash: "c".repeat(64),
+      format: "EPUB",
+      sectionIndex: 0,
+      locator,
+      progression: 0.2,
+      text: "Missing from region",
+      anchor: {
+        preferredPlacement: "top",
+        anchorX: 300,
+        topY: 200,
+        bottomY: 230,
+      },
+      clearSelection: vi.fn(),
+      clearNativeSelection: vi.fn(),
+    }
+
+    render(<SelectionToolbar selection={selection} capabilities={BASE_CAPS} />)
+    await waitFor(() => {
+      expect(
+        tauriTestHost.isRegionSubscribed({ kind: "book_highlights", bookId })
+      ).toBe(true)
+    })
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
+    )
+    const colorRow = screen.getByTestId("selection-toolbar-color-row")
+    fireEvent.click(within(colorRow).getAllByRole("button")[1]!)
+
+    notifyRustError({
+      operationId: toolbarDupPayload.operationId,
+      errorId: toolbarDupPayload.errorId,
+      code: toolbarDupPayload.code,
+      key: toolbarDupPayload.key,
+      locale: "en",
+      message: "Duplicate highlight",
+      itemId: null,
+    })
+    rejectToolbarAdd(new CommandError(toolbarDupPayload))
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("selection-toolbar-highlight-panel")
+      ).not.toBeInTheDocument()
+      expect(
+        screen.getByRole("button", { name: /^(Highlight|高亮)$/i })
+      ).toHaveAttribute("aria-pressed", "false")
+    })
+    expect(restyleSpy).not.toHaveBeenCalled()
+    expect(
+      getErrorNotifications().map((item) => item.errorId)
+    ).toContain(toolbarDupPayload.errorId)
   })
 })

@@ -9,13 +9,13 @@ import {
 } from "react"
 import { createPortal } from "react-dom"
 import { Check, Trash2 } from "lucide-react"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { cn } from "cn"
 import {
   bookAnnotationStore,
   useBookAnnotations,
 } from "../annotations/book-annotation-store"
-import { findMatchingHighlight } from "../annotations/locators"
 import {
   highlightColorMemory,
   useTabHighlightStyleColors,
@@ -235,17 +235,6 @@ export function SelectionToolbar({
     )
     if (exactMatch) {
       q.committed = exactMatch
-      return
-    }
-    if (q.selection.locator) {
-      const matched = findMatchingHighlight(
-        annotations.highlights,
-        q.selection.locator,
-        q.committed.appearance
-      )
-      if (matched) {
-        q.committed = matched
-      }
     }
   }, [annotations.highlights])
 
@@ -445,17 +434,7 @@ export function SelectionToolbar({
     const liveHighlights = bookAnnotationStore.getSnapshot(
       q.selection.bookId
     ).highlights
-    const exact = liveHighlights.find((item) => item.id === current.id)
-    if (exact) return exact
-    if (q.selection.locator) {
-      const matched = findMatchingHighlight(
-        liveHighlights,
-        q.selection.locator,
-        current.appearance
-      )
-      if (matched) return matched
-    }
-    return current
+    return liveHighlights.find((item) => item.id === current.id) ?? current
   }
 
   const runReconcile = async (q: HighlightSessionQueue): Promise<void> => {
@@ -477,22 +456,17 @@ export function SelectionToolbar({
           break
         }
         const targetAppearance = normalizeAppearance(q.desiredAppearance)
+        const highlightId = createCommandId()
         try {
           const created = await bookAnnotationStore.addHighlight({
+            id: highlightId,
             bookId: q.selection.bookId,
             locator,
             progression: q.selection.progression ?? null,
             quote: q.selection.text,
             appearance: targetAppearance,
           })
-          const liveHighlights = bookAnnotationStore.getSnapshot(
-            q.selection.bookId
-          ).highlights
-          const resolvedCommitted =
-            liveHighlights.find((item) => item.id === created.id) ??
-            findMatchingHighlight(liveHighlights, locator, targetAppearance) ??
-            created
-          q.committed = resolvedCommitted
+          q.committed = created
           if (isQueueCurrent(q) && q.desiredActive) {
             q.selection.clearNativeSelection?.()
           }

@@ -107,6 +107,9 @@ pub enum HighlightApplicationError {
     #[error("highlight not found")]
     NotFound,
 
+    #[error("highlight already exists at this location with the same appearance")]
+    AlreadyExists,
+
     #[error(transparent)]
     Storage(#[from] anyhow::Error),
 }

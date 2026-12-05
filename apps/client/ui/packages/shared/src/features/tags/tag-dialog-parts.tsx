@@ -24,6 +24,7 @@ import {
 } from "@shiro/ui-shared/components/ui/dialog"
 import { Input } from "@shiro/ui-shared/components/ui/input"
 import { NativeSelect } from "@shiro/ui-shared/components/ui/native-select"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { collectBranchIds, collectSubtreeIds } from "@shiro/ui-shared/lib/tag-tree"
 import { filterTagTree } from "@shiro/ui-shared/lib/tag-filter"
@@ -395,6 +396,7 @@ export function CreateTagDialog({
   const submit = async () => {
     if (!canSubmit) return
     const definition: TagDefinitionInput = {
+      id: createCommandId(),
       name: trimmedName,
       parent_id: parentId,
       color,
@@ -405,14 +407,10 @@ export function CreateTagDialog({
       onClose()
       return
     }
-    const newTagId = crypto.randomUUID()
     setIsCreating(true)
     try {
-      await library.tag.define({
-        ...definition,
-        id: newTagId,
-      })
-      onCreated?.(newTagId, { ...definition, id: newTagId })
+      await library.tag.define(definition)
+      onCreated?.(definition.id, definition)
       onClose()
     } catch {
       // Error notification handled by global shiro://error stream.

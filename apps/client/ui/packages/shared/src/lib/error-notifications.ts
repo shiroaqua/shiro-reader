@@ -60,6 +60,10 @@ function rememberErrorId(errorId: string): boolean {
 
 export function markRustErrorHandled(errorId: string) {
   rememberErrorId(errorId)
+  const existing = notifications.find((item) => item.errorId === errorId)
+  if (existing !== undefined) {
+    dismissError(existing.id)
+  }
 }
 
 export function notifyRustError(event: RustErrorEvent) {

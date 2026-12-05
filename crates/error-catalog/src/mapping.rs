@@ -162,6 +162,7 @@ impl From<&HighlightApplicationError> for ErrorCode {
                 BookSpanDomainError::AppearanceUnchanged => Self::HighlightAppearanceUnchanged,
             },
             HighlightApplicationError::NotFound => Self::HighlightNotFound,
+            HighlightApplicationError::AlreadyExists => Self::HighlightAlreadyExists,
             HighlightApplicationError::Storage(_) => Self::CommonInternalServerError,
         }
     }
@@ -349,6 +350,10 @@ mod tests {
             (
                 LibraryApplicationError::Highlight(HighlightApplicationError::NotFound),
                 ErrorCode::HighlightNotFound,
+            ),
+            (
+                LibraryApplicationError::Highlight(HighlightApplicationError::AlreadyExists),
+                ErrorCode::HighlightAlreadyExists,
             ),
         ];
 

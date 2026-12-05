@@ -10,12 +10,21 @@ import {
 import { makeRustErrorEvent } from "../../support/builders"
 
 describe("error-notifications", () => {
-  it("deduplicates Rust errors by errorId and suppresses pre-handled diagnostic ids", () => {
+  it("deduplicates Rust errors by errorId, suppresses pre-handled ids, and dismisses already-enqueued handled ids", () => {
     const first = makeRustErrorEvent({ errorId: "err-1", message: "First" })
     notifyRustError(first)
     notifyRustError(first)
     markRustErrorHandled("err-handled")
     notifyRustError(makeRustErrorEvent({ errorId: "err-handled" }))
+
+    const alreadyShown = makeRustErrorEvent({
+      errorId: "err-dismissed-late",
+      message: "Already shown",
+    })
+    notifyRustError(alreadyShown)
+    expect(getErrorNotifications()).toHaveLength(2)
+
+    markRustErrorHandled("err-dismissed-late")
 
     expect(getErrorNotifications()).toHaveLength(1)
     expect(getErrorNotifications()[0]).toMatchObject({

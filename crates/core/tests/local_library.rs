@@ -930,7 +930,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
         .await
         .expect("create highlight h1");
 
-    library
+    let dup_err = library
         .book_command_service()
         .execute(BookCommand::AddHighlight {
             id: Uuid::now_v7().to_string(),
@@ -944,7 +944,13 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
             },
         })
         .await
-        .expect("merge identical highlight idempotently");
+        .unwrap_err();
+    assert!(matches!(
+        dup_err,
+        shiro_core::application::library::errors::LibraryApplicationError::Highlight(
+            shiro_core::application::library::book::errors::HighlightApplicationError::AlreadyExists
+        )
+    ));
 
     let ch1_highlights = library
         .book_query_service()

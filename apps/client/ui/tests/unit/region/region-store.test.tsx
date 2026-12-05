@@ -1,8 +1,15 @@
 import { StrictMode, useState } from "react"
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import { setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
-import { listenRustErrors, tauriBridge } from "@shiro/ui-shared/api/tauri-bridge"
+import {
+  HIGHLIGHT_ERROR_CODES,
+  setReaderBridgeForTest,
+} from "@shiro/ui-shared/api/reader-bridge"
+import {
+  CommandError,
+  listenRustErrors,
+  tauriBridge,
+} from "@shiro/ui-shared/api/tauri-bridge"
 import type {
   ArchivedBookItem,
   ArchivedItem,
@@ -589,17 +596,26 @@ describe("RegionStore and useLibraryRegion", () => {
       "hl-underline",
     ])
 
-    // Idempotent duplicate add does not throw or duplicate
+    // Duplicate add with same locator & appearance rejects with 2409 ALREADY_EXISTS and does not duplicate
+    let duplicateErr: unknown
     await act(async () => {
-      await bridge.bookHighlightAdd({
-        id: "hl-ignored",
-        bookId: "reader-book-1",
-        locator: epubHlLocator,
-        progression: 0.2,
-        quote: "Tea",
-        appearance: { style: "highlight", color: "#F6C445FF" },
-      })
+      try {
+        await bridge.bookHighlightAdd({
+          id: "hl-ignored",
+          bookId: "reader-book-1",
+          locator: epubHlLocator,
+          progression: 0.2,
+          quote: "Tea",
+          appearance: { style: "highlight", color: "#F6C445FF" },
+        })
+      } catch (err) {
+        duplicateErr = err
+      }
     })
+    expect(duplicateErr).toBeInstanceOf(CommandError)
+    expect((duplicateErr as CommandError).payload.code).toBe(
+      HIGHLIGHT_ERROR_CODES.ALREADY_EXISTS
+    )
     expect(hlRegion.current.data?.map((h) => h.id)).toEqual([
       "hl-yellow",
       "hl-underline",

@@ -769,7 +769,7 @@ where
             .iter()
             .any(|span| span.locator() == &locator && span.appearance() == Some(&appearance))
         {
-            return Ok(());
+            return Err(HighlightApplicationError::AlreadyExists.into());
         }
 
         let span = BookSpan::new_highlight(

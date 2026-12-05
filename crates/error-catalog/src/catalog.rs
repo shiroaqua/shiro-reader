@@ -157,7 +157,7 @@ define_error_catalog! {
     BookmarkNotFound => (2354, "library.bookmark.not_found", "书签不存在。", "Bookmark not found."),
     BookmarkAlreadyExists => (2355, "library.bookmark.already_exists", "该位置已存在书签。", "A bookmark already exists at this location."),
 
-    // Library highlight (2401..2408)
+    // Library highlight (2401..2409)
     HighlightInvalidId => (2401, "library.highlight.invalid_id", "划线 ID 无效。", "Invalid highlight ID."),
     HighlightInvalidQuote => (2402, "library.highlight.invalid_quote", "划线引用原文无效或超出长度限制。", "Invalid highlight quote text."),
     HighlightInvalidColorFormat => (2403, "library.highlight.invalid_color_format", "划线颜色格式无效，请使用 #RRGGBB 或 #RRGGBBAA。", "Invalid highlight color format. Use #RRGGBB or #RRGGBBAA."),
@@ -166,6 +166,7 @@ define_error_catalog! {
     HighlightMissingColor => (2406, "library.highlight.missing_color", "当前划线样式必须指定颜色。", "The selected highlight style requires a color."),
     HighlightAppearanceUnchanged => (2407, "library.highlight.appearance_unchanged", "划线外观未发生变化。", "The highlight appearance has not changed."),
     HighlightNotFound => (2408, "library.highlight.not_found", "划线不存在。", "Highlight not found."),
+    HighlightAlreadyExists => (2409, "library.highlight.already_exists", "该位置已存在相同外观的划线。", "A highlight with the same appearance already exists at this location."),
 
     // Client lifecycle, settings, local runtime, file import & platform (3002..3003, 3005..3009, 3011..3012, 3030..3031)
     ConfigInvalid => (3002, "client.config.invalid", "客户端配置文件损坏或格式无效，请检查或重新完成设置。", "The client configuration file is corrupted or invalid."),

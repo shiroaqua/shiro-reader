@@ -853,7 +853,7 @@ export class FakeLibrary implements LibraryRegionProvider {
     this.ensureNoGroupSiblingConflict(input.parent_id, input.name, null)
     const now = new Date().toISOString()
     const created: BookGroup = {
-      id: input.id ?? nextId("group"),
+      id: input.id,
       name: input.name,
       parent_id: input.parent_id,
       created_at: now,
@@ -1261,7 +1261,7 @@ export class FakeLibrary implements LibraryRegionProvider {
     this.ensureNoSiblingConflict(definition.parent_id, definition.name, null)
     const now = new Date().toISOString()
     const created: Tag = {
-      id: definition.id ?? nextId("tag"),
+      id: definition.id,
       name: definition.name,
       parent_id: definition.parent_id,
       color: definition.color,
@@ -1578,7 +1578,7 @@ export class FakeLibrary implements LibraryRegionProvider {
       ),
       group_create: wrap((args) =>
         this.groupCreate({
-          id: typeof args?.id === "string" ? args.id : undefined,
+          id: String(args?.id ?? ""),
           name: String(args?.name ?? ""),
           parent_id: (args?.parentId as string | null | undefined) ?? null,
         })
@@ -1602,7 +1602,7 @@ export class FakeLibrary implements LibraryRegionProvider {
       ),
       tag_define: wrap((args) =>
         this.tagDefine({
-          id: typeof args?.id === "string" ? args.id : undefined,
+          id: String(args?.id ?? ""),
           name: String(args?.name),
           parent_id: (args?.parentId as string | null | undefined) ?? null,
           color: String(args?.color),

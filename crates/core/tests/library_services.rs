@@ -4281,20 +4281,24 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     .await
     .unwrap();
 
-    // Idempotent duplicate add keeps existing h1_id without inserting a second row.
-    svc.execute(BookCommand::AddHighlight {
-        id: Uuid::now_v7().to_string(),
-        book_id: epub_id.clone(),
-        locator: shared_locator.clone(),
-        progression: Some(0.2),
-        quote: "Quote".into(),
-        appearance: HighlightAppearanceDto {
-            style: HighlightStyleDto::Highlight,
-            color: Some("#FFEB3BFF".into()),
-        },
-    })
-    .await
-    .unwrap();
+    // Duplicate add with identical locator & appearance returns AlreadyExists and keeps existing h1_id.
+    assert!(matches!(
+        svc.execute(BookCommand::AddHighlight {
+            id: Uuid::now_v7().to_string(),
+            book_id: epub_id.clone(),
+            locator: shared_locator.clone(),
+            progression: Some(0.2),
+            quote: "Quote".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#FFEB3BFF".into()),
+            },
+        })
+        .await,
+        Err(LibraryApplicationError::Highlight(
+            HighlightApplicationError::AlreadyExists
+        ))
+    ));
     assert_eq!(
         query_svc
             .project_book_highlights(epub_book_domain_id.clone())
@@ -4364,19 +4368,23 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     .await
     .unwrap();
 
-    svc.execute(BookCommand::AddHighlight {
-        id: Uuid::now_v7().to_string(),
-        book_id: epub_id.clone(),
-        locator: shared_locator.clone(),
-        progression: Some(0.2),
-        quote: "Quote".into(),
-        appearance: HighlightAppearanceDto {
-            style: HighlightStyleDto::Strikethrough,
-            color: None,
-        },
-    })
-    .await
-    .unwrap();
+    assert!(matches!(
+        svc.execute(BookCommand::AddHighlight {
+            id: Uuid::now_v7().to_string(),
+            book_id: epub_id.clone(),
+            locator: shared_locator.clone(),
+            progression: Some(0.2),
+            quote: "Quote".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Strikethrough,
+                color: None,
+            },
+        })
+        .await,
+        Err(LibraryApplicationError::Highlight(
+            HighlightApplicationError::AlreadyExists
+        ))
+    ));
 
     let h6_id = Uuid::now_v7().to_string();
     svc.execute(BookCommand::AddHighlight {

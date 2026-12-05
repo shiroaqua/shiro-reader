@@ -109,10 +109,8 @@ export interface Tag {
 
 export type TagDefinitionInput = Omit<
   Tag,
-  "id" | "value_regex" | "created_at" | "updated_at"
-> & {
-  id?: UUID | undefined;
-};
+  "value_regex" | "created_at" | "updated_at"
+>;
 
 export interface TagTreeNode extends Tag {
   children: TagTreeNode[];

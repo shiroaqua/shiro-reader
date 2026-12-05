@@ -1,4 +1,5 @@
 import { createElement } from "react"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { bookAnnotationStore } from "../../annotations/book-annotation-store"
 import { highlightColorMemory } from "../../annotations/highlight-color-memory"
 import { DEFAULT_HIGHLIGHT_COLOR } from "../../annotations/palette"
@@ -35,6 +36,7 @@ export const highlightActionPlugin: SelectionActionPlugin = {
   execute: async (ctx) => {
     if (!ctx.locator) return { outcome: "keep_open" }
     await bookAnnotationStore.addHighlight({
+      id: createCommandId(),
       bookId: ctx.bookId,
       locator: ctx.locator,
       progression: ctx.progression ?? null,

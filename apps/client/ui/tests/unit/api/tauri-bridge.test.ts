@@ -11,6 +11,7 @@ import {
   setCoverUrlBase,
   tauriBridge,
 } from "@shiro/ui-shared/api/tauri-bridge"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import { enLocal } from "@shiro/ui-shared/lib/locales/en/local"
 import { zhLocal } from "@shiro/ui-shared/lib/locales/zh/local"
@@ -31,8 +32,8 @@ import {
 } from "../../support/builders"
 import { tauriTestHost } from "../../support/mock-tauri"
 
-const UUID_V4_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const UUID_V7_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 describe("tauri-bridge", () => {
   describe("cover URL helpers and builders/locales", () => {
@@ -309,7 +310,7 @@ describe("tauri-bridge", () => {
       ).toEqual({ ids: ["b2"] })
     })
 
-    it("maps tag and binding write commands with pre-generated UUIDs and camelCase Tauri arguments", async () => {
+    it("maps tag and binding write commands with caller-generated UUIDs and camelCase Tauri arguments", async () => {
       tauriTestHost.onInvoke("tag_define", () => undefined)
       tauriTestHost.onInvoke("tag_rename", () => undefined)
       tauriTestHost.onInvoke("tag_recolor", () => undefined)
@@ -318,8 +319,13 @@ describe("tauri-bridge", () => {
       tauriTestHost.onInvoke("book_tag_bind", () => undefined)
       tauriTestHost.onInvoke("book_tag_unbind", () => undefined)
 
+      const generatedTagId = createCommandId()
+      expect(generatedTagId).toMatch(UUID_V7_REGEX)
+      expect(createCommandId()).not.toBe(generatedTagId)
+
       expect(
         await library.tag.define({
+          id: generatedTagId,
           name: "Author",
           parent_id: "root",
           color: "#000000",
@@ -347,8 +353,8 @@ describe("tauri-bridge", () => {
 
       const defineCalls = tauriTestHost.invokeCalls("tag_define")
       expect(defineCalls).toHaveLength(2)
-      expect(defineCalls[0]!.args?.["id"]).toMatch(UUID_V4_REGEX)
-      expect(defineCalls[0]!.args).toMatchObject({
+      expect(defineCalls[0]!.args).toEqual({
+        id: generatedTagId,
         name: "Author",
         parentId: "root",
         color: "#000000",
@@ -389,7 +395,7 @@ describe("tauri-bridge", () => {
       })
     })
 
-    it("maps group, archived-group, and book-move commands with pre-generated UUIDs and camelCase args", async () => {
+    it("maps group, archived-group, and book-move commands with caller-generated UUIDs and camelCase args", async () => {
       tauriTestHost.onInvoke("group_create", () => undefined)
       tauriTestHost.onInvoke("group_rename", () => undefined)
       tauriTestHost.onInvoke("group_move", () => undefined)
@@ -399,8 +405,12 @@ describe("tauri-bridge", () => {
       tauriTestHost.onInvoke("archived_groups_purge", () => undefined)
       tauriTestHost.onInvoke("books_move_to_group", () => undefined)
 
+      const generatedGroupId = createCommandId()
+      expect(generatedGroupId).toMatch(UUID_V7_REGEX)
+
       expect(
         await library.group.create({
+          id: generatedGroupId,
           name: "Fiction",
           parent_id: null,
         })
@@ -424,8 +434,8 @@ describe("tauri-bridge", () => {
 
       const createCalls = tauriTestHost.invokeCalls("group_create")
       expect(createCalls).toHaveLength(2)
-      expect(createCalls[0]!.args?.["id"]).toMatch(UUID_V4_REGEX)
-      expect(createCalls[0]!.args).toMatchObject({
+      expect(createCalls[0]!.args).toEqual({
+        id: generatedGroupId,
         name: "Fiction",
         parentId: null,
       })

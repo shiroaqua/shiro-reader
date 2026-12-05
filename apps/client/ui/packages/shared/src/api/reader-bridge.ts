@@ -79,6 +79,7 @@ export const HIGHLIGHT_ERROR_CODES = {
   MISSING_COLOR: 2406,
   APPEARANCE_UNCHANGED: 2407,
   NOT_FOUND: 2408,
+  ALREADY_EXISTS: 2409,
 } as const
 
 export interface OpenEpubResponse {
@@ -293,7 +294,7 @@ export const tauriReaderBridge: ReaderBridge = {
     invokeReader<BookNavigationData>("book_navigation", { id: bookId }),
   bookBookmarkAdd: (input) =>
     invokeReader<void>("book_bookmark_add", {
-      id: input.id ?? crypto.randomUUID(),
+      id: input.id,
       bookId: input.bookId,
       locator: input.locator,
       progression: input.progression ?? null,
@@ -314,7 +315,7 @@ export const tauriReaderBridge: ReaderBridge = {
     invokeReader<void>("book_bookmark_remove", { bookId, bookmarkId }),
   bookHighlightAdd: (input) =>
     invokeReader<void>("book_highlight_add", {
-      id: input.id ?? crypto.randomUUID(),
+      id: input.id,
       bookId: input.bookId,
       locator: input.locator,
       progression: input.progression ?? null,

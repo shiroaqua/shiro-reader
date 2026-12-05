@@ -796,7 +796,7 @@ export function createMockReaderBridge(
           "library.bookmark.already_exists"
         )
       }
-      const id = input.id ?? crypto.randomUUID()
+      const id = input.id
       if (bookmarks.some((entry) => entry.id === id)) {
         throw createReaderCommandError(
           BOOKMARK_ERROR_CODES.ALREADY_EXISTS,
@@ -899,9 +899,12 @@ export function createMockReaderBridge(
           appearancesEqual(entry.appearance, appearance)
       )
       if (matched) {
-        return
+        throw createReaderCommandError(
+          HIGHLIGHT_ERROR_CODES.ALREADY_EXISTS,
+          "library.highlight.already_exists"
+        )
       }
-      const id = input.id ?? crypto.randomUUID()
+      const id = input.id
       const now = nextMockTimestamp()
       const created: HighlightItem = {
         id,

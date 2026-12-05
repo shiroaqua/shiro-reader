@@ -21,6 +21,7 @@ import {
   DialogTitle,
 } from "@shiro/ui-shared/components/ui/dialog"
 import { Input } from "@shiro/ui-shared/components/ui/input"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import {
   collectGroupSubtreeIds,
   flattenGroupTargets,
@@ -83,7 +84,11 @@ export function CreateGroupDialog({
     if (!canSubmit) return
     setIsCreating(true)
     try {
-      await library.group.create({ name: trimmed, parent_id: parentId })
+      await library.group.create({
+        id: createCommandId(),
+        name: trimmed,
+        parent_id: parentId,
+      })
       setName("")
       onOpenChange(false)
     } catch {
