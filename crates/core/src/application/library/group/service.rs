@@ -8,10 +8,7 @@ use crate::{
         book::errors::BookApplicationError,
         errors::LibraryApplicationError,
         group::{
-            commands::{
-                ArchiveGroupCommand, CreateGroupCommand, DissolveGroupCommand, MoveGroupCommand,
-                PurgeArchivedGroupsCommand, RenameGroupCommand, RestoreGroupCommand,
-            },
+            commands::GroupCommand,
             dto::{GroupOutput, GroupTreeNodeOutput},
             errors::GroupApplicationError,
         },
@@ -165,13 +162,27 @@ where
     R: GroupRepository,
     S: InvalidationSink,
 {
-    pub async fn create_group(
+    pub async fn execute(&self, command: GroupCommand) -> Result<(), LibraryApplicationError> {
+        match command {
+            GroupCommand::Create { id, name, parent_id } => self.create_group(id, name, parent_id).await,
+            GroupCommand::Rename { id, name } => self.rename_group(id, name).await,
+            GroupCommand::Move { id, parent_id } => self.move_group(id, parent_id).await,
+            GroupCommand::Dissolve { id } => self.dissolve_group(id).await,
+            GroupCommand::Archive { id } => self.archive_group(id).await,
+            GroupCommand::Restore { id } => self.restore_group(id).await,
+            GroupCommand::PurgeArchived { ids } => self.purge_archived_groups(ids).await,
+        }
+    }
+
+    async fn create_group(
         &self,
-        command: CreateGroupCommand,
+        id: String,
+        name: String,
+        parent_id: Option<String>,
     ) -> Result<(), LibraryApplicationError> {
-        let id = GroupId::parse(command.id)?;
-        let name = GroupName::parse(command.name)?;
-        let parent_id = command.parent_id.map(GroupId::parse).transpose()?;
+        let id = GroupId::parse(id)?;
+        let name = GroupName::parse(name)?;
+        let parent_id = parent_id.map(GroupId::parse).transpose()?;
         let group = BookGroup::new(id, name, parent_id)?;
 
         let mut repository = self.repository.clone();
@@ -188,12 +199,9 @@ where
         Ok(())
     }
 
-    pub async fn rename_group(
-        &self,
-        command: RenameGroupCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = GroupId::parse(command.id)?;
-        let name = GroupName::parse(command.name)?;
+    async fn rename_group(&self, id: String, name: String) -> Result<(), LibraryApplicationError> {
+        let id = GroupId::parse(id)?;
+        let name = GroupName::parse(name)?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
         let mut group = tx.find_group_by_id(&id).await?;
@@ -205,12 +213,13 @@ where
         Ok(())
     }
 
-    pub async fn move_group(
+    async fn move_group(
         &self,
-        command: MoveGroupCommand,
+        id: String,
+        parent_id: Option<String>,
     ) -> Result<(), LibraryApplicationError> {
-        let id = GroupId::parse(command.id)?;
-        let parent_id = command.parent_id.map(GroupId::parse).transpose()?;
+        let id = GroupId::parse(id)?;
+        let parent_id = parent_id.map(GroupId::parse).transpose()?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
 
@@ -248,11 +257,8 @@ where
         Ok(())
     }
 
-    pub async fn dissolve_group(
-        &self,
-        command: DissolveGroupCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = GroupId::parse(command.id)?;
+    async fn dissolve_group(&self, id: String) -> Result<(), LibraryApplicationError> {
+        let id = GroupId::parse(id)?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
 
@@ -379,11 +385,8 @@ where
         Ok(())
     }
 
-    pub async fn archive_group(
-        &self,
-        command: ArchiveGroupCommand,
-    ) -> Result<Vec<BookId>, LibraryApplicationError> {
-        let id = GroupId::parse(command.id)?;
+    async fn archive_group(&self, id: String) -> Result<(), LibraryApplicationError> {
+        let id = GroupId::parse(id)?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
 
@@ -433,17 +436,12 @@ where
 
         tx.commit().await?;
         self.invalidation_sink
-            .invalidate(LibraryInvalidation::GroupArchived {
-                book_ids: book_ids.clone(),
-            });
-        Ok(book_ids)
+            .invalidate(LibraryInvalidation::GroupArchived { book_ids });
+        Ok(())
     }
 
-    pub async fn restore_group(
-        &self,
-        command: RestoreGroupCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = GroupId::parse(command.id)?;
+    async fn restore_group(&self, id: String) -> Result<(), LibraryApplicationError> {
+        let id = GroupId::parse(id)?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
         let mut root_group = tx.find_group_by_id(&id).await?;
@@ -518,13 +516,10 @@ where
         Ok(())
     }
 
-    pub async fn purge_archived_groups(
-        &self,
-        command: PurgeArchivedGroupsCommand,
-    ) -> Result<Vec<BookId>, LibraryApplicationError> {
-        let unique_ids = deduplicate_group_ids(&command.ids)?;
+    async fn purge_archived_groups(&self, ids: Vec<String>) -> Result<(), LibraryApplicationError> {
+        let unique_ids = deduplicate_group_ids(&ids)?;
         if unique_ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
 
         let mut repository = self.repository.clone();
@@ -597,9 +592,9 @@ where
         self.invalidation_sink
             .invalidate(LibraryInvalidation::ArchivedGroupsPurged {
                 group_ids: unique_ids,
-                book_ids: purged_book_ids.clone(),
+                book_ids: purged_book_ids,
             });
-        Ok(purged_book_ids)
+        Ok(())
     }
 }
 

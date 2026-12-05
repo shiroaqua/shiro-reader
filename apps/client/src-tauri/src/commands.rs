@@ -358,24 +358,10 @@ pub async fn book_rename(
 
 #[tauri::command]
 pub async fn books_archive(
-    app: AppHandle,
     state: State<'_, ClientAppState>,
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
-    books_archive_with_host(&app, &state, ids).await
-}
-
-pub(crate) async fn books_archive_with_host<H: ReaderWindowHost>(
-    host: &H,
-    state: &ClientAppState,
-    ids: Vec<String>,
-) -> Result<(), CommandErrorPayload> {
-    state.runtime.archive_books(ids.clone()).await?;
-    state
-        .reader_windows
-        .evict_books_with_host(host, &state.runtime, &ids)
-        .await;
-    Ok(())
+    state.runtime.archive_books(ids).await
 }
 
 #[tauri::command]
@@ -388,24 +374,10 @@ pub async fn archived_books_restore(
 
 #[tauri::command]
 pub async fn archived_books_purge(
-    app: AppHandle,
     state: State<'_, ClientAppState>,
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
-    archived_books_purge_with_host(&app, &state, ids).await
-}
-
-pub(crate) async fn archived_books_purge_with_host<H: ReaderWindowHost>(
-    host: &H,
-    state: &ClientAppState,
-    ids: Vec<String>,
-) -> Result<(), CommandErrorPayload> {
-    state.runtime.purge_archived_books(ids.clone()).await?;
-    state
-        .reader_windows
-        .evict_books_with_host(host, &state.runtime, &ids)
-        .await;
-    Ok(())
+    state.runtime.purge_archived_books(ids).await
 }
 
 #[tauri::command]
@@ -1029,26 +1001,10 @@ pub async fn group_dissolve(
 
 #[tauri::command]
 pub async fn group_archive(
-    app: AppHandle,
     state: State<'_, ClientAppState>,
     id: String,
 ) -> Result<(), CommandErrorPayload> {
-    group_archive_with_host(&app, &state, id).await
-}
-
-pub(crate) async fn group_archive_with_host<H: ReaderWindowHost>(
-    host: &H,
-    state: &ClientAppState,
-    id: String,
-) -> Result<(), CommandErrorPayload> {
-    let book_ids = state.runtime.archive_group(id).await?;
-    if !book_ids.is_empty() {
-        state
-            .reader_windows
-            .evict_books_with_host(host, &state.runtime, &book_ids)
-            .await;
-    }
-    Ok(())
+    state.runtime.archive_group(id).await
 }
 
 #[tauri::command]
@@ -1061,26 +1017,10 @@ pub async fn archived_groups_restore(
 
 #[tauri::command]
 pub async fn archived_groups_purge(
-    app: AppHandle,
     state: State<'_, ClientAppState>,
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
-    archived_groups_purge_with_host(&app, &state, ids).await
-}
-
-pub(crate) async fn archived_groups_purge_with_host<H: ReaderWindowHost>(
-    host: &H,
-    state: &ClientAppState,
-    ids: Vec<String>,
-) -> Result<(), CommandErrorPayload> {
-    let book_ids = state.runtime.purge_archived_groups(ids).await?;
-    if !book_ids.is_empty() {
-        state
-            .reader_windows
-            .evict_books_with_host(host, &state.runtime, &book_ids)
-            .await;
-    }
-    Ok(())
+    state.runtime.purge_archived_groups(ids).await
 }
 
 #[tauri::command]
@@ -1686,11 +1626,10 @@ mod tests {
         use crate::{
             ClientAppState,
             commands::{
-                CommandEventHost, archived_books_purge_with_host, archived_groups_purge_with_host,
-                books_archive_with_host, group_archive_with_host,
-                reader_delete_custom_font_with_host, reader_reset_book_override_with_host,
-                reader_set_book_override_with_host, reader_update_global_settings_with_host,
-                repair_local_library_root_with_host, update_settings_with_host,
+                CommandEventHost, reader_delete_custom_font_with_host,
+                reader_reset_book_override_with_host, reader_set_book_override_with_host,
+                reader_update_global_settings_with_host, repair_local_library_root_with_host,
+                update_settings_with_host,
             },
             dto::{StartupPhase, UpdateSettingsRequest},
             error_sink::NoopErrorSink,
@@ -1968,9 +1907,7 @@ mod tests {
             //    and emits shiro://reader-window-state; archived -> 2006, undownloaded cloud -> 2109, missing local -> 2105.
             {
                 use shiro_core::{
-                    application::library::book::commands::{
-                        MarkBookLocalOnlyCommand, RegisterCloudBookCommand,
-                    },
+                    application::library::book::commands::BookCommand,
                     domain::library::book::value_objects::BookType,
                 };
 
@@ -1980,14 +1917,22 @@ mod tests {
                 let cloud_id = Uuid::now_v7().to_string();
                 let cloud_hash = "e".repeat(64);
                 lib.book_command_service()
-                    .register_cloud_book(RegisterCloudBookCommand::with_id(
-                        cloud_id.clone(),
-                        "Cloud Reader Book".to_owned(),
-                        cloud_hash.clone(),
-                        BookType::EPUB,
-                        2048,
-                        None,
-                    ))
+                    .execute(BookCommand::RegisterCloud {
+                        id: cloud_id.clone(),
+                        title: "Cloud Reader Book".to_owned(),
+                        file_hash: cloud_hash.clone(),
+                        book_type: BookType::EPUB,
+                        file_size: 2048,
+                        page_count: None,
+                        group_id: None,
+                        subtitle: None,
+                        authors: Vec::new(),
+                        publisher: None,
+                        published_date: None,
+                        language: None,
+                        description: None,
+                        identifier: None,
+                    })
                     .await
                     .unwrap();
 
@@ -2016,18 +1961,26 @@ mod tests {
 
                 let local_missing_id = Uuid::now_v7().to_string();
                 lib.book_command_service()
-                    .register_cloud_book(RegisterCloudBookCommand::with_id(
-                        local_missing_id.clone(),
-                        "Missing Local Book".to_owned(),
-                        "f".repeat(64),
-                        BookType::EPUB,
-                        2048,
-                        None,
-                    ))
+                    .execute(BookCommand::RegisterCloud {
+                        id: local_missing_id.clone(),
+                        title: "Missing Local Book".to_owned(),
+                        file_hash: "f".repeat(64),
+                        book_type: BookType::EPUB,
+                        file_size: 2048,
+                        page_count: None,
+                        group_id: None,
+                        subtitle: None,
+                        authors: Vec::new(),
+                        publisher: None,
+                        published_date: None,
+                        language: None,
+                        description: None,
+                        identifier: None,
+                    })
                     .await
                     .unwrap();
                 lib.book_command_service()
-                    .mark_book_local_only(MarkBookLocalOnlyCommand {
+                    .execute(BookCommand::MarkLocalOnly {
                         id: local_missing_id.clone(),
                     })
                     .await
@@ -2172,7 +2125,21 @@ mod tests {
             )
             .await;
             let state = state_with_hit_test(runtime);
-            let host = FakeWindowHost::default();
+            let host = Arc::new(FakeWindowHost::default());
+            let evict_host = Arc::clone(&host);
+            let evict_windows = Arc::clone(&state.reader_windows);
+            let evict_sessions = state.runtime.epub_sessions();
+            state
+                .runtime
+                .library_scheduler()
+                .add_book_eviction_handler(move |book_ids| {
+                    evict_windows.evict_books_sync_with_host(
+                        evict_host.as_ref(),
+                        &evict_sessions,
+                        book_ids,
+                    );
+                })
+                .await;
 
             let epub1 = state
                 .runtime
@@ -2206,7 +2173,7 @@ mod tests {
             let win_a = state
                 .reader_windows
                 .open_book_with_host(
-                    &host,
+                    host.as_ref(),
                     &state.runtime,
                     epub1.id.clone(),
                     None,
@@ -2220,7 +2187,7 @@ mod tests {
             let win_a = state
                 .reader_windows
                 .open_book_with_host(
-                    &host,
+                    host.as_ref(),
                     &state.runtime,
                     epub2.id.clone(),
                     None,
@@ -2236,7 +2203,7 @@ mod tests {
             let win_b = state
                 .reader_windows
                 .open_book_with_host(
-                    &host,
+                    host.as_ref(),
                     &state.runtime,
                     epub2.id.clone(),
                     None,
@@ -2291,7 +2258,7 @@ mod tests {
             state.reader_windows.drag_start(&win_a.window_id, &tab_b1);
             state
                 .reader_windows
-                .drag_over_with_host(&host, &win_a.window_id, 1050.0, 20.0);
+                .drag_over_with_host(host.as_ref(), &win_a.window_id, 1050.0, 20.0);
             let previews = host.drop_previews();
             assert_eq!(previews.len(), 1);
             assert_eq!(previews[0].0, win_b.window_label);
@@ -2303,21 +2270,23 @@ mod tests {
 
             state
                 .reader_windows
-                .drag_cancel_with_host(&host, &win_a.window_id);
+                .drag_cancel_with_host(host.as_ref(), &win_a.window_id);
             let after_cancel_previews = host.drop_previews();
             assert_eq!(after_cancel_previews.len(), 2);
             assert_eq!(after_cancel_previews[1].1.insert_index, None);
             assert_eq!(after_cancel_previews[1].1.dragging_tab_title, None);
 
-            // Start another drag preview from tab_b1 onto win_b, then call books_archive:
-            // must evict tab_b1, close sess1, clear drop preview on win_b, and broadcast window-state!
+            // Start another drag preview from tab_b1 onto win_b, then call archive_books:
+            // scheduler eviction must evict tab_b1, close sess1, clear drop preview on win_b, and broadcast window-state!
             state.reader_windows.drag_start(&win_a.window_id, &tab_b1);
             state
                 .reader_windows
-                .drag_over_with_host(&host, &win_a.window_id, 1050.0, 20.0);
+                .drag_over_with_host(host.as_ref(), &win_a.window_id, 1050.0, 20.0);
             host.clear_events();
 
-            books_archive_with_host(&host, &state, vec![epub1.id.clone()])
+            state
+                .runtime
+                .archive_books(vec![epub1.id.clone()])
                 .await
                 .unwrap();
 
@@ -2344,8 +2313,8 @@ mod tests {
                 "evict_books must broadcast updated shiro://reader-window-state"
             );
 
-            // Restore epub1, open it in its own window with a new session, archive at runtime, then
-            // call archived_books_purge_with_host -> evicts window, closes session & OS window!
+            // Restore epub1, open it in its own window with a new session, archive it, then verify
+            // purge_archived_books also triggers scheduler eviction for any remaining tab/window!
             state
                 .runtime
                 .restore_books(vec![epub1.id.clone()])
@@ -2354,7 +2323,7 @@ mod tests {
             let win_purge = state
                 .reader_windows
                 .open_book_with_host(
-                    &host,
+                    host.as_ref(),
                     &state.runtime,
                     epub1.id.clone(),
                     None,
@@ -2382,14 +2351,10 @@ mod tests {
                     target_language: None,
                 },
             );
+            host.closed_labels.lock().unwrap().clear();
             state
                 .runtime
                 .archive_books(vec![epub1.id.clone()])
-                .await
-                .unwrap();
-            host.closed_labels.lock().unwrap().clear();
-
-            archived_books_purge_with_host(&host, &state, vec![epub1.id])
                 .await
                 .unwrap();
             assert!(host.closed_labels().contains(&win_purge.window_label));
@@ -2403,7 +2368,20 @@ mod tests {
                 ErrorCode::ReaderSessionNotFound.code()
             );
 
-            // group_archive_with_host and archived_groups_purge_with_host evict open reader windows & EPUB sessions.
+            // Register a stale tab/session and verify purge_archived_books triggers scheduler eviction too.
+            let stale_book_tab = state
+                .reader_windows
+                .register_test_tab_for_eviction(host.as_ref(), epub1.id.clone(), None);
+            host.closed_labels.lock().unwrap().clear();
+
+            state
+                .runtime
+                .purge_archived_books(vec![epub1.id])
+                .await
+                .unwrap();
+            assert!(host.closed_labels().contains(&stale_book_tab.window_label));
+
+            // archive_group and purge_archived_groups trigger scheduler eviction for open reader windows & EPUB sessions.
             let epub_group_book = state
                 .runtime
                 .import_stream(
@@ -2429,7 +2407,7 @@ mod tests {
             let win_group_arch = state
                 .reader_windows
                 .open_book_with_host(
-                    &host,
+                    host.as_ref(),
                     &state.runtime,
                     epub_group_book.id.clone(),
                     None,
@@ -2459,7 +2437,9 @@ mod tests {
             );
             host.closed_labels.lock().unwrap().clear();
 
-            group_archive_with_host(&host, &state, g_evict_id.clone())
+            state
+                .runtime
+                .archive_group(g_evict_id.clone())
                 .await
                 .unwrap();
             assert!(host.closed_labels().contains(&win_group_arch.window_label));
@@ -2473,7 +2453,8 @@ mod tests {
                 ErrorCode::ReaderSessionNotFound.code()
             );
 
-            // Restore group, open book in a fresh window & session, archive via runtime, then purge via host.
+            // Restore group, verify second archive evicts window & session, then verify purge_archived_groups
+            // also triggers scheduler eviction for any remaining tab referencing the archived book.
             state
                 .runtime
                 .restore_groups(vec![g_evict_id.clone()])
@@ -2482,7 +2463,7 @@ mod tests {
             let win_group_purge = state
                 .reader_windows
                 .open_book_with_host(
-                    &host,
+                    host.as_ref(),
                     &state.runtime,
                     epub_group_book.id.clone(),
                     None,
@@ -2510,10 +2491,10 @@ mod tests {
                     target_language: None,
                 },
             );
-            let _ = state.runtime.archive_group(g_evict_id.clone()).await.unwrap();
             host.closed_labels.lock().unwrap().clear();
-
-            archived_groups_purge_with_host(&host, &state, vec![g_evict_id])
+            state
+                .runtime
+                .archive_group(g_evict_id.clone())
                 .await
                 .unwrap();
             assert!(host.closed_labels().contains(&win_group_purge.window_label));
@@ -2527,13 +2508,25 @@ mod tests {
                 ErrorCode::ReaderSessionNotFound.code()
             );
 
+            let stale_group_tab = state
+                .reader_windows
+                .register_test_tab_for_eviction(host.as_ref(), epub_group_book.id, None);
+            host.closed_labels.lock().unwrap().clear();
+
+            state
+                .runtime
+                .purge_archived_groups(vec![g_evict_id])
+                .await
+                .unwrap();
+            assert!(host.closed_labels().contains(&stale_group_tab.window_label));
+
             // Reader settings mutations broadcast shiro://reader-settings snapshots.
             host.clear_events();
             let mut global = state.runtime.get_reader_settings().global;
             global.appearance.surface = ReaderSurfacePreset::SepiaWarm;
-            reader_update_global_settings_with_host(&host, &state, global).unwrap();
+            reader_update_global_settings_with_host(host.as_ref(), &state, global).unwrap();
             reader_set_book_override_with_host(
-                &host,
+                host.as_ref(),
                 &state,
                 epub2.file_hash.clone(),
                 ReaderProfilePatchDto {
@@ -2545,7 +2538,7 @@ mod tests {
                 },
             )
             .unwrap();
-            reader_reset_book_override_with_host(&host, &state, epub2.file_hash).unwrap();
+            reader_reset_book_override_with_host(host.as_ref(), &state, epub2.file_hash).unwrap();
 
             let font_snap = state
                 .runtime
@@ -2555,7 +2548,7 @@ mod tests {
                 )
                 .unwrap();
             let font_id = font_snap.custom_fonts[0].font_id.clone();
-            reader_delete_custom_font_with_host(&host, &state, font_id).unwrap();
+            reader_delete_custom_font_with_host(host.as_ref(), &state, font_id).unwrap();
             assert_eq!(host.reader_settings().len(), 4);
             assert!(host.reader_settings()[3].custom_fonts.is_empty());
 
@@ -2563,7 +2556,7 @@ mod tests {
             // update_settings WITH pending_restart closes all windows & sessions!
             host.closed_labels.lock().unwrap().clear();
             let locale_only = update_settings_with_host(
-                &host,
+                host.as_ref(),
                 &state,
                 UpdateSettingsRequest {
                     locale: Some(AppLocale::Zh),
@@ -2577,7 +2570,7 @@ mod tests {
             assert!(state.runtime.read_epub_entry(sess2, "mimetype").await.is_ok());
 
             let switched = update_settings_with_host(
-                &host,
+                host.as_ref(),
                 &state,
                 UpdateSettingsRequest {
                     locale: None,
@@ -2631,7 +2624,7 @@ mod tests {
             assert!(gen_before.is_err());
 
             let repaired = repair_local_library_root_with_host(
-                &host,
+                host.as_ref(),
                 &broken_state,
                 tmp.path().join("repaired_lib").display().to_string(),
             )

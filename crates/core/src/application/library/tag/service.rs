@@ -11,10 +11,7 @@ use crate::{
             TagTransaction,
         },
         tag::{
-            commands::{
-                BindBookTagCommand, DefineTagCommand, MoveTagCommand, RecolorTagCommand,
-                RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
-            },
+            commands::TagCommand,
             dto::{BookTagIndexEntryDto, BookTagOutput, TagDefinitionOutput, TagTreeNodeOutput},
             errors::TagApplicationError,
         },
@@ -25,7 +22,9 @@ use crate::{
             entity::{BookTag, TagDefinition},
             errors::TagDomainError,
             tree::TagTree,
-            value_objects::{BookTagStatus, TagColor, TagId, TagName, TagValueRule},
+            value_objects::{
+                BookTagStatus, TagColor, TagId, TagName, TagUndefineStrategy, TagValueRule,
+            },
         },
     },
     infrastructure::db::{
@@ -70,15 +69,32 @@ where
     R: TagRepository,
     S: InvalidationSink,
 {
-    pub async fn define_tag(
+    pub async fn execute(&self, command: TagCommand) -> Result<(), LibraryApplicationError> {
+        match command {
+            TagCommand::Define { id, name, parent_id, color, allows_value, value_regex } => self.define_tag(id, name, parent_id, color, allows_value, value_regex).await,
+            TagCommand::Undefine { id, strategy } => self.undefine_tag(id, strategy).await,
+            TagCommand::Rename { id, name } => self.rename_tag(id, name).await,
+            TagCommand::Recolor { id, color } => self.recolor_tag(id, color).await,
+            TagCommand::Move { id, parent_id } => self.move_tag(id, parent_id).await,
+            TagCommand::BindBook { book_id, tag_id, value } => self.bind_book_tag(book_id, tag_id, value).await,
+            TagCommand::UnbindBook { book_id, tag_id } => self.unbind_book_tag(book_id, tag_id).await,
+        }
+    }
+
+    async fn define_tag(
         &self,
-        command: DefineTagCommand,
+        id: String,
+        name: String,
+        parent_id: Option<String>,
+        color: String,
+        allows_value: bool,
+        value_regex: Option<String>,
     ) -> Result<(), LibraryApplicationError> {
-        let id = TagId::parse(command.id)?;
-        let name = TagName::parse(command.name)?;
-        let parent_id = command.parent_id.map(TagId::parse).transpose()?;
-        let color = TagColor::parse(command.color)?;
-        let value_rule = TagValueRule::new(command.allows_value, command.value_regex)?;
+        let id = TagId::parse(id)?;
+        let name = TagName::parse(name)?;
+        let parent_id = parent_id.map(TagId::parse).transpose()?;
+        let color = TagColor::parse(color)?;
+        let value_rule = TagValueRule::new(allows_value, value_regex)?;
         let definition = TagDefinition::new(id, name, parent_id, color, value_rule)?;
         self.repository.create(definition).await?;
         self.invalidation_sink
@@ -86,15 +102,16 @@ where
         Ok(())
     }
 
-    pub async fn undefine_tag(
+    async fn undefine_tag(
         &self,
-        command: UndefineTagCommand,
+        id: String,
+        strategy: TagUndefineStrategy,
     ) -> Result<(), LibraryApplicationError> {
-        let id = TagId::parse(command.id)?;
+        let id = TagId::parse(id)?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
         let mut tree = TagTree::new(tx.list_definitions().await?)?;
-        let undefine_plan = tree.plan_undefine(&id, command.strategy)?;
+        let undefine_plan = tree.plan_undefine(&id, strategy)?;
         for (index, change) in undefine_plan.promoted_children().iter().enumerate() {
             let child = tree
                 .definition(change.id())
@@ -162,12 +179,9 @@ where
         Ok(())
     }
 
-    pub async fn rename_tag(
-        &self,
-        command: RenameTagCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = TagId::parse(command.id)?;
-        let name = TagName::parse(command.name)?;
+    async fn rename_tag(&self, id: String, name: String) -> Result<(), LibraryApplicationError> {
+        let id = TagId::parse(id)?;
+        let name = TagName::parse(name)?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
         let mut definition = tx.find_definition_by_id(&id).await?;
@@ -179,12 +193,9 @@ where
         Ok(())
     }
 
-    pub async fn recolor_tag(
-        &self,
-        command: RecolorTagCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = TagId::parse(command.id)?;
-        let color = TagColor::parse(command.color)?;
+    async fn recolor_tag(&self, id: String, color: String) -> Result<(), LibraryApplicationError> {
+        let id = TagId::parse(id)?;
+        let color = TagColor::parse(color)?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
         let mut definition = tx.find_definition_by_id(&id).await?;
@@ -196,12 +207,13 @@ where
         Ok(())
     }
 
-    pub async fn move_tag(
+    async fn move_tag(
         &self,
-        command: MoveTagCommand,
+        id: String,
+        parent_id: Option<String>,
     ) -> Result<(), LibraryApplicationError> {
-        let id = TagId::parse(command.id)?;
-        let parent_id = command.parent_id.map(TagId::parse).transpose()?;
+        let id = TagId::parse(id)?;
+        let parent_id = parent_id.map(TagId::parse).transpose()?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
         let mut tree = TagTree::new(tx.list_definitions().await?)?;
@@ -222,16 +234,18 @@ where
         Ok(())
     }
 
-    pub async fn bind_book_tag(
+    async fn bind_book_tag(
         &self,
-        command: BindBookTagCommand,
+        book_id: String,
+        tag_id: String,
+        value: Option<String>,
     ) -> Result<(), LibraryApplicationError> {
-        let tag_id = TagId::parse(command.tag_id)?;
-        let book_id = BookId::parse(command.book_id)?;
+        let tag_id = TagId::parse(tag_id)?;
+        let book_id = BookId::parse(book_id)?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
         let definition = tx.find_definition_by_id(&tag_id).await?;
-        let binding = BookTag::new(&definition, book_id.clone(), command.value)?;
+        let binding = BookTag::new(&definition, book_id.clone(), value)?;
         if !tx.active_book_exists(binding.book_id()).await? {
             return Err(BookApplicationError::NotFound.into());
         }
@@ -254,12 +268,13 @@ where
         Ok(())
     }
 
-    pub async fn unbind_book_tag(
+    async fn unbind_book_tag(
         &self,
-        command: UnbindBookTagCommand,
+        book_id: String,
+        tag_id: String,
     ) -> Result<(), LibraryApplicationError> {
-        let book_id = BookId::parse(command.book_id)?;
-        let tag_id = TagId::parse(command.tag_id)?;
+        let book_id = BookId::parse(book_id)?;
+        let tag_id = TagId::parse(tag_id)?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
         let mut changed = false;

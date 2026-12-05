@@ -4,7 +4,7 @@ use std::{fs, io::Cursor, sync::Arc, time::Duration};
 
 use shiro_core::{
     application::library::book::{
-        commands::{MarkBookLocalOnlyCommand, RegisterCloudBookCommand},
+        commands::BookCommand,
         dto::{
             BookSyncState, BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto,
             HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
@@ -529,13 +529,12 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
             .unwrap();
         seeded
             .book_command_service()
-            .add_book(
-                shiro_core::application::library::book::commands::AddBookCommand::with_id(
-                    id,
-                    "Preseeded Recovery Book".into(),
-                    hash,
-                ),
-            )
+            .execute(BookCommand::Add {
+                id,
+                title: "Preseeded Recovery Book".into(),
+                file_hash: hash,
+                group_id: None,
+            })
             .await
             .unwrap();
         let db_path = seeded.db_path().to_path_buf();
@@ -629,14 +628,22 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
     let book_b_id = Uuid::now_v7().to_string();
     lib_b
         .book_command_service()
-        .register_cloud_book(RegisterCloudBookCommand::with_id(
-            book_b_id.clone(),
-            "New Library Cloud Book".into(),
-            "b".repeat(64),
-            BookType::EPUB,
-            2048,
-            None,
-        ))
+        .execute(BookCommand::RegisterCloud {
+            id: book_b_id.clone(),
+            title: "New Library Cloud Book".into(),
+            file_hash: "b".repeat(64),
+            book_type: BookType::EPUB,
+            file_size: 2048,
+            page_count: None,
+            group_id: None,
+            subtitle: None,
+            authors: Vec::new(),
+            publisher: None,
+            published_date: None,
+            language: None,
+            description: None,
+            identifier: None,
+        })
         .await
         .unwrap();
 
@@ -811,31 +818,47 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
     let lib = runtime.debug_ready_library().unwrap();
     let cloud_id = Uuid::now_v7().to_string();
     lib.book_command_service()
-        .register_cloud_book(RegisterCloudBookCommand::with_id(
-            cloud_id.clone(),
-            "Undownloaded Reader Target".into(),
-            "c".repeat(64),
-            BookType::EPUB,
-            4096,
-            None,
-        ))
+        .execute(BookCommand::RegisterCloud {
+            id: cloud_id.clone(),
+            title: "Undownloaded Reader Target".into(),
+            file_hash: "c".repeat(64),
+            book_type: BookType::EPUB,
+            file_size: 4096,
+            page_count: None,
+            group_id: None,
+            subtitle: None,
+            authors: Vec::new(),
+            publisher: None,
+            published_date: None,
+            language: None,
+            description: None,
+            identifier: None,
+        })
         .await
         .unwrap();
 
     let local_missing_id = Uuid::now_v7().to_string();
     lib.book_command_service()
-        .register_cloud_book(RegisterCloudBookCommand::with_id(
-            local_missing_id.clone(),
-            "Missing Local Reader Target".into(),
-            "d".repeat(64),
-            BookType::EPUB,
-            4096,
-            None,
-        ))
+        .execute(BookCommand::RegisterCloud {
+            id: local_missing_id.clone(),
+            title: "Missing Local Reader Target".into(),
+            file_hash: "d".repeat(64),
+            book_type: BookType::EPUB,
+            file_size: 4096,
+            page_count: None,
+            group_id: None,
+            subtitle: None,
+            authors: Vec::new(),
+            publisher: None,
+            published_date: None,
+            language: None,
+            description: None,
+            identifier: None,
+        })
         .await
         .unwrap();
     lib.book_command_service()
-        .mark_book_local_only(MarkBookLocalOnlyCommand {
+        .execute(BookCommand::MarkLocalOnly {
             id: local_missing_id.clone(),
         })
         .await

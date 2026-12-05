@@ -14,6 +14,7 @@ use shiro_core::{
         ports::{BookFileStore, InvalidationSink, LibraryInvalidation},
         tag::service::TagQueryService,
     },
+    domain::library::book::value_objects::BookId,
     infrastructure::{
         library_runtime::{LocalLibrary, SqliteBookFileService},
         storage::book_file_storage::LocalBookFileStorage,
@@ -130,6 +131,8 @@ struct WindowSession {
     subscriptions: HashSet<LibraryRegion>,
 }
 
+type BookEvictionHandler = Box<dyn Fn(&[String]) + Send + Sync>;
+
 enum SchedulerCommand<F, S> {
     Connect {
         window_label: String,
@@ -149,6 +152,13 @@ enum SchedulerCommand<F, S> {
     RemoveWindow {
         window_label: String,
         ack: Option<oneshot::Sender<()>>,
+    },
+    AddBookEvictionHandler {
+        handler: BookEvictionHandler,
+        ack: oneshot::Sender<()>,
+    },
+    SyncPendingInvalidations {
+        ack: oneshot::Sender<()>,
     },
     AttachLibrary {
         library: AttachedLibrary<F, S>,
@@ -322,6 +332,37 @@ where
         }
     }
 
+    /// Registers a synchronous eviction callback invoked whenever books are archived or purged.
+    pub async fn add_book_eviction_handler(
+        &self,
+        handler: impl Fn(&[String]) + Send + Sync + 'static,
+    ) {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(SchedulerCommand::AddBookEvictionHandler {
+                handler: Box::new(handler),
+                ack: ack_tx,
+            })
+            .is_ok()
+        {
+            let _ = ack_rx.await;
+        }
+    }
+
+    /// Drains already-enqueued library invalidations (running immediate book eviction handlers)
+    /// without bypassing the region coalescing window.
+    pub async fn sync_pending_invalidations(&self) {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(SchedulerCommand::SyncPendingInvalidations { ack: ack_tx })
+            .is_ok()
+        {
+            let _ = ack_rx.await;
+        }
+    }
+
     /// Queries point-in-time scheduler diagnostics after processing previously queued commands
     /// and pending invalidations.
     pub async fn diagnostics(&self) -> Option<SchedulerDiagnostics> {
@@ -364,6 +405,7 @@ struct LibrarySchedulerActor<F, S> {
     flush_deadline: Option<Instant>,
     coalesce_window: Duration,
     projection_queries: u64,
+    book_eviction_handlers: Vec<BookEvictionHandler>,
 }
 
 impl<F, S> LibrarySchedulerActor<F, S>
@@ -386,6 +428,7 @@ where
             flush_deadline: None,
             coalesce_window,
             projection_queries: 0,
+            book_eviction_handlers: Vec::new(),
         }
     }
 
@@ -469,6 +512,14 @@ where
                     let _ = ack.send(());
                 }
             }
+            SchedulerCommand::AddBookEvictionHandler { handler, ack } => {
+                self.book_eviction_handlers.push(handler);
+                let _ = ack.send(());
+            }
+            SchedulerCommand::SyncPendingInvalidations { ack } => {
+                self.drain_pending_invalidations();
+                let _ = ack.send(());
+            }
             SchedulerCommand::AttachLibrary { library, ack } => {
                 self.handle_attach_library(library).await;
                 let _ = ack.send(());
@@ -498,6 +549,7 @@ where
                 self.flush_deadline = None;
                 self.sessions.clear();
                 self.region_subscribers.clear();
+                self.book_eviction_handlers.clear();
                 let _ = ack.send(());
                 return ControlFlow::Break(());
             }
@@ -622,6 +674,7 @@ where
                 self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
             }
             LibraryInvalidation::BooksArchived { book_ids } => {
+                self.notify_books_evicted(&book_ids);
                 self.mark_region_dirty(LibraryRegion::Bookshelf);
                 self.mark_region_dirty(LibraryRegion::ArchivedItems);
                 self.mark_region_dirty(LibraryRegion::BookshelfTagIndex);
@@ -647,7 +700,8 @@ where
                 });
                 self.mark_region_dirty(LibraryRegion::BookHighlights { book_id });
             }
-            LibraryInvalidation::ArchivedBooksPurged { .. } => {
+            LibraryInvalidation::ArchivedBooksPurged { book_ids } => {
+                self.notify_books_evicted(&book_ids);
                 self.mark_region_dirty(LibraryRegion::ArchivedItems);
             }
             LibraryInvalidation::BooksGroupChanged { book_ids } => {
@@ -682,8 +736,8 @@ where
                     self.mark_region_dirty(LibraryRegion::ArchivedItems);
                 }
             }
-            LibraryInvalidation::GroupArchived { book_ids }
-            | LibraryInvalidation::GroupRestored { book_ids } => {
+            LibraryInvalidation::GroupArchived { book_ids } => {
+                self.notify_books_evicted(&book_ids);
                 self.mark_region_dirty(LibraryRegion::GroupTree);
                 self.mark_region_dirty(LibraryRegion::ArchivedItems);
                 if !book_ids.is_empty() {
@@ -700,7 +754,25 @@ where
                     }
                 }
             }
-            LibraryInvalidation::ArchivedGroupsPurged { .. } => {
+            LibraryInvalidation::GroupRestored { book_ids } => {
+                self.mark_region_dirty(LibraryRegion::GroupTree);
+                self.mark_region_dirty(LibraryRegion::ArchivedItems);
+                if !book_ids.is_empty() {
+                    self.mark_region_dirty(LibraryRegion::Bookshelf);
+                    self.mark_region_dirty(LibraryRegion::BookshelfTagIndex);
+                    for book_id in book_ids {
+                        self.mark_region_dirty(LibraryRegion::BookDetail {
+                            book_id: book_id.clone(),
+                        });
+                        self.mark_region_dirty(LibraryRegion::BookBookmarks {
+                            book_id: book_id.clone(),
+                        });
+                        self.mark_region_dirty(LibraryRegion::BookHighlights { book_id });
+                    }
+                }
+            }
+            LibraryInvalidation::ArchivedGroupsPurged { book_ids, .. } => {
+                self.notify_books_evicted(&book_ids);
                 self.mark_region_dirty(LibraryRegion::ArchivedItems);
             }
             LibraryInvalidation::TagTreeChanged => {
@@ -724,6 +796,16 @@ where
 
         if !self.dirty_regions.is_empty() && self.flush_deadline.is_none() {
             self.flush_deadline = Some(Instant::now() + self.coalesce_window);
+        }
+    }
+
+    fn notify_books_evicted(&self, book_ids: &[BookId]) {
+        if book_ids.is_empty() || self.book_eviction_handlers.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = book_ids.iter().map(ToString::to_string).collect();
+        for handler in &self.book_eviction_handlers {
+            handler(&ids);
         }
     }
 

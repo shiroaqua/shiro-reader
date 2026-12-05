@@ -9,28 +9,16 @@ use serde::{Deserialize, Serialize};
 use shiro_core::{
     application::library::{
         book::{
-            commands::{
-                AddBookmarkCommand, AddHighlightCommand, ArchiveBooksCommand,
-                ChangeBookmarkLabelCommand, ClearBookmarkLabelCommand, EditBookMetadataCommand,
-                MoveBooksToGroupCommand, PurgeArchivedBooksCommand, RemoveBookmarkCommand,
-                RemoveHighlightCommand, RenameBookCommand, RestoreBookCommand,
-                RestyleHighlightCommand,
-            },
+            commands::BookCommand,
             dto::{
                 BookFileDescriptor, BookNavigationOutput, BookSyncState, BookmarkLocatorDto,
                 HighlightAppearanceDto, HighlightLocatorDto,
             },
             queries::{GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookNavigationQuery},
         },
-        group::commands::{
-            ArchiveGroupCommand, CreateGroupCommand, DissolveGroupCommand, MoveGroupCommand,
-            PurgeArchivedGroupsCommand, RenameGroupCommand, RestoreGroupCommand,
-        },
+        group::commands::GroupCommand,
         ports::CoverByteStream,
-        tag::commands::{
-            BindBookTagCommand, DefineTagCommand, MoveTagCommand, RecolorTagCommand,
-            RenameTagCommand, UnbindBookTagCommand, UndefineTagCommand,
-        },
+        tag::commands::TagCommand,
     },
     domain::library::book::value_objects::{BookId, BookType},
     infrastructure::db::pool::checkpoint_library_wal,
@@ -114,7 +102,7 @@ pub struct ClientRuntime {
     inner: RwLock<RuntimeInner>,
     import_manager: OnceLock<ImportManager>,
     library_scheduler: LibrarySchedulerHandle,
-    epub_sessions: EpubSessionManager,
+    epub_sessions: Arc<EpubSessionManager>,
 }
 
 impl ClientRuntime {
@@ -221,6 +209,13 @@ impl ClientRuntime {
         let can_import_books = capabilities.can_import_books;
         let retain_completed_imports = capabilities.retain_completed_imports;
         let library_scheduler = LibrarySchedulerHandle::new(initial_attached);
+        let epub_sessions = Arc::new(EpubSessionManager::new());
+        let sessions_for_evict = Arc::clone(&epub_sessions);
+        library_scheduler
+            .add_book_eviction_handler(move |book_ids| {
+                sessions_for_evict.evict_books(book_ids);
+            })
+            .await;
 
         let runtime = Arc::new(Self {
             config_store,
@@ -232,7 +227,7 @@ impl ClientRuntime {
             inner: RwLock::new(inner),
             import_manager: OnceLock::new(),
             library_scheduler,
-            epub_sessions: EpubSessionManager::new(),
+            epub_sessions,
         });
 
         let weak_for_imports = Arc::downgrade(&runtime);
@@ -263,6 +258,10 @@ impl ClientRuntime {
 
     pub fn library_scheduler(&self) -> &LibrarySchedulerHandle {
         &self.library_scheduler
+    }
+
+    pub(crate) fn epub_sessions(&self) -> Arc<EpubSessionManager> {
+        Arc::clone(&self.epub_sessions)
     }
 
     #[doc(hidden)]
@@ -824,7 +823,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .edit_book_metadata(EditBookMetadataCommand {
+            .execute(BookCommand::EditMetadata {
                 id,
                 subtitle: metadata.subtitle,
                 authors: metadata.authors,
@@ -851,13 +850,13 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .add_bookmark(AddBookmarkCommand::with_id(
+            .execute(BookCommand::AddBookmark {
                 id,
                 book_id,
                 locator,
                 progression,
                 label,
-            ))
+            })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -873,7 +872,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .change_bookmark_label(ChangeBookmarkLabelCommand {
+            .execute(BookCommand::ChangeBookmarkLabel {
                 book_id,
                 bookmark_id,
                 label,
@@ -892,7 +891,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .clear_bookmark_label(ClearBookmarkLabelCommand {
+            .execute(BookCommand::ClearBookmarkLabel {
                 book_id,
                 bookmark_id,
             })
@@ -910,7 +909,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .remove_bookmark(RemoveBookmarkCommand {
+            .execute(BookCommand::RemoveBookmark {
                 book_id,
                 bookmark_id,
             })
@@ -932,14 +931,14 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .add_highlight(AddHighlightCommand::with_id(
+            .execute(BookCommand::AddHighlight {
                 id,
                 book_id,
                 locator,
                 progression,
                 quote,
                 appearance,
-            ))
+            })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -955,7 +954,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .restyle_highlight(RestyleHighlightCommand {
+            .execute(BookCommand::RestyleHighlight {
                 book_id,
                 highlight_id,
                 appearance,
@@ -974,7 +973,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .remove_highlight(RemoveHighlightCommand {
+            .execute(BookCommand::RemoveHighlight {
                 book_id,
                 highlight_id,
             })
@@ -988,7 +987,7 @@ impl ClientRuntime {
     pub async fn rename_book(&self, id: String, title: String) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .rename_book(RenameBookCommand { id, title })
+            .execute(BookCommand::Rename { id, title })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -999,13 +998,13 @@ impl ClientRuntime {
     pub async fn archive_books(&self, ids: Vec<String>) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .archive_books(ArchiveBooksCommand { ids: ids.clone() })
+            .execute(BookCommand::Archive { ids })
             .await
             .map_err(|err| {
                 self.error_dispatcher
                     .dispatch_operation(ErrorCode::from(&err))
             })?;
-        self.epub_sessions.evict_books(&ids);
+        self.library_scheduler.sync_pending_invalidations().await;
         Ok(())
     }
 
@@ -1018,7 +1017,7 @@ impl ClientRuntime {
 
         for id in ids {
             if let Err(err) = service
-                .restore_book(RestoreBookCommand { id: id.clone() })
+                .execute(BookCommand::Restore { id: id.clone() })
                 .await
             {
                 let _ = self
@@ -1036,13 +1035,13 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .purge_archived_books(PurgeArchivedBooksCommand { ids: ids.clone() })
+            .execute(BookCommand::PurgeArchived { ids })
             .await
             .map_err(|err| {
                 self.error_dispatcher
                     .dispatch_operation(ErrorCode::from(&err))
             })?;
-        self.epub_sessions.evict_books(&ids);
+        self.library_scheduler.sync_pending_invalidations().await;
         Ok(())
     }
 
@@ -1509,14 +1508,14 @@ impl ClientRuntime {
         let (allows_value, value_regex) = value_type.to_value_rule();
         self.require_ready_library()?
             .tag_command_service()
-            .define_tag(DefineTagCommand::with_id(
+            .execute(TagCommand::Define {
                 id,
                 name,
                 parent_id,
                 color,
                 allows_value,
                 value_regex,
-            ))
+            })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1527,7 +1526,7 @@ impl ClientRuntime {
     pub async fn rename_tag(&self, id: String, name: String) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .tag_command_service()
-            .rename_tag(RenameTagCommand { id, name })
+            .execute(TagCommand::Rename { id, name })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1542,7 +1541,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .tag_command_service()
-            .recolor_tag(RecolorTagCommand { id, color })
+            .execute(TagCommand::Recolor { id, color })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1557,7 +1556,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .tag_command_service()
-            .move_tag(MoveTagCommand { id, parent_id })
+            .execute(TagCommand::Move { id, parent_id })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1572,7 +1571,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .tag_command_service()
-            .undefine_tag(UndefineTagCommand {
+            .execute(TagCommand::Undefine {
                 id,
                 strategy: strategy.into(),
             })
@@ -1591,7 +1590,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .tag_command_service()
-            .bind_book_tag(BindBookTagCommand {
+            .execute(TagCommand::BindBook {
                 book_id,
                 tag_id,
                 value,
@@ -1610,7 +1609,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .tag_command_service()
-            .unbind_book_tag(UnbindBookTagCommand { book_id, tag_id })
+            .execute(TagCommand::UnbindBook { book_id, tag_id })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1630,7 +1629,11 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .group_command_service()
-            .create_group(CreateGroupCommand::with_id(id, name, parent_id))
+            .execute(GroupCommand::Create {
+                id,
+                name,
+                parent_id,
+            })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1645,7 +1648,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .group_command_service()
-            .rename_group(RenameGroupCommand { id, name })
+            .execute(GroupCommand::Rename { id, name })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1660,7 +1663,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .group_command_service()
-            .move_group(MoveGroupCommand { id, parent_id })
+            .execute(GroupCommand::Move { id, parent_id })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1671,7 +1674,7 @@ impl ClientRuntime {
     pub async fn dissolve_group(&self, id: String) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .group_command_service()
-            .dissolve_group(DissolveGroupCommand { id })
+            .execute(GroupCommand::Dissolve { id })
             .await
             .map_err(|err| {
                 self.error_dispatcher
@@ -1679,21 +1682,17 @@ impl ClientRuntime {
             })
     }
 
-    pub async fn archive_group(&self, id: String) -> Result<Vec<String>, CommandErrorPayload> {
-        let book_ids = self
-            .require_ready_library()?
+    pub async fn archive_group(&self, id: String) -> Result<(), CommandErrorPayload> {
+        self.require_ready_library()?
             .group_command_service()
-            .archive_group(ArchiveGroupCommand { id })
+            .execute(GroupCommand::Archive { id })
             .await
             .map_err(|err| {
                 self.error_dispatcher
                     .dispatch_operation(ErrorCode::from(&err))
             })?;
-        let book_id_strings: Vec<String> = book_ids.into_iter().map(|id| id.to_string()).collect();
-        if !book_id_strings.is_empty() {
-            self.epub_sessions.evict_books(&book_id_strings);
-        }
-        Ok(book_id_strings)
+        self.library_scheduler.sync_pending_invalidations().await;
+        Ok(())
     }
 
     /// Restores top-level archived groups one by one on a best-effort basis, emitting one
@@ -1705,7 +1704,7 @@ impl ClientRuntime {
 
         for id in ids {
             if let Err(err) = service
-                .restore_group(RestoreGroupCommand { id: id.clone() })
+                .execute(GroupCommand::Restore { id: id.clone() })
                 .await
             {
                 let _ = self
@@ -1720,21 +1719,17 @@ impl ClientRuntime {
     pub async fn purge_archived_groups(
         &self,
         ids: Vec<String>,
-    ) -> Result<Vec<String>, CommandErrorPayload> {
-        let book_ids = self
-            .require_ready_library()?
+    ) -> Result<(), CommandErrorPayload> {
+        self.require_ready_library()?
             .group_command_service()
-            .purge_archived_groups(PurgeArchivedGroupsCommand { ids })
+            .execute(GroupCommand::PurgeArchived { ids })
             .await
             .map_err(|err| {
                 self.error_dispatcher
                     .dispatch_operation(ErrorCode::from(&err))
             })?;
-        let book_id_strings: Vec<String> = book_ids.into_iter().map(|id| id.to_string()).collect();
-        if !book_id_strings.is_empty() {
-            self.epub_sessions.evict_books(&book_id_strings);
-        }
-        Ok(book_id_strings)
+        self.library_scheduler.sync_pending_invalidations().await;
+        Ok(())
     }
 
     pub async fn move_books_to_group(
@@ -1744,7 +1739,7 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         self.require_ready_library()?
             .book_command_service()
-            .move_books_to_group(MoveBooksToGroupCommand { book_ids, group_id })
+            .execute(BookCommand::MoveToGroup { book_ids, group_id })
             .await
             .map_err(|err| {
                 self.error_dispatcher

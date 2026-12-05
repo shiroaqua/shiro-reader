@@ -5,27 +5,15 @@ use std::{io::Cursor, sync::Arc, time::Duration};
 use shiro_core::{
     application::library::{
         book::{
-            commands::{
-                AddBookCommand, AddBookmarkCommand, AddHighlightCommand, ArchiveBooksCommand,
-                ChangeBookmarkLabelCommand, EditBookMetadataCommand, MarkBookLocalOnlyCommand,
-                MoveBooksToGroupCommand, PurgeArchivedBooksCommand, RegisterCloudBookCommand,
-                RemoveBookmarkCommand, RemoveHighlightCommand, RenameBookCommand,
-                RestoreBookCommand, RestyleHighlightCommand,
-            },
+            commands::BookCommand,
             dto::{
                 ArchivedItemDto, BookSyncState, BookmarkLocatorDto, EpubPointTargetDto,
                 EpubRangeTargetDto, HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
                 NormalizedRectDto, PdfDestDto, PdfSelectionTargetDto,
             },
         },
-        group::commands::{
-            ArchiveGroupCommand, CreateGroupCommand, DissolveGroupCommand, MoveGroupCommand,
-            PurgeArchivedGroupsCommand, RenameGroupCommand, RestoreGroupCommand,
-        },
-        tag::commands::{
-            BindBookTagCommand, DefineTagCommand, RenameTagCommand, UnbindBookTagCommand,
-            UndefineTagCommand,
-        },
+        group::commands::GroupCommand,
+        tag::commands::TagCommand,
     },
     domain::library::{
         book::value_objects::{BookId, BookType},
@@ -56,11 +44,15 @@ async fn add_book_returning_id(
     title: impl Into<String>,
     file_hash: impl Into<String>,
 ) -> String {
-    let cmd = AddBookCommand::new(title.into(), file_hash.into());
-    let id = cmd.id().to_owned();
+    let id = Uuid::now_v7().to_string();
     library
         .book_command_service()
-        .add_book(cmd)
+        .execute(BookCommand::Add {
+            id: id.clone(),
+            title: title.into(),
+            file_hash: file_hash.into(),
+            group_id: None,
+        })
         .await
         .expect("add book");
     id
@@ -72,11 +64,17 @@ async fn define_tag_returning_id(
     parent_id: Option<String>,
     color: impl Into<String>,
 ) -> String {
-    let cmd = DefineTagCommand::new(name.into(), parent_id, color.into(), false, None);
-    let id = cmd.id().to_owned();
+    let id = Uuid::now_v7().to_string();
     library
         .tag_command_service()
-        .define_tag(cmd)
+        .execute(TagCommand::Define {
+            id: id.clone(),
+            name: name.into(),
+            parent_id,
+            color: color.into(),
+            allows_value: false,
+            value_regex: None,
+        })
         .await
         .expect("define tag");
     id
@@ -232,7 +230,7 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
 
     library
         .tag_command_service()
-        .rename_tag(RenameTagCommand {
+        .execute(TagCommand::Rename {
             id: tag_id.clone(),
             name: "HardSciFi".into(),
         })
@@ -249,7 +247,7 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
 
     library
         .tag_command_service()
-        .bind_book_tag(BindBookTagCommand {
+        .execute(TagCommand::BindBook {
             book_id: book_id_str.clone(),
             tag_id: tag_id.clone(),
             value: None,
@@ -284,7 +282,7 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
     // Unbinding the last tag removes the book_id from BookshelfTagIndex.
     library
         .tag_command_service()
-        .unbind_book_tag(UnbindBookTagCommand {
+        .execute(TagCommand::UnbindBook {
             book_id: book_id_str.clone(),
             tag_id: tag_id.clone(),
         })
@@ -315,7 +313,7 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
     // 3. BookMetadataEdited updates BookDetail without disturbing Bookshelf.
     library
         .book_command_service()
-        .edit_book_metadata(EditBookMetadataCommand {
+        .execute(BookCommand::EditMetadata {
             id: book_id_str.clone(),
             subtitle: "Revised Edition".into(),
             authors: vec!["Author A".into()],
@@ -338,22 +336,22 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
     assert_no_frame(&mut rx_shelf, Duration::from_millis(30)).await;
 
     // 4. Bookmarks & Highlights diffs (add -> modify -> remove).
-    let bm_cmd = AddBookmarkCommand::new(
-        book_id_str.clone(),
-        BookmarkLocatorDto::Epub {
-            spine_index: Some(0),
-            href: "OEBPS/ch1.xhtml".into(),
-            target: EpubPointTargetDto::Cfi {
-                cfi: "epubcfi(/6/4!/4/2:0)".into(),
-            },
-        },
-        Some(0.25),
-        Some("Intro".into()),
-    );
-    let bm_id = bm_cmd.id().to_owned();
+    let bm_id = Uuid::now_v7().to_string();
     library
         .book_command_service()
-        .add_bookmark(bm_cmd)
+        .execute(BookCommand::AddBookmark {
+            id: bm_id.clone(),
+            book_id: book_id_str.clone(),
+            locator: BookmarkLocatorDto::Epub {
+                spine_index: Some(0),
+                href: "OEBPS/ch1.xhtml".into(),
+                target: EpubPointTargetDto::Cfi {
+                    cfi: "epubcfi(/6/4!/4/2:0)".into(),
+                },
+            },
+            progression: Some(0.25),
+            label: Some("Intro".into()),
+        })
         .await
         .unwrap();
     match &*recv_frame_timeout(&mut rx_bookmarks).await.0 {
@@ -374,7 +372,7 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
 
     library
         .book_command_service()
-        .change_bookmark_label(ChangeBookmarkLabelCommand {
+        .execute(BookCommand::ChangeBookmarkLabel {
             book_id: book_id_str.clone(),
             bookmark_id: bm_id.clone(),
             label: "Prologue".into(),
@@ -397,7 +395,7 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
 
     library
         .book_command_service()
-        .remove_bookmark(RemoveBookmarkCommand {
+        .execute(BookCommand::RemoveBookmark {
             book_id: book_id_str.clone(),
             bookmark_id: bm_id.clone(),
         })
@@ -417,26 +415,26 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
         other => panic!("unexpected bookmark remove diff: {other:?}"),
     }
 
-    let hl_cmd = AddHighlightCommand::new(
-        book_id_str.clone(),
-        HighlightLocatorDto::Epub {
-            spine_index: Some(0),
-            href: "OEBPS/ch1.xhtml".into(),
-            target: EpubRangeTargetDto {
-                cfi: "epubcfi(/6/4[ch1]!/4/2,/1:0,/3:15)".into(),
-            },
-        },
-        Some(0.3),
-        "Opening quote".into(),
-        HighlightAppearanceDto {
-            style: HighlightStyleDto::Highlight,
-            color: Some("#ffeb3b".into()),
-        },
-    );
-    let hl_id = hl_cmd.id().to_owned();
+    let hl_id = Uuid::now_v7().to_string();
     library
         .book_command_service()
-        .add_highlight(hl_cmd)
+        .execute(BookCommand::AddHighlight {
+            id: hl_id.clone(),
+            book_id: book_id_str.clone(),
+            locator: HighlightLocatorDto::Epub {
+                spine_index: Some(0),
+                href: "OEBPS/ch1.xhtml".into(),
+                target: EpubRangeTargetDto {
+                    cfi: "epubcfi(/6/4[ch1]!/4/2,/1:0,/3:15)".into(),
+                },
+            },
+            progression: Some(0.3),
+            quote: "Opening quote".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#ffeb3b".into()),
+            },
+        })
         .await
         .unwrap();
     match &*recv_frame_timeout(&mut rx_highlights).await.0 {
@@ -456,7 +454,7 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
 
     library
         .book_command_service()
-        .restyle_highlight(RestyleHighlightCommand {
+        .execute(BookCommand::RestyleHighlight {
             book_id: book_id_str.clone(),
             highlight_id: hl_id.clone(),
             appearance: HighlightAppearanceDto {
@@ -482,7 +480,7 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
 
     library
         .book_command_service()
-        .remove_highlight(RemoveHighlightCommand {
+        .execute(BookCommand::RemoveHighlight {
             book_id: book_id_str.clone(),
             highlight_id: hl_id.clone(),
         })
@@ -521,7 +519,7 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
 
     library
         .book_command_service()
-        .archive_books(ArchiveBooksCommand {
+        .execute(BookCommand::Archive {
             ids: vec![pdf_book_id.clone()],
         })
         .await
@@ -559,7 +557,7 @@ async fn all_seven_regions_emit_initial_snapshots_and_coalesced_updates() {
 
     library
         .book_command_service()
-        .purge_archived_books(PurgeArchivedBooksCommand {
+        .execute(BookCommand::PurgeArchived {
             ids: vec![pdf_book_id.clone()],
         })
         .await
@@ -608,7 +606,7 @@ async fn rapid_writes_within_15ms_window_coalesce_into_single_diff_and_monotonic
     let id_b = add_book_returning_id(&library, "Draft B", &pdf_hash).await;
     library
         .book_command_service()
-        .rename_book(RenameBookCommand {
+        .execute(BookCommand::Rename {
             id: id_a.clone(),
             title: "Final A".into(),
         })
@@ -647,7 +645,7 @@ async fn rapid_writes_within_15ms_window_coalesce_into_single_diff_and_monotonic
     // Subsequent write advances monotonically 2 -> 3.
     library
         .book_command_service()
-        .rename_book(RenameBookCommand {
+        .execute(BookCommand::Rename {
             id: id_b.clone(),
             title: "Final B".into(),
         })
@@ -868,17 +866,24 @@ async fn cloud_book_upload_archive_downgrade_and_restore_region_flow() {
     assert_eq!(recv_frame_timeout(&mut rx_highlights).await.0.rev(), 1);
 
     // 1. register_cloud_book -> has_local_file == false, sync_state == CloudSynced.
-    let reg_cmd = RegisterCloudBookCommand::with_id(
-        cloud_id_str.clone(),
-        "Cloud Book".into(),
-        pdf_hash.clone(),
-        BookType::PDF,
-        pdf_bytes.len() as u64,
-        Some(4),
-    );
     library
         .book_command_service()
-        .register_cloud_book(reg_cmd)
+        .execute(BookCommand::RegisterCloud {
+            id: cloud_id_str.clone(),
+            title: "Cloud Book".into(),
+            file_hash: pdf_hash.clone(),
+            book_type: BookType::PDF,
+            file_size: pdf_bytes.len() as u64,
+            page_count: Some(4),
+            group_id: None,
+            subtitle: None,
+            authors: Vec::new(),
+            publisher: None,
+            published_date: None,
+            language: None,
+            description: None,
+            identifier: None,
+        })
         .await
         .unwrap();
 
@@ -909,53 +914,53 @@ async fn cloud_book_upload_archive_downgrade_and_restore_region_flow() {
     }
 
     // Annotations can be added while cloud book is still undownloaded (page_count == 4 in DB).
-    let cloud_bm = AddBookmarkCommand::new(
-        cloud_id_str.clone(),
-        BookmarkLocatorDto::Pdf {
-            page_index: 1,
-            target: PdfDestDto::Xyz {
-                left: Some(0.0),
-                top: Some(80.0),
-                zoom: Some(1.0),
-                normalized_top: Some(0.2),
-            },
-        },
-        Some(0.25),
-        Some("Cloud Bookmark".into()),
-    );
-    let cloud_bm_id = cloud_bm.id().to_owned();
+    let cloud_bm_id = Uuid::now_v7().to_string();
     library
         .book_command_service()
-        .add_bookmark(cloud_bm)
+        .execute(BookCommand::AddBookmark {
+            id: cloud_bm_id.clone(),
+            book_id: cloud_id_str.clone(),
+            locator: BookmarkLocatorDto::Pdf {
+                page_index: 1,
+                target: PdfDestDto::Xyz {
+                    left: Some(0.0),
+                    top: Some(80.0),
+                    zoom: Some(1.0),
+                    normalized_top: Some(0.2),
+                },
+            },
+            progression: Some(0.25),
+            label: Some("Cloud Bookmark".into()),
+        })
         .await
         .unwrap();
     assert_eq!(recv_frame_timeout(&mut rx_bookmarks).await.0.rev(), 2);
 
-    let cloud_hl = AddHighlightCommand::new(
-        cloud_id_str.clone(),
-        HighlightLocatorDto::Pdf {
-            page_index: 1,
-            target: PdfSelectionTargetDto {
-                rects: vec![NormalizedRectDto {
-                    left: 0.1,
-                    top: 0.2,
-                    width: 0.5,
-                    height: 0.05,
-                }],
-                extra_pages: Vec::new(),
-            },
-        },
-        Some(0.25),
-        "Cloud quote".into(),
-        HighlightAppearanceDto {
-            style: HighlightStyleDto::Highlight,
-            color: Some("#ffeb3b".into()),
-        },
-    );
-    let cloud_hl_id = cloud_hl.id().to_owned();
+    let cloud_hl_id = Uuid::now_v7().to_string();
     library
         .book_command_service()
-        .add_highlight(cloud_hl)
+        .execute(BookCommand::AddHighlight {
+            id: cloud_hl_id.clone(),
+            book_id: cloud_id_str.clone(),
+            locator: HighlightLocatorDto::Pdf {
+                page_index: 1,
+                target: PdfSelectionTargetDto {
+                    rects: vec![NormalizedRectDto {
+                        left: 0.1,
+                        top: 0.2,
+                        width: 0.5,
+                        height: 0.05,
+                    }],
+                    extra_pages: Vec::new(),
+                },
+            },
+            progression: Some(0.25),
+            quote: "Cloud quote".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#ffeb3b".into()),
+            },
+        })
         .await
         .unwrap();
     assert_eq!(recv_frame_timeout(&mut rx_highlights).await.0.rev(), 2);
@@ -999,7 +1004,7 @@ async fn cloud_book_upload_archive_downgrade_and_restore_region_flow() {
     // 3. archive_books -> removed from Bookshelf, added to ArchivedBooks (keeping CloudSynced), BookDetail becomes None.
     library
         .book_command_service()
-        .archive_books(ArchiveBooksCommand {
+        .execute(BookCommand::Archive {
             ids: vec![cloud_id_str.clone()],
         })
         .await
@@ -1075,7 +1080,7 @@ async fn cloud_book_upload_archive_downgrade_and_restore_region_flow() {
     // 4. mark_book_local_only while archived -> ArchivedBooks pushes KeyedDiff with LocalOnly.
     library
         .book_command_service()
-        .mark_book_local_only(MarkBookLocalOnlyCommand {
+        .execute(BookCommand::MarkLocalOnly {
             id: cloud_id_str.clone(),
         })
         .await
@@ -1102,7 +1107,7 @@ async fn cloud_book_upload_archive_downgrade_and_restore_region_flow() {
     // 5. restore_book -> removed from ArchivedItems, restored to Bookshelf & BookDetail as LocalOnly.
     library
         .book_command_service()
-        .restore_book(RestoreBookCommand {
+        .execute(BookCommand::Restore {
             id: cloud_id_str.clone(),
         })
         .await
@@ -1194,7 +1199,7 @@ async fn undefine_tag_cascade_refreshes_tag_tree_tag_index_and_active_book_detai
 
     library
         .tag_command_service()
-        .bind_book_tag(BindBookTagCommand {
+        .execute(TagCommand::BindBook {
             book_id: book_id_str.clone(),
             tag_id: tag_id.clone(),
             value: None,
@@ -1235,7 +1240,7 @@ async fn undefine_tag_cascade_refreshes_tag_tree_tag_index_and_active_book_detai
     // Undefine tag -> SQLite ON DELETE CASCADE removes book_tags; scheduler refreshes all 3 regions.
     library
         .tag_command_service()
-        .undefine_tag(UndefineTagCommand {
+        .execute(TagCommand::Undefine {
             id: tag_id,
             strategy: TagUndefineStrategy::Cascade,
         })
@@ -1304,7 +1309,7 @@ async fn cache_evicts_immediately_on_zero_subscribers_or_disconnect_and_wal_chec
     // Advance rev to 2.
     library
         .book_command_service()
-        .rename_book(RenameBookCommand {
+        .execute(BookCommand::Rename {
             id: book1_id.clone(),
             title: "Book One Renamed".into(),
         })
@@ -1407,11 +1412,14 @@ async fn group_tree_and_archived_items_react_to_all_group_and_book_group_invalid
     let _ = recv_frame_timeout(&mut rx_detail).await;
 
     // 1. Create + Rename + Move group -> GroupTree emits snapshot updates.
-    let g1_cmd = CreateGroupCommand::new("Root Group".into(), None);
-    let g1_id = g1_cmd.id().to_owned();
+    let g1_id = Uuid::now_v7().to_string();
     library
         .group_command_service()
-        .create_group(g1_cmd)
+        .execute(GroupCommand::Create {
+            id: g1_id.clone(),
+            name: "Root Group".into(),
+            parent_id: None,
+        })
         .await
         .unwrap();
     match &*recv_frame_timeout(&mut rx_groups).await.0 {
@@ -1426,18 +1434,21 @@ async fn group_tree_and_archived_items_react_to_all_group_and_book_group_invalid
         other => panic!("unexpected GroupTree after create: {other:?}"),
     }
 
-    let g2_cmd = CreateGroupCommand::new("Child Group".into(), Some(g1_id.clone()));
-    let g2_id = g2_cmd.id().to_owned();
+    let g2_id = Uuid::now_v7().to_string();
     library
         .group_command_service()
-        .create_group(g2_cmd)
+        .execute(GroupCommand::Create {
+            id: g2_id.clone(),
+            name: "Child Group".into(),
+            parent_id: Some(g1_id.clone()),
+        })
         .await
         .unwrap();
     let _ = recv_frame_timeout(&mut rx_groups).await;
 
     library
         .group_command_service()
-        .rename_group(RenameGroupCommand {
+        .execute(GroupCommand::Rename {
             id: g2_id.clone(),
             name: "Child Renamed".into(),
         })
@@ -1448,7 +1459,7 @@ async fn group_tree_and_archived_items_react_to_all_group_and_book_group_invalid
     // 2. Move book into g2 -> Bookshelf KeyedDiff & BookDetail Snapshot carry group_id.
     library
         .book_command_service()
-        .move_books_to_group(MoveBooksToGroupCommand {
+        .execute(BookCommand::MoveToGroup {
             book_ids: vec![book_id_str.clone()],
             group_id: Some(g2_id.clone()),
         })
@@ -1476,7 +1487,7 @@ async fn group_tree_and_archived_items_react_to_all_group_and_book_group_invalid
     // 3. Dissolve g2 -> GroupTree updates, Bookshelf & BookDetail update group_id -> g1_id!
     library
         .group_command_service()
-        .dissolve_group(DissolveGroupCommand { id: g2_id.clone() })
+        .execute(GroupCommand::Dissolve { id: g2_id.clone() })
         .await
         .unwrap();
     match &*recv_frame_timeout(&mut rx_groups).await.0 {
@@ -1509,9 +1520,9 @@ async fn group_tree_and_archived_items_react_to_all_group_and_book_group_invalid
     }
 
     // 4. Archive g1 -> GroupTree empty, Bookshelf removes book, ArchivedItems adds group:<g1_id>, BookDetail None.
-    let _ = library
+    library
         .group_command_service()
-        .archive_group(ArchiveGroupCommand { id: g1_id.clone() })
+        .execute(GroupCommand::Archive { id: g1_id.clone() })
         .await
         .unwrap();
     match &*recv_frame_timeout(&mut rx_groups).await.0 {
@@ -1551,7 +1562,7 @@ async fn group_tree_and_archived_items_react_to_all_group_and_book_group_invalid
     // 5. Restore g1 -> GroupTree restored, ArchivedItems removes group:<g1_id>, Bookshelf & BookDetail restored.
     library
         .group_command_service()
-        .restore_group(RestoreGroupCommand { id: g1_id.clone() })
+        .execute(GroupCommand::Restore { id: g1_id.clone() })
         .await
         .unwrap();
     let _ = recv_frame_timeout(&mut rx_groups).await;
@@ -1570,17 +1581,20 @@ async fn group_tree_and_archived_items_react_to_all_group_and_book_group_invalid
     let _ = recv_frame_timeout(&mut rx_detail).await;
 
     // 6. Move g1 under new root, archive new root, then purge -> ArchivedItems removes group:<new_root>.
-    let g_outer_cmd = CreateGroupCommand::new("Outer".into(), None);
-    let g_outer_id = g_outer_cmd.id().to_owned();
+    let g_outer_id = Uuid::now_v7().to_string();
     library
         .group_command_service()
-        .create_group(g_outer_cmd)
+        .execute(GroupCommand::Create {
+            id: g_outer_id.clone(),
+            name: "Outer".into(),
+            parent_id: None,
+        })
         .await
         .unwrap();
     let _ = recv_frame_timeout(&mut rx_groups).await;
     library
         .group_command_service()
-        .move_group(MoveGroupCommand {
+        .execute(GroupCommand::Move {
             id: g1_id,
             parent_id: Some(g_outer_id.clone()),
         })
@@ -1588,9 +1602,9 @@ async fn group_tree_and_archived_items_react_to_all_group_and_book_group_invalid
         .unwrap();
     let _ = recv_frame_timeout(&mut rx_groups).await;
 
-    let _ = library
+    library
         .group_command_service()
-        .archive_group(ArchiveGroupCommand {
+        .execute(GroupCommand::Archive {
             id: g_outer_id.clone(),
         })
         .await
@@ -1600,9 +1614,9 @@ async fn group_tree_and_archived_items_react_to_all_group_and_book_group_invalid
     let _ = recv_frame_timeout(&mut rx_archived).await;
     let _ = recv_frame_timeout(&mut rx_detail).await;
 
-    let _ = library
+    library
         .group_command_service()
-        .purge_archived_groups(PurgeArchivedGroupsCommand {
+        .execute(GroupCommand::PurgeArchived {
             ids: vec![g_outer_id.clone()],
         })
         .await
@@ -1618,6 +1632,140 @@ async fn group_tree_and_archived_items_react_to_all_group_and_book_group_invalid
         }
         other => panic!("unexpected ArchivedItems after purge_archived_groups: {other:?}"),
     }
+
+    scheduler.shutdown().await;
+    drop(library);
+}
+
+#[tokio::test]
+async fn scheduler_book_eviction_handler_fires_only_on_archive_and_purge() {
+    let dir = tempfile::tempdir().unwrap();
+    let epub_bytes = smoke_cover_epub();
+    let pdf_bytes = smoke_pattern_pdf();
+    let (library, attached) = open_client_local_library(dir.path(), None).await.unwrap();
+    let scheduler = LibrarySchedulerHandle::new(Some(attached));
+
+    let evicted_batches = Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
+    let sink = Arc::clone(&evicted_batches);
+    scheduler
+        .add_book_eviction_handler(move |ids| {
+            sink.lock().unwrap().push(ids.to_vec());
+        })
+        .await;
+
+    let epub_hash = upload_bytes(&library, &epub_bytes).await;
+    let pdf_hash = upload_bytes(&library, &pdf_bytes).await;
+    let book_a = add_book_returning_id(&library, "Book A", &epub_hash).await;
+    let book_b = add_book_returning_id(&library, "Book B", &pdf_hash).await;
+    let group_id = Uuid::now_v7().to_string();
+    library
+        .group_command_service()
+        .execute(GroupCommand::Create {
+            id: group_id.clone(),
+            name: "Shelf".into(),
+            parent_id: None,
+        })
+        .await
+        .unwrap();
+    library
+        .book_command_service()
+        .execute(BookCommand::MoveToGroup {
+            book_ids: vec![book_b.clone()],
+            group_id: Some(group_id.clone()),
+        })
+        .await
+        .unwrap();
+    scheduler.sync_pending_invalidations().await;
+    assert!(evicted_batches.lock().unwrap().is_empty());
+
+    // Book archive & restore & purge.
+    library
+        .book_command_service()
+        .execute(BookCommand::Archive {
+            ids: vec![book_a.clone()],
+        })
+        .await
+        .unwrap();
+    scheduler.sync_pending_invalidations().await;
+    assert_eq!(*evicted_batches.lock().unwrap(), vec![vec![book_a.clone()]]);
+
+    evicted_batches.lock().unwrap().clear();
+    library
+        .book_command_service()
+        .execute(BookCommand::Restore { id: book_a.clone() })
+        .await
+        .unwrap();
+    scheduler.sync_pending_invalidations().await;
+    assert!(
+        evicted_batches.lock().unwrap().is_empty(),
+        "BookRestored must not fire eviction"
+    );
+
+    library
+        .book_command_service()
+        .execute(BookCommand::Archive {
+            ids: vec![book_a.clone()],
+        })
+        .await
+        .unwrap();
+    library
+        .book_command_service()
+        .execute(BookCommand::PurgeArchived {
+            ids: vec![book_a.clone()],
+        })
+        .await
+        .unwrap();
+    scheduler.sync_pending_invalidations().await;
+    assert_eq!(
+        *evicted_batches.lock().unwrap(),
+        vec![vec![book_a.clone()], vec![book_a]]
+    );
+
+    // Group archive & restore & purge.
+    evicted_batches.lock().unwrap().clear();
+    library
+        .group_command_service()
+        .execute(GroupCommand::Archive {
+            id: group_id.clone(),
+        })
+        .await
+        .unwrap();
+    scheduler.sync_pending_invalidations().await;
+    assert_eq!(*evicted_batches.lock().unwrap(), vec![vec![book_b.clone()]]);
+
+    evicted_batches.lock().unwrap().clear();
+    library
+        .group_command_service()
+        .execute(GroupCommand::Restore {
+            id: group_id.clone(),
+        })
+        .await
+        .unwrap();
+    scheduler.sync_pending_invalidations().await;
+    assert!(
+        evicted_batches.lock().unwrap().is_empty(),
+        "GroupRestored must not fire eviction"
+    );
+
+    library
+        .group_command_service()
+        .execute(GroupCommand::Archive {
+            id: group_id.clone(),
+        })
+        .await
+        .unwrap();
+    library
+        .group_command_service()
+        .execute(GroupCommand::PurgeArchived {
+            ids: vec![group_id],
+        })
+        .await
+        .unwrap();
+    scheduler.sync_pending_invalidations().await;
+    assert_eq!(
+        *evicted_batches.lock().unwrap(),
+        vec![vec![book_b.clone()], vec![book_b]]
+    );
 
     scheduler.shutdown().await;
     drop(library);

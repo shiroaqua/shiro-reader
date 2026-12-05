@@ -835,9 +835,19 @@ async fn client_runtime_group_commands_and_best_effort_restore_work_end_to_end()
     assert_eq!(tree[0].group.id, g_root);
     assert!(tree[0].children.is_empty());
 
-    // Archive g_root -> archives both books and g_root.
-    let archived_books = runtime.archive_group(g_root.clone()).await.unwrap();
-    assert_eq!(archived_books.len(), 2);
+    // Archive g_root -> archives both books and g_root, and automatically evicts open EPUB sessions.
+    let open_session = runtime.open_epub(b1.id.clone()).await.unwrap().session_id;
+    assert!(runtime.read_epub_entry(open_session, "mimetype").await.is_ok());
+
+    runtime.archive_group(g_root.clone()).await.unwrap();
+    assert_eq!(
+        runtime
+            .read_epub_entry(open_session, "mimetype")
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::ReaderSessionNotFound.code()
+    );
     assert!(snapshot_bookshelf(&runtime).await.is_empty());
     let recycled = snapshot_archived_items(&runtime).await;
     assert!(matches!(
@@ -869,12 +879,7 @@ async fn client_runtime_group_commands_and_best_effort_restore_work_end_to_end()
         .move_group(g_root.clone(), Some(g_outer.clone()))
         .await
         .unwrap();
-    let archived_outer_books = runtime.archive_group(g_outer.clone()).await.unwrap();
-    assert_eq!(archived_outer_books.len(), 2);
-    let purged_outer_books = runtime
-        .purge_archived_groups(vec![g_outer])
-        .await
-        .unwrap();
-    assert_eq!(purged_outer_books.len(), 2);
+    runtime.archive_group(g_outer.clone()).await.unwrap();
+    runtime.purge_archived_groups(vec![g_outer]).await.unwrap();
     assert!(snapshot_archived_items(&runtime).await.is_empty());
 }

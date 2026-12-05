@@ -403,9 +403,7 @@ async fn validate_reader_open_target_checks_readiness_uuid_and_normalizes_hash()
 #[tokio::test]
 async fn missing_local_book_file_distinguishes_2109_not_downloaded_vs_2105_not_found() {
     use shiro_core::{
-        application::library::book::commands::{
-            MarkBookLocalOnlyCommand, RegisterCloudBookCommand,
-        },
+        application::library::book::commands::BookCommand,
         domain::library::book::value_objects::BookType,
     };
 
@@ -428,14 +426,22 @@ async fn missing_local_book_file_distinguishes_2109_not_downloaded_vs_2105_not_f
     let epub_bytes = smoke_cover_epub();
     let epub_hash = blake3::hash(&epub_bytes).to_hex().to_string();
     lib.book_command_service()
-        .register_cloud_book(RegisterCloudBookCommand::with_id(
-            cloud_id.clone(),
-            "Cloud Only EPUB".to_owned(),
-            epub_hash.clone(),
-            BookType::EPUB,
-            epub_bytes.len() as u64,
-            None,
-        ))
+        .execute(BookCommand::RegisterCloud {
+            id: cloud_id.clone(),
+            title: "Cloud Only EPUB".to_owned(),
+            file_hash: epub_hash.clone(),
+            book_type: BookType::EPUB,
+            file_size: epub_bytes.len() as u64,
+            page_count: None,
+            group_id: None,
+            subtitle: None,
+            authors: Vec::new(),
+            publisher: None,
+            published_date: None,
+            language: None,
+            description: None,
+            identifier: None,
+        })
         .await
         .unwrap();
 
@@ -457,18 +463,26 @@ async fn missing_local_book_file_distinguishes_2109_not_downloaded_vs_2105_not_f
     let local_missing_id = uuid::Uuid::now_v7().to_string();
     let other_hash = blake3::hash(b"missing-local-epub").to_hex().to_string();
     lib.book_command_service()
-        .register_cloud_book(RegisterCloudBookCommand::with_id(
-            local_missing_id.clone(),
-            "Broken Local EPUB".to_owned(),
-            other_hash,
-            BookType::EPUB,
-            1024,
-            None,
-        ))
+        .execute(BookCommand::RegisterCloud {
+            id: local_missing_id.clone(),
+            title: "Broken Local EPUB".to_owned(),
+            file_hash: other_hash,
+            book_type: BookType::EPUB,
+            file_size: 1024,
+            page_count: None,
+            group_id: None,
+            subtitle: None,
+            authors: Vec::new(),
+            publisher: None,
+            published_date: None,
+            language: None,
+            description: None,
+            identifier: None,
+        })
         .await
         .unwrap();
     lib.book_command_service()
-        .mark_book_local_only(MarkBookLocalOnlyCommand {
+        .execute(BookCommand::MarkLocalOnly {
             id: local_missing_id.clone(),
         })
         .await

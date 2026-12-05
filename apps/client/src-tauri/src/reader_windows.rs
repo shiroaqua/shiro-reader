@@ -14,7 +14,10 @@ use tauri::{AppHandle, Emitter};
 use tauri::{Manager, PhysicalPosition, Position, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
 
-use crate::{epub_reader::EpubSessionId, runtime::ClientRuntime};
+use crate::{
+    epub_reader::{EpubSessionId, session::EpubSessionManager},
+    runtime::ClientRuntime,
+};
 
 pub const READER_WINDOW_STATE_EVENT: &str = "shiro://reader-window-state";
 pub const READER_TAB_DROP_PREVIEW_EVENT: &str = "shiro://reader-tab-drop-preview";
@@ -2046,19 +2049,10 @@ impl ReaderWindowCoordinator {
         self.emit_all_snapshots(host);
     }
 
-    pub async fn evict_books(
-        &self,
-        app: &AppHandle,
-        runtime: &ClientRuntime,
-        book_ids: &[String],
-    ) {
-        self.evict_books_with_host(app, runtime, book_ids).await;
-    }
-
-    pub(crate) async fn evict_books_with_host<H: ReaderWindowHost>(
+    pub(crate) fn evict_books_sync_with_host<H: ReaderWindowHost>(
         &self,
         host: &H,
-        runtime: &ClientRuntime,
+        epub_sessions: &EpubSessionManager,
         book_ids: &[String],
     ) {
         let effect = {
@@ -2066,11 +2060,55 @@ impl ReaderWindowCoordinator {
             core.evict_books(book_ids)
         };
         Self::emit_clear_preview(host, effect.clear_preview);
-        Self::close_sessions(runtime, effect.sessions_to_close).await;
+        for sid in effect.sessions_to_close {
+            epub_sessions.remove(sid);
+        }
         host.close_window_labels(&effect.windows_to_close);
         if !effect.affected_window_ids.is_empty() || !effect.windows_to_close.is_empty() {
             self.emit_all_snapshots(host);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn register_test_tab_for_eviction<H: ReaderWindowHost>(
+        &self,
+        host: &H,
+        book_id: String,
+        session_id: Option<EpubSessionId>,
+    ) -> ReaderWindowSnapshotDto {
+        let outcome = {
+            let mut core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+            let outcome = core.open_book(
+                BookOpenSpec {
+                    book_id: book_id.clone(),
+                    book_hash: format!("test-hash-{book_id}"),
+                    title: format!("Evict Test {book_id}"),
+                    format: "EPUB".to_owned(),
+                },
+                true,
+            );
+            core.mark_window_created(&outcome.window_id);
+            if let Some(tab_id) = core
+                .snapshot(&outcome.window_id)
+                .and_then(|s| s.tabs.into_iter().next().map(|t| t.tab_id))
+            {
+                core.update_tab_state(
+                    &outcome.window_id,
+                    &tab_id,
+                    TabStateUpdate {
+                        session_id,
+                        current_locator: None,
+                        fraction: None,
+                        translation_mode: None,
+                        target_language: None,
+                    },
+                );
+            }
+            core.snapshot(&outcome.window_id)
+                .expect("newly created test window must exist")
+        };
+        host.emit_window_state(&outcome.window_label, &outcome);
+        outcome
     }
 
     pub async fn close_all_windows_async(&self, app: &AppHandle, runtime: &ClientRuntime) {

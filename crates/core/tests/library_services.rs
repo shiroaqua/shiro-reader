@@ -14,13 +14,7 @@ use uuid::Uuid;
 use shiro_core::{
     application::library::{
         book::{
-            commands::{
-                AddBookCommand, AddBookmarkCommand, AddHighlightCommand, ArchiveBookCommand,
-                ArchiveBooksCommand, ChangeBookmarkLabelCommand, ClearBookmarkLabelCommand,
-                EditBookMetadataCommand, MarkBookCloudSyncedCommand, MarkBookLocalOnlyCommand,
-                PurgeArchivedBooksCommand, RegisterCloudBookCommand, RemoveBookmarkCommand,
-                RemoveHighlightCommand, RestoreBookCommand, RestyleHighlightCommand,
-            },
+            commands::BookCommand,
             dto::{
                 ArchivedBookDto, ArchivedItemDto, BookDetailDto, BookFileDescriptor,
                 BookMetadataOutput, BookNavigationOutput, BookSummaryDto, BookSyncState,
@@ -52,7 +46,7 @@ use shiro_core::{
             LibraryInvalidation, OpenedBookFile, TagRepository, TagRepositoryError, TagTransaction,
         },
         tag::{
-            commands::{BindBookTagCommand, DefineTagCommand, UndefineTagCommand},
+            commands::TagCommand,
             dto::{BookTagIndexEntryDto, BookTagOutput},
             errors::TagApplicationError,
             service::{TagCommandService, TagQueryService},
@@ -107,8 +101,8 @@ use tokio::{
     sync::oneshot,
 };
 
-fn empty_metadata_edit(id: impl Into<String>) -> EditBookMetadataCommand {
-    EditBookMetadataCommand {
+fn empty_metadata_edit(id: impl Into<String>) -> BookCommand {
+    BookCommand::EditMetadata {
         id: id.into(),
         subtitle: String::new(),
         authors: Vec::new(),
@@ -2015,7 +2009,7 @@ async fn book_service_cover_file_descriptor_and_open_range_serve_archived_books_
 
     // Purging causes all file-backed reads to return NotFound.
     cmd_service
-        .purge_archived_books(PurgeArchivedBooksCommand {
+        .execute(BookCommand::PurgeArchived {
             ids: vec![archived_id.clone()],
         })
         .await
@@ -2132,7 +2126,7 @@ async fn book_service_restore_exhausted_suffixes_and_missing_file_projection_suc
     let query_service = BookQueryService::new(repo.db(), Arc::clone(&bookfile));
 
     let restore_err = cmd_service
-        .restore_book(RestoreBookCommand { id: archived_id })
+        .execute(BookCommand::Restore { id: archived_id })
         .await
         .unwrap_err();
     assert!(matches!(
@@ -2184,7 +2178,7 @@ async fn tag_service_reflects_corrupted_tag_tree_from_repository_as_application_
     };
     let cmd_service = TagCommandService::new(&repo);
     let err = cmd_service
-        .undefine_tag(UndefineTagCommand {
+        .execute(TagCommand::Undefine {
             id: orphan_id,
             strategy: TagUndefineStrategy::Promote,
         })
@@ -2201,29 +2195,44 @@ async fn tag_service_reflects_corrupted_tag_tree_from_repository_as_application_
     let tag_repo = book_repo.tag_repo();
     let tag_cmd = TagCommandService::new(&tag_repo);
     let tag_query = TagQueryService::new(book_repo.db());
-    let root_b_cmd = DefineTagCommand::new("Beta".into(), None, "#112233".into(), false, None);
-    let root_b_id = root_b_cmd.id().to_owned();
-    tag_cmd.define_tag(root_b_cmd).await.unwrap();
+    let root_b_id = Uuid::now_v7().to_string();
+    tag_cmd
+        .execute(TagCommand::Define {
+            id: root_b_id.clone(),
+            name: "Beta".into(),
+            parent_id: None,
+            color: "#112233".into(),
+            allows_value: false,
+            value_regex: None,
+        })
+        .await
+        .unwrap();
 
-    let root_a_cmd = DefineTagCommand::new(
-        "Alpha".into(),
-        None,
-        "#445566".into(),
-        true,
-        Some("^[0-9]+$".into()),
-    );
-    let root_a_id = root_a_cmd.id().to_owned();
-    tag_cmd.define_tag(root_a_cmd).await.unwrap();
+    let root_a_id = Uuid::now_v7().to_string();
+    tag_cmd
+        .execute(TagCommand::Define {
+            id: root_a_id.clone(),
+            name: "Alpha".into(),
+            parent_id: None,
+            color: "#445566".into(),
+            allows_value: true,
+            value_regex: Some("^[0-9]+$".into()),
+        })
+        .await
+        .unwrap();
 
-    let child_a1_cmd = DefineTagCommand::new(
-        "SubAlpha".into(),
-        Some(root_a_id.clone()),
-        "#778899".into(),
-        false,
-        None,
-    );
-    let child_a1_id = child_a1_cmd.id().to_owned();
-    tag_cmd.define_tag(child_a1_cmd).await.unwrap();
+    let child_a1_id = Uuid::now_v7().to_string();
+    tag_cmd
+        .execute(TagCommand::Define {
+            id: child_a1_id.clone(),
+            name: "SubAlpha".into(),
+            parent_id: Some(root_a_id.clone()),
+            color: "#778899".into(),
+            allows_value: false,
+            value_regex: None,
+        })
+        .await
+        .unwrap();
 
     let tree = tag_query.project_tag_tree().await.unwrap();
     assert_eq!(tree.len(), 2);
@@ -2677,7 +2686,7 @@ async fn book_service_get_book_navigation_returns_navigation_and_enforces_invari
     }
 
     cmd_service
-        .purge_archived_books(PurgeArchivedBooksCommand {
+        .execute(BookCommand::PurgeArchived {
             ids: vec![archived_id.clone()],
         })
         .await
@@ -2985,9 +2994,16 @@ async fn book_service_create_populates_file_metadata_and_converges_output() {
     let cmd_service = BookCommandService::new(&repo, &bookfile);
     let query_service = BookQueryService::new(repo.db(), Arc::clone(&bookfile));
 
-    let add_cmd = AddBookCommand::new("PDF With Metadata".into(), hash_hex);
-    let created_id = add_cmd.id().to_owned();
-    cmd_service.add_book(add_cmd).await.expect("create book");
+    let created_id = Uuid::now_v7().to_string();
+    cmd_service
+        .execute(BookCommand::Add {
+            id: created_id.clone(),
+            title: "PDF With Metadata".into(),
+            file_hash: hash_hex,
+            group_id: None,
+        })
+        .await
+        .expect("create book");
 
     let created = query_service
         .project_bookshelf()
@@ -3048,10 +3064,17 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     let cmd_service = BookCommandService::new(&repo, &bookfile);
     let query_service = BookQueryService::new(repo.db(), Arc::clone(&bookfile));
 
-    let add_cmd = AddBookCommand::new("Editable Metadata Book".into(), hash_hex);
-    let created_id = add_cmd.id().to_owned();
+    let created_id = Uuid::now_v7().to_string();
     let created_book_id = BookId::parse(&created_id).unwrap();
-    cmd_service.add_book(add_cmd).await.expect("create book");
+    cmd_service
+        .execute(BookCommand::Add {
+            id: created_id.clone(),
+            title: "Editable Metadata Book".into(),
+            file_hash: hash_hex,
+            group_id: None,
+        })
+        .await
+        .expect("create book");
     let created = query_service
         .project_bookshelf()
         .await
@@ -3062,63 +3085,199 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
 
     // An unchanged full edit is accepted, and empty strings represent cleared optional values.
     cmd_service
-        .edit_book_metadata(empty_metadata_edit(created_id.clone()))
+        .execute(empty_metadata_edit(created_id.clone()))
         .await
         .unwrap();
 
     // Invalid fields reject the complete edit before persistence.
-    let mut invalid = empty_metadata_edit(created_id.clone());
-    invalid.subtitle = " Leading".into();
+    let BookCommand::EditMetadata {
+        id,
+        authors,
+        publisher,
+        published_date,
+        language,
+        description,
+        identifier,
+        ..
+    } = empty_metadata_edit(created_id.clone())
+    else {
+        unreachable!()
+    };
     assert!(matches!(
-        cmd_service.edit_book_metadata(invalid).await,
+        cmd_service
+            .execute(BookCommand::EditMetadata {
+                id,
+                subtitle: " Leading".into(),
+                authors,
+                publisher,
+                published_date,
+                language,
+                description,
+                identifier,
+            })
+            .await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidSubtitle))
     ));
 
-    let mut invalid = empty_metadata_edit(created_id.clone());
-    invalid.authors = vec!["Alice".into(), "Alice".into()];
+    let BookCommand::EditMetadata {
+        id,
+        subtitle,
+        publisher,
+        published_date,
+        language,
+        description,
+        identifier,
+        ..
+    } = empty_metadata_edit(created_id.clone())
+    else {
+        unreachable!()
+    };
     assert!(matches!(
-        cmd_service.edit_book_metadata(invalid).await,
+        cmd_service
+            .execute(BookCommand::EditMetadata {
+                id,
+                subtitle,
+                authors: vec!["Alice".into(), "Alice".into()],
+                publisher,
+                published_date,
+                language,
+                description,
+                identifier,
+            })
+            .await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidAuthor))
     ));
 
-    let mut invalid = empty_metadata_edit(created_id.clone());
-    invalid.published_date = "2023-02-29".into();
+    let BookCommand::EditMetadata {
+        id,
+        subtitle,
+        authors,
+        publisher,
+        language,
+        description,
+        identifier,
+        ..
+    } = empty_metadata_edit(created_id.clone())
+    else {
+        unreachable!()
+    };
     assert!(matches!(
-        cmd_service.edit_book_metadata(invalid).await,
+        cmd_service
+            .execute(BookCommand::EditMetadata {
+                id,
+                subtitle,
+                authors,
+                publisher,
+                published_date: "2023-02-29".into(),
+                language,
+                description,
+                identifier,
+            })
+            .await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidPublishedDate))
     ));
 
-    let mut invalid = empty_metadata_edit(created_id.clone());
-    invalid.language = "english".into();
+    let BookCommand::EditMetadata {
+        id,
+        subtitle,
+        authors,
+        publisher,
+        published_date,
+        description,
+        identifier,
+        ..
+    } = empty_metadata_edit(created_id.clone())
+    else {
+        unreachable!()
+    };
     assert!(matches!(
-        cmd_service.edit_book_metadata(invalid).await,
+        cmd_service
+            .execute(BookCommand::EditMetadata {
+                id,
+                subtitle,
+                authors,
+                publisher,
+                published_date,
+                language: "english".into(),
+                description,
+                identifier,
+            })
+            .await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidLanguage))
     ));
 
-    let mut invalid = empty_metadata_edit(created_id.clone());
-    invalid.description = "   ".into();
+    let BookCommand::EditMetadata {
+        id,
+        subtitle,
+        authors,
+        publisher,
+        published_date,
+        language,
+        identifier,
+        ..
+    } = empty_metadata_edit(created_id.clone())
+    else {
+        unreachable!()
+    };
     assert!(matches!(
-        cmd_service.edit_book_metadata(invalid).await,
+        cmd_service
+            .execute(BookCommand::EditMetadata {
+                id,
+                subtitle,
+                authors,
+                publisher,
+                published_date,
+                language,
+                description: "   ".into(),
+                identifier,
+            })
+            .await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidDescription))
     ));
 
-    let mut invalid = empty_metadata_edit(created_id.clone());
-    invalid.identifier = "978-0-306-40615-8".into();
+    let BookCommand::EditMetadata {
+        id,
+        subtitle,
+        authors,
+        publisher,
+        published_date,
+        language,
+        description,
+        ..
+    } = empty_metadata_edit(created_id.clone())
+    else {
+        unreachable!()
+    };
     assert!(matches!(
-        cmd_service.edit_book_metadata(invalid).await,
+        cmd_service
+            .execute(BookCommand::EditMetadata {
+                id,
+                subtitle,
+                authors,
+                publisher,
+                published_date,
+                language,
+                description,
+                identifier: "978-0-306-40615-8".into(),
+            })
+            .await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidIdentifier))
     ));
 
     // A single command updates all editable fields and canonicalizes value objects.
-    let mut edit = empty_metadata_edit(created_id.clone());
-    edit.subtitle = "Vol. 1".into();
-    edit.authors = vec!["Alice".into(), "Bob".into()];
-    edit.publisher = "Shiro".into();
-    edit.published_date = "2025".into();
-    edit.language = "ja-jp".into();
-    edit.description = "Synopsis".into();
-    edit.identifier = "ISBN-10:0-8044-2957-x".into();
-    cmd_service.edit_book_metadata(edit).await.unwrap();
+    cmd_service
+        .execute(BookCommand::EditMetadata {
+            id: created_id.clone(),
+            subtitle: "Vol. 1".into(),
+            authors: vec!["Alice".into(), "Bob".into()],
+            publisher: "Shiro".into(),
+            published_date: "2025".into(),
+            language: "ja-jp".into(),
+            description: "Synopsis".into(),
+            identifier: "ISBN-10:0-8044-2957-x".into(),
+        })
+        .await
+        .unwrap();
 
     let updated = query_service
         .project_book_detail(created_book_id.clone())
@@ -3158,8 +3317,10 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     assert_eq!(updated.created_at, created.created_at);
     assert_eq!(updated.updated_at, expected_updated_at);
 
-    let edit = empty_metadata_edit(created_id.clone());
-    cmd_service.edit_book_metadata(edit).await.unwrap();
+    cmd_service
+        .execute(empty_metadata_edit(created_id.clone()))
+        .await
+        .unwrap();
     let cleared = query_service
         .project_book_detail(created_book_id.clone())
         .await
@@ -3291,32 +3452,42 @@ async fn book_service_metadata_changes_enforce_validation_active_state_and_exist
     );
     assert!(matches!(
         cmd_service
-            .edit_book_metadata(empty_metadata_edit(archived_id.clone()))
+            .execute(empty_metadata_edit(archived_id.clone()))
             .await,
         Err(LibraryApplicationError::Book(BookApplicationError::AlreadyArchived))
     ));
 
     cmd_service
-        .archive_book(ArchiveBookCommand {
-            id: created_id.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![created_id.clone()],
         })
         .await
         .unwrap();
     assert!(matches!(
         cmd_service
-            .edit_book_metadata(empty_metadata_edit(created_id.clone()))
+            .execute(empty_metadata_edit(created_id.clone()))
             .await,
         Err(LibraryApplicationError::Book(BookApplicationError::AlreadyArchived))
     ));
     cmd_service
-        .restore_book(RestoreBookCommand {
+        .execute(BookCommand::Restore {
             id: created_id.clone(),
         })
         .await
         .unwrap();
-    let mut edit = empty_metadata_edit(created_id);
-    edit.publisher = "Restored Press".into();
-    cmd_service.edit_book_metadata(edit).await.unwrap();
+    cmd_service
+        .execute(BookCommand::EditMetadata {
+            id: created_id,
+            subtitle: String::new(),
+            authors: Vec::new(),
+            publisher: "Restored Press".into(),
+            published_date: String::new(),
+            language: String::new(),
+            description: String::new(),
+            identifier: String::new(),
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -3357,33 +3528,46 @@ async fn region_projections_reflect_active_archived_restored_and_purged_lifecycl
     let tag_cmd = ctx.tag_command_service();
     let tag_query = ctx.tag_query_service();
 
-    let add_cmd = AddBookCommand::new("Lifecycle Book".into(), hash_hex);
-    let created_id = add_cmd.id().to_owned();
+    let created_id = Uuid::now_v7().to_string();
     let created_book_id = BookId::parse(&created_id).unwrap();
-    book_cmd.add_book(add_cmd).await.unwrap();
+    book_cmd
+        .execute(BookCommand::Add {
+            id: created_id.clone(),
+            title: "Lifecycle Book".into(),
+            file_hash: hash_hex,
+            group_id: None,
+        })
+        .await
+        .unwrap();
 
-    let plain_tag_cmd = DefineTagCommand::new(
-        "Favorites".into(),
-        None,
-        "#112233".into(),
-        false,
-        None,
-    );
-    let plain_tag_id = plain_tag_cmd.id().to_owned();
-    tag_cmd.define_tag(plain_tag_cmd).await.unwrap();
+    let plain_tag_id = Uuid::now_v7().to_string();
+    tag_cmd
+        .execute(TagCommand::Define {
+            id: plain_tag_id.clone(),
+            name: "Favorites".into(),
+            parent_id: None,
+            color: "#112233".into(),
+            allows_value: false,
+            value_regex: None,
+        })
+        .await
+        .unwrap();
 
-    let valued_tag_cmd = DefineTagCommand::new(
-        "Rating".into(),
-        None,
-        "#445566".into(),
-        true,
-        Some("^[1-5]$".into()),
-    );
-    let valued_tag_id = valued_tag_cmd.id().to_owned();
-    tag_cmd.define_tag(valued_tag_cmd).await.unwrap();
+    let valued_tag_id = Uuid::now_v7().to_string();
+    tag_cmd
+        .execute(TagCommand::Define {
+            id: valued_tag_id.clone(),
+            name: "Rating".into(),
+            parent_id: None,
+            color: "#445566".into(),
+            allows_value: true,
+            value_regex: Some("^[1-5]$".into()),
+        })
+        .await
+        .unwrap();
 
     tag_cmd
-        .bind_book_tag(BindBookTagCommand {
+        .execute(TagCommand::BindBook {
             book_id: created_id.clone(),
             tag_id: plain_tag_id.clone(),
             value: None,
@@ -3391,7 +3575,7 @@ async fn region_projections_reflect_active_archived_restored_and_purged_lifecycl
         .await
         .unwrap();
     tag_cmd
-        .bind_book_tag(BindBookTagCommand {
+        .execute(TagCommand::BindBook {
             book_id: created_id.clone(),
             tag_id: valued_tag_id.clone(),
             value: Some("5".into()),
@@ -3416,8 +3600,8 @@ async fn region_projections_reflect_active_archived_restored_and_purged_lifecycl
 
     // Archiving moves book to project_archived_items and hides from active detail & bookshelf tag index.
     book_cmd
-        .archive_book(ArchiveBookCommand {
-            id: created_id.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![created_id.clone()],
         })
         .await
         .unwrap();
@@ -3444,7 +3628,7 @@ async fn region_projections_reflect_active_archived_restored_and_purged_lifecycl
 
     // Restore returns metadata & tag bindings to active projections.
     book_cmd
-        .restore_book(RestoreBookCommand {
+        .execute(BookCommand::Restore {
             id: created_id.clone(),
         })
         .await
@@ -3476,13 +3660,13 @@ async fn region_projections_reflect_active_archived_restored_and_purged_lifecycl
 
     // Archive + purge removes from both active and archived projections.
     book_cmd
-        .archive_book(ArchiveBookCommand {
-            id: created_id.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![created_id.clone()],
         })
         .await
         .unwrap();
     book_cmd
-        .purge_archived_books(PurgeArchivedBooksCommand {
+        .execute(BookCommand::PurgeArchived {
             ids: vec![created_id],
         })
         .await
@@ -3573,63 +3757,67 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
 
     // 1. Locator validation errors map to typed BookApplicationError variants (never Storage).
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand::new(
-            epub_id.clone(),
-            BookmarkLocatorDto::Epub {
+        svc.execute(BookCommand::AddBookmark {
+            id: Uuid::now_v7().to_string(),
+            book_id: epub_id.clone(),
+            locator: BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "OEBPS/ch1.xhtml".into(),
                 target: EpubPointTargetDto::Cfi {
                     cfi: "not-a-cfi".into(),
                 },
             },
-            None,
-            None,
-        ))
+            progression: None,
+            label: None,
+        })
         .await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidEpubCfi))
     ));
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand::new(
-            epub_id.clone(),
-            BookmarkLocatorDto::Epub {
+        svc.execute(BookCommand::AddBookmark {
+            id: Uuid::now_v7().to_string(),
+            book_id: epub_id.clone(),
+            locator: BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "../escape.xhtml".into(),
                 target: EpubPointTargetDto::UnitOffset { offset: 0.2 },
             },
-            None,
-            None,
-        ))
+            progression: None,
+            label: None,
+        })
         .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::InvalidEpubResourcePath
         ))
     ));
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand::new(
-            epub_id.clone(),
-            BookmarkLocatorDto::Epub {
+        svc.execute(BookCommand::AddBookmark {
+            id: Uuid::now_v7().to_string(),
+            book_id: epub_id.clone(),
+            locator: BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "OEBPS/ch1.xhtml".into(),
                 target: EpubPointTargetDto::UnitOffset { offset: 0.2 },
             },
-            Some(1.5),
-            None,
-        ))
+            progression: Some(1.5),
+            label: None,
+        })
         .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::InvalidBookProgression
         ))
     ));
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand::new(
-            pdf_id.clone(),
-            BookmarkLocatorDto::Pdf {
+        svc.execute(BookCommand::AddBookmark {
+            id: Uuid::now_v7().to_string(),
+            book_id: pdf_id.clone(),
+            locator: BookmarkLocatorDto::Pdf {
                 page_index: 10,
                 target: PdfDestDto::PageOnly,
             },
-            None,
-            None,
-        ))
+            progression: None,
+            label: None,
+        })
         .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::InvalidPdfDestination
@@ -3638,15 +3826,16 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
 
     // 2. Format mismatches.
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand::new(
-            epub_id.clone(),
-            BookmarkLocatorDto::Pdf {
+        svc.execute(BookCommand::AddBookmark {
+            id: Uuid::now_v7().to_string(),
+            book_id: epub_id.clone(),
+            locator: BookmarkLocatorDto::Pdf {
                 page_index: 0,
                 target: PdfDestDto::PageOnly,
             },
-            None,
-            None,
-        ))
+            progression: None,
+            label: None,
+        })
         .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::LocatorFormatMismatch
@@ -3654,20 +3843,22 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
     ));
 
     // 3. Add normalizes href, rejects duplicate exact locator, enforces ownership & archived checks.
-    let create_cmd = AddBookmarkCommand::new(
-        epub_id.clone(),
-        BookmarkLocatorDto::Epub {
+    let created_id = Uuid::now_v7().to_string();
+    svc.execute(BookCommand::AddBookmark {
+        id: created_id.clone(),
+        book_id: epub_id.clone(),
+        locator: BookmarkLocatorDto::Epub {
             spine_index: Some(0),
             href: "./OEBPS/ch1.xhtml".into(),
             target: EpubPointTargetDto::Cfi {
                 cfi: "epubcfi(/6/4[ch1]!/4/2/1:4)".into(),
             },
         },
-        Some(0.1),
-        Some("Start".into()),
-    );
-    let created_id = create_cmd.id().to_owned();
-    svc.add_bookmark(create_cmd).await.unwrap();
+        progression: Some(0.1),
+        label: Some("Start".into()),
+    })
+    .await
+    .unwrap();
     let epub_bms = query_svc
         .project_book_bookmarks(epub_domain_id.clone())
         .await
@@ -3680,18 +3871,19 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
     ));
 
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand::new(
-            epub_id.clone(),
-            BookmarkLocatorDto::Epub {
+        svc.execute(BookCommand::AddBookmark {
+            id: Uuid::now_v7().to_string(),
+            book_id: epub_id.clone(),
+            locator: BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "/OEBPS/ch1.xhtml".into(),
                 target: EpubPointTargetDto::Cfi {
                     cfi: "epubcfi(/6/4[ch1]!/4/2/1:4)".into(),
                 },
             },
-            None,
-            None,
-        ))
+            progression: None,
+            label: None,
+        })
         .await,
         Err(LibraryApplicationError::Bookmark(
             BookmarkApplicationError::AlreadyExists
@@ -3699,9 +3891,10 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
     ));
 
     // PDF -0.0 and 0.0 match as duplicate bookmark.
-    svc.add_bookmark(AddBookmarkCommand::new(
-        pdf_id.clone(),
-        BookmarkLocatorDto::Pdf {
+    svc.execute(BookCommand::AddBookmark {
+        id: Uuid::now_v7().to_string(),
+        book_id: pdf_id.clone(),
+        locator: BookmarkLocatorDto::Pdf {
             page_index: 2,
             target: PdfDestDto::Xyz {
                 left: Some(-0.0),
@@ -3710,15 +3903,16 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
                 normalized_top: Some(0.25),
             },
         },
-        None,
-        None,
-    ))
+        progression: None,
+        label: None,
+    })
     .await
     .unwrap();
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand::new(
-            pdf_id.clone(),
-            BookmarkLocatorDto::Pdf {
+        svc.execute(BookCommand::AddBookmark {
+            id: Uuid::now_v7().to_string(),
+            book_id: pdf_id.clone(),
+            locator: BookmarkLocatorDto::Pdf {
                 page_index: 2,
                 target: PdfDestDto::Xyz {
                     left: Some(0.0),
@@ -3727,9 +3921,9 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
                     normalized_top: Some(0.25),
                 },
             },
-            None,
-            None,
-        ))
+            progression: None,
+            label: None,
+        })
         .await,
         Err(LibraryApplicationError::Bookmark(
             BookmarkApplicationError::AlreadyExists
@@ -3738,7 +3932,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
 
     // Cross-book write access is rejected as BookmarkApplicationError::NotFound.
     assert!(matches!(
-        svc.remove_bookmark(RemoveBookmarkCommand {
+        svc.execute(BookCommand::RemoveBookmark {
             book_id: other_id.clone(),
             bookmark_id: created_id.clone(),
         })
@@ -3748,7 +3942,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
         ))
     ));
     assert!(matches!(
-        svc.change_bookmark_label(ChangeBookmarkLabelCommand {
+        svc.execute(BookCommand::ChangeBookmarkLabel {
             book_id: other_id,
             bookmark_id: created_id.clone(),
             label: "WrongBook".into(),
@@ -3768,16 +3962,17 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
             .is_empty()
     );
     assert!(matches!(
-        svc.add_bookmark(AddBookmarkCommand::new(
-            archived_domain_id.to_string(),
-            BookmarkLocatorDto::Epub {
+        svc.execute(BookCommand::AddBookmark {
+            id: Uuid::now_v7().to_string(),
+            book_id: archived_domain_id.to_string(),
+            locator: BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "OEBPS/ch1.xhtml".into(),
                 target: EpubPointTargetDto::UnitOffset { offset: 0.5 },
             },
-            None,
-            None,
-        ))
+            progression: None,
+            label: None,
+        })
         .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::AlreadyArchived
@@ -3786,7 +3981,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
 
     // Label update, unchanged check, clear, and permanent removal.
     assert!(matches!(
-        svc.change_bookmark_label(ChangeBookmarkLabelCommand {
+        svc.execute(BookCommand::ChangeBookmarkLabel {
             book_id: epub_id.clone(),
             bookmark_id: created_id.clone(),
             label: "Start".into(),
@@ -3796,7 +3991,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
             BookmarkApplicationError::Domain(BookmarkDomainError::LabelUnchanged)
         ))
     ));
-    svc.clear_bookmark_label(ClearBookmarkLabelCommand {
+    svc.execute(BookCommand::ClearBookmarkLabel {
         book_id: epub_id.clone(),
         bookmark_id: created_id.clone(),
     })
@@ -3811,7 +4006,7 @@ async fn bookmark_service_enforces_validation_ownership_uniqueness_and_hard_dele
         None
     );
 
-    svc.remove_bookmark(RemoveBookmarkCommand {
+    svc.execute(BookCommand::RemoveBookmark {
         book_id: epub_id,
         bookmark_id: created_id,
     })
@@ -3932,48 +4127,51 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
 
     // 1. Color & style validation errors.
     assert!(matches!(
-        svc.add_highlight(AddHighlightCommand::new(
-            epub_id.clone(),
-            shared_locator.clone(),
-            None,
-            "Quote".into(),
-            HighlightAppearanceDto {
+        svc.execute(BookCommand::AddHighlight {
+            id: Uuid::now_v7().to_string(),
+            book_id: epub_id.clone(),
+            locator: shared_locator.clone(),
+            progression: None,
+            quote: "Quote".into(),
+            appearance: HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#FF000019".into()),
             },
-        ))
+        })
         .await,
         Err(LibraryApplicationError::Highlight(
             HighlightApplicationError::Domain(BookSpanDomainError::ColorTooTransparent)
         ))
     ));
     assert!(matches!(
-        svc.add_highlight(AddHighlightCommand::new(
-            epub_id.clone(),
-            shared_locator.clone(),
-            None,
-            "Quote".into(),
-            HighlightAppearanceDto {
+        svc.execute(BookCommand::AddHighlight {
+            id: Uuid::now_v7().to_string(),
+            book_id: epub_id.clone(),
+            locator: shared_locator.clone(),
+            progression: None,
+            quote: "Quote".into(),
+            appearance: HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#FF000000".into()),
             },
-        ))
+        })
         .await,
         Err(LibraryApplicationError::Highlight(
             HighlightApplicationError::Domain(BookSpanDomainError::ColorTooTransparent)
         ))
     ));
     assert!(matches!(
-        svc.add_highlight(AddHighlightCommand::new(
-            epub_id.clone(),
-            shared_locator.clone(),
-            None,
-            "Quote".into(),
-            HighlightAppearanceDto {
+        svc.execute(BookCommand::AddHighlight {
+            id: Uuid::now_v7().to_string(),
+            book_id: epub_id.clone(),
+            locator: shared_locator.clone(),
+            progression: None,
+            quote: "Quote".into(),
+            appearance: HighlightAppearanceDto {
                 style: HighlightStyleDto::Underline,
                 color: None,
             },
-        ))
+        })
         .await,
         Err(LibraryApplicationError::Highlight(
             HighlightApplicationError::Domain(BookSpanDomainError::MissingColorForStyle)
@@ -3982,9 +4180,10 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
 
     // 2. PDF bounds & locator validation errors map to BookApplicationError.
     assert!(matches!(
-        svc.add_highlight(AddHighlightCommand::new(
-            pdf_id.clone(),
-            HighlightLocatorDto::Pdf {
+        svc.execute(BookCommand::AddHighlight {
+            id: Uuid::now_v7().to_string(),
+            book_id: pdf_id.clone(),
+            locator: HighlightLocatorDto::Pdf {
                 page_index: 3,
                 target: PdfSelectionTargetDto {
                     rects: vec![NormalizedRectDto {
@@ -4004,22 +4203,23 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
                     }],
                 },
             },
-            None,
-            "Out of bounds".into(),
-            HighlightAppearanceDto {
+            progression: None,
+            quote: "Out of bounds".into(),
+            appearance: HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#FFEB3B".into()),
             },
-        ))
+        })
         .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::InvalidPdfSelection
         ))
     ));
     assert!(matches!(
-        svc.add_highlight(AddHighlightCommand::new(
-            pdf_id.clone(),
-            HighlightLocatorDto::Pdf {
+        svc.execute(BookCommand::AddHighlight {
+            id: Uuid::now_v7().to_string(),
+            book_id: pdf_id.clone(),
+            locator: HighlightLocatorDto::Pdf {
                 page_index: 0,
                 target: PdfSelectionTargetDto {
                     rects: vec![NormalizedRectDto {
@@ -4031,64 +4231,68 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
                     extra_pages: vec![],
                 },
             },
-            None,
-            "Zero width".into(),
-            HighlightAppearanceDto {
+            progression: None,
+            quote: "Zero width".into(),
+            appearance: HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#FFEB3B".into()),
             },
-        ))
+        })
         .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::InvalidNormalizedRect
         ))
     ));
     assert!(matches!(
-        svc.add_highlight(AddHighlightCommand::new(
-            epub_id.clone(),
-            HighlightLocatorDto::Epub {
+        svc.execute(BookCommand::AddHighlight {
+            id: Uuid::now_v7().to_string(),
+            book_id: epub_id.clone(),
+            locator: HighlightLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "OEBPS/ch1.xhtml".into(),
                 target: EpubRangeTargetDto {
                     cfi: "epubcfi(/6/4!/4/2/1:0)".into(),
                 },
             },
-            None,
-            "Point CFI".into(),
-            HighlightAppearanceDto {
+            progression: None,
+            quote: "Point CFI".into(),
+            appearance: HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#FFEB3B".into()),
             },
-        ))
+        })
         .await,
         Err(LibraryApplicationError::Book(BookApplicationError::InvalidEpubCfi))
     ));
 
     // 3. Multi-highlight idempotent merge & stacking rules.
-    let h1_cmd = AddHighlightCommand::new(
-        epub_id.clone(),
-        shared_locator.clone(),
-        Some(0.2),
-        "Quote".into(),
-        HighlightAppearanceDto {
+    let h1_id = Uuid::now_v7().to_string();
+    svc.execute(BookCommand::AddHighlight {
+        id: h1_id.clone(),
+        book_id: epub_id.clone(),
+        locator: shared_locator.clone(),
+        progression: Some(0.2),
+        quote: "Quote".into(),
+        appearance: HighlightAppearanceDto {
             style: HighlightStyleDto::Highlight,
             color: Some("#ffeb3b".into()),
         },
-    );
-    let h1_id = h1_cmd.id().to_owned();
-    svc.add_highlight(h1_cmd).await.unwrap();
+    })
+    .await
+    .unwrap();
 
     // Idempotent duplicate add keeps existing h1_id without inserting a second row.
-    svc.add_highlight(AddHighlightCommand::new(
-        epub_id.clone(),
-        shared_locator.clone(),
-        Some(0.2),
-        "Quote".into(),
-        HighlightAppearanceDto {
+    svc.execute(BookCommand::AddHighlight {
+        id: Uuid::now_v7().to_string(),
+        book_id: epub_id.clone(),
+        locator: shared_locator.clone(),
+        progression: Some(0.2),
+        quote: "Quote".into(),
+        appearance: HighlightAppearanceDto {
             style: HighlightStyleDto::Highlight,
             color: Some("#FFEB3BFF".into()),
         },
-    ))
+    })
     .await
     .unwrap();
     assert_eq!(
@@ -4100,102 +4304,115 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
         1
     );
 
-    let h2_cmd = AddHighlightCommand::new(
-        epub_id.clone(),
-        shared_locator.clone(),
-        Some(0.2),
-        "Quote".into(),
-        HighlightAppearanceDto {
+    let h2_id = Uuid::now_v7().to_string();
+    svc.execute(BookCommand::AddHighlight {
+        id: h2_id.clone(),
+        book_id: epub_id.clone(),
+        locator: shared_locator.clone(),
+        progression: Some(0.2),
+        quote: "Quote".into(),
+        appearance: HighlightAppearanceDto {
             style: HighlightStyleDto::Highlight,
             color: Some("#4caf50".into()),
         },
-    );
-    let h2_id = h2_cmd.id().to_owned();
-    svc.add_highlight(h2_cmd).await.unwrap();
-
-    let h3_cmd = AddHighlightCommand::new(
-        epub_id.clone(),
-        shared_locator.clone(),
-        Some(0.2),
-        "Quote".into(),
-        HighlightAppearanceDto {
-            style: HighlightStyleDto::Underline,
-            color: Some("#2196f3".into()),
-        },
-    );
-    let h3_id = h3_cmd.id().to_owned();
-    svc.add_highlight(h3_cmd).await.unwrap();
-
-    let h4_cmd = AddHighlightCommand::new(
-        epub_id.clone(),
-        shared_locator.clone(),
-        Some(0.2),
-        "Quote".into(),
-        HighlightAppearanceDto {
-            style: HighlightStyleDto::WavyUnderline,
-            color: Some("#e91e63".into()),
-        },
-    );
-    let h4_id = h4_cmd.id().to_owned();
-    svc.add_highlight(h4_cmd).await.unwrap();
-
-    let h5_cmd = AddHighlightCommand::new(
-        epub_id.clone(),
-        shared_locator.clone(),
-        Some(0.2),
-        "Quote".into(),
-        HighlightAppearanceDto {
-            style: HighlightStyleDto::Strikethrough,
-            color: None,
-        },
-    );
-    let h5_id = h5_cmd.id().to_owned();
-    svc.add_highlight(h5_cmd).await.unwrap();
-
-    svc.add_highlight(AddHighlightCommand::new(
-        epub_id.clone(),
-        shared_locator.clone(),
-        Some(0.2),
-        "Quote".into(),
-        HighlightAppearanceDto {
-            style: HighlightStyleDto::Strikethrough,
-            color: None,
-        },
-    ))
+    })
     .await
     .unwrap();
 
-    let h6_cmd = AddHighlightCommand::new(
-        epub_id.clone(),
-        shared_locator,
-        Some(0.2),
-        "Quote".into(),
-        HighlightAppearanceDto {
+    let h3_id = Uuid::now_v7().to_string();
+    svc.execute(BookCommand::AddHighlight {
+        id: h3_id.clone(),
+        book_id: epub_id.clone(),
+        locator: shared_locator.clone(),
+        progression: Some(0.2),
+        quote: "Quote".into(),
+        appearance: HighlightAppearanceDto {
+            style: HighlightStyleDto::Underline,
+            color: Some("#2196f3".into()),
+        },
+    })
+    .await
+    .unwrap();
+
+    let h4_id = Uuid::now_v7().to_string();
+    svc.execute(BookCommand::AddHighlight {
+        id: h4_id.clone(),
+        book_id: epub_id.clone(),
+        locator: shared_locator.clone(),
+        progression: Some(0.2),
+        quote: "Quote".into(),
+        appearance: HighlightAppearanceDto {
+            style: HighlightStyleDto::WavyUnderline,
+            color: Some("#e91e63".into()),
+        },
+    })
+    .await
+    .unwrap();
+
+    let h5_id = Uuid::now_v7().to_string();
+    svc.execute(BookCommand::AddHighlight {
+        id: h5_id.clone(),
+        book_id: epub_id.clone(),
+        locator: shared_locator.clone(),
+        progression: Some(0.2),
+        quote: "Quote".into(),
+        appearance: HighlightAppearanceDto {
+            style: HighlightStyleDto::Strikethrough,
+            color: None,
+        },
+    })
+    .await
+    .unwrap();
+
+    svc.execute(BookCommand::AddHighlight {
+        id: Uuid::now_v7().to_string(),
+        book_id: epub_id.clone(),
+        locator: shared_locator.clone(),
+        progression: Some(0.2),
+        quote: "Quote".into(),
+        appearance: HighlightAppearanceDto {
+            style: HighlightStyleDto::Strikethrough,
+            color: None,
+        },
+    })
+    .await
+    .unwrap();
+
+    let h6_id = Uuid::now_v7().to_string();
+    svc.execute(BookCommand::AddHighlight {
+        id: h6_id.clone(),
+        book_id: epub_id.clone(),
+        locator: shared_locator,
+        progression: Some(0.2),
+        quote: "Quote".into(),
+        appearance: HighlightAppearanceDto {
             style: HighlightStyleDto::Strikethrough,
             color: Some("#ff000080".into()),
         },
-    );
-    let h6_id = h6_cmd.id().to_owned();
-    svc.add_highlight(h6_cmd).await.unwrap();
+    })
+    .await
+    .unwrap();
 
-    let h7_cmd = AddHighlightCommand::new(
-        epub_id.clone(),
-        HighlightLocatorDto::Epub {
+    let h7_id = Uuid::now_v7().to_string();
+    svc.execute(BookCommand::AddHighlight {
+        id: h7_id.clone(),
+        book_id: epub_id.clone(),
+        locator: HighlightLocatorDto::Epub {
             spine_index: Some(0),
             href: "OEBPS/ch1.xhtml".into(),
             target: EpubRangeTargetDto {
                 cfi: "epubcfi(/6/4[ch1]!/4/2,/1:2,/3:15)".into(),
             },
         },
-        Some(0.21),
-        "Quote overlap".into(),
-        HighlightAppearanceDto {
+        progression: Some(0.21),
+        quote: "Quote overlap".into(),
+        appearance: HighlightAppearanceDto {
             style: HighlightStyleDto::Highlight,
             color: Some("#ffeb3b".into()),
         },
-    );
-    let h7_id = h7_cmd.id().to_owned();
-    svc.add_highlight(h7_cmd).await.unwrap();
+    })
+    .await
+    .unwrap();
 
     // Non-highlight anchor is never returned by project_book_highlights or removable via remove_highlight.
     let listed = query_svc
@@ -4205,7 +4422,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     assert_eq!(listed.len(), 7);
     assert!(!listed.iter().any(|h| h.id == hidden_anchor_id));
     assert!(matches!(
-        svc.remove_highlight(RemoveHighlightCommand {
+        svc.execute(BookCommand::RemoveHighlight {
             book_id: epub_id.clone(),
             highlight_id: hidden_anchor_id,
         })
@@ -4217,7 +4434,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
 
     // Appearance change: unchanged fails, non-colliding updates, colliding merges WHILE PRESERVING CALLER highlight_id!
     assert!(matches!(
-        svc.restyle_highlight(RestyleHighlightCommand {
+        svc.execute(BookCommand::RestyleHighlight {
             book_id: epub_id.clone(),
             highlight_id: h2_id.clone(),
             appearance: HighlightAppearanceDto {
@@ -4230,7 +4447,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
             HighlightApplicationError::Domain(BookSpanDomainError::AppearanceUnchanged)
         ))
     ));
-    svc.restyle_highlight(RestyleHighlightCommand {
+    svc.execute(BookCommand::RestyleHighlight {
         book_id: epub_id.clone(),
         highlight_id: h2_id.clone(),
         appearance: HighlightAppearanceDto {
@@ -4242,7 +4459,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     .unwrap();
 
     // Restyle h3_id onto #FFEB3B (colliding with h1_id): h3_id is preserved and h1_id is deleted!
-    svc.restyle_highlight(RestyleHighlightCommand {
+    svc.execute(BookCommand::RestyleHighlight {
         book_id: epub_id.clone(),
         highlight_id: h3_id.clone(),
         appearance: HighlightAppearanceDto {
@@ -4264,7 +4481,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     assert_eq!(merged_h3.appearance.color.as_deref(), Some("#FFEB3BFF"));
 
     // Subsequent restyle on h3_id continues to work because caller's ID was preserved!
-    svc.restyle_highlight(RestyleHighlightCommand {
+    svc.execute(BookCommand::RestyleHighlight {
         book_id: epub_id.clone(),
         highlight_id: h3_id.clone(),
         appearance: HighlightAppearanceDto {
@@ -4277,7 +4494,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
 
     // Cross-book & archived-book protections.
     assert!(matches!(
-        svc.remove_highlight(RemoveHighlightCommand {
+        svc.execute(BookCommand::RemoveHighlight {
             book_id: other_id,
             highlight_id: h4_id.clone(),
         })
@@ -4295,7 +4512,7 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     );
 
     // Removal deletes only the targeted highlight and leaves stacked siblings intact.
-    svc.remove_highlight(RemoveHighlightCommand {
+    svc.execute(BookCommand::RemoveHighlight {
         book_id: epub_id,
         highlight_id: h4_id,
     })
@@ -4311,78 +4528,6 @@ async fn highlight_service_enforces_multi_highlight_merging_stacking_bounds_and_
     assert!(after_delete.iter().any(|h| h.id == h5_id));
     assert!(after_delete.iter().any(|h| h.id == h6_id));
     assert!(after_delete.iter().any(|h| h.id == h7_id));
-}
-
-#[test]
-fn creation_commands_generate_uuid_v7_by_default() {
-    let book_cmd = AddBookCommand::new("Book".into(), "00".repeat(32));
-    assert_eq!(
-        Uuid::parse_str(book_cmd.id())
-            .expect("valid book command uuid")
-            .get_version(),
-        Some(uuid::Version::SortRand)
-    );
-
-    let bookmark_cmd = AddBookmarkCommand::new(
-        Uuid::now_v7().to_string(),
-        BookmarkLocatorDto::Pdf {
-            page_index: 0,
-            target: PdfDestDto::PageOnly,
-        },
-        None,
-        None,
-    );
-    assert_eq!(
-        Uuid::parse_str(bookmark_cmd.id())
-            .expect("valid bookmark command uuid")
-            .get_version(),
-        Some(uuid::Version::SortRand)
-    );
-
-    let highlight_cmd = AddHighlightCommand::new(
-        Uuid::now_v7().to_string(),
-        HighlightLocatorDto::Epub {
-            spine_index: Some(0),
-            href: "OEBPS/ch1.xhtml".into(),
-            target: EpubRangeTargetDto {
-                cfi: "epubcfi(/6/4[ch1]!/4/2,/1:0,/3:10)".into(),
-            },
-        },
-        None,
-        "Quote".into(),
-        HighlightAppearanceDto {
-            style: HighlightStyleDto::Highlight,
-            color: Some("#FFEB3B".into()),
-        },
-    );
-    assert_eq!(
-        Uuid::parse_str(highlight_cmd.id())
-            .expect("valid highlight command uuid")
-            .get_version(),
-        Some(uuid::Version::SortRand)
-    );
-
-    let tag_cmd = DefineTagCommand::new("Tag".into(), None, "#112233".into(), false, None);
-    assert_eq!(
-        Uuid::parse_str(tag_cmd.id())
-            .expect("valid tag command uuid")
-            .get_version(),
-        Some(uuid::Version::SortRand)
-    );
-
-    let cloud_cmd = RegisterCloudBookCommand::new(
-        "Cloud Book".into(),
-        "00".repeat(32),
-        BookType::PDF,
-        2048,
-        Some(16),
-    );
-    assert_eq!(
-        Uuid::parse_str(cloud_cmd.id())
-            .expect("valid cloud book command uuid")
-            .get_version(),
-        Some(uuid::Version::SortRand)
-    );
 }
 
 #[tokio::test]
@@ -4409,13 +4554,15 @@ async fn creation_commands_accept_external_id_and_reject_invalid_ids() {
 
     let custom_book_id = Uuid::now_v7().to_string();
     let custom_book_domain_id = BookId::parse(&custom_book_id).unwrap();
-    let add_book_cmd = AddBookCommand::with_id(
-        custom_book_id.clone(),
-        "External ID Book".into(),
-        epub_hash_hex.clone(),
-    );
-    assert_eq!(add_book_cmd.id(), custom_book_id);
-    book_cmd_svc.add_book(add_book_cmd).await.unwrap();
+    book_cmd_svc
+        .execute(BookCommand::Add {
+            id: custom_book_id.clone(),
+            title: "External ID Book".into(),
+            file_hash: epub_hash_hex.clone(),
+            group_id: None,
+        })
+        .await
+        .unwrap();
     let detail: BookDetailDto = book_query_svc
         .project_book_detail(custom_book_domain_id.clone())
         .await
@@ -4438,19 +4585,20 @@ async fn creation_commands_accept_external_id_and_reject_invalid_ids() {
     assert_eq!(decoded_archived, archived_dto);
 
     let custom_bookmark_id = Uuid::now_v7().to_string();
-    let add_bm_cmd = AddBookmarkCommand::with_id(
-        custom_bookmark_id.clone(),
-        custom_book_id.clone(),
-        BookmarkLocatorDto::Epub {
-            spine_index: Some(0),
-            href: "OEBPS/ch1.xhtml".into(),
-            target: EpubPointTargetDto::UnitOffset { offset: 0.25 },
-        },
-        Some(0.25),
-        Some("Pinned".into()),
-    );
-    assert_eq!(add_bm_cmd.id(), custom_bookmark_id);
-    book_cmd_svc.add_bookmark(add_bm_cmd).await.unwrap();
+    book_cmd_svc
+        .execute(BookCommand::AddBookmark {
+            id: custom_bookmark_id.clone(),
+            book_id: custom_book_id.clone(),
+            locator: BookmarkLocatorDto::Epub {
+                spine_index: Some(0),
+                href: "OEBPS/ch1.xhtml".into(),
+                target: EpubPointTargetDto::UnitOffset { offset: 0.25 },
+            },
+            progression: Some(0.25),
+            label: Some("Pinned".into()),
+        })
+        .await
+        .unwrap();
     assert_eq!(
         book_query_svc
             .project_book_bookmarks(custom_book_domain_id.clone())
@@ -4472,16 +4620,17 @@ async fn creation_commands_accept_external_id_and_reject_invalid_ids() {
         style: HighlightStyleDto::Highlight,
         color: Some("#FFEB3B".into()),
     };
-    let add_hl_cmd = AddHighlightCommand::with_id(
-        custom_highlight_id.clone(),
-        custom_book_id.clone(),
-        highlight_locator.clone(),
-        Some(0.3),
-        "Highlighted".into(),
-        highlight_appearance.clone(),
-    );
-    assert_eq!(add_hl_cmd.id(), custom_highlight_id);
-    book_cmd_svc.add_highlight(add_hl_cmd).await.unwrap();
+    book_cmd_svc
+        .execute(BookCommand::AddHighlight {
+            id: custom_highlight_id.clone(),
+            book_id: custom_book_id.clone(),
+            locator: highlight_locator.clone(),
+            progression: Some(0.3),
+            quote: "Highlighted".into(),
+            appearance: highlight_appearance.clone(),
+        })
+        .await
+        .unwrap();
     assert_eq!(
         book_query_svc
             .project_book_highlights(custom_book_domain_id)
@@ -4492,58 +4641,68 @@ async fn creation_commands_accept_external_id_and_reject_invalid_ids() {
     );
 
     let custom_tag_id = Uuid::now_v7().to_string();
-    let define_tag_cmd = DefineTagCommand::with_id(
-        custom_tag_id.clone(),
-        "ExternalTag".into(),
-        None,
-        "#336699".into(),
-        false,
-        None,
-    );
-    assert_eq!(define_tag_cmd.id(), custom_tag_id);
-    tag_cmd_svc.define_tag(define_tag_cmd).await.unwrap();
+    tag_cmd_svc
+        .execute(TagCommand::Define {
+            id: custom_tag_id.clone(),
+            name: "ExternalTag".into(),
+            parent_id: None,
+            color: "#336699".into(),
+            allows_value: false,
+            value_regex: None,
+        })
+        .await
+        .unwrap();
     let tree = tag_query_svc.project_tag_tree().await.unwrap();
     assert!(tree.iter().any(|node| node.tag.id == custom_tag_id));
 
     for invalid_id in ["", "not-a-uuid"] {
         assert!(matches!(
             book_cmd_svc
-                .add_book(AddBookCommand::with_id(
-                    invalid_id.into(),
-                    "Bad Book".into(),
-                    epub_hash_hex.clone(),
-                ))
+                .execute(BookCommand::Add {
+                    id: invalid_id.into(),
+                    title: "Bad Book".into(),
+                    file_hash: epub_hash_hex.clone(),
+                    group_id: None,
+                })
                 .await,
             Err(LibraryApplicationError::Book(BookApplicationError::InvalidId))
         ));
 
         assert!(matches!(
             book_cmd_svc
-                .register_cloud_book(RegisterCloudBookCommand::with_id(
-                    invalid_id.into(),
-                    "Bad Cloud Book".into(),
-                    epub_hash_hex.clone(),
-                    BookType::EPUB,
-                    128,
-                    None,
-                ))
+                .execute(BookCommand::RegisterCloud {
+                    id: invalid_id.into(),
+                    title: "Bad Cloud Book".into(),
+                    file_hash: epub_hash_hex.clone(),
+                    book_type: BookType::EPUB,
+                    file_size: 128,
+                    page_count: None,
+                    group_id: None,
+                    subtitle: None,
+                    authors: Vec::new(),
+                    publisher: None,
+                    published_date: None,
+                    language: None,
+                    description: None,
+                    identifier: None,
+                })
                 .await,
             Err(LibraryApplicationError::Book(BookApplicationError::InvalidId))
         ));
 
         assert!(matches!(
             book_cmd_svc
-                .add_bookmark(AddBookmarkCommand::with_id(
-                    invalid_id.into(),
-                    custom_book_id.clone(),
-                    BookmarkLocatorDto::Epub {
+                .execute(BookCommand::AddBookmark {
+                    id: invalid_id.into(),
+                    book_id: custom_book_id.clone(),
+                    locator: BookmarkLocatorDto::Epub {
                         spine_index: Some(0),
                         href: "OEBPS/ch1.xhtml".into(),
                         target: EpubPointTargetDto::UnitOffset { offset: 0.5 },
                     },
-                    None,
-                    None,
-                ))
+                    progression: None,
+                    label: None,
+                })
                 .await,
             Err(LibraryApplicationError::Bookmark(
                 BookmarkApplicationError::Domain(BookmarkDomainError::InvalidId)
@@ -4552,14 +4711,14 @@ async fn creation_commands_accept_external_id_and_reject_invalid_ids() {
 
         assert!(matches!(
             book_cmd_svc
-                .add_highlight(AddHighlightCommand::with_id(
-                    invalid_id.into(),
-                    custom_book_id.clone(),
-                    highlight_locator.clone(),
-                    None,
-                    "Quote".into(),
-                    highlight_appearance.clone(),
-                ))
+                .execute(BookCommand::AddHighlight {
+                    id: invalid_id.into(),
+                    book_id: custom_book_id.clone(),
+                    locator: highlight_locator.clone(),
+                    progression: None,
+                    quote: "Quote".into(),
+                    appearance: highlight_appearance.clone(),
+                })
                 .await,
             Err(LibraryApplicationError::Highlight(
                 HighlightApplicationError::Domain(BookSpanDomainError::InvalidId)
@@ -4568,14 +4727,14 @@ async fn creation_commands_accept_external_id_and_reject_invalid_ids() {
 
         assert!(matches!(
             tag_cmd_svc
-                .define_tag(DefineTagCommand::with_id(
-                    invalid_id.into(),
-                    "BadTag".into(),
-                    None,
-                    "#112233".into(),
-                    false,
-                    None,
-                ))
+                .execute(TagCommand::Define {
+                    id: invalid_id.into(),
+                    name: "BadTag".into(),
+                    parent_id: None,
+                    color: "#112233".into(),
+                    allows_value: false,
+                    value_regex: None,
+                })
                 .await,
             Err(LibraryApplicationError::Tag(TagApplicationError::Domain(
                 TagDomainError::InvalidId
@@ -4586,14 +4745,14 @@ async fn creation_commands_accept_external_id_and_reject_invalid_ids() {
     let self_tag_id = Uuid::now_v7().to_string();
     assert!(matches!(
         tag_cmd_svc
-            .define_tag(DefineTagCommand::with_id(
-                self_tag_id.clone(),
-                "SelfParent".into(),
-                Some(self_tag_id),
-                "#112233".into(),
-                false,
-                None,
-            ))
+            .execute(TagCommand::Define {
+                id: self_tag_id.clone(),
+                name: "SelfParent".into(),
+                parent_id: Some(self_tag_id),
+                color: "#112233".into(),
+                allows_value: false,
+                value_regex: None,
+            })
             .await,
         Err(LibraryApplicationError::Tag(TagApplicationError::Domain(
             TagDomainError::InvalidTree
@@ -4643,14 +4802,22 @@ async fn mock_services_enforce_cloud_sync_archival_guard_and_emit_exact_invalida
     let cloud_id_str = Uuid::now_v7().to_string();
     let cloud_id = BookId::parse(&cloud_id_str).unwrap();
     ctx.book_command_service()
-        .register_cloud_book(RegisterCloudBookCommand::with_id(
-            cloud_id_str.clone(),
-            "Cloud Mock PDF".into(),
-            hash_hex.clone(),
-            BookType::PDF,
-            payload.len() as u64,
-            Some(8),
-        ))
+        .execute(BookCommand::RegisterCloud {
+            id: cloud_id_str.clone(),
+            title: "Cloud Mock PDF".into(),
+            file_hash: hash_hex.clone(),
+            book_type: BookType::PDF,
+            file_size: payload.len() as u64,
+            page_count: Some(8),
+            group_id: None,
+            subtitle: None,
+            authors: Vec::new(),
+            publisher: None,
+            published_date: None,
+            language: None,
+            description: None,
+            identifier: None,
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -4661,11 +4828,20 @@ async fn mock_services_enforce_cloud_sync_archival_guard_and_emit_exact_invalida
         }]
     );
 
-    let tag_cmd = DefineTagCommand::new("CloudLabel".into(), None, "#abcdef".into(), true, None);
-    let tag_id = tag_cmd.id().to_owned();
-    ctx.tag_command_service().define_tag(tag_cmd).await.unwrap();
+    let tag_id = Uuid::now_v7().to_string();
     ctx.tag_command_service()
-        .bind_book_tag(BindBookTagCommand {
+        .execute(TagCommand::Define {
+            id: tag_id.clone(),
+            name: "CloudLabel".into(),
+            parent_id: None,
+            color: "#abcdef".into(),
+            allows_value: true,
+            value_regex: None,
+        })
+        .await
+        .unwrap();
+    ctx.tag_command_service()
+        .execute(TagCommand::BindBook {
             book_id: cloud_id_str.clone(),
             tag_id: tag_id.clone(),
             value: Some("v1".into()),
@@ -4689,13 +4865,13 @@ async fn mock_services_enforce_cloud_sync_archival_guard_and_emit_exact_invalida
 
     // Archiving & restoring an undownloaded CloudSynced book succeed directly and preserve CloudSynced.
     ctx.book_command_service()
-        .archive_books(ArchiveBooksCommand {
+        .execute(BookCommand::Archive {
             ids: vec![cloud_id_str.clone()],
         })
         .await
         .unwrap();
     ctx.book_command_service()
-        .restore_book(RestoreBookCommand {
+        .execute(BookCommand::Restore {
             id: cloud_id_str.clone(),
         })
         .await
@@ -4723,25 +4899,25 @@ async fn mock_services_enforce_cloud_sync_archival_guard_and_emit_exact_invalida
     );
 
     ctx.book_command_service()
-        .archive_books(ArchiveBooksCommand {
+        .execute(BookCommand::Archive {
             ids: vec![cloud_id_str.clone()],
         })
         .await
         .unwrap();
     ctx.book_command_service()
-        .mark_book_local_only(MarkBookLocalOnlyCommand {
+        .execute(BookCommand::MarkLocalOnly {
             id: cloud_id_str.clone(),
         })
         .await
         .unwrap();
     ctx.book_command_service()
-        .restore_book(RestoreBookCommand {
+        .execute(BookCommand::Restore {
             id: cloud_id_str.clone(),
         })
         .await
         .unwrap();
     ctx.book_command_service()
-        .mark_book_cloud_synced(MarkBookCloudSyncedCommand { id: cloud_id_str })
+        .execute(BookCommand::MarkCloudSynced { id: cloud_id_str })
         .await
         .unwrap();
 

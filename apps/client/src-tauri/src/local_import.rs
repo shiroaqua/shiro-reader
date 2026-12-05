@@ -12,7 +12,7 @@ use std::{
 
 use shiro_core::{
     application::library::{
-        book::{commands::AddBookCommand, file::errors::BookFileApplicationError},
+        book::{commands::BookCommand, file::errors::BookFileApplicationError},
         errors::LibraryApplicationError,
         ports::InvalidationSink,
     },
@@ -109,11 +109,12 @@ impl ImportTarget {
         let id = Uuid::now_v7().to_string();
         self.0
             .book_command_service()
-            .add_book(AddBookCommand::with_id(
-                id.clone(),
-                title.clone(),
-                file_hash.clone(),
-            ))
+            .execute(BookCommand::Add {
+                id: id.clone(),
+                title: title.clone(),
+                file_hash: file_hash.clone(),
+                group_id: None,
+            })
             .await
             .map_err(|err| ErrorCode::from(&err))?;
         Ok(ImportedBookInfo {
@@ -433,11 +434,12 @@ where
     let id = Uuid::now_v7().to_string();
     library
         .book_command_service()
-        .add_book(AddBookCommand::with_id(
-            id.clone(),
-            title.clone(),
-            file_hash.clone(),
-        ))
+        .execute(BookCommand::Add {
+            id: id.clone(),
+            title: title.clone(),
+            file_hash: file_hash.clone(),
+            group_id: None,
+        })
         .await
         .map_err(|err| ErrorCode::from(&err))?;
 

@@ -244,7 +244,23 @@ pub fn run() {
 
             let initial_locale = runtime.bootstrap_state().locale;
             sync_window_title(handle, initial_locale);
-            app.manage(ClientAppState::new(runtime));
+            let app_state = ClientAppState::new(runtime);
+            let evict_app = handle.clone();
+            let evict_windows = Arc::clone(&app_state.reader_windows);
+            let evict_sessions = app_state.runtime.epub_sessions();
+            tauri::async_runtime::block_on(
+                app_state
+                    .runtime
+                    .library_scheduler()
+                    .add_book_eviction_handler(move |book_ids| {
+                        evict_windows.evict_books_sync_with_host(
+                            &evict_app,
+                            &evict_sessions,
+                            book_ids,
+                        );
+                    }),
+            );
+            app.manage(app_state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

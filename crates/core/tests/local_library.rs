@@ -8,14 +8,7 @@ use futures_util::TryStreamExt;
 use shiro_core::{
     application::library::{
         book::{
-            commands::{
-                AddBookCommand, AddBookmarkCommand, AddHighlightCommand, ArchiveBookCommand,
-                ArchiveBooksCommand, ChangeBookmarkLabelCommand, ClearBookmarkLabelCommand,
-                EditBookMetadataCommand, MarkBookCloudSyncedCommand, MarkBookLocalOnlyCommand,
-                MoveBooksToGroupCommand, PurgeArchivedBooksCommand, RegisterCloudBookCommand,
-                RemoveBookmarkCommand, RemoveHighlightCommand, RenameBookCommand,
-                RestoreBookCommand, RestyleHighlightCommand,
-            },
+            commands::BookCommand,
             dto::{
                 ArchivedItemDto, BookFileDescriptor, BookSyncState, BookmarkLocatorDto,
                 EpubPointTargetDto, EpubRangeTargetDto, HighlightAppearanceDto,
@@ -31,18 +24,9 @@ use shiro_core::{
         },
         context::LibraryContext,
         errors::LibraryApplicationError,
-        group::{
-            commands::{
-                ArchiveGroupCommand, CreateGroupCommand, DissolveGroupCommand, MoveGroupCommand,
-                PurgeArchivedGroupsCommand, RenameGroupCommand, RestoreGroupCommand,
-            },
-            errors::GroupApplicationError,
-        },
+        group::{commands::GroupCommand, errors::GroupApplicationError},
         ports::{BookFileMetadata, InvalidationSink, LibraryInvalidation},
-        tag::{
-            commands::{BindBookTagCommand, DefineTagCommand, UndefineTagCommand},
-            dto::BookTagIndexEntryDto,
-        },
+        tag::{commands::TagCommand, dto::BookTagIndexEntryDto},
     },
     domain::library::{
         book::value_objects::{BookId, BookType},
@@ -52,17 +36,22 @@ use shiro_core::{
     infrastructure::library_runtime::LocalLibrary,
 };
 use tokio::io::AsyncReadExt;
+use uuid::Uuid;
 
 async fn add_book_returning_id(
     library: &LocalLibrary,
     title: impl Into<String>,
     file_hash: impl Into<String>,
 ) -> String {
-    let cmd = AddBookCommand::new(title.into(), file_hash.into());
-    let id = cmd.id().to_owned();
+    let id = Uuid::now_v7().to_string();
     library
         .book_command_service()
-        .add_book(cmd)
+        .execute(BookCommand::Add {
+            id: id.clone(),
+            title: title.into(),
+            file_hash: file_hash.into(),
+            group_id: None,
+        })
         .await
         .expect("create book");
     id
@@ -76,18 +65,24 @@ async fn define_tag_returning_id(
     allows_value: bool,
     value_regex: Option<String>,
 ) -> String {
-    let cmd = DefineTagCommand::new(name.into(), parent_id, color.into(), allows_value, value_regex);
-    let id = cmd.id().to_owned();
+    let id = Uuid::now_v7().to_string();
     library
         .tag_command_service()
-        .define_tag(cmd)
+        .execute(TagCommand::Define {
+            id: id.clone(),
+            name: name.into(),
+            parent_id,
+            color: color.into(),
+            allows_value,
+            value_regex,
+        })
         .await
         .expect("define tag");
     id
 }
 
-fn empty_book_metadata_edit(id: impl Into<String>) -> EditBookMetadataCommand {
-    EditBookMetadataCommand {
+fn empty_book_metadata_edit(id: impl Into<String>) -> BookCommand {
+    BookCommand::EditMetadata {
         id: id.into(),
         subtitle: String::new(),
         authors: Vec::new(),
@@ -216,7 +211,7 @@ async fn local_library_operates_without_identity_or_axum_and_persists_across_res
     .await;
     library
         .tag_command_service()
-        .bind_book_tag(BindBookTagCommand {
+        .execute(TagCommand::BindBook {
             book_id: pdf_book_id.clone(),
             tag_id: custom_tag_id.clone(),
             value: Some("Physics".into()),
@@ -366,7 +361,7 @@ async fn undefine_tag_promote_allows_child_with_same_name_as_deleted_parent() {
 
     library
         .tag_command_service()
-        .undefine_tag(UndefineTagCommand {
+        .execute(TagCommand::Undefine {
             id: root_id.clone(),
             strategy: TagUndefineStrategy::Promote,
         })
@@ -409,7 +404,7 @@ async fn undefine_tag_promote_allows_child_with_same_name_as_deleted_parent() {
 
     library
         .tag_command_service()
-        .undefine_tag(UndefineTagCommand {
+        .execute(TagCommand::Undefine {
             id: parent_id,
             strategy: TagUndefineStrategy::Promote,
         })
@@ -604,17 +599,18 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
     assert!(initial_updated_at >= created_updated_at);
 
     // One edit command persists all seven metadata fields.
-    let mut edit = empty_book_metadata_edit(created.id.clone());
-    edit.subtitle = "Second Edition".into();
-    edit.authors = vec!["Ada Lovelace".into(), "Grace Hopper".into()];
-    edit.publisher = "Shiro Press".into();
-    edit.published_date = "2025-08".into();
-    edit.language = "zh-hans-cn".into();
-    edit.description = "First paragraph.\nSecond paragraph.".into();
-    edit.identifier = "CN 11-0106".into();
     library
         .book_command_service()
-        .edit_book_metadata(edit)
+        .execute(BookCommand::EditMetadata {
+            id: created.id.clone(),
+            subtitle: "Second Edition".into(),
+            authors: vec!["Ada Lovelace".into(), "Grace Hopper".into()],
+            publisher: "Shiro Press".into(),
+            published_date: "2025-08".into(),
+            language: "zh-hans-cn".into(),
+            description: "First paragraph.\nSecond paragraph.".into(),
+            identifier: "CN 11-0106".into(),
+        })
         .await
         .expect("update metadata");
 
@@ -651,7 +647,7 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
     // Empty strings and an empty authors list clear all editable metadata fields together.
     reopened
         .book_command_service()
-        .edit_book_metadata(empty_book_metadata_edit(created.id.clone()))
+        .execute(empty_book_metadata_edit(created.id.clone()))
         .await
         .expect("clear metadata");
     let after_clear = reopened
@@ -670,15 +666,15 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
     assert_eq!(after_clear.identifier, None);
     reopened
         .book_command_service()
-        .edit_book_metadata(empty_book_metadata_edit(created.id.clone()))
+        .execute(empty_book_metadata_edit(created.id.clone()))
         .await
         .expect("unchanged full edit is accepted");
 
     // Archiving yields None on project_book_detail and blocks metadata edits; restoring preserves cleared metadata.
     reopened
         .book_command_service()
-        .archive_book(ArchiveBookCommand {
-            id: created.id.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![created.id.clone()],
         })
         .await
         .expect("archive book");
@@ -693,7 +689,7 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
     assert!(matches!(
         reopened
             .book_command_service()
-            .edit_book_metadata(empty_book_metadata_edit(created.id.clone()))
+            .execute(empty_book_metadata_edit(created.id.clone()))
             .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::AlreadyArchived
@@ -702,7 +698,7 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
 
     reopened
         .book_command_service()
-        .restore_book(RestoreBookCommand {
+        .execute(BookCommand::Restore {
             id: created.id.clone(),
         })
         .await
@@ -716,31 +712,32 @@ async fn local_library_book_metadata_extracts_persists_updates_and_cascades_on_p
         .metadata;
     assert_eq!(after_restore.identifier, None);
 
-    let mut edit = empty_book_metadata_edit(created.id.clone());
-    edit.subtitle = after_restore.subtitle.unwrap_or_default();
-    edit.authors = after_restore.authors;
-    edit.publisher = after_restore.publisher.unwrap_or_default();
-    edit.published_date = after_restore.published_date.unwrap_or_default();
-    edit.language = "en".into();
-    edit.description = after_restore.description.unwrap_or_default();
-    edit.identifier = after_restore.identifier.unwrap_or_default();
     reopened
         .book_command_service()
-        .edit_book_metadata(edit)
+        .execute(BookCommand::EditMetadata {
+            id: created.id.clone(),
+            subtitle: after_restore.subtitle.unwrap_or_default(),
+            authors: after_restore.authors,
+            publisher: after_restore.publisher.unwrap_or_default(),
+            published_date: after_restore.published_date.unwrap_or_default(),
+            language: "en".into(),
+            description: after_restore.description.unwrap_or_default(),
+            identifier: after_restore.identifier.unwrap_or_default(),
+        })
         .await
         .expect("metadata edit succeeds again after restore");
 
     // Purging cascades removal of book_metadata row.
     reopened
         .book_command_service()
-        .archive_book(ArchiveBookCommand {
-            id: created.id.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![created.id.clone()],
         })
         .await
         .expect("archive before purge");
     reopened
         .book_command_service()
-        .purge_archived_books(PurgeArchivedBooksCommand {
+        .execute(BookCommand::PurgeArchived {
             ids: vec![created.id.clone()],
         })
         .await
@@ -777,22 +774,22 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     let pdf_bid = BookId::parse(&pdf_book_id).unwrap();
 
     // 1. EPUB bookmarks normalize href, reject duplicates, support label updates & region projection.
-    let bm1_cmd = AddBookmarkCommand::new(
-        epub_book_id.clone(),
-        BookmarkLocatorDto::Epub {
-            spine_index: Some(0),
-            href: "./OEBPS/ch1.xhtml".into(),
-            target: EpubPointTargetDto::Cfi {
-                cfi: "epubcfi(/6/4[ch1]!/4/2/1:4)".into(),
-            },
-        },
-        Some(0.15),
-        Some("Ch1 start".into()),
-    );
-    let bm1_id = bm1_cmd.id().to_owned();
+    let bm1_id = Uuid::now_v7().to_string();
     library
         .book_command_service()
-        .add_bookmark(bm1_cmd)
+        .execute(BookCommand::AddBookmark {
+            id: bm1_id.clone(),
+            book_id: epub_book_id.clone(),
+            locator: BookmarkLocatorDto::Epub {
+                spine_index: Some(0),
+                href: "./OEBPS/ch1.xhtml".into(),
+                target: EpubPointTargetDto::Cfi {
+                    cfi: "epubcfi(/6/4[ch1]!/4/2/1:4)".into(),
+                },
+            },
+            progression: Some(0.15),
+            label: Some("Ch1 start".into()),
+        })
         .await
         .expect("create epub bookmark 1");
     let epub_bookmarks = library
@@ -808,44 +805,45 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     assert!(matches!(
         library
             .book_command_service()
-            .add_bookmark(AddBookmarkCommand::new(
-                epub_book_id.clone(),
-                BookmarkLocatorDto::Epub {
+            .execute(BookCommand::AddBookmark {
+                id: Uuid::now_v7().to_string(),
+                book_id: epub_book_id.clone(),
+                locator: BookmarkLocatorDto::Epub {
                     spine_index: Some(0),
                     href: "/OEBPS/ch1.xhtml".into(),
                     target: EpubPointTargetDto::Cfi {
                         cfi: "epubcfi(/6/4[ch1]!/4/2/1:4)".into(),
                     },
                 },
-                None,
-                None,
-            ))
+                progression: None,
+                label: None,
+            })
             .await,
         Err(LibraryApplicationError::Bookmark(
             BookmarkApplicationError::AlreadyExists
         ))
     ));
 
-    let bm2_cmd = AddBookmarkCommand::new(
-        epub_book_id.clone(),
-        BookmarkLocatorDto::Epub {
-            spine_index: Some(1),
-            href: "OEBPS/ch2.xhtml".into(),
-            target: EpubPointTargetDto::UnitOffset { offset: 0.5 },
-        },
-        Some(0.65),
-        None,
-    );
-    let bm2_id = bm2_cmd.id().to_owned();
+    let bm2_id = Uuid::now_v7().to_string();
     library
         .book_command_service()
-        .add_bookmark(bm2_cmd)
+        .execute(BookCommand::AddBookmark {
+            id: bm2_id.clone(),
+            book_id: epub_book_id.clone(),
+            locator: BookmarkLocatorDto::Epub {
+                spine_index: Some(1),
+                href: "OEBPS/ch2.xhtml".into(),
+                target: EpubPointTargetDto::UnitOffset { offset: 0.5 },
+            },
+            progression: Some(0.65),
+            label: None,
+        })
         .await
         .expect("create epub bookmark 2");
 
     library
         .book_command_service()
-        .change_bookmark_label(ChangeBookmarkLabelCommand {
+        .execute(BookCommand::ChangeBookmarkLabel {
             book_id: epub_book_id.clone(),
             bookmark_id: bm1_id.clone(),
             label: "Updated Ch1".into(),
@@ -863,32 +861,33 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     assert_eq!(all_epub_bookmarks[0].label.as_deref(), Some("Updated Ch1"));
 
     // 2. PDF bookmarks canonicalize -0.0 and detect duplicates via SQLite unique index.
-    let pdf_bm_cmd = AddBookmarkCommand::new(
-        pdf_book_id.clone(),
-        BookmarkLocatorDto::Pdf {
-            page_index: 3,
-            target: PdfDestDto::Xyz {
-                left: Some(-0.0),
-                top: Some(120.0),
-                zoom: Some(1.5),
-                normalized_top: Some(0.4),
-            },
-        },
-        Some(0.3),
-        Some("PDF Page 4".into()),
-    );
-    let pdf_bm_id = pdf_bm_cmd.id().to_owned();
+    let pdf_bm_id = Uuid::now_v7().to_string();
     library
         .book_command_service()
-        .add_bookmark(pdf_bm_cmd)
+        .execute(BookCommand::AddBookmark {
+            id: pdf_bm_id.clone(),
+            book_id: pdf_book_id.clone(),
+            locator: BookmarkLocatorDto::Pdf {
+                page_index: 3,
+                target: PdfDestDto::Xyz {
+                    left: Some(-0.0),
+                    top: Some(120.0),
+                    zoom: Some(1.5),
+                    normalized_top: Some(0.4),
+                },
+            },
+            progression: Some(0.3),
+            label: Some("PDF Page 4".into()),
+        })
         .await
         .expect("create pdf bookmark");
     assert!(matches!(
         library
             .book_command_service()
-            .add_bookmark(AddBookmarkCommand::new(
-                pdf_book_id.clone(),
-                BookmarkLocatorDto::Pdf {
+            .execute(BookCommand::AddBookmark {
+                id: Uuid::now_v7().to_string(),
+                book_id: pdf_book_id.clone(),
+                locator: BookmarkLocatorDto::Pdf {
                     page_index: 3,
                     target: PdfDestDto::Xyz {
                         left: Some(0.0),
@@ -897,9 +896,9 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
                         normalized_top: Some(0.4),
                     },
                 },
-                None,
-                None,
-            ))
+                progression: None,
+                label: None,
+            })
             .await,
         Err(LibraryApplicationError::Bookmark(
             BookmarkApplicationError::AlreadyExists
@@ -914,35 +913,36 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
             cfi: "epubcfi(/6/4[ch1]!/4/2,/1:0,/3:15)".into(),
         },
     };
-    let h1_cmd = AddHighlightCommand::new(
-        epub_book_id.clone(),
-        shared_locator.clone(),
-        Some(0.12),
-        "Highlighted sentence".into(),
-        HighlightAppearanceDto {
-            style: HighlightStyleDto::Highlight,
-            color: Some("#ffeb3b".into()),
-        },
-    );
-    let h1_id = h1_cmd.id().to_owned();
+    let h1_id = Uuid::now_v7().to_string();
     library
         .book_command_service()
-        .add_highlight(h1_cmd)
+        .execute(BookCommand::AddHighlight {
+            id: h1_id.clone(),
+            book_id: epub_book_id.clone(),
+            locator: shared_locator.clone(),
+            progression: Some(0.12),
+            quote: "Highlighted sentence".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#ffeb3b".into()),
+            },
+        })
         .await
         .expect("create highlight h1");
 
     library
         .book_command_service()
-        .add_highlight(AddHighlightCommand::new(
-            epub_book_id.clone(),
-            shared_locator,
-            Some(0.12),
-            "Highlighted sentence".into(),
-            HighlightAppearanceDto {
+        .execute(BookCommand::AddHighlight {
+            id: Uuid::now_v7().to_string(),
+            book_id: epub_book_id.clone(),
+            locator: shared_locator,
+            progression: Some(0.12),
+            quote: "Highlighted sentence".into(),
+            appearance: HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#FFEB3BFF".into()),
             },
-        ))
+        })
         .await
         .expect("merge identical highlight idempotently");
 
@@ -956,50 +956,50 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     assert_eq!(ch1_highlights[0].appearance.color.as_deref(), Some("#FFEB3BFF"));
 
     // 4. Multi-page PDF highlight persists cleanly.
-    let pdf_hl_cmd = AddHighlightCommand::new(
-        pdf_book_id.clone(),
-        HighlightLocatorDto::Pdf {
-            page_index: 2,
-            target: PdfSelectionTargetDto {
-                rects: vec![NormalizedRectDto {
-                    left: 0.1,
-                    top: 0.7,
-                    width: 0.8,
-                    height: 0.05,
-                }],
-                extra_pages: vec![
-                    PdfPageRectsDto {
-                        page_index: 3,
-                        rects: vec![NormalizedRectDto {
-                            left: 0.1,
-                            top: 0.1,
-                            width: 0.8,
-                            height: 0.8,
-                        }],
-                    },
-                    PdfPageRectsDto {
-                        page_index: 4,
-                        rects: vec![NormalizedRectDto {
-                            left: 0.1,
-                            top: 0.1,
-                            width: 0.5,
-                            height: 0.05,
-                        }],
-                    },
-                ],
-            },
-        },
-        Some(0.5),
-        "Multi-page PDF excerpt".into(),
-        HighlightAppearanceDto {
-            style: HighlightStyleDto::Highlight,
-            color: Some("#00ff0080".into()),
-        },
-    );
-    let pdf_hl_id = pdf_hl_cmd.id().to_owned();
+    let pdf_hl_id = Uuid::now_v7().to_string();
     library
         .book_command_service()
-        .add_highlight(pdf_hl_cmd)
+        .execute(BookCommand::AddHighlight {
+            id: pdf_hl_id.clone(),
+            book_id: pdf_book_id.clone(),
+            locator: HighlightLocatorDto::Pdf {
+                page_index: 2,
+                target: PdfSelectionTargetDto {
+                    rects: vec![NormalizedRectDto {
+                        left: 0.1,
+                        top: 0.7,
+                        width: 0.8,
+                        height: 0.05,
+                    }],
+                    extra_pages: vec![
+                        PdfPageRectsDto {
+                            page_index: 3,
+                            rects: vec![NormalizedRectDto {
+                                left: 0.1,
+                                top: 0.1,
+                                width: 0.8,
+                                height: 0.8,
+                            }],
+                        },
+                        PdfPageRectsDto {
+                            page_index: 4,
+                            rects: vec![NormalizedRectDto {
+                                left: 0.1,
+                                top: 0.1,
+                                width: 0.5,
+                                height: 0.05,
+                            }],
+                        },
+                    ],
+                },
+            },
+            progression: Some(0.5),
+            quote: "Multi-page PDF excerpt".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#00ff0080".into()),
+            },
+        })
         .await
         .expect("create multi-page pdf highlight");
 
@@ -1028,7 +1028,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
 
     reopened
         .book_command_service()
-        .clear_bookmark_label(ClearBookmarkLabelCommand {
+        .execute(BookCommand::ClearBookmarkLabel {
             book_id: epub_book_id.clone(),
             bookmark_id: bm1_id.clone(),
         })
@@ -1043,7 +1043,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
 
     reopened
         .book_command_service()
-        .remove_highlight(RemoveHighlightCommand {
+        .execute(BookCommand::RemoveHighlight {
             book_id: epub_book_id.clone(),
             highlight_id: h1_id.clone(),
         })
@@ -1051,7 +1051,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
         .expect("remove h1");
     reopened
         .book_command_service()
-        .remove_bookmark(RemoveBookmarkCommand {
+        .execute(BookCommand::RemoveBookmark {
             book_id: pdf_book_id.clone(),
             bookmark_id: pdf_bm_id.clone(),
         })
@@ -1081,34 +1081,34 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
     );
 
     // Add one fresh highlight before archiving/restoring/purging to verify ON DELETE CASCADE.
-    let cascade_cmd = AddHighlightCommand::new(
-        epub_book_id.clone(),
-        HighlightLocatorDto::Epub {
-            spine_index: Some(0),
-            href: "OEBPS/ch1.xhtml".into(),
-            target: EpubRangeTargetDto {
-                cfi: "epubcfi(/6/4[ch1]!/4/2,/1:5,/3:20)".into(),
-            },
-        },
-        Some(0.13),
-        "sentence".into(),
-        HighlightAppearanceDto {
-            style: HighlightStyleDto::Highlight,
-            color: Some("#FFEB3BFF".into()),
-        },
-    );
-    let cascade_hl_id = cascade_cmd.id().to_owned();
+    let cascade_hl_id = Uuid::now_v7().to_string();
     reopened_again
         .book_command_service()
-        .add_highlight(cascade_cmd)
+        .execute(BookCommand::AddHighlight {
+            id: cascade_hl_id.clone(),
+            book_id: epub_book_id.clone(),
+            locator: HighlightLocatorDto::Epub {
+                spine_index: Some(0),
+                href: "OEBPS/ch1.xhtml".into(),
+                target: EpubRangeTargetDto {
+                    cfi: "epubcfi(/6/4[ch1]!/4/2,/1:5,/3:20)".into(),
+                },
+            },
+            progression: Some(0.13),
+            quote: "sentence".into(),
+            appearance: HighlightAppearanceDto {
+                style: HighlightStyleDto::Highlight,
+                color: Some("#FFEB3BFF".into()),
+            },
+        })
         .await
         .expect("create cascade highlight");
 
     // 6. Book archiving returns empty projections, restore retains annotations, purge cascades.
     reopened_again
         .book_command_service()
-        .archive_book(ArchiveBookCommand {
-            id: epub_book_id.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![epub_book_id.clone()],
         })
         .await
         .expect("archive epub book");
@@ -1131,7 +1131,7 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
 
     reopened_again
         .book_command_service()
-        .restore_book(RestoreBookCommand {
+        .execute(BookCommand::Restore {
             id: epub_book_id.clone(),
         })
         .await
@@ -1146,21 +1146,21 @@ async fn local_library_bookmarks_and_highlights_persist_query_merge_and_cascade(
 
     reopened_again
         .book_command_service()
-        .archive_book(ArchiveBookCommand {
-            id: epub_book_id.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![epub_book_id.clone()],
         })
         .await
         .expect("archive epub before purge");
     reopened_again
         .book_command_service()
-        .archive_book(ArchiveBookCommand {
-            id: pdf_book_id.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![pdf_book_id.clone()],
         })
         .await
         .expect("archive pdf before purge");
     reopened_again
         .book_command_service()
-        .purge_archived_books(PurgeArchivedBooksCommand {
+        .execute(BookCommand::PurgeArchived {
             ids: vec![epub_book_id, pdf_book_id],
         })
         .await
@@ -1214,8 +1214,8 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     let b_archived_id = add_book_returning_id(&library, "OldArchive", epub_hash.clone()).await;
     library
         .book_command_service()
-        .archive_book(ArchiveBookCommand {
-            id: b_archived_id.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![b_archived_id.clone()],
         })
         .await
         .unwrap();
@@ -1224,7 +1224,7 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     assert!(matches!(
         library
             .book_command_service()
-            .rename_book(RenameBookCommand {
+            .execute(BookCommand::Rename {
                 id: "bad-uuid".into(),
                 title: "Valid".into(),
             })
@@ -1234,7 +1234,7 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     assert!(matches!(
         library
             .book_command_service()
-            .rename_book(RenameBookCommand {
+            .execute(BookCommand::Rename {
                 id: b1_id.clone(),
                 title: String::new(),
             })
@@ -1246,7 +1246,7 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     assert!(matches!(
         library
             .book_command_service()
-            .rename_book(RenameBookCommand {
+            .execute(BookCommand::Rename {
                 id: b1_id.clone(),
                 title: " Padded ".into(),
             })
@@ -1258,7 +1258,7 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     assert!(matches!(
         library
             .book_command_service()
-            .rename_book(RenameBookCommand {
+            .execute(BookCommand::Rename {
                 id: Uuid::now_v7().to_string(),
                 title: "Valid".into(),
             })
@@ -1268,7 +1268,7 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     assert!(matches!(
         library
             .book_command_service()
-            .rename_book(RenameBookCommand {
+            .execute(BookCommand::Rename {
                 id: b_archived_id.clone(),
                 title: "Valid".into(),
             })
@@ -1280,7 +1280,7 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     assert!(matches!(
         library
             .book_command_service()
-            .rename_book(RenameBookCommand {
+            .execute(BookCommand::Rename {
                 id: b1_id.clone(),
                 title: "Alpha".into(),
             })
@@ -1292,7 +1292,7 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     assert!(matches!(
         library
             .book_command_service()
-            .rename_book(RenameBookCommand {
+            .execute(BookCommand::Rename {
                 id: b1_id.clone(),
                 title: "Beta".into(),
             })
@@ -1304,7 +1304,7 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     // Renaming active book to an archived book's title succeeds (partial unique index).
     library
         .book_command_service()
-        .rename_book(RenameBookCommand {
+        .execute(BookCommand::Rename {
             id: b1_id.clone(),
             title: "OldArchive".into(),
         })
@@ -1324,14 +1324,14 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     // 3. archive_books atomic batch rollback on missing ID and on already-archived ID.
     library
         .book_command_service()
-        .archive_books(ArchiveBooksCommand { ids: vec![] })
+        .execute(BookCommand::Archive { ids: vec![] })
         .await
         .unwrap();
 
     let tag_id = define_tag_returning_id(&library, "BatchTag", None, "#112233", false, None).await;
     library
         .tag_command_service()
-        .bind_book_tag(BindBookTagCommand {
+        .execute(TagCommand::BindBook {
             book_id: b2_id.clone(),
             tag_id: tag_id.clone(),
             value: None,
@@ -1342,7 +1342,7 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     assert!(matches!(
         library
             .book_command_service()
-            .archive_books(ArchiveBooksCommand {
+            .execute(BookCommand::Archive {
                 ids: vec![b2_id.clone(), Uuid::now_v7().to_string()],
             })
             .await,
@@ -1351,7 +1351,7 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     assert!(matches!(
         library
             .book_command_service()
-            .archive_books(ArchiveBooksCommand {
+            .execute(BookCommand::Archive {
                 ids: vec![b2_id.clone(), b_archived_id.clone()],
             })
             .await,
@@ -1374,8 +1374,8 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
         add_book_returning_id(&library, "OldArchive (1)", epub_hash.clone()).await;
     library
         .book_command_service()
-        .archive_book(ArchiveBookCommand {
-            id: archived_suffix_one_id.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![archived_suffix_one_id.clone()],
         })
         .await
         .unwrap();
@@ -1383,12 +1383,14 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     let second_dup_id = add_book_returning_id(&library, "TempName", epub_hash).await;
     library
         .book_command_service()
-        .archive_book(ArchiveBookCommand { id: b1_id.clone() })
+        .execute(BookCommand::Archive {
+            ids: vec![b1_id.clone()],
+        })
         .await
         .unwrap();
     library
         .book_command_service()
-        .rename_book(RenameBookCommand {
+        .execute(BookCommand::Rename {
             id: second_dup_id.clone(),
             title: "OldArchive".into(),
         })
@@ -1398,7 +1400,7 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     // Restoring b_archived ignores archived "OldArchive (1)" and claims "OldArchive (1)".
     library
         .book_command_service()
-        .restore_book(RestoreBookCommand {
+        .execute(BookCommand::Restore {
             id: b_archived_id.clone(),
         })
         .await
@@ -1414,7 +1416,7 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     // Restoring b1 now sees both "OldArchive" and "OldArchive (1)" active, so it claims "OldArchive (2)".
     library
         .book_command_service()
-        .restore_book(RestoreBookCommand { id: b1_id.clone() })
+        .execute(BookCommand::Restore { id: b1_id.clone() })
         .await
         .unwrap();
     let restored_second = library
@@ -1428,14 +1430,14 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     // 5. purge_archived_books rejects active books and rolls back on partial missing IDs.
     library
         .book_command_service()
-        .purge_archived_books(PurgeArchivedBooksCommand { ids: vec![] })
+        .execute(BookCommand::PurgeArchived { ids: vec![] })
         .await
         .unwrap();
 
     assert!(matches!(
         library
             .book_command_service()
-            .purge_archived_books(PurgeArchivedBooksCommand {
+            .execute(BookCommand::PurgeArchived {
                 ids: vec![archived_suffix_one_id.clone(), b2_id.clone()],
             })
             .await,
@@ -1444,7 +1446,7 @@ async fn book_command_and_query_sqlite_branches_enforce_rename_rollback_restore_
     assert!(matches!(
         library
             .book_command_service()
-            .purge_archived_books(PurgeArchivedBooksCommand {
+            .execute(BookCommand::PurgeArchived {
                 ids: vec![archived_suffix_one_id.clone(), Uuid::now_v7().to_string()],
             })
             .await,
@@ -1468,10 +1470,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     use shiro_core::{
         application::library::{
             ports::{BookRepository, BookRepositoryError, BookTransaction},
-            tag::{
-                commands::{MoveTagCommand, RecolorTagCommand, RenameTagCommand, UnbindBookTagCommand},
-                errors::TagApplicationError,
-            },
+            tag::errors::TagApplicationError,
         },
         domain::library::{
             book::{
@@ -1502,13 +1501,14 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .define_tag(DefineTagCommand::new(
-                "Orphan".into(),
-                Some(Uuid::now_v7().to_string()),
-                "#112233".into(),
-                false,
-                None,
-            ))
+            .execute(TagCommand::Define {
+                id: Uuid::now_v7().to_string(),
+                name: "Orphan".into(),
+                parent_id: Some(Uuid::now_v7().to_string()),
+                color: "#112233".into(),
+                allows_value: false,
+                value_regex: None,
+            })
             .await,
         Err(LibraryApplicationError::Tag(
             TagApplicationError::ParentNotFound
@@ -1528,13 +1528,14 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .define_tag(DefineTagCommand::new(
-                "RootA".into(),
-                None,
-                "#112233".into(),
-                false,
-                None,
-            ))
+            .execute(TagCommand::Define {
+                id: Uuid::now_v7().to_string(),
+                name: "RootA".into(),
+                parent_id: None,
+                color: "#112233".into(),
+                allows_value: false,
+                value_regex: None,
+            })
             .await,
         Err(LibraryApplicationError::Tag(
             TagApplicationError::SiblingNameConflict
@@ -1571,13 +1572,14 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .define_tag(DefineTagCommand::new(
-                "SharedName".into(),
-                Some(root_a_id.clone()),
-                "#778899".into(),
-                false,
-                None,
-            ))
+            .execute(TagCommand::Define {
+                id: Uuid::now_v7().to_string(),
+                name: "SharedName".into(),
+                parent_id: Some(root_a_id.clone()),
+                color: "#778899".into(),
+                allows_value: false,
+                value_regex: None,
+            })
             .await,
         Err(LibraryApplicationError::Tag(
             TagApplicationError::SiblingNameConflict
@@ -1588,7 +1590,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .rename_tag(RenameTagCommand {
+            .execute(TagCommand::Rename {
                 id: "bad-id".into(),
                 name: "Valid".into(),
             })
@@ -1600,7 +1602,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .rename_tag(RenameTagCommand {
+            .execute(TagCommand::Rename {
                 id: root_a_id.clone(),
                 name: String::new(),
             })
@@ -1612,7 +1614,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .rename_tag(RenameTagCommand {
+            .execute(TagCommand::Rename {
                 id: root_a_id.clone(),
                 name: "bad space".into(),
             })
@@ -1624,7 +1626,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .rename_tag(RenameTagCommand {
+            .execute(TagCommand::Rename {
                 id: Uuid::now_v7().to_string(),
                 name: "Valid".into(),
             })
@@ -1636,7 +1638,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .rename_tag(RenameTagCommand {
+            .execute(TagCommand::Rename {
                 id: root_a_id.clone(),
                 name: "RootA".into(),
             })
@@ -1648,7 +1650,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .rename_tag(RenameTagCommand {
+            .execute(TagCommand::Rename {
                 id: root_a_id.clone(),
                 name: "RootB".into(),
             })
@@ -1661,7 +1663,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .recolor_tag(RecolorTagCommand {
+            .execute(TagCommand::Recolor {
                 id: "bad-id".into(),
                 color: "#112233".into(),
             })
@@ -1673,7 +1675,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .recolor_tag(RecolorTagCommand {
+            .execute(TagCommand::Recolor {
                 id: root_a_id.clone(),
                 color: "invalid".into(),
             })
@@ -1685,7 +1687,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .recolor_tag(RecolorTagCommand {
+            .execute(TagCommand::Recolor {
                 id: Uuid::now_v7().to_string(),
                 color: "#654321".into(),
             })
@@ -1697,7 +1699,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .recolor_tag(RecolorTagCommand {
+            .execute(TagCommand::Recolor {
                 id: root_a_id.clone(),
                 color: "#112233".into(),
             })
@@ -1708,7 +1710,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     ));
     library
         .tag_command_service()
-        .recolor_tag(RecolorTagCommand {
+        .execute(TagCommand::Recolor {
             id: root_a_id.clone(),
             color: "#654321".into(),
         })
@@ -1719,7 +1721,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .move_tag(MoveTagCommand {
+            .execute(TagCommand::Move {
                 id: "bad-id".into(),
                 parent_id: None,
             })
@@ -1731,7 +1733,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .move_tag(MoveTagCommand {
+            .execute(TagCommand::Move {
                 id: child_a1_id.clone(),
                 parent_id: Some("bad-parent".into()),
             })
@@ -1743,7 +1745,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .move_tag(MoveTagCommand {
+            .execute(TagCommand::Move {
                 id: Uuid::now_v7().to_string(),
                 parent_id: None,
             })
@@ -1755,7 +1757,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .move_tag(MoveTagCommand {
+            .execute(TagCommand::Move {
                 id: child_a1_id.clone(),
                 parent_id: Some(Uuid::now_v7().to_string()),
             })
@@ -1767,7 +1769,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .move_tag(MoveTagCommand {
+            .execute(TagCommand::Move {
                 id: root_a_id.clone(),
                 parent_id: Some(grandchild_id.clone()),
             })
@@ -1779,7 +1781,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .move_tag(MoveTagCommand {
+            .execute(TagCommand::Move {
                 id: child_a1_id.clone(),
                 parent_id: Some(root_a_id.clone()),
             })
@@ -1792,7 +1794,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .move_tag(MoveTagCommand {
+            .execute(TagCommand::Move {
                 id: child_a1_id.clone(),
                 parent_id: Some(root_b_id.clone()),
             })
@@ -1804,7 +1806,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     // Moving grandchild ("Leaf") under root_b, then to root (None), then back under child_a1 succeeds.
     library
         .tag_command_service()
-        .move_tag(MoveTagCommand {
+        .execute(TagCommand::Move {
             id: grandchild_id.clone(),
             parent_id: Some(root_b_id.clone()),
         })
@@ -1812,7 +1814,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
         .unwrap();
     library
         .tag_command_service()
-        .move_tag(MoveTagCommand {
+        .execute(TagCommand::Move {
             id: grandchild_id.clone(),
             parent_id: None,
         })
@@ -1822,7 +1824,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(tree.iter().any(|n| n.tag.id == grandchild_id));
     library
         .tag_command_service()
-        .move_tag(MoveTagCommand {
+        .execute(TagCommand::Move {
             id: grandchild_id.clone(),
             parent_id: Some(child_a1_id.clone()),
         })
@@ -1832,7 +1834,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     // 4. bind_book_tag rebind & unbind_book_tag (including SqliteTagTransaction::delete_binding).
     library
         .tag_command_service()
-        .bind_book_tag(BindBookTagCommand {
+        .execute(TagCommand::BindBook {
             book_id: active_book_id.clone(),
             tag_id: root_a_id.clone(),
             value: Some("100".into()),
@@ -1842,7 +1844,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     // Duplicate bind updates value via BookTag::rebind.
     library
         .tag_command_service()
-        .bind_book_tag(BindBookTagCommand {
+        .execute(TagCommand::BindBook {
             book_id: active_book_id.clone(),
             tag_id: root_a_id.clone(),
             value: Some("250".into()),
@@ -1852,7 +1854,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     // Idempotent duplicate bind with identical value hits empty-change path cleanly.
     library
         .tag_command_service()
-        .bind_book_tag(BindBookTagCommand {
+        .execute(TagCommand::BindBook {
             book_id: active_book_id.clone(),
             tag_id: root_a_id.clone(),
             value: Some("250".into()),
@@ -1872,7 +1874,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     // Unbind deletes the row via SqliteTagTransaction::delete_binding; repeat unbind is idempotent.
     library
         .tag_command_service()
-        .unbind_book_tag(UnbindBookTagCommand {
+        .execute(TagCommand::UnbindBook {
             book_id: active_book_id.clone(),
             tag_id: root_a_id.clone(),
         })
@@ -1888,7 +1890,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     );
     library
         .tag_command_service()
-        .unbind_book_tag(UnbindBookTagCommand {
+        .execute(TagCommand::UnbindBook {
             book_id: active_book_id.clone(),
             tag_id: root_a_id.clone(),
         })
@@ -1899,7 +1901,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .unbind_book_tag(UnbindBookTagCommand {
+            .execute(TagCommand::UnbindBook {
                 book_id: active_book_id.clone(),
                 tag_id: Uuid::now_v7().to_string(),
             })
@@ -1911,7 +1913,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .unbind_book_tag(UnbindBookTagCommand {
+            .execute(TagCommand::UnbindBook {
                 book_id: Uuid::now_v7().to_string(),
                 tag_id: root_a_id.clone(),
             })
@@ -1920,7 +1922,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     ));
     library
         .tag_command_service()
-        .bind_book_tag(BindBookTagCommand {
+        .execute(TagCommand::BindBook {
             book_id: archived_book_id.clone(),
             tag_id: root_b_id.clone(),
             value: None,
@@ -1929,15 +1931,15 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
         .unwrap();
     library
         .book_command_service()
-        .archive_book(ArchiveBookCommand {
-            id: archived_book_id.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![archived_book_id.clone()],
         })
         .await
         .unwrap();
     assert!(matches!(
         library
             .tag_command_service()
-            .unbind_book_tag(UnbindBookTagCommand {
+            .execute(TagCommand::UnbindBook {
                 book_id: archived_book_id.clone(),
                 tag_id: root_b_id.clone(),
             })
@@ -1947,7 +1949,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     assert!(matches!(
         library
             .tag_command_service()
-            .unbind_book_tag(UnbindBookTagCommand {
+            .execute(TagCommand::UnbindBook {
                 book_id: archived_book_id.clone(),
                 tag_id: root_a_id.clone(),
             })
@@ -1955,14 +1957,14 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
         Err(LibraryApplicationError::Book(BookApplicationError::NotFound))
     ));
 
-    // 5. UndefineTagCommand Promote (SiblingNameConflict + success) & Cascade.
+    // 5. TagCommand::Undefine Promote (SiblingNameConflict + success) & Cascade.
     let _root_leaf_conflict =
         define_tag_returning_id(&library, "SharedName", None, "#123456", false, None).await;
     // Promoting root_a would move child_a1 ("SharedName") to root, colliding with _root_leaf_conflict.
     assert!(matches!(
         library
             .tag_command_service()
-            .undefine_tag(UndefineTagCommand {
+            .execute(TagCommand::Undefine {
                 id: root_a_id.clone(),
                 strategy: TagUndefineStrategy::Promote,
             })
@@ -1975,7 +1977,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     // Promoting child_a1 moves grandchild ("Leaf") directly under root_a.
     library
         .tag_command_service()
-        .undefine_tag(UndefineTagCommand {
+        .execute(TagCommand::Undefine {
             id: child_a1_id.clone(),
             strategy: TagUndefineStrategy::Promote,
         })
@@ -1992,7 +1994,7 @@ async fn tag_command_service_and_sqlite_error_mappings_enforce_move_unbind_rebin
     // Cascade undefine on root_a deletes root_a and promoted grandchild.
     library
         .tag_command_service()
-        .undefine_tag(UndefineTagCommand {
+        .execute(TagCommand::Undefine {
             id: root_a_id.clone(),
             strategy: TagUndefineStrategy::Cascade,
         })
@@ -2073,9 +2075,6 @@ impl InvalidationSink for RecordingInvalidationSink {
 #[tokio::test]
 async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descriptor_end_to_end() {
     use shiro_core::{
-        application::library::tag::commands::{
-            MoveTagCommand, RecolorTagCommand, RenameTagCommand, UnbindBookTagCommand,
-        },
         infrastructure::{
             db::pool::connect_library,
             repositories::{
@@ -2131,18 +2130,23 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     // 1. register_cloud_book creates a CloudSynced book with no local physical file.
     let cloud_id_str = Uuid::now_v7().to_string();
     let cloud_id = BookId::parse(&cloud_id_str).unwrap();
-    let mut reg_cmd = RegisterCloudBookCommand::with_id(
-        cloud_id_str.clone(),
-        "Cloud Synced PDF".into(),
-        pdf_hash_hex.clone(),
-        BookType::PDF,
-        pdf_bytes.len() as u64,
-        Some(10),
-    );
-    reg_cmd.subtitle = Some("Remote Subtitle".into());
-    reg_cmd.authors = vec!["Cloud Author".into()];
     ctx.book_command_service()
-        .register_cloud_book(reg_cmd)
+        .execute(BookCommand::RegisterCloud {
+            id: cloud_id_str.clone(),
+            title: "Cloud Synced PDF".into(),
+            file_hash: pdf_hash_hex.clone(),
+            book_type: BookType::PDF,
+            file_size: pdf_bytes.len() as u64,
+            page_count: Some(10),
+            group_id: None,
+            subtitle: Some("Remote Subtitle".into()),
+            authors: vec!["Cloud Author".into()],
+            publisher: None,
+            published_date: None,
+            language: None,
+            description: None,
+            identifier: None,
+        })
         .await
         .expect("register cloud book without local file");
     assert_eq!(
@@ -2227,11 +2231,20 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
 
     // 2. Undownloaded CloudSynced book supports tags, bookmarks, highlights (using DB page_count guard),
     //    AND archive/restore without requiring the physical file locally!
-    let tag_cmd = DefineTagCommand::new("SyncTag".into(), None, "#224466".into(), false, None);
-    let tag_id = tag_cmd.id().to_owned();
-    ctx.tag_command_service().define_tag(tag_cmd).await.unwrap();
+    let tag_id = Uuid::now_v7().to_string();
     ctx.tag_command_service()
-        .bind_book_tag(BindBookTagCommand {
+        .execute(TagCommand::Define {
+            id: tag_id.clone(),
+            name: "SyncTag".into(),
+            parent_id: None,
+            color: "#224466".into(),
+            allows_value: false,
+            value_regex: None,
+        })
+        .await
+        .unwrap();
+    ctx.tag_command_service()
+        .execute(TagCommand::BindBook {
             book_id: cloud_id_str.clone(),
             tag_id: tag_id.clone(),
             value: None,
@@ -2239,32 +2252,33 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
         .await
         .unwrap();
 
-    let bm_cmd = AddBookmarkCommand::new(
-        cloud_id_str.clone(),
-        BookmarkLocatorDto::Pdf {
-            page_index: 9,
-            target: PdfDestDto::PageOnly,
-        },
-        Some(0.9),
-        Some("Cloud BM".into()),
-    );
-    let bm_id = bm_cmd.id().to_owned();
+    let bm_id = Uuid::now_v7().to_string();
     ctx.book_command_service()
-        .add_bookmark(bm_cmd)
+        .execute(BookCommand::AddBookmark {
+            id: bm_id.clone(),
+            book_id: cloud_id_str.clone(),
+            locator: BookmarkLocatorDto::Pdf {
+                page_index: 9,
+                target: PdfDestDto::PageOnly,
+            },
+            progression: Some(0.9),
+            label: Some("Cloud BM".into()),
+        })
         .await
         .expect("bookmark on undownloaded cloud book");
     // Out-of-bounds page_index >= 10 rejected purely from SQLite book_metadata.page_count!
     assert!(matches!(
         ctx.book_command_service()
-            .add_bookmark(AddBookmarkCommand::new(
-                cloud_id_str.clone(),
-                BookmarkLocatorDto::Pdf {
+            .execute(BookCommand::AddBookmark {
+                id: Uuid::now_v7().to_string(),
+                book_id: cloud_id_str.clone(),
+                locator: BookmarkLocatorDto::Pdf {
                     page_index: 10,
                     target: PdfDestDto::PageOnly,
                 },
-                None,
-                None,
-            ))
+                progression: None,
+                label: None,
+            })
             .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::InvalidPdfDestination
@@ -2285,38 +2299,38 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     };
     let hl_yellow_id = Uuid::now_v7().to_string();
     ctx.book_command_service()
-        .add_highlight(AddHighlightCommand::with_id(
-            hl_yellow_id.clone(),
-            cloud_id_str.clone(),
-            shared_pdf_loc.clone(),
-            Some(0.2),
-            "Quote".into(),
-            HighlightAppearanceDto {
+        .execute(BookCommand::AddHighlight {
+            id: hl_yellow_id.clone(),
+            book_id: cloud_id_str.clone(),
+            locator: shared_pdf_loc.clone(),
+            progression: Some(0.2),
+            quote: "Quote".into(),
+            appearance: HighlightAppearanceDto {
                 style: HighlightStyleDto::Highlight,
                 color: Some("#FFEB3BFF".into()),
             },
-        ))
+        })
         .await
         .unwrap();
     let hl_caller_id = Uuid::now_v7().to_string();
     ctx.book_command_service()
-        .add_highlight(AddHighlightCommand::with_id(
-            hl_caller_id.clone(),
-            cloud_id_str.clone(),
-            shared_pdf_loc,
-            Some(0.2),
-            "Quote".into(),
-            HighlightAppearanceDto {
+        .execute(BookCommand::AddHighlight {
+            id: hl_caller_id.clone(),
+            book_id: cloud_id_str.clone(),
+            locator: shared_pdf_loc,
+            progression: Some(0.2),
+            quote: "Quote".into(),
+            appearance: HighlightAppearanceDto {
                 style: HighlightStyleDto::Strikethrough,
                 color: None,
             },
-        ))
+        })
         .await
         .unwrap();
 
     // Restyle hl_caller_id onto the existing yellow appearance -> keeps hl_caller_id and removes hl_yellow_id!
     ctx.book_command_service()
-        .restyle_highlight(RestyleHighlightCommand {
+        .execute(BookCommand::RestyleHighlight {
             book_id: cloud_id_str.clone(),
             highlight_id: hl_caller_id.clone(),
             appearance: HighlightAppearanceDto {
@@ -2339,7 +2353,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
 
     // Archiving an undownloaded CloudSynced book succeeds, preserves CloudSynced, and emits BooksArchived!
     ctx.book_command_service()
-        .archive_books(ArchiveBooksCommand {
+        .execute(BookCommand::Archive {
             ids: vec![cloud_id_str.clone()],
         })
         .await
@@ -2367,7 +2381,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
 
     // Restoring the undownloaded CloudSynced book returns it to Bookshelf with CloudSynced & !has_local_file.
     ctx.book_command_service()
-        .restore_book(RestoreBookCommand {
+        .execute(BookCommand::Restore {
             id: cloud_id_str.clone(),
         })
         .await
@@ -2411,7 +2425,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
 
     // Idempotent mark_book_cloud_synced on already-CloudSynced book emits NO invalidation!
     ctx.book_command_service()
-        .mark_book_cloud_synced(MarkBookCloudSyncedCommand {
+        .execute(BookCommand::MarkCloudSynced {
             id: cloud_id_str.clone(),
         })
         .await
@@ -2420,7 +2434,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
 
     // Archiving now succeeds and preserves CloudSynced!
     ctx.book_command_service()
-        .archive_books(ArchiveBooksCommand {
+        .execute(BookCommand::Archive {
             ids: vec![cloud_id_str.clone()],
         })
         .await
@@ -2446,7 +2460,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     // mark_book_cloud_synced on archived book fails with AlreadyArchived (2009).
     assert!(matches!(
         ctx.book_command_service()
-            .mark_book_cloud_synced(MarkBookCloudSyncedCommand {
+            .execute(BookCommand::MarkCloudSynced {
                 id: cloud_id_str.clone(),
             })
             .await,
@@ -2459,7 +2473,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     // Restoring while CloudSynced keeps CloudSynced; archiving again then downgrading via mark_book_local_only
     // while archived emits BookSyncStateChanged and subsequently restores as LocalOnly!
     ctx.book_command_service()
-        .restore_book(RestoreBookCommand {
+        .execute(BookCommand::Restore {
             id: cloud_id_str.clone(),
         })
         .await
@@ -2480,15 +2494,15 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     );
 
     ctx.book_command_service()
-        .archive_book(ArchiveBookCommand {
-            id: cloud_id_str.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![cloud_id_str.clone()],
         })
         .await
         .unwrap();
     let _ = sink.drain();
 
     ctx.book_command_service()
-        .mark_book_local_only(MarkBookLocalOnlyCommand {
+        .execute(BookCommand::MarkLocalOnly {
             id: cloud_id_str.clone(),
         })
         .await
@@ -2501,7 +2515,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     );
     // Idempotent second mark_book_local_only emits NO invalidation.
     ctx.book_command_service()
-        .mark_book_local_only(MarkBookLocalOnlyCommand {
+        .execute(BookCommand::MarkLocalOnly {
             id: cloud_id_str.clone(),
         })
         .await
@@ -2519,7 +2533,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     assert_eq!(archived_desc.sync_state, BookSyncState::LocalOnly);
 
     ctx.book_command_service()
-        .restore_book(RestoreBookCommand {
+        .execute(BookCommand::Restore {
             id: cloud_id_str.clone(),
         })
         .await
@@ -2536,7 +2550,7 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
 
     // Promote LocalOnly -> CloudSynced while active emits BookSyncStateChanged!
     ctx.book_command_service()
-        .mark_book_cloud_synced(MarkBookCloudSyncedCommand {
+        .execute(BookCommand::MarkCloudSynced {
             id: cloud_id_str.clone(),
         })
         .await
@@ -2562,28 +2576,36 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
     let local_id_str = Uuid::now_v7().to_string();
     let local_id = BookId::parse(&local_id_str).unwrap();
     ctx.book_command_service()
-        .add_book(AddBookCommand::with_id(
-            local_id_str.clone(),
-            "Local EPUB".into(),
-            epub_hash_hex,
-        ))
+        .execute(BookCommand::Add {
+            id: local_id_str.clone(),
+            title: "Local EPUB".into(),
+            file_hash: epub_hash_hex,
+            group_id: None,
+        })
         .await
         .unwrap();
     ctx.book_command_service()
-        .rename_book(RenameBookCommand {
+        .execute(BookCommand::Rename {
             id: local_id_str.clone(),
             title: "Local EPUB Renamed".into(),
         })
         .await
         .unwrap();
-    let mut edit = empty_book_metadata_edit(local_id_str.clone());
-    edit.subtitle = "Edited Sub".into();
     ctx.book_command_service()
-        .edit_book_metadata(edit)
+        .execute(BookCommand::EditMetadata {
+            id: local_id_str.clone(),
+            subtitle: "Edited Sub".into(),
+            authors: Vec::new(),
+            publisher: String::new(),
+            published_date: String::new(),
+            language: String::new(),
+            description: String::new(),
+            identifier: String::new(),
+        })
         .await
         .unwrap();
     ctx.book_command_service()
-        .change_bookmark_label(ChangeBookmarkLabelCommand {
+        .execute(BookCommand::ChangeBookmarkLabel {
             book_id: cloud_id_str.clone(),
             bookmark_id: bm_id.clone(),
             label: "Relabeled".into(),
@@ -2591,76 +2613,82 @@ async fn cloud_book_lifecycle_invalidation_sink_restyle_merge_and_file_descripto
         .await
         .unwrap();
     ctx.book_command_service()
-        .clear_bookmark_label(ClearBookmarkLabelCommand {
+        .execute(BookCommand::ClearBookmarkLabel {
             book_id: cloud_id_str.clone(),
             bookmark_id: bm_id.clone(),
         })
         .await
         .unwrap();
     ctx.book_command_service()
-        .remove_bookmark(RemoveBookmarkCommand {
+        .execute(BookCommand::RemoveBookmark {
             book_id: cloud_id_str.clone(),
             bookmark_id: bm_id,
         })
         .await
         .unwrap();
     ctx.book_command_service()
-        .remove_highlight(RemoveHighlightCommand {
+        .execute(BookCommand::RemoveHighlight {
             book_id: cloud_id_str.clone(),
             highlight_id: hl_caller_id,
         })
         .await
         .unwrap();
 
-    let child_tag_cmd = DefineTagCommand::new("Child".into(), None, "#335577".into(), false, None);
-    let child_tag_id = child_tag_cmd.id().to_owned();
+    let child_tag_id = Uuid::now_v7().to_string();
     ctx.tag_command_service()
-        .define_tag(child_tag_cmd)
+        .execute(TagCommand::Define {
+            id: child_tag_id.clone(),
+            name: "Child".into(),
+            parent_id: None,
+            color: "#335577".into(),
+            allows_value: false,
+            value_regex: None,
+        })
         .await
         .unwrap();
     ctx.tag_command_service()
-        .rename_tag(RenameTagCommand {
+        .execute(TagCommand::Rename {
             id: child_tag_id.clone(),
             name: "ChildRenamed".into(),
         })
         .await
         .unwrap();
     ctx.tag_command_service()
-        .recolor_tag(RecolorTagCommand {
+        .execute(TagCommand::Recolor {
             id: child_tag_id.clone(),
             color: "#775533".into(),
         })
         .await
         .unwrap();
     ctx.tag_command_service()
-        .move_tag(MoveTagCommand {
+        .execute(TagCommand::Move {
             id: child_tag_id.clone(),
             parent_id: Some(tag_id.clone()),
         })
         .await
         .unwrap();
     ctx.tag_command_service()
-        .unbind_book_tag(UnbindBookTagCommand {
+        .execute(TagCommand::UnbindBook {
             book_id: cloud_id_str.clone(),
             tag_id: tag_id.clone(),
         })
         .await
         .unwrap();
     ctx.tag_command_service()
-        .undefine_tag(UndefineTagCommand {
+        .execute(TagCommand::Undefine {
             id: tag_id,
             strategy: TagUndefineStrategy::Cascade,
         })
         .await
         .unwrap();
     ctx.book_command_service()
-        .archive_book(ArchiveBookCommand {
-            id: local_id_str.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![local_id_str.clone()],
         })
         .await
         .unwrap();
     ctx.book_command_service()
-        .purge_archived_books(PurgeArchivedBooksCommand {
+        .execute(BookCommand::PurgeArchived {
             ids: vec![local_id_str],
         })
         .await
@@ -2734,36 +2762,63 @@ async fn group_crud_uniqueness_dissolve_and_per_group_book_titles_end_to_end() {
     let book_query = library.book_query_service();
 
     // 1. Create root & nested groups; enforce sibling uniqueness at same level, allow across levels.
-    let g_fiction_cmd = CreateGroupCommand::new("Fiction".into(), None);
-    let g_fiction_id = g_fiction_cmd.id().to_owned();
-    group_cmd.create_group(g_fiction_cmd).await.unwrap();
+    let g_fiction_id = Uuid::now_v7().to_string();
+    group_cmd
+        .execute(GroupCommand::Create {
+            id: g_fiction_id.clone(),
+            name: "Fiction".into(),
+            parent_id: None,
+        })
+        .await
+        .unwrap();
 
     assert!(matches!(
         group_cmd
-            .create_group(CreateGroupCommand::new("Fiction".into(), None))
+            .execute(GroupCommand::Create {
+                id: Uuid::now_v7().to_string(),
+                name: "Fiction".into(),
+                parent_id: None,
+            })
             .await,
         Err(LibraryApplicationError::Group(
             GroupApplicationError::SiblingNameConflict
         ))
     ));
 
-    let g_sub_fiction_cmd =
-        CreateGroupCommand::new("Fiction".into(), Some(g_fiction_id.clone()));
-    let g_sub_fiction_id = g_sub_fiction_cmd.id().to_owned();
-    group_cmd.create_group(g_sub_fiction_cmd).await.unwrap();
+    let g_sub_fiction_id = Uuid::now_v7().to_string();
+    group_cmd
+        .execute(GroupCommand::Create {
+            id: g_sub_fiction_id.clone(),
+            name: "Fiction".into(),
+            parent_id: Some(g_fiction_id.clone()),
+        })
+        .await
+        .unwrap();
 
-    let g_other_cmd = CreateGroupCommand::new("Other".into(), None);
-    let g_other_id = g_other_cmd.id().to_owned();
-    group_cmd.create_group(g_other_cmd).await.unwrap();
+    let g_other_id = Uuid::now_v7().to_string();
+    group_cmd
+        .execute(GroupCommand::Create {
+            id: g_other_id.clone(),
+            name: "Other".into(),
+            parent_id: None,
+        })
+        .await
+        .unwrap();
 
-    let g_sub_other_cmd = CreateGroupCommand::new("Sub".into(), Some(g_other_id.clone()));
-    let g_sub_other_id = g_sub_other_cmd.id().to_owned();
-    group_cmd.create_group(g_sub_other_cmd).await.unwrap();
+    let g_sub_other_id = Uuid::now_v7().to_string();
+    group_cmd
+        .execute(GroupCommand::Create {
+            id: g_sub_other_id.clone(),
+            name: "Sub".into(),
+            parent_id: Some(g_other_id.clone()),
+        })
+        .await
+        .unwrap();
 
     // Rename group checks: unchanged, sibling conflict, and valid rename.
     assert!(matches!(
         group_cmd
-            .rename_group(RenameGroupCommand {
+            .execute(GroupCommand::Rename {
                 id: g_other_id.clone(),
                 name: "Other".into(),
             })
@@ -2774,7 +2829,7 @@ async fn group_crud_uniqueness_dissolve_and_per_group_book_titles_end_to_end() {
     ));
     assert!(matches!(
         group_cmd
-            .rename_group(RenameGroupCommand {
+            .execute(GroupCommand::Rename {
                 id: g_other_id.clone(),
                 name: "Fiction".into(),
             })
@@ -2784,7 +2839,7 @@ async fn group_crud_uniqueness_dissolve_and_per_group_book_titles_end_to_end() {
         ))
     ));
     group_cmd
-        .rename_group(RenameGroupCommand {
+        .execute(GroupCommand::Rename {
             id: g_other_id.clone(),
             name: "Other Renamed".into(),
         })
@@ -2794,10 +2849,11 @@ async fn group_crud_uniqueness_dissolve_and_per_group_book_titles_end_to_end() {
     // Missing parent fails with ParentNotFound.
     assert!(matches!(
         group_cmd
-            .create_group(CreateGroupCommand::new(
-                "Orphan".into(),
-                Some(uuid::Uuid::now_v7().to_string()),
-            ))
+            .execute(GroupCommand::Create {
+                id: Uuid::now_v7().to_string(),
+                name: "Orphan".into(),
+                parent_id: Some(uuid::Uuid::now_v7().to_string()),
+            })
             .await,
         Err(LibraryApplicationError::Group(
             GroupApplicationError::ParentNotFound
@@ -2807,7 +2863,7 @@ async fn group_crud_uniqueness_dissolve_and_per_group_book_titles_end_to_end() {
     // Moving parent under descendant fails; moving Fiction/Fiction to root fails on SiblingNameConflict.
     assert!(matches!(
         group_cmd
-            .move_group(MoveGroupCommand {
+            .execute(GroupCommand::Move {
                 id: g_fiction_id.clone(),
                 parent_id: Some(g_sub_fiction_id.clone()),
             })
@@ -2818,7 +2874,7 @@ async fn group_crud_uniqueness_dissolve_and_per_group_book_titles_end_to_end() {
     ));
     assert!(matches!(
         group_cmd
-            .move_group(MoveGroupCommand {
+            .execute(GroupCommand::Move {
                 id: g_sub_fiction_id.clone(),
                 parent_id: None,
             })
@@ -2829,33 +2885,57 @@ async fn group_crud_uniqueness_dissolve_and_per_group_book_titles_end_to_end() {
     ));
 
     // 2. Same book title allowed across root, Fiction, and Sub; rejected within same group.
-    let root_book_cmd = AddBookCommand::new("Shared Title".into(), epub_hash.clone());
-    let root_book_id = root_book_cmd.id().to_owned();
-    book_cmd.add_book(root_book_cmd).await.unwrap();
+    let root_book_id = Uuid::now_v7().to_string();
+    book_cmd
+        .execute(BookCommand::Add {
+            id: root_book_id.clone(),
+            title: "Shared Title".into(),
+            file_hash: epub_hash.clone(),
+            group_id: None,
+        })
+        .await
+        .unwrap();
 
     assert!(matches!(
         book_cmd
-            .add_book(AddBookCommand::new("Shared Title".into(), epub_hash.clone()))
+            .execute(BookCommand::Add {
+                id: Uuid::now_v7().to_string(),
+                title: "Shared Title".into(),
+                file_hash: epub_hash.clone(),
+                group_id: None,
+            })
             .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::TitleConflict
         ))
     ));
 
-    let fiction_book_cmd = AddBookCommand::new("Shared Title".into(), epub_hash.clone())
-        .with_group_id(Some(g_fiction_id.clone()));
-    let fiction_book_id = fiction_book_cmd.id().to_owned();
-    book_cmd.add_book(fiction_book_cmd).await.unwrap();
+    let fiction_book_id = Uuid::now_v7().to_string();
+    book_cmd
+        .execute(BookCommand::Add {
+            id: fiction_book_id.clone(),
+            title: "Shared Title".into(),
+            file_hash: epub_hash.clone(),
+            group_id: Some(g_fiction_id.clone()),
+        })
+        .await
+        .unwrap();
 
-    let sub_book_cmd = AddBookCommand::new("Unique Sub".into(), epub_hash.clone())
-        .with_group_id(Some(g_sub_fiction_id.clone()));
-    let sub_book_id = sub_book_cmd.id().to_owned();
-    book_cmd.add_book(sub_book_cmd).await.unwrap();
+    let sub_book_id = Uuid::now_v7().to_string();
+    book_cmd
+        .execute(BookCommand::Add {
+            id: sub_book_id.clone(),
+            title: "Unique Sub".into(),
+            file_hash: epub_hash.clone(),
+            group_id: Some(g_sub_fiction_id.clone()),
+        })
+        .await
+        .unwrap();
 
     // 3. Dissolving Fiction fails on TitleConflict because both root & Fiction contain "Shared Title".
     assert!(matches!(
         group_cmd
-            .dissolve_group(DissolveGroupCommand {
+            .execute(GroupCommand::Dissolve {
                 id: g_fiction_id.clone(),
             })
             .await,
@@ -2868,30 +2948,45 @@ async fn group_crud_uniqueness_dissolve_and_per_group_book_titles_end_to_end() {
     // exercises temporary in-transaction parent rename? Wait: g_sub_fiction has child named "Fiction"?
     // Let's create a grandchild also named "Fiction" under g_sub_fiction, and rename root "Fiction" -> "Literature" first,
     // OR add child "Fiction" under g_sub_fiction!
-    let g_grand_cmd =
-        CreateGroupCommand::new("Fiction".into(), Some(g_sub_fiction_id.clone()));
-    let g_grand_id = g_grand_cmd.id().to_owned();
-    group_cmd.create_group(g_grand_cmd).await.unwrap();
-
-    // Also place an independently archived book and independently archived subgroup inside g_sub_fiction.
-    let ind_arch_book_cmd =
-        AddBookCommand::new("Archived Inside Sub".into(), epub_hash.clone())
-            .with_group_id(Some(g_sub_fiction_id.clone()));
-    let ind_arch_book_id = ind_arch_book_cmd.id().to_owned();
-    book_cmd.add_book(ind_arch_book_cmd).await.unwrap();
-    book_cmd
-        .archive_book(ArchiveBookCommand {
-            id: ind_arch_book_id.clone(),
+    let g_grand_id = Uuid::now_v7().to_string();
+    group_cmd
+        .execute(GroupCommand::Create {
+            id: g_grand_id.clone(),
+            name: "Fiction".into(),
+            parent_id: Some(g_sub_fiction_id.clone()),
         })
         .await
         .unwrap();
 
-    let ind_arch_group_cmd =
-        CreateGroupCommand::new("Archived Sub".into(), Some(g_sub_fiction_id.clone()));
-    let ind_arch_group_id = ind_arch_group_cmd.id().to_owned();
-    group_cmd.create_group(ind_arch_group_cmd).await.unwrap();
-    let _ = group_cmd
-        .archive_group(ArchiveGroupCommand {
+    // Also place an independently archived book and independently archived subgroup inside g_sub_fiction.
+    let ind_arch_book_id = Uuid::now_v7().to_string();
+    book_cmd
+        .execute(BookCommand::Add {
+            id: ind_arch_book_id.clone(),
+            title: "Archived Inside Sub".into(),
+            file_hash: epub_hash.clone(),
+            group_id: Some(g_sub_fiction_id.clone()),
+        })
+        .await
+        .unwrap();
+    book_cmd
+        .execute(BookCommand::Archive {
+            ids: vec![ind_arch_book_id.clone()],
+        })
+        .await
+        .unwrap();
+
+    let ind_arch_group_id = Uuid::now_v7().to_string();
+    group_cmd
+        .execute(GroupCommand::Create {
+            id: ind_arch_group_id.clone(),
+            name: "Archived Sub".into(),
+            parent_id: Some(g_sub_fiction_id.clone()),
+        })
+        .await
+        .unwrap();
+    group_cmd
+        .execute(GroupCommand::Archive {
             id: ind_arch_group_id.clone(),
         })
         .await
@@ -2900,7 +2995,7 @@ async fn group_crud_uniqueness_dissolve_and_per_group_book_titles_end_to_end() {
     // Dissolving g_sub_fiction promotes same-named child g_grand ("Fiction") -> parent g_fiction ("Fiction"),
     // moves active book `sub_book_id` -> g_fiction, and re-parents independent archived items -> g_fiction.
     group_cmd
-        .dissolve_group(DissolveGroupCommand {
+        .execute(GroupCommand::Dissolve {
             id: g_sub_fiction_id.clone(),
         })
         .await
@@ -2940,28 +3035,41 @@ async fn group_crud_uniqueness_dissolve_and_per_group_book_titles_end_to_end() {
     )));
 
     // 4. Archived sibling does not block creating an active sibling with the same name!
-    let active_same_as_archived =
-        CreateGroupCommand::new("Archived Sub".into(), Some(g_fiction_id.clone()));
     group_cmd
-        .create_group(active_same_as_archived)
+        .execute(GroupCommand::Create {
+            id: Uuid::now_v7().to_string(),
+            name: "Archived Sub".into(),
+            parent_id: Some(g_fiction_id.clone()),
+        })
         .await
         .unwrap();
 
     // Dissolving g_fiction fails on SiblingNameConflict if moving active child "Fiction" would collide with root?
     // Wait: g_grand ("Fiction") under g_fiction would collide with... let's test explicit SiblingNameConflict!
-    let dup_sub_cmd = CreateGroupCommand::new("Sub".into(), Some(g_other_id.clone()));
     assert!(matches!(
-        group_cmd.create_group(dup_sub_cmd).await,
+        group_cmd
+            .execute(GroupCommand::Create {
+                id: Uuid::now_v7().to_string(),
+                name: "Sub".into(),
+                parent_id: Some(g_other_id.clone()),
+            })
+            .await,
         Err(LibraryApplicationError::Group(
             GroupApplicationError::SiblingNameConflict
         ))
     ));
-    let other_root_sub = CreateGroupCommand::new("Sub".into(), None);
-    group_cmd.create_group(other_root_sub).await.unwrap();
+    group_cmd
+        .execute(GroupCommand::Create {
+            id: Uuid::now_v7().to_string(),
+            name: "Sub".into(),
+            parent_id: None,
+        })
+        .await
+        .unwrap();
     // Now dissolving g_other would promote g_sub_other ("Sub") to root where "Sub" already exists -> SiblingNameConflict!
     assert!(matches!(
         group_cmd
-            .dissolve_group(DissolveGroupCommand {
+            .execute(GroupCommand::Dissolve {
                 id: g_other_id.clone(),
             })
             .await,
@@ -2982,7 +3090,10 @@ async fn group_crud_uniqueness_dissolve_and_per_group_book_titles_end_to_end() {
 #[tokio::test]
 async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end() {
     let dir = tempfile::tempdir().unwrap();
-    let library = LocalLibrary::open(dir.path(), None).await.unwrap();
+    let sink = RecordingInvalidationSink::default();
+    let library = LocalLibrary::open_with_invalidation_sink(dir.path(), None, sink.clone())
+        .await
+        .unwrap();
     let epub_bytes =
         fs::read(workspace_root().join("crates/core/tests/samples/sample_document.epub"))
             .expect("sample_document.epub fixture");
@@ -3005,28 +3116,61 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
     let tag_query = library.tag_query_service();
 
     // Build parent -> child -> grandchild + tag + books.
-    let parent_cmd = CreateGroupCommand::new("Parent".into(), None);
-    let parent_id = parent_cmd.id().to_owned();
-    group_cmd.create_group(parent_cmd).await.unwrap();
+    let parent_id = Uuid::now_v7().to_string();
+    group_cmd
+        .execute(GroupCommand::Create {
+            id: parent_id.clone(),
+            name: "Parent".into(),
+            parent_id: None,
+        })
+        .await
+        .unwrap();
 
-    let target_cmd = CreateGroupCommand::new("Target".into(), Some(parent_id.clone()));
-    let target_id = target_cmd.id().to_owned();
-    group_cmd.create_group(target_cmd).await.unwrap();
+    let target_id = Uuid::now_v7().to_string();
+    group_cmd
+        .execute(GroupCommand::Create {
+            id: target_id.clone(),
+            name: "Target".into(),
+            parent_id: Some(parent_id.clone()),
+        })
+        .await
+        .unwrap();
 
-    let child_cmd = CreateGroupCommand::new("Child".into(), Some(target_id.clone()));
-    let child_id = child_cmd.id().to_owned();
-    group_cmd.create_group(child_cmd).await.unwrap();
+    let child_id = Uuid::now_v7().to_string();
+    group_cmd
+        .execute(GroupCommand::Create {
+            id: child_id.clone(),
+            name: "Child".into(),
+            parent_id: Some(target_id.clone()),
+        })
+        .await
+        .unwrap();
 
-    let tag_cmd_def = DefineTagCommand::new("Topic".into(), None, "#224466".into(), false, None);
-    let tag_id = tag_cmd_def.id().to_owned();
-    tag_cmd.define_tag(tag_cmd_def).await.unwrap();
-
-    let b1_cmd = AddBookCommand::new("Book One".into(), epub_hash.clone())
-        .with_group_id(Some(target_id.clone()));
-    let b1_id = b1_cmd.id().to_owned();
-    book_cmd.add_book(b1_cmd).await.unwrap();
+    let tag_id = Uuid::now_v7().to_string();
     tag_cmd
-        .bind_book_tag(BindBookTagCommand {
+        .execute(TagCommand::Define {
+            id: tag_id.clone(),
+            name: "Topic".into(),
+            parent_id: None,
+            color: "#224466".into(),
+            allows_value: false,
+            value_regex: None,
+        })
+        .await
+        .unwrap();
+
+    let b1_id = Uuid::now_v7().to_string();
+    book_cmd
+        .execute(BookCommand::Add {
+            id: b1_id.clone(),
+            title: "Book One".into(),
+            file_hash: epub_hash.clone(),
+            group_id: Some(target_id.clone()),
+        })
+        .await
+        .unwrap();
+    tag_cmd
+        .execute(TagCommand::BindBook {
             book_id: b1_id.clone(),
             tag_id: tag_id.clone(),
             value: None,
@@ -3034,28 +3178,46 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
         .await
         .unwrap();
 
-    let b2_cmd = AddBookCommand::new("Book Two".into(), epub_hash.clone())
-        .with_group_id(Some(child_id.clone()));
-    let b2_id = b2_cmd.id().to_owned();
-    book_cmd.add_book(b2_cmd).await.unwrap();
-
-    // Pre-existing independently archived book and subgroup inside Target.
-    let b_ind_cmd = AddBookCommand::new("Independent Archived Book".into(), epub_hash.clone())
-        .with_group_id(Some(target_id.clone()));
-    let b_ind_id = b_ind_cmd.id().to_owned();
-    book_cmd.add_book(b_ind_cmd).await.unwrap();
+    let b2_id = Uuid::now_v7().to_string();
     book_cmd
-        .archive_book(ArchiveBookCommand {
-            id: b_ind_id.clone(),
+        .execute(BookCommand::Add {
+            id: b2_id.clone(),
+            title: "Book Two".into(),
+            file_hash: epub_hash.clone(),
+            group_id: Some(child_id.clone()),
         })
         .await
         .unwrap();
 
-    let g_ind_cmd = CreateGroupCommand::new("Independent Archived Subgroup".into(), Some(target_id.clone()));
-    let g_ind_id = g_ind_cmd.id().to_owned();
-    group_cmd.create_group(g_ind_cmd).await.unwrap();
-    let _ = group_cmd
-        .archive_group(ArchiveGroupCommand {
+    // Pre-existing independently archived book and subgroup inside Target.
+    let b_ind_id = Uuid::now_v7().to_string();
+    book_cmd
+        .execute(BookCommand::Add {
+            id: b_ind_id.clone(),
+            title: "Independent Archived Book".into(),
+            file_hash: epub_hash.clone(),
+            group_id: Some(target_id.clone()),
+        })
+        .await
+        .unwrap();
+    book_cmd
+        .execute(BookCommand::Archive {
+            ids: vec![b_ind_id.clone()],
+        })
+        .await
+        .unwrap();
+
+    let g_ind_id = Uuid::now_v7().to_string();
+    group_cmd
+        .execute(GroupCommand::Create {
+            id: g_ind_id.clone(),
+            name: "Independent Archived Subgroup".into(),
+            parent_id: Some(target_id.clone()),
+        })
+        .await
+        .unwrap();
+    group_cmd
+        .execute(GroupCommand::Archive {
             id: g_ind_id.clone(),
         })
         .await
@@ -3063,23 +3225,41 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
 
     // Add an undownloaded CloudSynced book into Child -> archive_group(Target) archives the whole
     // subtree regardless of local file download status!
-    let cloud_cmd = RegisterCloudBookCommand::new(
-        "Cloud Undownloaded".into(),
-        "c".repeat(64),
-        BookType::EPUB,
-        1024,
-        None,
-    )
-    .with_group_id(Some(child_id.clone()));
-    let cloud_id = cloud_cmd.id().to_owned();
-    book_cmd.register_cloud_book(cloud_cmd).await.unwrap();
+    let cloud_id = Uuid::now_v7().to_string();
+    book_cmd
+        .execute(BookCommand::RegisterCloud {
+            id: cloud_id.clone(),
+            title: "Cloud Undownloaded".into(),
+            file_hash: "c".repeat(64),
+            book_type: BookType::EPUB,
+            file_size: 1024,
+            page_count: None,
+            group_id: Some(child_id.clone()),
+            subtitle: None,
+            authors: Vec::new(),
+            publisher: None,
+            published_date: None,
+            language: None,
+            description: None,
+            identifier: None,
+        })
+        .await
+        .unwrap();
 
-    let archived_book_ids = group_cmd
-        .archive_group(ArchiveGroupCommand {
+    let _ = sink.drain();
+    group_cmd
+        .execute(GroupCommand::Archive {
             id: target_id.clone(),
         })
         .await
         .unwrap();
+    let archive_events = sink.drain();
+    let Some(LibraryInvalidation::GroupArchived {
+        book_ids: archived_book_ids,
+    }) = archive_events.last()
+    else {
+        panic!("expected GroupArchived invalidation, got {archive_events:?}");
+    };
     let archived_book_id_strs: std::collections::HashSet<String> =
         archived_book_ids.iter().map(|id| id.to_string()).collect();
     assert_eq!(archived_book_id_strs.len(), 3);
@@ -3122,7 +3302,7 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
     // Standalone restore/purge on cascade-archived child group or books must fail with *ArchivedWith*.
     assert!(matches!(
         group_cmd
-            .restore_group(RestoreGroupCommand {
+            .execute(GroupCommand::Restore {
                 id: child_id.clone(),
             })
             .await,
@@ -3132,7 +3312,7 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
     ));
     assert!(matches!(
         group_cmd
-            .purge_archived_groups(PurgeArchivedGroupsCommand {
+            .execute(GroupCommand::PurgeArchived {
                 ids: vec![child_id.clone()],
             })
             .await,
@@ -3142,7 +3322,7 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
     ));
     assert!(matches!(
         book_cmd
-            .restore_book(RestoreBookCommand { id: b1_id.clone() })
+            .execute(BookCommand::Restore { id: b1_id.clone() })
             .await,
         Err(LibraryApplicationError::Book(
             BookApplicationError::ArchivedWithGroup
@@ -3150,7 +3330,7 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
     ));
     assert!(matches!(
         book_cmd
-            .purge_archived_books(PurgeArchivedBooksCommand {
+            .execute(BookCommand::PurgeArchived {
                 ids: vec![b1_id.clone()],
             })
             .await,
@@ -3162,17 +3342,23 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
     // Dissolve Parent while Target is archived, then create a root group named "Target" so
     // restore_group falls back to root AND auto-suffixes to "Target (1)"!
     group_cmd
-        .dissolve_group(DissolveGroupCommand {
+        .execute(GroupCommand::Dissolve {
             id: parent_id.clone(),
         })
         .await
         .unwrap();
-    let colliding_root_cmd = CreateGroupCommand::new("Target".into(), None);
-    let colliding_root_id = colliding_root_cmd.id().to_owned();
-    group_cmd.create_group(colliding_root_cmd).await.unwrap();
+    let colliding_root_id = Uuid::now_v7().to_string();
+    group_cmd
+        .execute(GroupCommand::Create {
+            id: colliding_root_id.clone(),
+            name: "Target".into(),
+            parent_id: None,
+        })
+        .await
+        .unwrap();
 
     group_cmd
-        .restore_group(RestoreGroupCommand {
+        .execute(GroupCommand::Restore {
             id: target_id.clone(),
         })
         .await
@@ -3202,7 +3388,7 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
 
     // Independent archived book b_ind was in Target; Target is now Active -> restoring b_ind restores into Target!
     book_cmd
-        .restore_book(RestoreBookCommand {
+        .execute(BookCommand::Restore {
             id: b_ind_id.clone(),
         })
         .await
@@ -3216,19 +3402,19 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
 
     // Archive b_ind again, then archive Target again, then restore b_ind while Target is archived -> falls back to root!
     book_cmd
-        .archive_book(ArchiveBookCommand {
-            id: b_ind_id.clone(),
+        .execute(BookCommand::Archive {
+            ids: vec![b_ind_id.clone()],
         })
         .await
         .unwrap();
-    let _ = group_cmd
-        .archive_group(ArchiveGroupCommand {
+    group_cmd
+        .execute(GroupCommand::Archive {
             id: target_id.clone(),
         })
         .await
         .unwrap();
     book_cmd
-        .restore_book(RestoreBookCommand {
+        .execute(BookCommand::Restore {
             id: b_ind_id.clone(),
         })
         .await
@@ -3240,15 +3426,19 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
         .unwrap();
     assert_eq!(b_ind_fallback.group_id, None);
 
-    // Archive b_ind into Target before purging Target, wait: archive b_ind while in colliding_root_id,
-    // actually let's test purge_archived_groups leaves independent archived g_ind intact with parent_id = None!
-    let purged_book_ids = group_cmd
-        .purge_archived_groups(PurgeArchivedGroupsCommand {
+    // Verify purge_archived_groups leaves independent archived g_ind intact with parent_id = None!
+    let _ = sink.drain();
+    group_cmd
+        .execute(GroupCommand::PurgeArchived {
             ids: vec![target_id.clone()],
         })
         .await
         .unwrap();
-    assert_eq!(purged_book_ids.len(), 3);
+    let purge_events = sink.drain();
+    assert!(matches!(
+        purge_events.as_slice(),
+        [LibraryInvalidation::ArchivedGroupsPurged { book_ids, .. }] if book_ids.len() == 3
+    ));
 
     // g_ind MUST survive purge of Target with parent_id = None, and Target/Child/b1/b2 are gone!
     let recycled_after_purge = book_query.project_archived_items().await.unwrap();
@@ -3260,31 +3450,55 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
     assert_eq!(surviving_g_ind.parent_id, None);
 
     // Clean up g_ind and verify move_books_to_group batch conflict rollback & idempotency.
-    assert!(group_cmd
-        .purge_archived_groups(PurgeArchivedGroupsCommand {
+    let _ = sink.drain();
+    group_cmd
+        .execute(GroupCommand::PurgeArchived {
             ids: vec![g_ind_id],
         })
         .await
-        .unwrap()
-        .is_empty());
+        .unwrap();
+    let clean_purge_events = sink.drain();
+    assert!(matches!(
+        clean_purge_events.as_slice(),
+        [LibraryInvalidation::ArchivedGroupsPurged { book_ids, .. }] if book_ids.is_empty()
+    ));
 
     // Batch move_books_to_group: two books with same title in different groups cannot both move to colliding_root_id.
-    let dup_a_cmd = AddBookCommand::new("Batch Title".into(), epub_hash.clone());
-    let dup_a_id = dup_a_cmd.id().to_owned();
-    book_cmd.add_book(dup_a_cmd).await.unwrap();
+    let dup_a_id = Uuid::now_v7().to_string();
+    book_cmd
+        .execute(BookCommand::Add {
+            id: dup_a_id.clone(),
+            title: "Batch Title".into(),
+            file_hash: epub_hash.clone(),
+            group_id: None,
+        })
+        .await
+        .unwrap();
 
-    let extra_group_cmd = CreateGroupCommand::new("Extra".into(), None);
-    let extra_group_id = extra_group_cmd.id().to_owned();
-    group_cmd.create_group(extra_group_cmd).await.unwrap();
+    let extra_group_id = Uuid::now_v7().to_string();
+    group_cmd
+        .execute(GroupCommand::Create {
+            id: extra_group_id.clone(),
+            name: "Extra".into(),
+            parent_id: None,
+        })
+        .await
+        .unwrap();
 
-    let dup_b_cmd = AddBookCommand::new("Batch Title".into(), epub_hash.clone())
-        .with_group_id(Some(extra_group_id.clone()));
-    let dup_b_id = dup_b_cmd.id().to_owned();
-    book_cmd.add_book(dup_b_cmd).await.unwrap();
+    let dup_b_id = Uuid::now_v7().to_string();
+    book_cmd
+        .execute(BookCommand::Add {
+            id: dup_b_id.clone(),
+            title: "Batch Title".into(),
+            file_hash: epub_hash.clone(),
+            group_id: Some(extra_group_id.clone()),
+        })
+        .await
+        .unwrap();
 
     assert!(matches!(
         book_cmd
-            .move_books_to_group(MoveBooksToGroupCommand {
+            .execute(BookCommand::MoveToGroup {
                 book_ids: vec![dup_a_id.clone(), dup_b_id.clone()],
                 group_id: Some(colliding_root_id.clone()),
             })
@@ -3295,7 +3509,7 @@ async fn group_archive_restore_purge_and_standalone_book_group_rules_end_to_end(
     ));
     // Verify neither book moved on rollback, and idempotent move succeeds cleanly.
     book_cmd
-        .move_books_to_group(MoveBooksToGroupCommand {
+        .execute(BookCommand::MoveToGroup {
             book_ids: vec![dup_a_id.clone()],
             group_id: None,
         })

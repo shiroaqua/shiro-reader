@@ -10,18 +10,12 @@ use uuid::Uuid;
 use crate::{
     application::library::{
         book::{
-            commands::{
-                AddBookCommand, AddBookmarkCommand, AddHighlightCommand, ArchiveBookCommand,
-                ArchiveBooksCommand, ChangeBookmarkLabelCommand, ClearBookmarkLabelCommand,
-                EditBookMetadataCommand, MarkBookCloudSyncedCommand, MarkBookLocalOnlyCommand,
-                MoveBooksToGroupCommand, PurgeArchivedBooksCommand, RegisterCloudBookCommand,
-                RemoveBookmarkCommand, RemoveHighlightCommand, RenameBookCommand,
-                RestoreBookCommand, RestyleHighlightCommand,
-            },
+            commands::BookCommand,
             dto::{
                 ArchivedBookDto, ArchivedItemDto, BookDetailDto, BookFileDescriptor,
-                BookMetadataOutput, BookNavigationOutput, BookSummaryDto, BookmarkOutput,
-                HighlightAppearanceDto, HighlightOutput, HighlightStyleDto,
+                BookMetadataOutput, BookNavigationOutput, BookSummaryDto, BookmarkLocatorDto,
+                BookmarkOutput, HighlightAppearanceDto, HighlightLocatorDto, HighlightOutput,
+                HighlightStyleDto,
             },
             errors::{BookApplicationError, BookmarkApplicationError, HighlightApplicationError},
             file::{errors::BookFileApplicationError, service::BookFileService},
@@ -46,7 +40,7 @@ use crate::{
             value_objects::{
                 BookAuthor, BookDescription, BookHash, BookId, BookIdentifier, BookLanguage,
                 BookPublishedDate, BookPublisher, BookStatus, BookSubtitle, BookSyncState,
-                BookTitle, BookmarkId, BookmarkLabel,
+                BookTitle, BookType, BookmarkId, BookmarkLabel,
             },
         },
         group::{
@@ -147,11 +141,39 @@ where
     F: BookFileStore,
     S: InvalidationSink,
 {
-    pub async fn add_book(&self, command: AddBookCommand) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        let title = BookTitle::parse(command.title)?;
-        let group_id = command.group_id.map(GroupId::parse).transpose()?;
-        let hash = self.bookfile.parse_existing_hash(&command.file_hash)?;
+    pub async fn execute(&self, command: BookCommand) -> Result<(), LibraryApplicationError> {
+        match command {
+            BookCommand::Add { id, title, file_hash, group_id } => self.add_book(id, title, file_hash, group_id).await,
+            BookCommand::RegisterCloud { id, title, file_hash, book_type, file_size, page_count, group_id, subtitle, authors, publisher, published_date, language, description, identifier } => self.register_cloud_book(id, title, file_hash, book_type, file_size, page_count, group_id, subtitle, authors, publisher, published_date, language, description, identifier).await,
+            BookCommand::MoveToGroup { book_ids, group_id } => self.move_books_to_group(book_ids, group_id).await,
+            BookCommand::MarkCloudSynced { id } => self.mark_book_cloud_synced(id).await,
+            BookCommand::MarkLocalOnly { id } => self.mark_book_local_only(id).await,
+            BookCommand::Archive { ids } => self.archive_books(ids).await,
+            BookCommand::Restore { id } => self.restore_book(id).await,
+            BookCommand::PurgeArchived { ids } => self.purge_archived_books(ids).await,
+            BookCommand::Rename { id, title } => self.rename_book(id, title).await,
+            BookCommand::EditMetadata { id, subtitle, authors, publisher, published_date, language, description, identifier } => self.edit_book_metadata(id, subtitle, authors, publisher, published_date, language, description, identifier).await,
+            BookCommand::AddBookmark { id, book_id, locator, progression, label } => self.add_bookmark(id, book_id, locator, progression, label).await,
+            BookCommand::ChangeBookmarkLabel { book_id, bookmark_id, label } => self.change_bookmark_label(book_id, bookmark_id, label).await,
+            BookCommand::ClearBookmarkLabel { book_id, bookmark_id } => self.clear_bookmark_label(book_id, bookmark_id).await,
+            BookCommand::RemoveBookmark { book_id, bookmark_id } => self.remove_bookmark(book_id, bookmark_id).await,
+            BookCommand::AddHighlight { id, book_id, locator, progression, quote, appearance } => self.add_highlight(id, book_id, locator, progression, quote, appearance).await,
+            BookCommand::RestyleHighlight { book_id, highlight_id, appearance } => self.restyle_highlight(book_id, highlight_id, appearance).await,
+            BookCommand::RemoveHighlight { book_id, highlight_id } => self.remove_highlight(book_id, highlight_id).await,
+        }
+    }
+
+    async fn add_book(
+        &self,
+        id: String,
+        title: String,
+        file_hash: String,
+        group_id: Option<String>,
+    ) -> Result<(), LibraryApplicationError> {
+        let id = BookId::parse(id)?;
+        let title = BookTitle::parse(title)?;
+        let group_id = group_id.map(GroupId::parse).transpose()?;
+        let hash = self.bookfile.parse_existing_hash(&file_hash)?;
         let file_metadata = self
             .bookfile
             .get_book_file_metadata(&hash)
@@ -200,38 +222,46 @@ where
         Ok(())
     }
 
-    pub async fn register_cloud_book(
+    #[allow(clippy::too_many_arguments)]
+    async fn register_cloud_book(
         &self,
-        command: RegisterCloudBookCommand,
+        id: String,
+        title: String,
+        file_hash: String,
+        book_type: BookType,
+        file_size: u64,
+        page_count: Option<u32>,
+        group_id: Option<String>,
+        subtitle: Option<String>,
+        authors: Vec<String>,
+        publisher: Option<String>,
+        published_date: Option<String>,
+        language: Option<String>,
+        description: Option<String>,
+        identifier: Option<String>,
     ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        let title = BookTitle::parse(command.title)?;
-        let group_id = command.group_id.map(GroupId::parse).transpose()?;
-        let hash = Hash::from_hex(&command.file_hash)
+        let id = BookId::parse(id)?;
+        let title = BookTitle::parse(title)?;
+        let group_id = group_id.map(GroupId::parse).transpose()?;
+        let hash = Hash::from_hex(&file_hash)
             .map_err(|_| BookFileApplicationError::InvalidHashFormat)?;
-        let subtitle = command.subtitle.map(BookSubtitle::parse).transpose()?;
-        let authors = if command.authors.is_empty() {
+        let subtitle = subtitle.map(BookSubtitle::parse).transpose()?;
+        let authors = if authors.is_empty() {
             Vec::new()
         } else {
-            BookAuthor::parse_list(command.authors)?
+            BookAuthor::parse_list(authors)?
         };
-        let publisher = command.publisher.map(BookPublisher::parse).transpose()?;
-        let published_date = command
-            .published_date
+        let publisher = publisher.map(BookPublisher::parse).transpose()?;
+        let published_date = published_date
             .as_deref()
             .map(BookPublishedDate::parse)
             .transpose()?;
-        let language = command
-            .language
+        let language = language
             .as_deref()
             .map(BookLanguage::parse)
             .transpose()?;
-        let description = command
-            .description
-            .map(BookDescription::parse)
-            .transpose()?;
-        let identifier = command
-            .identifier
+        let description = description.map(BookDescription::parse).transpose()?;
+        let identifier = identifier
             .as_deref()
             .map(BookIdentifier::parse)
             .transpose()?;
@@ -240,8 +270,8 @@ where
             id.clone(),
             title,
             BookHash::new(hash),
-            command.book_type,
-            command.file_size,
+            book_type,
+            file_size,
             BookSyncState::CloudSynced,
             group_id.clone(),
         );
@@ -254,7 +284,7 @@ where
             language,
             description,
             identifier,
-            command.page_count,
+            page_count,
         );
 
         let mut repository = self.repository.clone();
@@ -278,19 +308,20 @@ where
         Ok(())
     }
 
-    pub async fn move_books_to_group(
+    async fn move_books_to_group(
         &self,
-        command: MoveBooksToGroupCommand,
+        book_ids: Vec<String>,
+        group_id: Option<String>,
     ) -> Result<(), LibraryApplicationError> {
-        let mut seen = HashSet::with_capacity(command.book_ids.len());
-        let mut unique_ids = Vec::with_capacity(command.book_ids.len());
-        for raw in &command.book_ids {
+        let mut seen = HashSet::with_capacity(book_ids.len());
+        let mut unique_ids = Vec::with_capacity(book_ids.len());
+        for raw in &book_ids {
             let id = BookId::parse(raw)?;
             if seen.insert(id.clone()) {
                 unique_ids.push(id);
             }
         }
-        let target_group_id = command.group_id.map(GroupId::parse).transpose()?;
+        let target_group_id = group_id.map(GroupId::parse).transpose()?;
 
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
@@ -352,11 +383,8 @@ where
         Ok(())
     }
 
-    pub async fn mark_book_cloud_synced(
-        &self,
-        command: MarkBookCloudSyncedCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
+    async fn mark_book_cloud_synced(&self, id: String) -> Result<(), LibraryApplicationError> {
+        let id = BookId::parse(id)?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
         let mut book = tx.find_by_id(&id).await?;
@@ -371,11 +399,8 @@ where
         Ok(())
     }
 
-    pub async fn mark_book_local_only(
-        &self,
-        command: MarkBookLocalOnlyCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
+    async fn mark_book_local_only(&self, id: String) -> Result<(), LibraryApplicationError> {
+        let id = BookId::parse(id)?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
         let mut book = tx.find_by_id(&id).await?;
@@ -390,22 +415,8 @@ where
         Ok(())
     }
 
-    pub async fn archive_book(
-        &self,
-        command: ArchiveBookCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        self.archive_books(ArchiveBooksCommand {
-            ids: vec![command.id],
-        })
-        .await
-    }
-
-    pub async fn archive_books(
-        &self,
-        command: ArchiveBooksCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let ids = command
-            .ids
+    async fn archive_books(&self, raw_ids: Vec<String>) -> Result<(), LibraryApplicationError> {
+        let ids = raw_ids
             .iter()
             .map(BookId::parse)
             .collect::<Result<Vec<_>, _>>()?;
@@ -452,11 +463,8 @@ where
         Ok(())
     }
 
-    pub async fn restore_book(
-        &self,
-        command: RestoreBookCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
+    async fn restore_book(&self, id: String) -> Result<(), LibraryApplicationError> {
+        let id = BookId::parse(id)?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
         let mut book = tx.find_by_id(&id).await?;
@@ -496,13 +504,13 @@ where
         Ok(())
     }
 
-    pub async fn purge_archived_books(
+    async fn purge_archived_books(
         &self,
-        command: PurgeArchivedBooksCommand,
+        raw_ids: Vec<String>,
     ) -> Result<(), LibraryApplicationError> {
-        let mut seen = HashSet::with_capacity(command.ids.len());
-        let mut ids = Vec::with_capacity(command.ids.len());
-        for raw in &command.ids {
+        let mut seen = HashSet::with_capacity(raw_ids.len());
+        let mut ids = Vec::with_capacity(raw_ids.len());
+        for raw in &raw_ids {
             let id = BookId::parse(raw)?;
             if seen.insert(id.clone()) {
                 ids.push(id);
@@ -534,12 +542,9 @@ where
         Ok(())
     }
 
-    pub async fn rename_book(
-        &self,
-        command: RenameBookCommand,
-    ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        let new_title = BookTitle::parse(command.title)?;
+    async fn rename_book(&self, id: String, title: String) -> Result<(), LibraryApplicationError> {
+        let id = BookId::parse(id)?;
+        let new_title = BookTitle::parse(title)?;
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
         let mut book = tx.find_by_id(&id).await?;
@@ -551,23 +556,31 @@ where
         Ok(())
     }
 
-    pub async fn edit_book_metadata(
+    #[allow(clippy::too_many_arguments)]
+    async fn edit_book_metadata(
         &self,
-        command: EditBookMetadataCommand,
+        id: String,
+        subtitle: String,
+        authors: Vec<String>,
+        publisher: String,
+        published_date: String,
+        language: String,
+        description: String,
+        identifier: String,
     ) -> Result<(), LibraryApplicationError> {
-        let id = BookId::parse(command.id)?;
-        let subtitle = parse_optional_metadata(command.subtitle, BookSubtitle::parse)?;
-        let authors = if command.authors.is_empty() {
+        let id = BookId::parse(id)?;
+        let subtitle = parse_optional_metadata(subtitle, BookSubtitle::parse)?;
+        let authors = if authors.is_empty() {
             Vec::new()
         } else {
-            BookAuthor::parse_list(command.authors)?
+            BookAuthor::parse_list(authors)?
         };
-        let publisher = parse_optional_metadata(command.publisher, BookPublisher::parse)?;
+        let publisher = parse_optional_metadata(publisher, BookPublisher::parse)?;
         let published_date =
-            parse_optional_metadata(command.published_date, BookPublishedDate::parse)?;
-        let language = parse_optional_metadata(command.language, BookLanguage::parse)?;
-        let description = parse_optional_metadata(command.description, BookDescription::parse)?;
-        let identifier = parse_optional_metadata(command.identifier, BookIdentifier::parse)?;
+            parse_optional_metadata(published_date, BookPublishedDate::parse)?;
+        let language = parse_optional_metadata(language, BookLanguage::parse)?;
+        let description = parse_optional_metadata(description, BookDescription::parse)?;
+        let identifier = parse_optional_metadata(identifier, BookIdentifier::parse)?;
 
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
@@ -594,15 +607,19 @@ where
         Ok(())
     }
 
-    pub async fn add_bookmark(
+    async fn add_bookmark(
         &self,
-        command: AddBookmarkCommand,
+        id: String,
+        book_id: String,
+        locator: BookmarkLocatorDto,
+        progression: Option<f64>,
+        label: Option<String>,
     ) -> Result<(), LibraryApplicationError> {
-        let id = BookmarkId::parse(command.id)?;
-        let book_id = BookId::parse(command.book_id)?;
-        let locator = command.locator.try_into_domain()?;
-        let progression = command.progression.map(BookProgression::new).transpose()?;
-        let label = command.label.map(BookmarkLabel::parse).transpose()?;
+        let id = BookmarkId::parse(id)?;
+        let book_id = BookId::parse(book_id)?;
+        let locator = locator.try_into_domain()?;
+        let progression = progression.map(BookProgression::new).transpose()?;
+        let label = label.map(BookmarkLabel::parse).transpose()?;
 
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
@@ -634,32 +651,36 @@ where
         Ok(())
     }
 
-    pub async fn change_bookmark_label(
+    async fn change_bookmark_label(
         &self,
-        command: ChangeBookmarkLabelCommand,
+        book_id: String,
+        bookmark_id: String,
+        label: String,
     ) -> Result<(), LibraryApplicationError> {
-        let book_id = BookId::parse(command.book_id)?;
-        let bookmark_id = BookmarkId::parse(command.bookmark_id)?;
-        let label = BookmarkLabel::parse(command.label)?;
+        let book_id = BookId::parse(book_id)?;
+        let bookmark_id = BookmarkId::parse(bookmark_id)?;
+        let label = BookmarkLabel::parse(label)?;
         self.mutate_bookmark_label(book_id, &bookmark_id, Some(label))
             .await
     }
 
-    pub async fn clear_bookmark_label(
+    async fn clear_bookmark_label(
         &self,
-        command: ClearBookmarkLabelCommand,
+        book_id: String,
+        bookmark_id: String,
     ) -> Result<(), LibraryApplicationError> {
-        let book_id = BookId::parse(command.book_id)?;
-        let bookmark_id = BookmarkId::parse(command.bookmark_id)?;
+        let book_id = BookId::parse(book_id)?;
+        let bookmark_id = BookmarkId::parse(bookmark_id)?;
         self.mutate_bookmark_label(book_id, &bookmark_id, None).await
     }
 
-    pub async fn remove_bookmark(
+    async fn remove_bookmark(
         &self,
-        command: RemoveBookmarkCommand,
+        book_id: String,
+        bookmark_id: String,
     ) -> Result<(), LibraryApplicationError> {
-        let book_id = BookId::parse(command.book_id)?;
-        let bookmark_id = BookmarkId::parse(command.bookmark_id)?;
+        let book_id = BookId::parse(book_id)?;
+        let bookmark_id = BookmarkId::parse(bookmark_id)?;
 
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
@@ -704,16 +725,21 @@ where
         Ok(())
     }
 
-    pub async fn add_highlight(
+    async fn add_highlight(
         &self,
-        command: AddHighlightCommand,
+        id: String,
+        book_id: String,
+        locator: HighlightLocatorDto,
+        progression: Option<f64>,
+        quote: String,
+        appearance: HighlightAppearanceDto,
     ) -> Result<(), LibraryApplicationError> {
-        let id = BookSpanId::parse(command.id)?;
-        let book_id = BookId::parse(command.book_id)?;
-        let locator = command.locator.try_into_domain()?;
-        let progression = command.progression.map(BookProgression::new).transpose()?;
-        let quote = SpanQuote::parse(command.quote)?;
-        let appearance = command.appearance.try_into_domain()?;
+        let id = BookSpanId::parse(id)?;
+        let book_id = BookId::parse(book_id)?;
+        let locator = locator.try_into_domain()?;
+        let progression = progression.map(BookProgression::new).transpose()?;
+        let quote = SpanQuote::parse(quote)?;
+        let appearance = appearance.try_into_domain()?;
 
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
@@ -761,13 +787,15 @@ where
         Ok(())
     }
 
-    pub async fn restyle_highlight(
+    async fn restyle_highlight(
         &self,
-        command: RestyleHighlightCommand,
+        book_id: String,
+        highlight_id: String,
+        appearance: HighlightAppearanceDto,
     ) -> Result<(), LibraryApplicationError> {
-        let book_id = BookId::parse(command.book_id)?;
-        let span_id = BookSpanId::parse(command.highlight_id)?;
-        let new_appearance = command.appearance.try_into_domain()?;
+        let book_id = BookId::parse(book_id)?;
+        let span_id = BookSpanId::parse(highlight_id)?;
+        let new_appearance = appearance.try_into_domain()?;
 
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
@@ -803,12 +831,13 @@ where
         Ok(())
     }
 
-    pub async fn remove_highlight(
+    async fn remove_highlight(
         &self,
-        command: RemoveHighlightCommand,
+        book_id: String,
+        highlight_id: String,
     ) -> Result<(), LibraryApplicationError> {
-        let book_id = BookId::parse(command.book_id)?;
-        let span_id = BookSpanId::parse(command.highlight_id)?;
+        let book_id = BookId::parse(book_id)?;
+        let span_id = BookSpanId::parse(highlight_id)?;
 
         let mut repository = self.repository.clone();
         let mut tx = repository.begin_transaction().await?;
