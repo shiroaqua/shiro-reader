@@ -374,7 +374,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building ShiroReader desktop client");
 
-    app.run(|app_handle, event| {
+    fn handle_run_event(app_handle: &AppHandle, event: RunEvent) {
         if let RunEvent::Exit = event {
             let state = app_handle.state::<ClientAppState>();
             state
@@ -382,7 +382,32 @@ pub fn run() {
                 .close_all_windows_sync(app_handle, &state.runtime);
             tauri::async_runtime::block_on(state.runtime.shutdown());
         }
-    });
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        use std::io::Write;
+
+        let exit_code = app.run_return(handle_run_event);
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+
+        // Tauri's `App::run` finishes with `std::process::exit` inside `tao` on
+        // Android, running libc `atexit` C++ static destructors (including
+        // `libhwui`'s `CommonPool` mutex) while HWUI worker threads are still
+        // waiting on it, causing a Bionic FORTIFY SIGABRT crash. At this point
+        // `RunEvent::Exit` and Tauri's `cleanup_before_exit()` have already
+        // completed, so terminate via `_exit` directly.
+        unsafe extern "C" {
+            fn _exit(status: std::ffi::c_int) -> !;
+        }
+        unsafe { _exit(exit_code) };
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        app.run(handle_run_event);
+    }
 }
 
 #[cfg(test)]

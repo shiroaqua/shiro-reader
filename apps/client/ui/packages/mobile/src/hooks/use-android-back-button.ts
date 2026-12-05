@@ -14,7 +14,20 @@ export function useAndroidBackButton() {
       try {
         if (platform() !== "android") return
         const registered = await onBackButtonPress(() => {
-          if (!dispatchBack()) void exit(0)
+          if (dispatchBack()) return
+          const androidBridge =
+            typeof window !== "undefined"
+              ? window.__SHIRO_ANDROID_READER__
+              : undefined
+          if (typeof androidBridge?.moveTaskToBack === "function") {
+            try {
+              androidBridge.moveTaskToBack()
+              return
+            } catch {
+              // Fall back to Tauri exit if the Android bridge call fails.
+            }
+          }
+          void exit(0)
         })
         if (disposed) void registered.unregister()
         else listener = registered

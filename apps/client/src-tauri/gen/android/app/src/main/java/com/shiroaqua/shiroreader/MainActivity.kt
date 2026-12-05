@@ -329,6 +329,15 @@ class MainActivity : TauriActivity() {
         false
       }
     }
+
+    @JavascriptInterface
+    fun moveTaskToBack() {
+      runOnUiThread {
+        if (!isFinishing && !isDestroyed) {
+          this@MainActivity.moveTaskToBack(true)
+        }
+      }
+    }
   }
 
   private inner class HeadlessFloatingActionMode(

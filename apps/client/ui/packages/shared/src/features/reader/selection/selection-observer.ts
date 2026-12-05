@@ -20,6 +20,7 @@ export interface ShiroAndroidReaderBridge {
     backgroundColorHex: string
   ) => void
   openExternalUrl?: (url: string) => boolean
+  moveTaskToBack?: () => void
 }
 
 declare global {

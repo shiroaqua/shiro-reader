@@ -42,21 +42,70 @@ describe("useBackHandler and useAndroidBackButton", () => {
       expect(tauriTestHost.backListenerCount()).toBe(0)
     })
 
-    it("consumes handled back presses and exits app when stack is empty", async () => {
-      tauriTestHost.setPlatform("android")
-      renderHook(() => useAndroidBackButton())
+    it("consumes handled back presses and moves task to back when stack is empty", async () => {
+      const prevBridge = window.__SHIRO_ANDROID_READER__
+      const moveTaskToBack = vi.fn()
+      window.__SHIRO_ANDROID_READER__ = {
+        setSuppressSelectionMenu: vi.fn(),
+        moveTaskToBack,
+      }
 
-      await waitFor(() => {
-        expect(tauriTestHost.backListenerCount()).toBe(1)
-      })
+      try {
+        tauriTestHost.setPlatform("android")
+        renderHook(() => useAndroidBackButton())
 
-      const unsub = registerBackHandler(BACK_PRIORITY.navigation, () => true)
-      tauriTestHost.triggerAndroidBack()
-      expect(tauriTestHost.exitCalls).toEqual([])
+        await waitFor(() => {
+          expect(tauriTestHost.backListenerCount()).toBe(1)
+        })
 
-      unsub()
-      tauriTestHost.triggerAndroidBack()
-      expect(tauriTestHost.exitCalls).toEqual([0])
+        const unsub = registerBackHandler(BACK_PRIORITY.navigation, () => true)
+        tauriTestHost.triggerAndroidBack()
+        expect(moveTaskToBack).not.toHaveBeenCalled()
+        expect(tauriTestHost.exitCalls).toEqual([])
+
+        unsub()
+        tauriTestHost.triggerAndroidBack()
+        expect(moveTaskToBack).toHaveBeenCalledTimes(1)
+        expect(tauriTestHost.exitCalls).toEqual([])
+      } finally {
+        if (prevBridge === undefined) {
+          delete window.__SHIRO_ANDROID_READER__
+        } else {
+          window.__SHIRO_ANDROID_READER__ = prevBridge
+        }
+      }
+    })
+
+    it("falls back to exiting app when Android moveTaskToBack bridge is unavailable or throws", async () => {
+      const prevBridge = window.__SHIRO_ANDROID_READER__
+      delete window.__SHIRO_ANDROID_READER__
+
+      try {
+        tauriTestHost.setPlatform("android")
+        renderHook(() => useAndroidBackButton())
+
+        await waitFor(() => {
+          expect(tauriTestHost.backListenerCount()).toBe(1)
+        })
+
+        tauriTestHost.triggerAndroidBack()
+        expect(tauriTestHost.exitCalls).toEqual([0])
+
+        window.__SHIRO_ANDROID_READER__ = {
+          setSuppressSelectionMenu: vi.fn(),
+          moveTaskToBack: () => {
+            throw new Error("bridge failed")
+          },
+        }
+        tauriTestHost.triggerAndroidBack()
+        expect(tauriTestHost.exitCalls).toEqual([0, 0])
+      } finally {
+        if (prevBridge === undefined) {
+          delete window.__SHIRO_ANDROID_READER__
+        } else {
+          window.__SHIRO_ANDROID_READER__ = prevBridge
+        }
+      }
     })
 
     it("unregisters listener immediately if unmounted before async registration finishes", async () => {
