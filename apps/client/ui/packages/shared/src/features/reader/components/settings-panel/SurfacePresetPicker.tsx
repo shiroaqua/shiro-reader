@@ -33,7 +33,7 @@ export function SurfacePresetPicker({
   const { t } = useTranslation()
 
   return (
-    <div className="grid grid-cols-3 gap-2">
+    <div className="grid grid-cols-2 gap-2.5">
       {READER_SURFACE_PRESETS.map((preset) => {
         const palette = resolveSurfacePalette(preset, appTheme)
         const selected = value === preset
@@ -41,22 +41,34 @@ export function SurfacePresetPicker({
           <Toggle
             key={preset}
             type="button"
-            variant="soft"
+            variant="ghost"
             size="sm"
             pressed={selected}
             onPressedChange={() => onChange(preset)}
-            className="min-w-0 justify-start gap-2 bg-card px-2 font-normal data-pressed:font-medium in-data-[dark-surface=true]:bg-background"
+            className="h-auto min-w-0 flex-col items-stretch gap-1.5 rounded-xl p-1.5 font-normal hover:bg-muted/70 data-pressed:bg-secondary/60 data-pressed:font-medium data-pressed:ring-2 data-pressed:ring-primary/50 pointer-coarse:h-auto in-data-[dark-surface=true]:hover:bg-background/60 in-data-[dark-surface=true]:data-pressed:bg-background"
           >
             <span
-              className="flex size-4 shrink-0 items-center justify-center rounded-full ring-1 ring-foreground/15"
+              className="relative flex h-12 w-full items-start justify-end rounded-lg p-1.5 ring-1 ring-foreground/15"
               style={{
                 backgroundColor: palette.backgroundHex,
                 color: palette.foregroundHex,
               }}
             >
-              {selected && <Check className="size-2.5" aria-hidden="true" />}
+              {selected && (
+                <span
+                  className="flex size-4 items-center justify-center rounded-full"
+                  style={{
+                    backgroundColor: palette.foregroundHex,
+                    color: palette.backgroundHex,
+                  }}
+                >
+                  <Check className="size-2.5" strokeWidth={3} aria-hidden="true" />
+                </span>
+              )}
             </span>
-            <span className="truncate">{t(SURFACE_LABEL_KEYS[preset])}</span>
+            <span className="truncate text-center text-xs">
+              {t(SURFACE_LABEL_KEYS[preset])}
+            </span>
           </Toggle>
         )
       })}

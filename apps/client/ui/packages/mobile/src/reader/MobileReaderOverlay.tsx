@@ -484,7 +484,7 @@ function MobileReaderOverlayContent({
             colorScheme: compiledStyle.isDarkSurface ? "dark" : "light",
           }}
           data-dark-surface={compiledStyle.isDarkSurface ? "true" : "false"}
-          className="max-h-[45dvh] gap-0 overflow-hidden rounded-t-2xl pb-[max(0.75rem,var(--shiro-safe-bottom,env(safe-area-inset-bottom,0px)))]"
+          className="max-h-[45dvh] gap-0 overflow-hidden rounded-t-2xl bg-sidebar text-sidebar-foreground pb-[max(0.75rem,var(--shiro-safe-bottom,env(safe-area-inset-bottom,0px)))]"
         >
           <div
             aria-hidden="true"
@@ -496,11 +496,12 @@ function MobileReaderOverlayContent({
             isMobile={true}
             surfaceCssVars={compiledStyle.viewportCssVars}
             isDarkSurface={compiledStyle.isDarkSurface}
-            titleElement={
-              <SheetTitle className="text-base font-semibold">
-                {t("local.reader.settings.title")}
+            onClose={() => setSettingsOpen(false)}
+            renderTitle={(title) => (
+              <SheetTitle className="max-w-full truncate text-sm font-semibold">
+                {title}
               </SheetTitle>
-            }
+            )}
             className="min-h-0 flex-1"
           />
         </SheetContent>

@@ -276,7 +276,7 @@ export function compileReaderStyle(
         : {
             "--background": palette.backgroundHex,
             "--foreground": palette.foregroundHex,
-            "--card": palette.chromeBgHex,
+            "--card": palette.backgroundHex,
             "--card-foreground": palette.foregroundHex,
             "--popover": palette.chromeBgHex,
             "--popover-foreground": palette.foregroundHex,

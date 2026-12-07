@@ -429,7 +429,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
       opened[0]!.params.events.onViewportTap(0.5, 0.5)
     })
     await user.click(screen.getByRole("button", { name: /Reader Settings|阅读设置/i }))
-    await screen.findByText(/Global Defaults|全局默认/i)
+    await screen.findByRole("tab", { name: /^(Font|字体)$/i })
 
     // Open nested FontPickerModal from Settings Sheet
     await user.click(
@@ -446,7 +446,9 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
         screen.queryByRole("button", { name: /Import Font|导入字体/i })
       ).not.toBeInTheDocument()
     })
-    expect(screen.getByText(/Global Defaults|全局默认/i)).toBeInTheDocument()
+    expect(
+      screen.getByRole("tab", { name: /^(Font|字体)$/i })
+    ).toBeInTheDocument()
 
     // 2nd Android back: closes Settings Sheet while reader overlay stays open
     act(() => {
@@ -454,7 +456,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
     })
     await waitFor(() => {
       expect(
-        screen.queryByText(/Global Defaults|全局默认/i)
+        screen.queryByRole("tab", { name: /^(Font|字体)$/i })
       ).not.toBeInTheDocument()
     })
     expect(mobileReaderStore.getSnapshot().isOpen).toBe(true)
@@ -616,7 +618,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
     await user.click(
       screen.getByRole("button", { name: /Reader Settings|阅读设置/i })
     )
-    await screen.findByText(/Global Defaults|全局默认/i)
+    await screen.findByRole("tab", { name: /^(Font|字体)$/i })
 
     expect(
       document.querySelector('[data-reader-chrome="top"]')
