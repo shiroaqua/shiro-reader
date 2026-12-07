@@ -1,4 +1,3 @@
-import type { AppTheme } from "@shiro/ui-shared/lib/theme"
 import type {
   ReaderFontPreset,
   ReaderProfile,
@@ -6,7 +5,6 @@ import type {
 } from "../contracts/settings"
 
 export const READER_SURFACE_PRESETS: readonly ReaderSurfacePreset[] = [
-  "follow_app",
   "paper_light",
   "sepia_warm",
   "eye_green",
@@ -49,72 +47,8 @@ export interface ReaderSurfacePalette {
   readonly linkHex: string
 }
 
-/** Mirrors the app theme tokens in `styles.css`; keep both in sync. */
-const FOLLOW_APP_PALETTES: Readonly<Record<AppTheme, ReaderSurfacePalette>> = {
-  default: {
-    isDark: false,
-    backgroundHex: "#f9fafc",
-    foregroundHex: "#27292d",
-    mutedHex: "#6c6f73",
-    borderHex: "#e3e5e7",
-    chromeBgHex: "#f3f5f8",
-    chromeBorderHex: "#e3e5e7",
-    selectionBgHex: "rgba(32, 99, 176, 0.22)",
-    selectionFgHex: "#27292d",
-    linkHex: "#2063b0",
-  },
-  pink: {
-    isDark: false,
-    backgroundHex: "#fff7fa",
-    foregroundHex: "#352328",
-    mutedHex: "#7e686e",
-    borderHex: "#ede1e4",
-    chromeBgHex: "#fff1f5",
-    chromeBorderHex: "#ede1e4",
-    selectionBgHex: "rgba(222, 90, 139, 0.25)",
-    selectionFgHex: "#352328",
-    linkHex: "#ad3665",
-  },
-  green: {
-    isDark: false,
-    backgroundHex: "#f3fdf9",
-    foregroundHex: "#192e27",
-    mutedHex: "#5e756c",
-    borderHex: "#dce8e3",
-    chromeBgHex: "#ebf9f3",
-    chromeBorderHex: "#dce8e3",
-    selectionBgHex: "rgba(13, 160, 129, 0.25)",
-    selectionFgHex: "#192e27",
-    linkHex: "#00755d",
-  },
-  blue: {
-    isDark: false,
-    backgroundHex: "#f4fbff",
-    foregroundHex: "#1c2b37",
-    mutedHex: "#61717f",
-    borderHex: "#dde6ed",
-    chromeBgHex: "#edf7ff",
-    chromeBorderHex: "#dde6ed",
-    selectionBgHex: "rgba(39, 139, 219, 0.25)",
-    selectionFgHex: "#1c2b37",
-    linkHex: "#0066ae",
-  },
-  yellow: {
-    isDark: false,
-    backgroundHex: "#fefaf1",
-    foregroundHex: "#302817",
-    mutedHex: "#776e5b",
-    borderHex: "#e9e4da",
-    chromeBgHex: "#faf5e9",
-    chromeBorderHex: "#e9e4da",
-    selectionBgHex: "rgba(247, 194, 67, 0.35)",
-    selectionFgHex: "#302817",
-    linkHex: "#8a5600",
-  },
-}
-
-const FIXED_SURFACE_PALETTES: Readonly<
-  Record<Exclude<ReaderSurfacePreset, "follow_app">, ReaderSurfacePalette>
+const READER_SURFACE_PALETTES: Readonly<
+  Record<ReaderSurfacePreset, ReaderSurfacePalette>
 > = {
   paper_light: {
     isDark: false,
@@ -179,19 +113,15 @@ const FIXED_SURFACE_PALETTES: Readonly<
 }
 
 export function resolveSurfacePalette(
-  surface: ReaderSurfacePreset,
-  appTheme: AppTheme
+  surface: ReaderSurfacePreset
 ): ReaderSurfacePalette {
-  if (surface === "follow_app") {
-    return FOLLOW_APP_PALETTES[appTheme] ?? FOLLOW_APP_PALETTES.default
-  }
-  return FIXED_SURFACE_PALETTES[surface]
+  return READER_SURFACE_PALETTES[surface] ?? READER_SURFACE_PALETTES.paper_light
 }
 
 export function getDefaultReaderProfile(isMobile: boolean): ReaderProfile {
   return {
     appearance: {
-      surface: "follow_app",
+      surface: "paper_light",
     },
     typography: {
       font: { kind: "publisher" },

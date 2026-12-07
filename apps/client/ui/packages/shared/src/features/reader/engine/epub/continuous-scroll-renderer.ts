@@ -402,6 +402,8 @@ export class ContinuousScrollRenderer {
   applyLayout(style: CompiledReaderStyle): void {
     this.currentStyle = style
     for (const slot of this.slots) {
+      slot.iframe.style.backgroundColor = style.surfaceBackgroundHex
+      slot.iframe.style.colorScheme = style.isDarkSurface ? "dark" : "light"
       this.applyDocStyles(slot)
       this.syncSlotHeight(slot)
     }
@@ -657,7 +659,8 @@ export class ContinuousScrollRenderer {
           "max-width": "none",
           height: `${targetHeight}px`,
           margin: "0",
-          background: "none",
+          "background-color": this.currentStyle.surfaceBackgroundHex,
+          "background-image": "none",
         })
       }
       return
@@ -681,7 +684,8 @@ export class ContinuousScrollRenderer {
       setStylesImportant(doc.body, {
         "max-width": maxInline,
         margin: "0 auto",
-        background: "none",
+        "background-color": this.currentStyle.surfaceBackgroundHex,
+        "background-image": "none",
       })
       for (const mediaEl of Array.from(
         doc.body.querySelectorAll("img, svg, video")
@@ -871,6 +875,8 @@ export class ContinuousScrollRenderer {
       width: "100%",
       height: "0px",
       overflow: "hidden",
+      backgroundColor: this.currentStyle.surfaceBackgroundHex,
+      colorScheme: this.currentStyle.isDarkSurface ? "dark" : "light",
     })
     wrapper.appendChild(iframe)
 

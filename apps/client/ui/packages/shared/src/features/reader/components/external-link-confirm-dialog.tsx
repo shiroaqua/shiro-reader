@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react"
+import { useState } from "react"
 import { ExternalLink } from "lucide-react"
 import { readerBridge } from "@shiro/ui-shared/api/reader-bridge"
 import {
@@ -107,15 +107,11 @@ export function isSafeExternalUrl(rawUrl: string): boolean {
 export interface ExternalLinkConfirmDialogProps {
   readonly link: PendingExternalLink | null
   readonly onClose: () => void
-  readonly surfaceCssVars?: Readonly<Record<string, string>> | undefined
-  readonly isDarkSurface?: boolean | undefined
 }
 
 export function ExternalLinkConfirmDialog({
   link,
   onClose,
-  surfaceCssVars,
-  isDarkSurface,
 }: ExternalLinkConfirmDialogProps) {
   const { t } = useTranslation()
   const [opening, setOpening] = useState(false)
@@ -159,19 +155,7 @@ export function ExternalLinkConfirmDialog({
         if (!open) onClose()
       }}
     >
-      <AlertDialogContent
-        style={
-          surfaceCssVars
-            ? {
-                ...(surfaceCssVars as CSSProperties),
-                colorScheme: isDarkSurface ? "dark" : "light",
-              }
-            : undefined
-        }
-        data-dark-surface={
-          isDarkSurface === undefined ? undefined : isDarkSurface ? "true" : "false"
-        }
-      >
+      <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle className="flex items-center gap-2">
             <ExternalLink className="size-4 shrink-0" aria-hidden="true" />

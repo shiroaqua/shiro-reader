@@ -490,8 +490,13 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
         expect(opened).toHaveLength(1)
       })
 
-      // Initial follow_app (default theme) surface syncs light status bar (#f9fafc, isDarkSurface=false)
-      expect(setSystemUi).toHaveBeenLastCalledWith(true, true, false, "#f9fafc")
+      // Initial paper_light surface syncs light status bar (#fcfcfa, isDarkSurface=false)
+      expect(setSystemUi).toHaveBeenLastCalledWith(true, true, false, "#fcfcfa")
+      const overlayRoot = document.querySelector<HTMLElement>(
+        "[data-mobile-reader-overlay]"
+      )!
+      expect(overlayRoot).not.toHaveAttribute("data-dark-surface")
+      expect(overlayRoot.style.getPropertyValue("--sidebar")).toBe("")
 
       // Selection near top-left clamps using parsed JSON insets (top=44 -> 44+12=56px, left=-4 clamped to 0 -> 0+12=12px)
       act(() => {
@@ -530,6 +535,8 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
           "#1c1d21"
         )
       })
+      expect(overlayRoot).not.toHaveAttribute("data-dark-surface")
+      expect(overlayRoot.style.getPropertyValue("--sidebar")).toBe("")
 
       act(() => {
         updateGlobalReaderField("appearance", "surface", "amoled_black")
@@ -554,6 +561,8 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
           "#f6efe2"
         )
       })
+      expect(overlayRoot).not.toHaveAttribute("data-dark-surface")
+      expect(overlayRoot.style.getPropertyValue("--sidebar")).toBe("")
 
       unmount()
       expect(setSystemUi).toHaveBeenLastCalledWith(

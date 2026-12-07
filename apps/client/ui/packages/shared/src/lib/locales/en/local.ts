@@ -390,7 +390,6 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.reader.settings.subgroup.margins": "Margins & Width",
   "local.reader.settings.subgroup.columns": "Columns",
   "local.reader.settings.subgroup.interaction": "Interaction & Display",
-  "local.reader.settings.surface.follow_app": "Follow App",
   "local.reader.settings.surface.paper_light": "Paper Light",
   "local.reader.settings.surface.sepia_warm": "Sepia Warm",
   "local.reader.settings.surface.eye_green": "Eye Green",

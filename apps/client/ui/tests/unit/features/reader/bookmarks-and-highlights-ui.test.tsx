@@ -1179,7 +1179,6 @@ describe("Bookmarks & Highlights UI", () => {
     const baseProfile = getDefaultReaderProfile(false)
     const compiled = compileReaderStyle(
       baseProfile,
-      "default",
       [],
       "shiro-font://localhost/font/",
       false,
@@ -1296,7 +1295,6 @@ describe("Bookmarks & Highlights UI", () => {
             seamlessScroll: true,
           },
         },
-        "default",
         [],
         "shiro-font://localhost/font/",
         false,

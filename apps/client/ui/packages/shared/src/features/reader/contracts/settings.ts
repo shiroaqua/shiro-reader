@@ -1,5 +1,4 @@
 export type ReaderSurfacePreset =
-  | "follow_app"
   | "paper_light"
   | "sepia_warm"
   | "eye_green"

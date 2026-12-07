@@ -15,7 +15,11 @@ import {
   type TabDropPreviewEvent,
 } from "@shiro/ui-shared/api/reader-bridge"
 import type { RelocationSnapshot } from "@shiro/ui-shared/features/reader/contracts/engine"
-import { resetReaderSettingsStoreForTest } from "@shiro/ui-shared/features/reader/settings/reader-settings-store"
+import type { CompiledReaderStyle } from "@shiro/ui-shared/features/reader/contracts/settings"
+import {
+  resetReaderSettingsStoreForTest,
+  updateGlobalReaderField,
+} from "@shiro/ui-shared/features/reader/settings/reader-settings-store"
 import { resetErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
 import { readyLocalState } from "../../../support/builders"
@@ -26,6 +30,7 @@ import { renderWithProviders } from "../../../support/render"
 let latestViewportProps: {
   readonly title: string
   readonly reattachSessionId?: string | null | undefined
+  readonly compiledStyle?: CompiledReaderStyle | undefined
   readonly onRelocate?: ((reloc: RelocationSnapshot) => void) | undefined
   readonly onExternalLink?: ((url: string) => void) | undefined
 } | null = null
@@ -34,6 +39,7 @@ vi.mock("@shiro/ui-shared/features/reader/components/reader-viewport", () => ({
   ReaderViewport: (props: {
     readonly title: string
     readonly reattachSessionId?: string | null | undefined
+    readonly compiledStyle?: CompiledReaderStyle | undefined
     readonly onRelocate?: ((reloc: RelocationSnapshot) => void) | undefined
     readonly onExternalLink?: ((url: string) => void) | undefined
   }) => {
@@ -42,6 +48,8 @@ vi.mock("@shiro/ui-shared/features/reader/components/reader-viewport", () => ({
       <div
         data-testid="mock-desktop-viewport"
         data-reattach-session={props.reattachSessionId ?? ""}
+        data-reader-surface={props.compiledStyle?.surface ?? ""}
+        data-surface-bg={props.compiledStyle?.surfaceBackgroundHex ?? ""}
       >
         {props.title}
       </div>
@@ -651,5 +659,51 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
       ).not.toBeInTheDocument()
     })
     expect(screen.getByRole("tab", { name: /Tab Two/i })).toBeInTheDocument()
+  })
+
+  it("keeps outer reader chrome decoupled from reading surface theme across surface preset changes", async () => {
+    const bridge = createMockReaderBridge()
+    setReaderBridgeForTest(bridge)
+
+    const win = await bridge.readerOpenBook({
+      bookId: "b-theme-sep",
+      bookHash: "f".repeat(64),
+      title: "Theme Isolation Book",
+      format: "EPUB",
+      newWindow: true,
+    })
+
+    render(<DesktopReaderChrome windowId={win.windowId} />)
+
+    const viewport = await screen.findByTestId("mock-desktop-viewport")
+    expect(viewport).toHaveAttribute("data-reader-surface", "paper_light")
+    expect(viewport).toHaveAttribute("data-surface-bg", "#fcfcfa")
+
+    const root = document.querySelector<HTMLElement>("[data-reader-root]")!
+    expect(root).not.toHaveAttribute("data-dark-surface")
+    expect(root.style.getPropertyValue("--sidebar")).toBe("")
+    expect(root.style.backgroundColor).toBe("")
+
+    act(() => {
+      updateGlobalReaderField("appearance", "surface", "sepia_warm")
+    })
+    await waitFor(() => {
+      expect(viewport).toHaveAttribute("data-reader-surface", "sepia_warm")
+      expect(viewport).toHaveAttribute("data-surface-bg", "#f6efe2")
+    })
+    expect(root).not.toHaveAttribute("data-dark-surface")
+    expect(root.style.getPropertyValue("--sidebar")).toBe("")
+    expect(root.style.backgroundColor).toBe("")
+
+    act(() => {
+      updateGlobalReaderField("appearance", "surface", "night_dark")
+    })
+    await waitFor(() => {
+      expect(viewport).toHaveAttribute("data-reader-surface", "night_dark")
+      expect(viewport).toHaveAttribute("data-surface-bg", "#1c1d21")
+    })
+    expect(root).not.toHaveAttribute("data-dark-surface")
+    expect(root.style.getPropertyValue("--sidebar")).toBe("")
+    expect(root.style.backgroundColor).toBe("")
   })
 })

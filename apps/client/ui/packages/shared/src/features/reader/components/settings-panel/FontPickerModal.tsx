@@ -1,4 +1,3 @@
-import type { CSSProperties } from "react"
 import { useMemo, useRef, useState } from "react"
 import { Check, Plus, Search, Trash2 } from "lucide-react"
 import { Button } from "@shiro/ui-shared/components/ui/button"
@@ -34,8 +33,6 @@ export interface FontPickerModalProps {
   readonly onSelect: (choice: ReaderFontChoice) => void
   readonly onImportCustomFont: () => void
   readonly onDeleteCustomFont: (fontId: string) => void
-  readonly surfaceCssVars?: Readonly<Record<string, string>> | undefined
-  readonly isDarkSurface?: boolean | undefined
 }
 
 function isSameChoice(a: ReaderFontChoice, b: ReaderFontChoice): boolean {
@@ -62,8 +59,6 @@ export function FontPickerModal({
   onSelect,
   onImportCustomFont,
   onDeleteCustomFont,
-  surfaceCssVars,
-  isDarkSurface,
 }: FontPickerModalProps) {
   const { t } = useTranslation()
   const systemListRef = useRef<HTMLDivElement | null>(null)
@@ -116,22 +111,11 @@ export function FontPickerModal({
     },
   ]
 
-  const dialogStyle: CSSProperties | undefined = surfaceCssVars
-    ? {
-        ...(surfaceCssVars as CSSProperties),
-        colorScheme: isDarkSurface ? "dark" : "light",
-      }
-    : undefined
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         blurOverlay={false}
         overlayClassName="bg-transparent"
-        style={dialogStyle}
-        data-dark-surface={
-          isDarkSurface === undefined ? undefined : isDarkSurface ? "true" : "false"
-        }
         className="flex max-h-[82dvh] flex-col gap-3 overflow-hidden max-sm:max-h-[45dvh] max-sm:overflow-hidden sm:max-w-md"
       >
         <DialogHeader>

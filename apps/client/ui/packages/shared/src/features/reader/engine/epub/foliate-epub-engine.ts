@@ -652,6 +652,10 @@ const PRESERVED_BACKGROUND_SELECTOR =
 
 function clearElementInlineBackground(el: Element | null | undefined): void {
   if (!el) return
+  if (typeof el.removeAttribute === "function") {
+    el.removeAttribute("bgcolor")
+    el.removeAttribute("background")
+  }
   const styled = el as Element & { style?: CSSStyleDeclaration }
   const style = styled.style
   if (!style || typeof style.removeProperty !== "function") return
@@ -668,7 +672,9 @@ function clearPublisherInlineBackgrounds(
   if (!options?.preserveBodyBackground) {
     clearElementInlineBackground(doc.body)
   }
-  const styledDescendants = doc.body?.querySelectorAll("[style]")
+  const styledDescendants = doc.body?.querySelectorAll(
+    "[style], [bgcolor], [background]"
+  )
   if (!styledDescendants) return
   for (const el of Array.from(styledDescendants)) {
     if (
@@ -679,6 +685,20 @@ function clearPublisherInlineBackgrounds(
     }
     clearElementInlineBackground(el)
   }
+}
+
+function syncDocFrameSurface(
+  doc: Document,
+  style: CompiledReaderStyle
+): void {
+  const frameEl = doc.defaultView?.frameElement as
+    | (Element & { style?: CSSStyleDeclaration })
+    | null
+    | undefined
+  const frameStyle = frameEl?.style
+  if (!frameStyle || typeof frameStyle.setProperty !== "function") return
+  frameStyle.backgroundColor = style.surfaceBackgroundHex
+  frameStyle.colorScheme = style.isDarkSurface ? "dark" : "light"
 }
 
 function hydrateBackendExternalTocUrls(
@@ -1263,6 +1283,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
           clearPublisherInlineBackgrounds(doc, {
             preserveBodyBackground: continuousRenderer !== null,
           })
+          syncDocFrameSurface(doc, currentStyle)
         }
         mountedDocs.set(index, doc)
         abortSectionSelectionListener(index)
@@ -1747,6 +1768,11 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
           }
         }
         overlayRegistry.redrawFallbackOverlayers()
+        for (const [idx, doc] of mountedDocs.entries()) {
+          if (!(isFixedLayout || prePaginatedSectionIndices.has(idx))) {
+            syncDocFrameSurface(doc, style)
+          }
+        }
         if (style.customFontFace && style.usesFontFaceFallback) {
           for (const doc of mountedDocs.values()) {
             void ensureDocCustomFont(doc, style.customFontFace)

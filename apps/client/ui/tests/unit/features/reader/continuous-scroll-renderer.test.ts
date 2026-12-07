@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { CompiledReaderStyle } from "@shiro/ui-shared/features/reader/contracts/settings"
+import type {
+  CompiledReaderStyle,
+  ReaderSurfacePreset,
+} from "@shiro/ui-shared/features/reader/contracts/settings"
 import {
   ContinuousScrollRenderer,
   type ContinuousScrollRelocateDetail,
@@ -7,11 +10,15 @@ import {
 import { getDefaultReaderProfile } from "@shiro/ui-shared/features/reader/settings/defaults"
 import { compileReaderStyle } from "@shiro/ui-shared/features/reader/settings/style-compiler"
 
-function makeScrolledStyle(seamlessScroll = true): CompiledReaderStyle {
+function makeScrolledStyle(
+  seamlessScroll = true,
+  surface: ReaderSurfacePreset = "paper_light"
+): CompiledReaderStyle {
   const base = getDefaultReaderProfile(false)
   return compileReaderStyle(
     {
       ...base,
+      appearance: { surface },
       layout: {
         ...base.layout,
         pageMarginBlockPx: 20,
@@ -22,7 +29,6 @@ function makeScrolledStyle(seamlessScroll = true): CompiledReaderStyle {
         seamlessScroll,
       },
     },
-    "default",
     [],
     "shiro-font://localhost/font/",
     false,
@@ -125,13 +131,24 @@ describe("ContinuousScrollRenderer", () => {
     const slot0Height = 600 + 24
     expect(renderer.scrollElement.scrollTop).toBe(slot0Height)
 
-    // Style updates propagate to all mounted iframes
-    const updatedStyle = makeScrolledStyle(true)
+    // Mounted iframes & bodies receive opaque surface background, and style updates propagate cleanly
+    for (const iframe of Array.from(container.querySelectorAll("iframe"))) {
+      expect(iframe.style.backgroundColor).toBe("rgb(252, 252, 250)")
+    }
+    for (const { doc } of renderer.getContents()) {
+      expect(doc.body.style.backgroundColor).toBe("rgb(252, 252, 250)")
+    }
+
+    const updatedStyle = makeScrolledStyle(true, "sepia_warm")
     renderer.applyLayout({
       ...updatedStyle,
       chapterCss: "body { color: #123456; }",
     })
+    for (const iframe of Array.from(container.querySelectorAll("iframe"))) {
+      expect(iframe.style.backgroundColor).toBe("rgb(246, 239, 226)")
+    }
     for (const { doc } of renderer.getContents()) {
+      expect(doc.body.style.backgroundColor).toBe("rgb(246, 239, 226)")
       expect(
         doc.querySelector("[data-shiro-continuous-style]")?.textContent
       ).toContain("#123456")

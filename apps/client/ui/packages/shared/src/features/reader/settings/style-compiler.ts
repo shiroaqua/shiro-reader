@@ -1,5 +1,4 @@
 import { getCustomFontProtocolUrl } from "@shiro/ui-shared/api/reader-bridge"
-import type { AppTheme } from "@shiro/ui-shared/lib/theme"
 import type {
   CompiledFontFace,
   CompiledReaderStyle,
@@ -112,7 +111,6 @@ function resolveFontStack(
 
 export function compileReaderStyle(
   profile: ReaderProfile,
-  appTheme: AppTheme,
   customFonts: readonly CustomFontMeta[],
   fontUrlBase: string,
   isMobile: boolean,
@@ -121,7 +119,7 @@ export function compileReaderStyle(
 ): CompiledReaderStyle {
   const isFixedLayout = options.isFixedLayout === true
   const useFontFaceFallback = options.useFontFaceFallback === true
-  const palette = resolveSurfacePalette(profile.appearance.surface, appTheme)
+  const palette = resolveSurfacePalette(profile.appearance.surface)
 
   const fontSizePx = clampNumber(
     profile.typography.fontSizePx,
@@ -243,61 +241,58 @@ export function compileReaderStyle(
   }
 
   const surface = profile.appearance.surface
-  const semanticSurfaceVars: Record<string, string> =
-    surface === "follow_app"
-      ? {}
-      : palette.isDark
-        ? {
-            "--background": palette.chromeBgHex,
-            "--foreground": palette.foregroundHex,
-            "--card": palette.chromeBgHex,
-            "--card-foreground": palette.foregroundHex,
-            "--popover": palette.chromeBgHex,
-            "--popover-foreground": palette.foregroundHex,
-            "--primary": palette.linkHex,
-            "--primary-foreground": "#0b0c0e",
-            "--secondary": surface === "amoled_black" ? "#181a20" : "#2d3039",
-            "--secondary-foreground": palette.foregroundHex,
-            "--muted": surface === "amoled_black" ? "#15171c" : "#2a2d36",
-            "--muted-foreground": palette.mutedHex,
-            "--accent": surface === "amoled_black" ? "#1e2129" : "#343844",
-            "--accent-foreground": palette.foregroundHex,
-            "--border": palette.chromeBorderHex,
-            "--input": palette.chromeBorderHex,
-            "--ring": palette.linkHex,
-            "--destructive": "#f87171",
-            "--sidebar": palette.chromeBgHex,
-            "--sidebar-foreground": palette.foregroundHex,
-            "--sidebar-border": palette.chromeBorderHex,
-            "--sidebar-accent": surface === "amoled_black" ? "#1e2129" : "#343844",
-            "--sidebar-accent-foreground": palette.foregroundHex,
-            "--shadow-color": "rgba(0, 0, 0, 0.5)",
-          }
-        : {
-            "--background": palette.backgroundHex,
-            "--foreground": palette.foregroundHex,
-            "--card": palette.backgroundHex,
-            "--card-foreground": palette.foregroundHex,
-            "--popover": palette.chromeBgHex,
-            "--popover-foreground": palette.foregroundHex,
-            "--primary": palette.linkHex,
-            "--primary-foreground": "#ffffff",
-            "--secondary": palette.chromeBgHex,
-            "--secondary-foreground": palette.foregroundHex,
-            "--muted": palette.borderHex,
-            "--muted-foreground": palette.mutedHex,
-            "--accent": palette.borderHex,
-            "--accent-foreground": palette.foregroundHex,
-            "--border": palette.chromeBorderHex,
-            "--input": palette.chromeBorderHex,
-            "--ring": palette.linkHex,
-            "--sidebar": palette.chromeBgHex,
-            "--sidebar-foreground": palette.foregroundHex,
-            "--sidebar-border": palette.chromeBorderHex,
-            "--sidebar-accent": palette.borderHex,
-            "--sidebar-accent-foreground": palette.foregroundHex,
-            "--shadow-color": "rgba(0, 0, 0, 0.12)",
-          }
+  const semanticSurfaceVars: Record<string, string> = palette.isDark
+    ? {
+        "--background": palette.chromeBgHex,
+        "--foreground": palette.foregroundHex,
+        "--card": palette.chromeBgHex,
+        "--card-foreground": palette.foregroundHex,
+        "--popover": palette.chromeBgHex,
+        "--popover-foreground": palette.foregroundHex,
+        "--primary": palette.linkHex,
+        "--primary-foreground": "#0b0c0e",
+        "--secondary": surface === "amoled_black" ? "#181a20" : "#2d3039",
+        "--secondary-foreground": palette.foregroundHex,
+        "--muted": surface === "amoled_black" ? "#15171c" : "#2a2d36",
+        "--muted-foreground": palette.mutedHex,
+        "--accent": surface === "amoled_black" ? "#1e2129" : "#343844",
+        "--accent-foreground": palette.foregroundHex,
+        "--border": palette.chromeBorderHex,
+        "--input": palette.chromeBorderHex,
+        "--ring": palette.linkHex,
+        "--destructive": "#f87171",
+        "--sidebar": palette.chromeBgHex,
+        "--sidebar-foreground": palette.foregroundHex,
+        "--sidebar-border": palette.chromeBorderHex,
+        "--sidebar-accent": surface === "amoled_black" ? "#1e2129" : "#343844",
+        "--sidebar-accent-foreground": palette.foregroundHex,
+        "--shadow-color": "rgba(0, 0, 0, 0.5)",
+      }
+    : {
+        "--background": palette.backgroundHex,
+        "--foreground": palette.foregroundHex,
+        "--card": palette.backgroundHex,
+        "--card-foreground": palette.foregroundHex,
+        "--popover": palette.chromeBgHex,
+        "--popover-foreground": palette.foregroundHex,
+        "--primary": palette.linkHex,
+        "--primary-foreground": "#ffffff",
+        "--secondary": palette.chromeBgHex,
+        "--secondary-foreground": palette.foregroundHex,
+        "--muted": palette.borderHex,
+        "--muted-foreground": palette.mutedHex,
+        "--accent": palette.borderHex,
+        "--accent-foreground": palette.foregroundHex,
+        "--border": palette.chromeBorderHex,
+        "--input": palette.chromeBorderHex,
+        "--ring": palette.linkHex,
+        "--sidebar": palette.chromeBgHex,
+        "--sidebar-foreground": palette.foregroundHex,
+        "--sidebar-border": palette.chromeBorderHex,
+        "--sidebar-accent": palette.borderHex,
+        "--sidebar-accent-foreground": palette.foregroundHex,
+        "--shadow-color": "rgba(0, 0, 0, 0.12)",
+      }
 
   const viewportCssVars: Readonly<Record<string, string>> = {
     ...semanticSurfaceVars,
@@ -382,12 +377,12 @@ ${fontFamilyRule}${fontWeightRule}${textAlignRule}${hyphensRule}}${scrolledBodyM
     const markBg = palette.isDark
       ? "rgba(250, 204, 21, 0.24)"
       : "rgba(253, 224, 71, 0.45)"
-    cssParts.push(`html:root {
+    cssParts.push(`html:root:not(#__shiro_bg_a):not(#__shiro_bg_b),
+html:root:not(#__shiro_bg_a):not(#__shiro_bg_b) body {
   background-color: ${palette.backgroundHex} !important;
   background-image: none !important;
 }
-html:root body,
-html:root body *:not(img, picture, video, canvas, svg, svg *, hr, pre, code, kbd, samp, mark) {
+html:root:not(#__shiro_bg_a):not(#__shiro_bg_b) body *:not(img, picture, video, canvas, svg, svg *, hr, pre, code, kbd, samp, mark) {
   background-color: transparent !important;
   background-image: none !important;
 }

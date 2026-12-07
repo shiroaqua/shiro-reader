@@ -142,6 +142,21 @@ describe("ReaderSettingsPanel", () => {
       screen.getByRole("button", { name: /Paper Light|纯净纸白/i })
     ).toBeInTheDocument()
     expect(
+      screen.getByRole("button", { name: /Sepia Warm|羊皮暖黄/i })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: /Eye Green|护眼豆沙/i })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: /Night Dark|柔和深灰/i })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: /AMOLED Black|纯黑 OLED/i })
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: /Follow App|跟随应用/i })
+    ).not.toBeInTheDocument()
+    expect(
       screen.queryByRole("slider", { name: /Paragraph Indent|首行缩进/i })
     ).not.toBeInTheDocument()
 
@@ -537,14 +552,8 @@ describe("ReaderSettingsPanel", () => {
 
     rerender(
       <ReaderSettingsPanel
-        bookHash="dark-surface-hash"
+        bookHash="independent-chrome-hash"
         capabilities={REFLOW_CAPS}
-        surfaceCssVars={{
-          "--background": "#0b0c0e",
-          "--popover": "#0b0c0e",
-          "--foreground": "#c9ccd4",
-        }}
-        isDarkSurface={true}
       />
     )
 
@@ -556,8 +565,8 @@ describe("ReaderSettingsPanel", () => {
       '[data-slot="dropdown-menu-content"]'
     )
     expect(menuContent).not.toBeNull()
-    expect(menuContent).toHaveAttribute("data-dark-surface", "true")
-    expect(menuContent?.style.getPropertyValue("--popover")).toBe("#0b0c0e")
+    expect(menuContent).not.toHaveAttribute("data-dark-surface", "true")
+    expect(menuContent?.style.getPropertyValue("--popover")).toBe("")
     await user.keyboard("{Escape}")
 
     await user.click(
@@ -567,8 +576,8 @@ describe("ReaderSettingsPanel", () => {
       screen.getByRole("button", { name: /Publisher Default|书籍默认/i })
     )
     const dialog = screen.getByRole("dialog")
-    expect(dialog).toHaveAttribute("data-dark-surface", "true")
-    expect(dialog.style.getPropertyValue("--popover")).toBe("#0b0c0e")
+    expect(dialog).not.toHaveAttribute("data-dark-surface", "true")
+    expect(dialog.style.getPropertyValue("--popover")).toBe("")
   })
 
   it("keeps parent Sheet open when interacting with scope radio items and overflow reset inside mobile sheet host, and wires onClose button", async () => {

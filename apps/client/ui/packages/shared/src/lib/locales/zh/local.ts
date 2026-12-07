@@ -367,7 +367,6 @@ export const zhLocal = {
   "local.reader.settings.subgroup.margins": "页边距与行宽",
   "local.reader.settings.subgroup.columns": "分栏",
   "local.reader.settings.subgroup.interaction": "交互与显示",
-  "local.reader.settings.surface.follow_app": "跟随应用",
   "local.reader.settings.surface.paper_light": "纯净纸白",
   "local.reader.settings.surface.sepia_warm": "羊皮暖黄",
   "local.reader.settings.surface.eye_green": "护眼豆沙",

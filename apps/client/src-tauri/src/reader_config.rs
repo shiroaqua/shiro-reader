@@ -20,7 +20,6 @@ pub const READER_FONTS_DIR_NAME: &str = "reader_fonts";
 #[serde(rename_all = "snake_case")]
 pub enum ReaderSurfacePreset {
     #[default]
-    FollowApp,
     PaperLight,
     SepiaWarm,
     EyeGreen,
@@ -1131,6 +1130,7 @@ mod tests {
     fn default_profile_differs_between_desktop_and_mobile() {
         let desktop = ReaderProfileDto::default_for_platform(false);
         let mobile = ReaderProfileDto::default_for_platform(true);
+        assert_eq!(desktop.appearance.surface, ReaderSurfacePreset::PaperLight);
         assert_eq!(desktop.layout.page_margin_inline_px, 8.0);
         assert_eq!(desktop.layout.page_margin_block_px, 8.0);
         assert_eq!(desktop.layout.column_count, ReaderColumnCountDto::Auto);
@@ -1138,6 +1138,7 @@ mod tests {
         assert!(desktop.behavior.show_page_number);
         assert!(!desktop.behavior.seamless_scroll);
 
+        assert_eq!(mobile.appearance.surface, ReaderSurfacePreset::PaperLight);
         assert_eq!(mobile.layout.page_margin_inline_px, 8.0);
         assert_eq!(mobile.layout.page_margin_block_px, 8.0);
         assert_eq!(mobile.layout.column_count, ReaderColumnCountDto::One);
@@ -1259,6 +1260,23 @@ mod tests {
         let snap = store.snapshot(font_url(), false);
         assert_eq!(snap.global, ReaderProfileDto::default_for_platform(true));
         assert!(snap.book_overrides.is_empty());
+    }
+
+    #[test]
+    fn removed_follow_app_surface_preset_falls_back_to_paper_light() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut defaults = ReaderSettingsConfig::initial(false);
+        defaults.global.appearance.surface = ReaderSurfacePreset::SepiaWarm;
+        let legacy_json = serde_json::to_string(&defaults)
+            .unwrap()
+            .replace(r#""sepia_warm""#, r#""follow_app""#);
+        fs::write(dir.path().join(READER_SETTINGS_FILE_NAME), legacy_json).unwrap();
+
+        assert!(serde_json::from_str::<ReaderSurfacePreset>(r#""follow_app""#).is_err());
+
+        let store = ReaderConfigStore::load_or_default(dir.path(), false);
+        let snap = store.snapshot(font_url(), false);
+        assert_eq!(snap.global.appearance.surface, ReaderSurfacePreset::PaperLight);
     }
 
     #[test]

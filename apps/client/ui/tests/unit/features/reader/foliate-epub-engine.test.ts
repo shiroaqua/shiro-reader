@@ -972,8 +972,9 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
 
     const styledXhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" style="background: rgb(228, 222, 204) !important;">
-  <body style="background: rgb(228, 222, 204) url('old-paper.jpg') !important; color: #111;">
+  <body bgcolor="#f9f9f9" background="old.jpg" style="background: rgb(228, 222, 204) url('old-paper.jpg') !important; color: #111;">
     <p id="p-bg" style="background-color: rgb(123, 190, 238) !important; background-image: url('bg.png'); margin-top: 4px;">Text</p>
+    <p id="p-attr" bgcolor="#f9f9f9" background="bg2.png">Legacy attr</p>
     <hr id="hr-keep" style="background-color: rgb(153, 153, 153);" />
     <img id="img-keep" alt="x" style="background-color: rgb(255, 255, 255);" />
   </body>
@@ -1060,10 +1061,15 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
     )
     expect(sectionDoc.documentElement.style.getPropertyValue("background")).toBe("")
     expect(sectionDoc.body.style.getPropertyValue("background")).toBe("")
+    expect(sectionDoc.body.getAttribute("bgcolor")).toBeNull()
+    expect(sectionDoc.body.getAttribute("background")).toBeNull()
     expect(sectionDoc.body.style.color).toBeTruthy()
     const pEl = sectionDoc.getElementById("p-bg") as HTMLElement
     expect(pEl.style.backgroundColor).toBe("")
     expect(pEl.style.marginTop).toBe("4px")
+    const pAttrEl = sectionDoc.getElementById("p-attr") as HTMLElement
+    expect(pAttrEl.getAttribute("bgcolor")).toBeNull()
+    expect(pAttrEl.getAttribute("background")).toBeNull()
     expect(
       (sectionDoc.getElementById("hr-keep") as HTMLElement).style.backgroundColor
     ).toBe("rgb(153, 153, 153)")

@@ -15,7 +15,6 @@ import {
 } from "@shiro/ui-shared/api/reader-bridge"
 import { ApiErrorAlerts } from "@shiro/ui-shared/components/api-error-alerts"
 import { Button } from "@shiro/ui-shared/components/ui/button"
-import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import {
   bookAnnotationStore,
   useBookAnnotations,
@@ -51,7 +50,6 @@ import {
   type NavigationHistoryEntry,
 } from "@shiro/ui-shared/features/reader/workspace/tab-session-store"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
-import { DEFAULT_APP_THEME } from "@shiro/ui-shared/lib/theme"
 import { cn } from "cn"
 import { ReaderTabStrip } from "./ReaderTabStrip"
 
@@ -73,8 +71,6 @@ export interface DesktopReaderChromeProps {
 
 export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
   const { t } = useTranslation()
-  const runtime = useOptionalAppRuntime()
-  const appTheme = runtime?.bootstrap?.theme ?? DEFAULT_APP_THEME
 
   const [snapshot, setSnapshot] = useState<ReaderWindowSnapshot | null>(null)
   const [dropPreview, setDropPreview] = useState<TabDropPreviewEvent | null>(
@@ -187,7 +183,6 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
     () =>
       compileReaderStyle(
         effectiveProfile,
-        appTheme,
         settingsSnapshot.customFonts,
         settingsSnapshot.fontUrlBase,
         false,
@@ -202,7 +197,6 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
       ),
     [
       effectiveProfile,
-      appTheme,
       settingsSnapshot.customFonts,
       settingsSnapshot.fontUrlBase,
       viewportSize.widthPx,
@@ -492,14 +486,7 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
   return (
     <div
       data-reader-root=""
-      data-dark-surface={compiledStyle.isDarkSurface ? "true" : "false"}
-      style={{
-        ...(compiledStyle.viewportCssVars as React.CSSProperties),
-        colorScheme: compiledStyle.isDarkSurface ? "dark" : "light",
-        backgroundColor: compiledStyle.surfaceBackgroundHex,
-        color: compiledStyle.viewportCssVars["--reader-fg"],
-      }}
-      className="relative flex h-dvh w-screen flex-col overflow-hidden"
+      className="relative flex h-dvh w-screen flex-col overflow-hidden bg-background text-foreground"
     >
       {zenMode && (
         <div
@@ -537,8 +524,6 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
             zenMode={zenMode}
             isBookmarked={activeBookmark !== null}
             bookmarkDisabled={!activeTab || !instance || !activeRelocation}
-            surfaceCssVars={compiledStyle.viewportCssVars}
-            isDarkSurface={compiledStyle.isDarkSurface}
             onContextMenuOpenChange={handleTabContextMenuOpenChange}
             onActivateTab={(tabId) => {
               void (async () => {
@@ -753,8 +738,6 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
               bookHash={activeTab.bookHash}
               capabilities={capabilities}
               isMobile={false}
-              surfaceCssVars={compiledStyle.viewportCssVars}
-              isDarkSurface={compiledStyle.isDarkSurface}
               className="min-h-0 flex-1"
             />
           </aside>
@@ -799,8 +782,6 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
       <ExternalLinkConfirmDialog
         link={pendingExternalLink}
         onClose={() => setPendingExternalLink(null)}
-        surfaceCssVars={compiledStyle.viewportCssVars}
-        isDarkSurface={compiledStyle.isDarkSurface}
       />
 
       <div

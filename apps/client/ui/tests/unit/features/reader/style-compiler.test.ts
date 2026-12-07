@@ -23,53 +23,52 @@ import {
   escapeCssString,
   escapeCssUrl,
 } from "@shiro/ui-shared/features/reader/settings/style-compiler"
-import { APP_THEMES } from "@shiro/ui-shared/lib/theme"
 
 describe("StyleCompiler and reader settings store", () => {
-  it("compiles complete CSS variables for all 6 presets including follow_app across all 5 app themes", () => {
+  it("compiles complete CSS variables for all 5 independent presets and defaults to paper_light", () => {
     const base = getDefaultReaderProfile(false)
+    expect(base.appearance.surface).toBe("paper_light")
+    expect(READER_SURFACE_PRESETS).toEqual([
+      "paper_light",
+      "sepia_warm",
+      "eye_green",
+      "night_dark",
+      "amoled_black",
+    ])
 
     for (const preset of READER_SURFACE_PRESETS) {
-      const themes = preset === "follow_app" ? APP_THEMES : (["default"] as const)
-      for (const appTheme of themes) {
-        const compiled = compileReaderStyle(
-          { ...base, appearance: { surface: preset } },
-          appTheme,
-          [],
-          "shiro-font://localhost/font/",
-          false,
-          1200
-        )
-        expect(compiled.viewportCssVars["--reader-bg"]).toBeTruthy()
-        expect(compiled.viewportCssVars["--reader-fg"]).toBeTruthy()
-        expect(compiled.viewportCssVars["--reader-muted"]).toBeTruthy()
-        expect(compiled.viewportCssVars["--reader-border"]).toBeTruthy()
-        expect(compiled.viewportCssVars["--reader-selection-bg"]).toBeTruthy()
-        expect(compiled.viewportCssVars["--reader-selection-fg"]).toBeTruthy()
-        expect(compiled.chapterCss).toContain(
-          `::selection {\n  background-color: ${compiled.viewportCssVars["--reader-selection-bg"]};\n  color: ${compiled.viewportCssVars["--reader-selection-fg"]};`
-        )
-        if (preset === "night_dark" || preset === "amoled_black") {
-          expect(compiled.isDarkSurface).toBe(true)
-          expect(compiled.chapterCss).toContain("color-scheme: dark")
-          expect(compiled.viewportCssVars["--background"]).toBeTruthy()
-          expect(compiled.viewportCssVars["--foreground"]).toBeTruthy()
-          expect(compiled.viewportCssVars["--popover"]).toBeTruthy()
-          expect(compiled.viewportCssVars["--muted"]).toBeTruthy()
-          expect(compiled.viewportCssVars["--border"]).toBeTruthy()
-          expect(compiled.viewportCssVars["--primary"]).toBeTruthy()
-          expect(compiled.viewportCssVars["--destructive"]).toBe("#f87171")
-          expect(compiled.viewportCssVars["--sidebar"]).toBeTruthy()
-        } else {
-          expect(compiled.isDarkSurface).toBe(false)
-          if (preset === "follow_app") {
-            expect(compiled.viewportCssVars["--background"]).toBeUndefined()
-          } else {
-            expect(compiled.viewportCssVars["--background"]).toBeTruthy()
-            expect(compiled.viewportCssVars["--primary"]).toBeTruthy()
-            expect(compiled.viewportCssVars["--primary-foreground"]).toBe("#ffffff")
-          }
-        }
+      const compiled = compileReaderStyle(
+        { ...base, appearance: { surface: preset } },
+        [],
+        "shiro-font://localhost/font/",
+        false,
+        1200
+      )
+      expect(compiled.viewportCssVars["--reader-bg"]).toBeTruthy()
+      expect(compiled.viewportCssVars["--reader-fg"]).toBeTruthy()
+      expect(compiled.viewportCssVars["--reader-muted"]).toBeTruthy()
+      expect(compiled.viewportCssVars["--reader-border"]).toBeTruthy()
+      expect(compiled.viewportCssVars["--reader-selection-bg"]).toBeTruthy()
+      expect(compiled.viewportCssVars["--reader-selection-fg"]).toBeTruthy()
+      expect(compiled.chapterCss).toContain(
+        `::selection {\n  background-color: ${compiled.viewportCssVars["--reader-selection-bg"]};\n  color: ${compiled.viewportCssVars["--reader-selection-fg"]};`
+      )
+      if (preset === "night_dark" || preset === "amoled_black") {
+        expect(compiled.isDarkSurface).toBe(true)
+        expect(compiled.chapterCss).toContain("color-scheme: dark")
+        expect(compiled.viewportCssVars["--background"]).toBeTruthy()
+        expect(compiled.viewportCssVars["--foreground"]).toBeTruthy()
+        expect(compiled.viewportCssVars["--popover"]).toBeTruthy()
+        expect(compiled.viewportCssVars["--muted"]).toBeTruthy()
+        expect(compiled.viewportCssVars["--border"]).toBeTruthy()
+        expect(compiled.viewportCssVars["--primary"]).toBeTruthy()
+        expect(compiled.viewportCssVars["--destructive"]).toBe("#f87171")
+        expect(compiled.viewportCssVars["--sidebar"]).toBeTruthy()
+      } else {
+        expect(compiled.isDarkSurface).toBe(false)
+        expect(compiled.viewportCssVars["--background"]).toBeTruthy()
+        expect(compiled.viewportCssVars["--primary"]).toBeTruthy()
+        expect(compiled.viewportCssVars["--primary-foreground"]).toBe("#ffffff")
       }
     }
   })
@@ -116,7 +115,6 @@ describe("StyleCompiler and reader settings store", () => {
 
     const compiled = compileReaderStyle(
       profile,
-      "default",
       customFonts,
       "shiro-font://localhost/font/",
       false,
@@ -138,7 +136,6 @@ describe("StyleCompiler and reader settings store", () => {
 
     const fallbackCompiled = compileReaderStyle(
       profile,
-      "default",
       customFonts,
       "shiro-font://localhost/font/",
       false,
@@ -236,7 +233,6 @@ describe("StyleCompiler and reader settings store", () => {
         typography: { ...base.typography, overridePublisherStyles: true },
         behavior: { ...base.behavior, flow: "scrolled" },
       },
-      "default",
       [],
       "shiro-font://localhost/font/",
       false,
@@ -255,7 +251,6 @@ describe("StyleCompiler and reader settings store", () => {
     // columnCount: 1 | auto | 2 (landscape clamp vs portrait un-clamped) and mobile forcing 1
     const col1 = compileReaderStyle(
       { ...base, layout: { ...base.layout, columnCount: 1 } },
-      "default",
       [],
       "shiro-font://localhost/font/",
       false,
@@ -266,7 +261,6 @@ describe("StyleCompiler and reader settings store", () => {
 
     const colAuto = compileReaderStyle(
       { ...base, layout: { ...base.layout, columnCount: "auto" } },
-      "default",
       [],
       "shiro-font://localhost/font/",
       false,
@@ -280,7 +274,6 @@ describe("StyleCompiler and reader settings store", () => {
         ...base,
         layout: { ...base.layout, columnCount: 2, maxInlineSizePx: 760 },
       },
-      "default",
       [],
       "shiro-font://localhost/font/",
       false,
@@ -295,7 +288,6 @@ describe("StyleCompiler and reader settings store", () => {
         ...base,
         layout: { ...base.layout, columnCount: 2, maxInlineSizePx: 760 },
       },
-      "default",
       [],
       "shiro-font://localhost/font/",
       false,
@@ -307,7 +299,6 @@ describe("StyleCompiler and reader settings store", () => {
 
     const mobileCol2 = compileReaderStyle(
       { ...base, layout: { ...base.layout, columnCount: 2 } },
-      "default",
       [],
       "shiro-font://localhost/font/",
       true,
@@ -318,7 +309,6 @@ describe("StyleCompiler and reader settings store", () => {
     // Fixed-layout EPUB always coerces effective flow to paginated with zero inline padding
     const fxlWithScrolledPref = compileReaderStyle(
       { ...base, behavior: { ...base.behavior, flow: "scrolled" } },
-      "default",
       [],
       "shiro-font://localhost/font/",
       false,
@@ -331,7 +321,6 @@ describe("StyleCompiler and reader settings store", () => {
     // Mobile inline margin scales through full 8..120px range without a 96..120px dead zone
     const mobileMargin96 = compileReaderStyle(
       { ...base, layout: { ...base.layout, pageMarginInlinePx: 96 } },
-      "default",
       [],
       "shiro-font://localhost/font/",
       true,
@@ -339,7 +328,6 @@ describe("StyleCompiler and reader settings store", () => {
     )
     const mobileMargin120 = compileReaderStyle(
       { ...base, layout: { ...base.layout, pageMarginInlinePx: 120 } },
-      "default",
       [],
       "shiro-font://localhost/font/",
       true,
@@ -365,7 +353,6 @@ describe("StyleCompiler and reader settings store", () => {
           overridePublisherStyles: true,
         },
       },
-      "default",
       [],
       "shiro-font://localhost/font/",
       false,
@@ -679,24 +666,23 @@ describe("StyleCompiler and reader settings store", () => {
     expect(getReaderSettingsSnapshot().bookOverrides["race-book"]).toBeUndefined()
   })
 
-  it("unifies reflowable EPUB backgrounds across html/body/descendants, preserves code/mark/pure-vector SVGs on dark surfaces, and spares fixed-layout EPUBs", () => {
+  it("unifies reflowable EPUB backgrounds with opaque html/body and transparent descendants, beats high-specificity !important rules, and spares fixed-layout EPUBs", () => {
     const base = getDefaultReaderProfile(true)
 
     const lightCompiled = compileReaderStyle(
       {
         ...base,
-        appearance: { surface: "follow_app" },
+        appearance: { surface: "sepia_warm" },
         typography: { ...base.typography, overridePublisherStyles: false },
         behavior: { ...base.behavior, flow: "scrolled", seamlessScroll: false },
       },
-      "pink",
       [],
       "http://shiro-font.localhost/font/",
       true,
       390
     )
-    expect(lightCompiled.chapterCss).toContain("--theme-bg-color: #fff7fa;")
-    expect(lightCompiled.chapterCss).toContain("html:root {")
+    expect(lightCompiled.chapterCss).toContain("--theme-bg-color: #f6efe2;")
+    expect(lightCompiled.chapterCss).toContain("html:root:not(#__shiro_bg_a):not(#__shiro_bg_b)")
 
     const darkCompiled = compileReaderStyle(
       {
@@ -705,7 +691,6 @@ describe("StyleCompiler and reader settings store", () => {
         typography: { ...base.typography, overridePublisherStyles: true },
         behavior: { ...base.behavior, flow: "scrolled", seamlessScroll: false },
       },
-      "default",
       [],
       "http://shiro-font.localhost/font/",
       true,
@@ -722,7 +707,6 @@ describe("StyleCompiler and reader settings store", () => {
         ...base,
         appearance: { surface: "sepia_warm" },
       },
-      "default",
       [],
       "http://shiro-font.localhost/font/",
       true,
@@ -730,11 +714,13 @@ describe("StyleCompiler and reader settings store", () => {
       { isFixedLayout: true }
     )
     expect(fxlCompiled.chapterCss).toContain("--theme-bg-color: #f6efe2;")
-    expect(fxlCompiled.chapterCss).not.toContain("html:root body *:not(")
+    expect(fxlCompiled.chapterCss).not.toContain("body *:not(")
 
     const publisherStyleEl = document.createElement("style")
     publisherStyleEl.textContent = `
       body { background: rgb(228, 222, 204) url('old-paper.jpg') !important; }
+      body.calibre.page { background: #f9f9f9 !important; }
+      #chapter p.body.text { background: #f9f9f9 !important; }
       .title1 { background: #e4decc !important; }
       .un { background: rgb(228, 222, 204); }
       p span { background: rgb(123, 190, 238); }
@@ -745,13 +731,17 @@ describe("StyleCompiler and reader settings store", () => {
     styleEl.textContent = lightCompiled.chapterCss
 
     const container = document.createElement("div")
+    container.id = "chapter"
     container.innerHTML = `
       <p class="title1">1</p>
       <p class="un">hidden</p>
+      <p class="body text">high-specificity</p>
       <p><span id="book-span">note</span></p>
       <blockquote><p>quote</p></blockquote>
       <hr />
     `
+    const prevBodyClass = document.body.className
+    document.body.className = "calibre page"
     document.head.appendChild(publisherStyleEl)
     document.head.appendChild(styleEl)
     document.body.appendChild(container)
@@ -760,20 +750,30 @@ describe("StyleCompiler and reader settings store", () => {
       const bodyStyle = getComputedStyle(document.body)
       const title1Style = getComputedStyle(container.querySelector(".title1")!)
       const unStyle = getComputedStyle(container.querySelector(".un")!)
+      const highSpecStyle = getComputedStyle(container.querySelector(".body.text")!)
       const spanStyle = getComputedStyle(container.querySelector("#book-span")!)
       const quoteStyle = getComputedStyle(container.querySelector("blockquote")!)
       const hrStyle = getComputedStyle(container.querySelector("hr")!)
 
-      expect(rootStyle.backgroundColor).toBe("rgb(255, 247, 250)")
+      expect(rootStyle.backgroundColor).toBe("rgb(246, 239, 226)")
       expect(rootStyle.backgroundImage).toBe("none")
+      expect(bodyStyle.backgroundColor).toBe("rgb(246, 239, 226)")
+      expect(bodyStyle.backgroundImage).toBe("none")
 
-      for (const s of [bodyStyle, title1Style, unStyle, spanStyle, quoteStyle]) {
+      for (const s of [
+        title1Style,
+        unStyle,
+        highSpecStyle,
+        spanStyle,
+        quoteStyle,
+      ]) {
         expect(["rgba(0, 0, 0, 0)", "transparent"]).toContain(s.backgroundColor)
         expect(s.backgroundImage).toBe("none")
       }
 
       expect(hrStyle.backgroundColor).toBe("rgb(153, 153, 153)")
     } finally {
+      document.body.className = prevBodyClass
       publisherStyleEl.remove()
       styleEl.remove()
       container.remove()

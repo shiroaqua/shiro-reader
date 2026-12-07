@@ -1,4 +1,4 @@
-import { useId, useState, type CSSProperties, type ReactNode } from "react"
+import { useId, useState, type ReactNode } from "react"
 import {
   ALargeSmall,
   ChevronLeft,
@@ -33,12 +33,10 @@ import {
   ToggleGroup,
   type ToggleGroupOption,
 } from "@shiro/ui-shared/components/ui/toggle-group"
-import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import {
   useTranslation,
   type LocalTranslationKey,
 } from "@shiro/ui-shared/lib/i18n"
-import { DEFAULT_APP_THEME } from "@shiro/ui-shared/lib/theme"
 import { cn } from "cn"
 import type { EngineCapabilities } from "../../contracts/engine"
 import type {
@@ -76,24 +74,21 @@ export interface ReaderSettingsPanelProps {
   readonly bookHash: string
   readonly capabilities: EngineCapabilities
   readonly isMobile?: boolean | undefined
-  readonly surfaceCssVars?: Readonly<Record<string, string>> | undefined
-  readonly isDarkSurface?: boolean | undefined
   readonly renderTitle?: ((title: string) => ReactNode) | undefined
   readonly onClose?: (() => void) | undefined
   readonly className?: string | undefined
 }
 
-const CARD_CLASS =
-  "flex flex-col gap-4 rounded-xl bg-card p-3.5 in-data-[dark-surface=true]:bg-muted"
+const CARD_CLASS = "flex flex-col gap-4 rounded-xl bg-card p-3.5"
 
 const SWITCH_LIST_CARD_CLASS =
-  "divide-y divide-border/60 overflow-hidden rounded-xl bg-card in-data-[dark-surface=true]:bg-muted"
+  "divide-y divide-border/60 overflow-hidden rounded-xl bg-card"
 
 const SUBSECTION_HEADER_CLASS =
   "flex items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground"
 
-/** Segmented track sitting on a setting card; keeps the active pill distinct on light and dark surfaces. */
-const CARD_SEGMENTED_CLASS = "bg-muted in-data-[dark-surface=true]:bg-background"
+/** Segmented track sitting on a setting card; keeps the active pill distinct on the card surface. */
+const CARD_SEGMENTED_CLASS = "bg-muted"
 
 const SETTINGS_SECTIONS: readonly {
   readonly id: SettingsSection
@@ -240,15 +235,11 @@ export function ReaderSettingsPanel({
   bookHash,
   capabilities,
   isMobile = false,
-  surfaceCssVars,
-  isDarkSurface,
   renderTitle,
   onClose,
   className,
 }: ReaderSettingsPanelProps) {
   const { t } = useTranslation()
-  const runtime = useOptionalAppRuntime()
-  const appTheme = runtime?.bootstrap?.theme ?? DEFAULT_APP_THEME
 
   const idPrefix = useId()
   const [activeSection, setActiveSection] =
@@ -306,15 +297,6 @@ export function ReaderSettingsPanel({
       value: flow,
       label: t(`local.reader.settings.flow_${flow}`),
     }))
-
-  const portalSurfaceStyle: CSSProperties | undefined = surfaceCssVars
-    ? {
-        ...(surfaceCssVars as CSSProperties),
-        colorScheme: isDarkSurface ? "dark" : "light",
-      }
-    : undefined
-  const portalDarkSurface =
-    isDarkSurface === undefined ? undefined : isDarkSurface ? "true" : "false"
 
   const updateField = <
     G extends keyof ReaderProfile,
@@ -418,14 +400,13 @@ export function ReaderSettingsPanel({
   }
 
   const fixedLayoutNotice = reflowDisabled ? (
-    <p className="rounded-xl bg-card px-3 py-2.5 text-2xs text-muted-foreground in-data-[dark-surface=true]:bg-muted">
+    <p className="rounded-xl bg-card px-3 py-2.5 text-2xs text-muted-foreground">
       {t("local.reader.settings.fixed_layout_notice")}
     </p>
   ) : null
 
   return (
     <div
-      data-dark-surface={portalDarkSurface}
       className={cn(
         "flex flex-col overflow-hidden bg-sidebar text-xs text-sidebar-foreground",
         className
@@ -499,8 +480,6 @@ export function ReaderSettingsPanel({
               <DropdownMenuContent
                 align="end"
                 sideOffset={6}
-                style={portalSurfaceStyle}
-                data-dark-surface={portalDarkSurface}
                 className="min-w-44"
               >
                 <DropdownMenuRadioGroup
@@ -560,7 +539,7 @@ export function ReaderSettingsPanel({
                   value={id}
                   aria-label={label}
                   title={label}
-                  className="relative h-9 flex-none rounded-xl px-3 text-muted-foreground hover:bg-foreground/5 hover:text-foreground data-active:bg-foreground/10 data-active:text-foreground in-data-[dark-surface=true]:data-active:bg-accent pointer-coarse:h-10 pointer-coarse:px-3.5"
+                  className="relative h-9 flex-none rounded-xl px-3 text-muted-foreground hover:bg-foreground/5 hover:text-foreground data-active:bg-foreground/10 data-active:text-foreground pointer-coarse:h-10 pointer-coarse:px-3.5"
                 >
                   <Icon className="size-[1.125rem]" aria-hidden="true" />
                   {sectionHasOverride && (
@@ -589,7 +568,7 @@ export function ReaderSettingsPanel({
                 variant="soft"
                 disabled={reflowDisabled}
                 onClick={() => setFontModalOpen(true)}
-                className="h-auto min-h-9 w-full justify-between gap-2 rounded-lg bg-muted/70 px-3 py-2 text-xs font-normal hover:bg-muted in-data-[dark-surface=true]:bg-background/70 in-data-[dark-surface=true]:hover:bg-background"
+                className="h-auto min-h-9 w-full justify-between gap-2 rounded-lg bg-muted/70 px-3 py-2 text-xs font-normal hover:bg-muted"
               >
                 <span className="flex shrink-0 items-center gap-1.5 font-medium">
                   <span>{t("local.reader.settings.font.label")}</span>
@@ -1028,7 +1007,6 @@ export function ReaderSettingsPanel({
                 )}
               <SurfacePresetPicker
                 value={displayedProfile.appearance.surface}
-                appTheme={appTheme}
                 onChange={(surface) =>
                   updateField("appearance", "surface", surface)
                 }
@@ -1118,8 +1096,6 @@ export function ReaderSettingsPanel({
         customFonts={snapshot.customFonts}
         systemFonts={systemFonts}
         canEnumerateSystemFonts={snapshot.canEnumerateSystemFonts}
-        surfaceCssVars={surfaceCssVars}
-        isDarkSurface={isDarkSurface}
         onSelect={(choice) => updateField("typography", "font", choice)}
         onImportCustomFont={() => {
           void pickAndImportCustomFont().catch(() => {})

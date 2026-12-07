@@ -1,4 +1,3 @@
-import type { CSSProperties } from "react"
 import { Fragment, useEffect, useRef } from "react"
 import {
   Bookmark,
@@ -57,8 +56,6 @@ export interface ReaderTabStripProps {
   readonly onToggleBookmark?: (() => void) | undefined
   readonly onToggleSettings: () => void
   readonly onToggleZen: () => void
-  readonly surfaceCssVars?: Readonly<Record<string, string>> | undefined
-  readonly isDarkSurface?: boolean | undefined
   readonly onContextMenuOpenChange?: ((open: boolean) => void) | undefined
   readonly onCloseWindow?: (() => void) | undefined
 }
@@ -91,8 +88,6 @@ export function ReaderTabStrip({
   onToggleBookmark,
   onToggleSettings,
   onToggleZen,
-  surfaceCssVars,
-  isDarkSurface,
   onContextMenuOpenChange,
   onCloseWindow,
 }: ReaderTabStripProps) {
@@ -252,23 +247,7 @@ export function ReaderTabStrip({
                   </Button>
                 </ContextMenuTrigger>
 
-                <ContextMenuContent
-                  style={
-                    surfaceCssVars
-                      ? {
-                          ...(surfaceCssVars as CSSProperties),
-                          colorScheme: isDarkSurface ? "dark" : "light",
-                        }
-                      : undefined
-                  }
-                  data-dark-surface={
-                    isDarkSurface === undefined
-                      ? undefined
-                      : isDarkSurface
-                        ? "true"
-                        : "false"
-                  }
-                >
+                <ContextMenuContent>
                   <ContextMenuItem
                     disabled={tabs.length <= 1}
                     onClick={() => onTearOffTab(tab.tabId)}

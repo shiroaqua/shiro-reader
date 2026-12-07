@@ -6,7 +6,6 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@shiro/ui-shared/components/ui/sheet"
-import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import {
   bookAnnotationStore,
   useBookAnnotations,
@@ -42,7 +41,6 @@ import type { ReaderTabSession } from "@shiro/ui-shared/features/reader/workspac
 import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
 import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
-import { DEFAULT_APP_THEME } from "@shiro/ui-shared/lib/theme"
 import { MobileReaderChrome } from "./MobileReaderChrome"
 import { mobileReaderStore, useMobileReaderStore } from "./mobile-reader-store"
 
@@ -148,8 +146,6 @@ function MobileReaderOverlayContent({
   readonly activeTab: ReaderTabSession
 }) {
   const { t } = useTranslation()
-  const runtime = useOptionalAppRuntime()
-  const appTheme = runtime?.bootstrap?.theme ?? DEFAULT_APP_THEME
 
   const [instance, setInstance] = useState<ReaderDocumentInstance | null>(null)
   const [activeSelection, setActiveSelection] =
@@ -178,7 +174,6 @@ function MobileReaderOverlayContent({
     () =>
       compileReaderStyle(
         effectiveProfile,
-        appTheme,
         settingsSnapshot.customFonts,
         settingsSnapshot.fontUrlBase,
         true,
@@ -193,7 +188,6 @@ function MobileReaderOverlayContent({
       ),
     [
       effectiveProfile,
-      appTheme,
       settingsSnapshot.customFonts,
       settingsSnapshot.fontUrlBase,
       viewportSize,
@@ -205,7 +199,7 @@ function MobileReaderOverlayContent({
     syncAndroidReaderSystemUi(
       true,
       !chromeVisible,
-      compiledStyle.isDarkSurface,
+      chromeVisible ? false : compiledStyle.isDarkSurface,
       compiledStyle.surfaceBackgroundHex
     )
   }, [
@@ -305,18 +299,13 @@ function MobileReaderOverlayContent({
   return (
     <div
       data-mobile-reader-overlay=""
-      data-dark-surface={compiledStyle.isDarkSurface ? "true" : "false"}
       role="region"
       aria-label={activeTab.title}
-      style={{
-        backgroundColor: compiledStyle.surfaceBackgroundHex,
-        colorScheme: compiledStyle.isDarkSurface ? "dark" : "light",
-        ...compiledStyle.viewportCssVars,
-      }}
-      className="fixed inset-0 z-40 flex flex-col overflow-hidden"
+      className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-background text-foreground"
     >
       <div
         style={{
+          backgroundColor: compiledStyle.surfaceBackgroundHex,
           paddingTop: "var(--shiro-safe-top, env(safe-area-inset-top, 0px))",
           paddingBottom:
             "var(--shiro-safe-bottom, env(safe-area-inset-bottom, 0px))",
@@ -412,11 +401,6 @@ function MobileReaderOverlayContent({
           side="bottom"
           showCloseButton={false}
           finalFocus={false}
-          style={{
-            ...(compiledStyle.viewportCssVars as React.CSSProperties),
-            colorScheme: compiledStyle.isDarkSurface ? "dark" : "light",
-          }}
-          data-dark-surface={compiledStyle.isDarkSurface ? "true" : "false"}
           className="max-h-[82dvh] gap-0 overflow-hidden rounded-t-2xl pb-[max(0.75rem,var(--shiro-safe-bottom,env(safe-area-inset-bottom,0px)))]"
         >
           <div
@@ -479,11 +463,6 @@ function MobileReaderOverlayContent({
           blurOverlay={false}
           overlayClassName="bg-transparent"
           finalFocus={false}
-          style={{
-            ...(compiledStyle.viewportCssVars as React.CSSProperties),
-            colorScheme: compiledStyle.isDarkSurface ? "dark" : "light",
-          }}
-          data-dark-surface={compiledStyle.isDarkSurface ? "true" : "false"}
           className="max-h-[45dvh] gap-0 overflow-hidden rounded-t-2xl bg-sidebar text-sidebar-foreground pb-[max(0.75rem,var(--shiro-safe-bottom,env(safe-area-inset-bottom,0px)))]"
         >
           <div
@@ -494,8 +473,6 @@ function MobileReaderOverlayContent({
             bookHash={activeTab.bookHash}
             capabilities={capabilities}
             isMobile={true}
-            surfaceCssVars={compiledStyle.viewportCssVars}
-            isDarkSurface={compiledStyle.isDarkSurface}
             onClose={() => setSettingsOpen(false)}
             renderTitle={(title) => (
               <SheetTitle className="max-w-full truncate text-sm font-semibold">
@@ -510,8 +487,6 @@ function MobileReaderOverlayContent({
       <ExternalLinkConfirmDialog
         link={pendingExternalLink}
         onClose={() => setPendingExternalLink(null)}
-        surfaceCssVars={compiledStyle.viewportCssVars}
-        isDarkSurface={compiledStyle.isDarkSurface}
       />
     </div>
   )

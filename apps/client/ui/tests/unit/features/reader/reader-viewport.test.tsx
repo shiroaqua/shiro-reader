@@ -26,7 +26,6 @@ import { createMockReaderBridge } from "../../../support/fake-reader"
 function makeCompiledStyle() {
   return compileReaderStyle(
     getDefaultReaderProfile(false),
-    "default",
     [],
     "shiro-font://localhost/font/",
     false,
@@ -320,7 +319,6 @@ describe("input-commands and ReaderViewport states", () => {
             showPageNumber,
           },
         },
-        "default",
         [],
         "shiro-font://localhost/font/",
         false,

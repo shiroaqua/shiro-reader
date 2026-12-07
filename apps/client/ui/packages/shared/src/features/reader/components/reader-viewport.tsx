@@ -787,8 +787,6 @@ export function ReaderViewport({
       <ExternalLinkConfirmDialog
         link={pendingExternalLink}
         onClose={() => setPendingExternalLink(null)}
-        surfaceCssVars={compiledStyle.viewportCssVars}
-        isDarkSurface={compiledStyle.isDarkSurface}
       />
 
       <SelectionToolbar
