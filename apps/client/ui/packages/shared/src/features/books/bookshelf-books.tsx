@@ -549,7 +549,7 @@ export function BookshelfBooks({
           <>
             <Button
               type="button"
-              variant="outline"
+              variant="soft"
               size="icon-sm"
               aria-label={t("local.group.new")}
               title={t("local.group.new")}
@@ -630,7 +630,7 @@ export function BookshelfBooks({
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="soft"
                   size="sm"
                   onClick={() => onSearchChange?.("")}
                 >
@@ -640,7 +640,7 @@ export function BookshelfBooks({
                 {activeGroupId !== null && (
                   <Button
                     type="button"
-                    variant="outline"
+                    variant="soft"
                     size="sm"
                     onClick={() => setActiveGroupId(null)}
                   >
@@ -835,7 +835,7 @@ export function BookshelfBooks({
           <AlertDialogFooter>
             <AlertDialogClose
               disabled={isBatchDeleting}
-              render={<Button variant="outline" />}
+              render={<Button variant="soft" />}
             >
               {t("local.common.cancel")}
             </AlertDialogClose>
@@ -924,7 +924,7 @@ function BookshelfSelectionBar({
         </Button>
         <Button
           type="button"
-          variant="outline"
+          variant="soft"
           size="sm"
           disabled={disabled}
           aria-label={t("local.book.tags")}
@@ -936,7 +936,7 @@ function BookshelfSelectionBar({
         </Button>
         <Button
           type="button"
-          variant="outline"
+          variant="soft"
           size="sm"
           disabled={disabled}
           aria-label={t("local.book.move_to_group")}

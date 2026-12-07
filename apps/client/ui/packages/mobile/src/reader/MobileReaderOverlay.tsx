@@ -421,10 +421,10 @@ function MobileReaderOverlayContent({
         >
           <div
             aria-hidden="true"
-            className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-muted-foreground/25"
+            className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-foreground/15"
           />
           <SheetHeader className="border-b px-4 py-3">
-            <SheetTitle className="text-sm font-semibold">
+            <SheetTitle className="text-base font-semibold">
               {navPanelTab === "bookmarks"
                 ? t("local.reader.bookmark.title")
                 : navPanelTab === "highlights"
@@ -488,7 +488,7 @@ function MobileReaderOverlayContent({
         >
           <div
             aria-hidden="true"
-            className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-muted-foreground/25"
+            className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-foreground/15"
           />
           <ReaderSettingsPanel
             bookHash={activeTab.bookHash}
@@ -497,7 +497,7 @@ function MobileReaderOverlayContent({
             surfaceCssVars={compiledStyle.viewportCssVars}
             isDarkSurface={compiledStyle.isDarkSurface}
             titleElement={
-              <SheetTitle className="text-sm font-semibold">
+              <SheetTitle className="text-base font-semibold">
                 {t("local.reader.settings.title")}
               </SheetTitle>
             }

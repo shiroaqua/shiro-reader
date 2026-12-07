@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react"
+import { Button } from "@shiro/ui-shared/components/ui/button"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { cn } from "cn"
 import {
@@ -87,7 +88,7 @@ export function TocTree({
 
   if (toc.length === 0) {
     return (
-      <div className={cn("p-4 text-center text-xs opacity-65", className)}>
+      <div className={cn("p-4 text-center text-xs text-muted-foreground", className)}>
         {t("local.reader.toc.empty")}
       </div>
     )
@@ -121,8 +122,10 @@ export function TocTree({
             className="flex items-center gap-1"
           >
             {hasChildren ? (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-xs"
                 aria-label={
                   isCollapsed
                     ? t("local.reader.toc.expand")
@@ -133,21 +136,22 @@ export function TocTree({
                   event.stopPropagation()
                   toggleNodeCollapse(index)
                 }}
-                className="flex size-6 shrink-0 items-center justify-center rounded-md opacity-70 hover:bg-[var(--reader-hover-bg,rgba(0,0,0,0.05))] hover:opacity-100"
+                className="text-muted-foreground hover:bg-foreground/5 hover:text-foreground"
               >
                 {isCollapsed ? (
                   <ChevronRight className="size-3.5" aria-hidden="true" />
                 ) : (
                   <ChevronDown className="size-3.5" aria-hidden="true" />
                 )}
-              </button>
+              </Button>
             ) : (
               <span className="size-6 shrink-0" aria-hidden="true" />
             )}
 
-            <button
+            <Button
               ref={isActive || hasActiveDescendant ? activeButtonRef : undefined}
               type="button"
+              variant="ghost"
               data-toc-index={index}
               data-active={isActive ? "true" : undefined}
               data-has-active-descendant={hasActiveDescendant ? "true" : undefined}
@@ -168,10 +172,11 @@ export function TocTree({
                 }
               }}
               className={cn(
-                "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors",
-                "hover:bg-[var(--reader-hover-bg,rgba(0,0,0,0.05))] disabled:cursor-default disabled:opacity-50",
-                isActive && "bg-primary/15 font-semibold",
-                hasActiveDescendant && !isActive && "bg-primary/10 font-medium"
+                "h-auto min-w-0 flex-1 justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs font-normal",
+                "hover:bg-foreground/5 hover:text-current",
+                isActive &&
+                  "bg-accent font-semibold text-accent-foreground hover:bg-accent hover:text-accent-foreground",
+                hasActiveDescendant && !isActive && "bg-accent/50 font-medium"
               )}
             >
               <span className="flex min-w-0 items-center gap-1.5">
@@ -186,11 +191,11 @@ export function TocTree({
               </span>
               {isExternal && (
                 <ExternalLink
-                  className="size-3 shrink-0 opacity-60"
+                  className="size-3 shrink-0 text-muted-foreground"
                   aria-label={t("local.reader.toc.external_link")}
                 />
               )}
-            </button>
+            </Button>
           </div>
         )
       })}

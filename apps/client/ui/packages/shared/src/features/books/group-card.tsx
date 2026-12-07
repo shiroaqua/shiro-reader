@@ -123,10 +123,9 @@ export function GroupCard({
           <GroupCover
             previewBookIds={summary.previewBookIds}
             className={cn(
-              "aspect-[5/7] w-full shadow-sm transition-all duration-200",
-              !isSelectionMode &&
-                "group-hover/card:shadow-lg group-hover/card:shadow-black/[0.08]",
-              "group-data-[drop-active=true]/card:scale-[1.02] group-data-[drop-active=true]/card:border-primary group-data-[drop-active=true]/card:bg-primary/10 group-data-[drop-active=true]/card:ring-2 group-data-[drop-active=true]/card:ring-primary group-data-[drop-active=true]/card:ring-offset-2 group-data-[drop-active=true]/card:ring-offset-background"
+              "aspect-[5/7] w-full transition-[background-color,box-shadow,scale] duration-200",
+              !isSelectionMode && "group-hover/card:bg-accent",
+              "group-data-[drop-active=true]/card:scale-[1.02] group-data-[drop-active=true]/card:bg-accent group-data-[drop-active=true]/card:ring-2 group-data-[drop-active=true]/card:ring-primary group-data-[drop-active=true]/card:ring-offset-2 group-data-[drop-active=true]/card:ring-offset-background"
             )}
           />
           {isRenaming ? (

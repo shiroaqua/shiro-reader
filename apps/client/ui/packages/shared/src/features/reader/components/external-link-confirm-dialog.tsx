@@ -191,7 +191,7 @@ export function ExternalLinkConfirmDialog({
               data-testid="external-link-target-url"
               dir="ltr"
               style={{ unicodeBidi: "isolate" }}
-              className="max-h-28 overflow-y-auto rounded-md border bg-muted/40 px-3 py-2 font-mono text-xs break-all text-foreground"
+              className="max-h-28 overflow-y-auto rounded-lg bg-muted px-3 py-2 font-mono text-xs break-all text-foreground"
             >
               {parsedUrl &&
               (parsedUrl.protocol === "http:" || parsedUrl.protocol === "https:") ? (
@@ -200,7 +200,7 @@ export function ExternalLinkConfirmDialog({
                   {userinfo !== null && (
                     <span
                       data-testid="external-link-userinfo"
-                      className="rounded bg-destructive/15 px-0.5 font-semibold text-destructive"
+                      className="rounded-xs bg-destructive/10 px-0.5 font-semibold text-destructive"
                     >
                       {userinfo}@
                     </span>
@@ -237,7 +237,7 @@ export function ExternalLinkConfirmDialog({
         <AlertDialogFooter>
           <Button
             type="button"
-            variant="outline"
+            variant="soft"
             size="sm"
             disabled={opening}
             onClick={onClose}

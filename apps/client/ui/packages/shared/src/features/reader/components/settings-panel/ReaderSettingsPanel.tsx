@@ -1,5 +1,6 @@
 import { useId, useState, type CSSProperties, type ReactNode } from "react"
 import { ChevronRight, MoreHorizontal, RotateCcw } from "lucide-react"
+import { Badge } from "@shiro/ui-shared/components/ui/badge"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import {
   DropdownMenu,
@@ -7,7 +8,14 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@shiro/ui-shared/components/ui/dropdown-menu"
+import { Label } from "@shiro/ui-shared/components/ui/label"
+import { Slider } from "@shiro/ui-shared/components/ui/slider"
 import { Switch } from "@shiro/ui-shared/components/ui/switch"
+import { Tabs, TabsList, TabsTrigger } from "@shiro/ui-shared/components/ui/tabs"
+import {
+  ToggleGroup,
+  type ToggleGroupOption,
+} from "@shiro/ui-shared/components/ui/toggle-group"
 import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { DEFAULT_APP_THEME } from "@shiro/ui-shared/lib/theme"
@@ -51,14 +59,50 @@ export interface ReaderSettingsPanelProps {
   readonly className?: string | undefined
 }
 
-const CARD_CLASS =
-  "flex flex-col gap-3.5 rounded-xl border border-border/80 bg-muted/40 p-3.5 in-data-[dark-surface=true]:bg-muted/70"
+const CARD_CLASS = "flex flex-col gap-4 rounded-xl bg-muted p-3.5"
 
 const SWITCH_LIST_CARD_CLASS =
-  "divide-y divide-border/60 overflow-hidden rounded-xl border border-border/80 bg-muted/40 in-data-[dark-surface=true]:bg-muted/70"
+  "divide-y divide-border/60 overflow-hidden rounded-xl bg-muted"
 
 const SECTION_HEADER_CLASS =
   "flex items-center gap-1.5 px-1 text-xs font-semibold text-muted-foreground"
+
+/** Segmented track sitting on a `bg-muted` card; a neutral scrim keeps it visible on any reader surface. */
+const CARD_SEGMENTED_CLASS = "bg-foreground/5"
+
+const FONT_WEIGHT_KEYS = ["auto", "300", "400", "500", "600", "700"] as const
+type FontWeightKey = (typeof FONT_WEIGHT_KEYS)[number]
+
+const COLUMN_COUNT_KEYS = ["auto", "1", "2"] as const
+type ColumnCountKey = (typeof COLUMN_COUNT_KEYS)[number]
+
+const TEXT_ALIGNS = [
+  "auto",
+  "start",
+  "justify",
+] as const satisfies readonly ReaderTextAlign[]
+
+const FLOW_MODES = [
+  "paginated",
+  "scrolled",
+] as const satisfies readonly ReaderFlowMode[]
+
+function toFontWeightKey(weight: number | "auto"): FontWeightKey | null {
+  const key = String(weight)
+  return FONT_WEIGHT_KEYS.find((candidate) => candidate === key) ?? null
+}
+
+function fromFontWeightKey(key: FontWeightKey): number | "auto" {
+  return key === "auto" ? "auto" : Number(key)
+}
+
+function toColumnCountKey(count: ReaderColumnCount): ColumnCountKey {
+  return count === "auto" ? "auto" : count === 1 ? "1" : "2"
+}
+
+function fromColumnCountKey(key: ColumnCountKey): ReaderColumnCount {
+  return key === "auto" ? "auto" : key === "1" ? 1 : 2
+}
 
 function getFontChoiceLabel(
   choice: ReaderFontChoice,
@@ -111,6 +155,27 @@ export function ReaderSettingsPanel({
   const overrideCount = countBookOverrides(bookPatch)
   const reflowDisabled = !capabilities.supportsReflowTypography
 
+  const fontWeightOptions: readonly ToggleGroupOption<FontWeightKey>[] =
+    FONT_WEIGHT_KEYS.map((key) => ({
+      value: key,
+      label: key === "auto" ? t("local.reader.settings.font_weight_auto") : key,
+    }))
+  const textAlignOptions: readonly ToggleGroupOption<ReaderTextAlign>[] =
+    TEXT_ALIGNS.map((align) => ({
+      value: align,
+      label: t(`local.reader.settings.text_align_${align}`),
+    }))
+  const columnCountOptions: readonly ToggleGroupOption<ColumnCountKey>[] =
+    COLUMN_COUNT_KEYS.map((key) => ({
+      value: key,
+      label: t(`local.reader.settings.column_${key}`),
+    }))
+  const flowOptions: readonly ToggleGroupOption<ReaderFlowMode>[] =
+    FLOW_MODES.map((flow) => ({
+      value: flow,
+      label: t(`local.reader.settings.flow_${flow}`),
+    }))
+
   const portalSurfaceStyle: CSSProperties | undefined = surfaceCssVars
     ? {
         ...(surfaceCssVars as CSSProperties),
@@ -159,7 +224,9 @@ export function ReaderSettingsPanel({
       <div className="flex items-center justify-between gap-2 text-xs">
         <span className="flex items-center gap-1.5 font-medium">
           {htmlFor ? (
-            <label htmlFor={htmlFor}>{label}</label>
+            <Label htmlFor={htmlFor} className="text-xs">
+              {label}
+            </Label>
           ) : (
             <span>{label}</span>
           )}
@@ -195,19 +262,19 @@ export function ReaderSettingsPanel({
       <div
         className={cn(
           "flex min-h-11 items-center justify-between gap-3 px-3.5 py-2.5",
-          disabled && "opacity-60"
+          disabled && "opacity-50"
         )}
       >
-        <label
+        <Label
           htmlFor={id}
           className={cn(
-            "flex min-w-0 flex-1 items-center gap-1.5 text-xs font-medium select-none",
+            "min-w-0 flex-1 text-xs",
             disabled ? "cursor-not-allowed" : "cursor-pointer"
           )}
         >
           <span className="truncate">{label}</span>
           {overridden && renderOverrideDot(group, keyName)}
-        </label>
+        </Label>
         <Switch
           id={id}
           aria-label={label}
@@ -226,7 +293,7 @@ export function ReaderSettingsPanel({
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2.5">
         {titleElement ?? (
-          <h2 className="text-sm font-semibold">
+          <h2 className="text-base font-semibold">
             {t("local.reader.settings.title")}
           </h2>
         )}
@@ -269,57 +336,39 @@ export function ReaderSettingsPanel({
         </DropdownMenu>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3.5">
-        <div className="flex flex-col gap-5">
-          <div className="flex flex-col gap-2.5">
-            <div
-              role="tablist"
-              aria-label={t("local.reader.settings.title")}
-              className="grid grid-cols-2 rounded-xl bg-muted p-1"
+      <div className="min-h-0 flex-1 overflow-y-auto px-3.5 py-4">
+        <div className="flex flex-col gap-6">
+          <div className="flex flex-col gap-3">
+            <Tabs
+              value={scope}
+              onValueChange={(next) =>
+                setScope(next === "book" ? "book" : "global")
+              }
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={scope === "global"}
-                onClick={() => setScope("global")}
-                className={cn(
-                  "rounded-lg px-2 py-1.5 text-xs font-medium transition-colors",
-                  scope === "global"
-                    ? "bg-background text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
+              <TabsList
+                aria-label={t("local.reader.settings.title")}
+                className="p-1"
               >
-                {t("local.reader.settings.scope.global")}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={scope === "book"}
-                onClick={() => setScope("book")}
-                className={cn(
-                  "flex items-center justify-center rounded-lg px-2 py-1.5 text-xs font-medium transition-colors",
-                  scope === "book"
-                    ? "bg-background text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <span>{t("local.reader.settings.scope.book")}</span>
-                {overrideCount > 0 && (
-                  <span className="ml-1.5 inline-flex min-w-4 items-center justify-center rounded-full bg-primary/15 px-1.5 text-[10px] font-semibold text-primary tabular-nums">
-                    {overrideCount}
-                  </span>
-                )}
-              </button>
-            </div>
+                <TabsTrigger value="global">
+                  {t("local.reader.settings.scope.global")}
+                </TabsTrigger>
+                <TabsTrigger value="book">
+                  <span>{t("local.reader.settings.scope.book")}</span>
+                  {overrideCount > 0 && (
+                    <Badge size="sm">{overrideCount}</Badge>
+                  )}
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
 
             {reflowDisabled && (
-              <p className="rounded-xl border border-border/80 bg-muted/40 px-3 py-2.5 text-[11px] text-muted-foreground in-data-[dark-surface=true]:bg-muted/70">
+              <p className="rounded-xl bg-muted px-3 py-2.5 text-2xs text-muted-foreground">
                 {t("local.reader.settings.fixed_layout_notice")}
               </p>
             )}
           </div>
 
-          <section className="flex flex-col gap-2.5">
+          <section className="flex flex-col gap-2">
             <div className={SECTION_HEADER_CLASS}>
               <span>{t("local.reader.settings.group.appearance")}</span>
               {scope === "book" &&
@@ -337,7 +386,7 @@ export function ReaderSettingsPanel({
             </div>
           </section>
 
-          <section className="flex flex-col gap-2.5">
+          <section className="flex flex-col gap-2">
             <span className={SECTION_HEADER_CLASS}>
               {t("local.reader.settings.group.typography")}
             </span>
@@ -351,7 +400,7 @@ export function ReaderSettingsPanel({
                 )}
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="soft"
                   size="sm"
                   disabled={reflowDisabled}
                   onClick={() => setFontModalOpen(true)}
@@ -379,9 +428,8 @@ export function ReaderSettingsPanel({
                   `${displayedProfile.typography.fontSizePx}px`,
                   `${idPrefix}-font-size`
                 )}
-                <input
+                <Slider
                   id={`${idPrefix}-font-size`}
-                  type="range"
                   aria-label={t("local.reader.settings.font_size")}
                   min={READER_SETTING_BOUNDS.fontSizePx.min}
                   max={READER_SETTING_BOUNDS.fontSizePx.max}
@@ -395,7 +443,6 @@ export function ReaderSettingsPanel({
                       Number(e.target.value)
                     )
                   }
-                  className="accent-primary disabled:opacity-50"
                 />
               </div>
 
@@ -408,33 +455,17 @@ export function ReaderSettingsPanel({
                     ? t("local.reader.settings.font_weight_auto")
                     : String(displayedProfile.typography.fontWeight)
                 )}
-                <div className="grid grid-cols-6 gap-1">
-                  {(["auto", 300, 400, 500, 600, 700] as const).map(
-                    (weight) => (
-                      <button
-                        key={String(weight)}
-                        type="button"
-                        aria-pressed={
-                          displayedProfile.typography.fontWeight === weight
-                        }
-                        disabled={reflowDisabled}
-                        onClick={() =>
-                          updateField("typography", "fontWeight", weight)
-                        }
-                        className={cn(
-                          "rounded-md border py-1.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                          displayedProfile.typography.fontWeight === weight
-                            ? "border-primary bg-primary/15 font-semibold"
-                            : "border-border bg-background/70 hover:bg-background"
-                        )}
-                      >
-                        {weight === "auto"
-                          ? t("local.reader.settings.font_weight_auto")
-                          : weight}
-                      </button>
-                    )
-                  )}
-                </div>
+                <ToggleGroup
+                  aria-label={t("local.reader.settings.font_weight")}
+                  value={toFontWeightKey(displayedProfile.typography.fontWeight)}
+                  onValueChange={(key) =>
+                    updateField("typography", "fontWeight", fromFontWeightKey(key))
+                  }
+                  options={fontWeightOptions}
+                  disabled={reflowDisabled}
+                  className={CARD_SEGMENTED_CLASS}
+                  itemClassName="px-1"
+                />
               </div>
             </div>
 
@@ -447,9 +478,8 @@ export function ReaderSettingsPanel({
                   displayedProfile.typography.lineHeight.toFixed(2),
                   `${idPrefix}-line-height`
                 )}
-                <input
+                <Slider
                   id={`${idPrefix}-line-height`}
-                  type="range"
                   aria-label={t("local.reader.settings.line_height")}
                   min={READER_SETTING_BOUNDS.lineHeight.min}
                   max={READER_SETTING_BOUNDS.lineHeight.max}
@@ -463,7 +493,6 @@ export function ReaderSettingsPanel({
                       Number(e.target.value)
                     )
                   }
-                  className="accent-primary disabled:opacity-50"
                 />
               </div>
 
@@ -475,9 +504,8 @@ export function ReaderSettingsPanel({
                   `${displayedProfile.typography.letterSpacingEm.toFixed(2)}em`,
                   `${idPrefix}-letter-spacing`
                 )}
-                <input
+                <Slider
                   id={`${idPrefix}-letter-spacing`}
-                  type="range"
                   aria-label={t("local.reader.settings.letter_spacing")}
                   min={READER_SETTING_BOUNDS.letterSpacingEm.min}
                   max={READER_SETTING_BOUNDS.letterSpacingEm.max}
@@ -491,7 +519,6 @@ export function ReaderSettingsPanel({
                       Number(e.target.value)
                     )
                   }
-                  className="accent-primary disabled:opacity-50"
                 />
               </div>
 
@@ -503,9 +530,8 @@ export function ReaderSettingsPanel({
                   `${displayedProfile.typography.wordSpacingEm.toFixed(2)}em`,
                   `${idPrefix}-word-spacing`
                 )}
-                <input
+                <Slider
                   id={`${idPrefix}-word-spacing`}
-                  type="range"
                   aria-label={t("local.reader.settings.word_spacing")}
                   min={READER_SETTING_BOUNDS.wordSpacingEm.min}
                   max={READER_SETTING_BOUNDS.wordSpacingEm.max}
@@ -519,7 +545,6 @@ export function ReaderSettingsPanel({
                       Number(e.target.value)
                     )
                   }
-                  className="accent-primary disabled:opacity-50"
                 />
               </div>
 
@@ -529,31 +554,16 @@ export function ReaderSettingsPanel({
                   "textAlign",
                   t("local.reader.settings.text_align")
                 )}
-                <div className="grid grid-cols-3 gap-1">
-                  {(
-                    ["auto", "start", "justify"] as const satisfies readonly ReaderTextAlign[]
-                  ).map((align) => (
-                    <button
-                      key={align}
-                      type="button"
-                      aria-pressed={
-                        displayedProfile.typography.textAlign === align
-                      }
-                      disabled={reflowDisabled}
-                      onClick={() =>
-                        updateField("typography", "textAlign", align)
-                      }
-                      className={cn(
-                        "rounded-md border py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                        displayedProfile.typography.textAlign === align
-                          ? "border-primary bg-primary/15 font-semibold"
-                          : "border-border bg-background/70 hover:bg-background"
-                      )}
-                    >
-                      {t(`local.reader.settings.text_align_${align}`)}
-                    </button>
-                  ))}
-                </div>
+                <ToggleGroup
+                  aria-label={t("local.reader.settings.text_align")}
+                  value={displayedProfile.typography.textAlign}
+                  onValueChange={(align) =>
+                    updateField("typography", "textAlign", align)
+                  }
+                  options={textAlignOptions}
+                  disabled={reflowDisabled}
+                  className={CARD_SEGMENTED_CLASS}
+                />
               </div>
             </div>
 
@@ -585,7 +595,7 @@ export function ReaderSettingsPanel({
             </div>
           </section>
 
-          <section className="flex flex-col gap-2.5">
+          <section className="flex flex-col gap-2">
             <span className={SECTION_HEADER_CLASS}>
               {t("local.reader.settings.group.layout")}
             </span>
@@ -599,9 +609,8 @@ export function ReaderSettingsPanel({
                   `${displayedProfile.layout.paragraphSpacingEm.toFixed(2)}em`,
                   `${idPrefix}-paragraph-spacing`
                 )}
-                <input
+                <Slider
                   id={`${idPrefix}-paragraph-spacing`}
-                  type="range"
                   aria-label={t("local.reader.settings.paragraph_spacing")}
                   min={READER_SETTING_BOUNDS.paragraphSpacingEm.min}
                   max={READER_SETTING_BOUNDS.paragraphSpacingEm.max}
@@ -615,7 +624,6 @@ export function ReaderSettingsPanel({
                       Number(e.target.value)
                     )
                   }
-                  className="accent-primary disabled:opacity-50"
                 />
               </div>
 
@@ -629,54 +637,27 @@ export function ReaderSettingsPanel({
                     : `${displayedProfile.layout.paragraphIndentEm.toFixed(1)}em`,
                   `${idPrefix}-paragraph-indent`
                 )}
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    aria-pressed={
-                      displayedProfile.layout.paragraphIndentEm === "auto"
-                    }
-                    disabled={reflowDisabled}
-                    onClick={() =>
-                      updateField(
-                        "layout",
-                        "paragraphIndentEm",
-                        displayedProfile.layout.paragraphIndentEm === "auto"
-                          ? 2
-                          : "auto"
-                      )
-                    }
-                    className={cn(
-                      "shrink-0 rounded-md border px-2.5 py-1.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                      displayedProfile.layout.paragraphIndentEm === "auto"
-                        ? "border-primary bg-primary/15 font-semibold"
-                        : "border-border bg-background/70 hover:bg-background"
-                    )}
-                  >
-                    {t("local.reader.settings.paragraph_indent_auto")}
-                  </button>
-                  <input
-                    id={`${idPrefix}-paragraph-indent`}
-                    type="range"
-                    aria-label={t("local.reader.settings.paragraph_indent")}
-                    min={READER_SETTING_BOUNDS.paragraphIndentEm.min}
-                    max={READER_SETTING_BOUNDS.paragraphIndentEm.max}
-                    step={READER_SETTING_BOUNDS.paragraphIndentEm.step}
-                    disabled={reflowDisabled}
-                    value={
-                      displayedProfile.layout.paragraphIndentEm === "auto"
-                        ? 0
-                        : displayedProfile.layout.paragraphIndentEm
-                    }
-                    onChange={(e) =>
-                      updateField(
-                        "layout",
-                        "paragraphIndentEm",
-                        Number(e.target.value)
-                      )
-                    }
-                    className="min-w-0 flex-1 accent-primary disabled:opacity-50"
-                  />
-                </div>
+                <Slider
+                  id={`${idPrefix}-paragraph-indent`}
+                  aria-label={t("local.reader.settings.paragraph_indent")}
+                  min={READER_SETTING_BOUNDS.paragraphIndentEm.min}
+                  max={READER_SETTING_BOUNDS.paragraphIndentEm.max}
+                  step={READER_SETTING_BOUNDS.paragraphIndentEm.step}
+                  disabled={reflowDisabled}
+                  value={
+                    displayedProfile.layout.paragraphIndentEm === "auto"
+                      ? 0
+                      : displayedProfile.layout.paragraphIndentEm
+                  }
+                  onChange={(e) => {
+                    const value = Number(e.target.value)
+                    updateField(
+                      "layout",
+                      "paragraphIndentEm",
+                      value <= 0 ? "auto" : value
+                    )
+                  }}
+                />
               </div>
             </div>
 
@@ -689,9 +670,8 @@ export function ReaderSettingsPanel({
                   `${displayedProfile.layout.pageMarginInlinePx}px`,
                   `${idPrefix}-margin-inline`
                 )}
-                <input
+                <Slider
                   id={`${idPrefix}-margin-inline`}
-                  type="range"
                   aria-label={t("local.reader.settings.margin_inline")}
                   min={READER_SETTING_BOUNDS.pageMarginInlinePx.min}
                   max={READER_SETTING_BOUNDS.pageMarginInlinePx.max}
@@ -705,7 +685,6 @@ export function ReaderSettingsPanel({
                       Number(e.target.value)
                     )
                   }
-                  className="accent-primary disabled:opacity-50"
                 />
               </div>
 
@@ -717,9 +696,8 @@ export function ReaderSettingsPanel({
                   `${displayedProfile.layout.pageMarginBlockPx}px`,
                   `${idPrefix}-margin-block`
                 )}
-                <input
+                <Slider
                   id={`${idPrefix}-margin-block`}
-                  type="range"
                   aria-label={t("local.reader.settings.margin_block")}
                   min={READER_SETTING_BOUNDS.pageMarginBlockPx.min}
                   max={READER_SETTING_BOUNDS.pageMarginBlockPx.max}
@@ -733,7 +711,6 @@ export function ReaderSettingsPanel({
                       Number(e.target.value)
                     )
                   }
-                  className="accent-primary disabled:opacity-50"
                 />
               </div>
 
@@ -745,9 +722,8 @@ export function ReaderSettingsPanel({
                   `${displayedProfile.layout.maxInlineSizePx}px`,
                   `${idPrefix}-max-inline-size`
                 )}
-                <input
+                <Slider
                   id={`${idPrefix}-max-inline-size`}
-                  type="range"
                   aria-label={t("local.reader.settings.max_inline_size")}
                   min={READER_SETTING_BOUNDS.maxInlineSizePx.min}
                   max={READER_SETTING_BOUNDS.maxInlineSizePx.max}
@@ -761,7 +737,6 @@ export function ReaderSettingsPanel({
                       Number(e.target.value)
                     )
                   }
-                  className="accent-primary disabled:opacity-50"
                 />
               </div>
             </div>
@@ -774,33 +749,16 @@ export function ReaderSettingsPanel({
                     "columnCount",
                     t("local.reader.settings.column_count")
                   )}
-                  <div className="grid grid-cols-3 gap-1">
-                    {(
-                      ["auto", 1, 2] as const satisfies readonly ReaderColumnCount[]
-                    ).map((col) => (
-                      <button
-                        key={String(col)}
-                        type="button"
-                        aria-pressed={
-                          displayedProfile.layout.columnCount === col
-                        }
-                        disabled={
-                          !capabilities.supportsColumnSwitch || isScrolledFlow
-                        }
-                        onClick={() =>
-                          updateField("layout", "columnCount", col)
-                        }
-                        className={cn(
-                          "rounded-md border py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                          displayedProfile.layout.columnCount === col
-                            ? "border-primary bg-primary/15 font-semibold"
-                            : "border-border bg-background/70 hover:bg-background"
-                        )}
-                      >
-                        {t(`local.reader.settings.column_${col}`)}
-                      </button>
-                    ))}
-                  </div>
+                  <ToggleGroup
+                    aria-label={t("local.reader.settings.column_count")}
+                    value={toColumnCountKey(displayedProfile.layout.columnCount)}
+                    onValueChange={(key) =>
+                      updateField("layout", "columnCount", fromColumnCountKey(key))
+                    }
+                    options={columnCountOptions}
+                    disabled={!capabilities.supportsColumnSwitch || isScrolledFlow}
+                    className={CARD_SEGMENTED_CLASS}
+                  />
                 </div>
 
                 <div className="flex flex-col gap-1.5">
@@ -811,9 +769,8 @@ export function ReaderSettingsPanel({
                     `${displayedProfile.layout.columnGapPercent}%`,
                     `${idPrefix}-column-gap`
                   )}
-                  <input
+                  <Slider
                     id={`${idPrefix}-column-gap`}
-                    type="range"
                     aria-label={t("local.reader.settings.column_gap")}
                     min={READER_SETTING_BOUNDS.columnGapPercent.min}
                     max={READER_SETTING_BOUNDS.columnGapPercent.max}
@@ -829,14 +786,13 @@ export function ReaderSettingsPanel({
                         Number(e.target.value)
                       )
                     }
-                    className="accent-primary disabled:opacity-50"
                   />
                 </div>
               </div>
             )}
           </section>
 
-          <section className="flex flex-col gap-2.5">
+          <section className="flex flex-col gap-2">
             <span className={SECTION_HEADER_CLASS}>
               {t("local.reader.settings.group.behavior")}
             </span>
@@ -848,27 +804,14 @@ export function ReaderSettingsPanel({
                   "flow",
                   t("local.reader.settings.flow")
                 )}
-                <div className="grid grid-cols-2 gap-1">
-                  {(
-                    ["paginated", "scrolled"] as const satisfies readonly ReaderFlowMode[]
-                  ).map((flow) => (
-                    <button
-                      key={flow}
-                      type="button"
-                      aria-pressed={displayedProfile.behavior.flow === flow}
-                      disabled={!capabilities.supportsFlowSwitch}
-                      onClick={() => updateField("behavior", "flow", flow)}
-                      className={cn(
-                        "rounded-md border py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                        displayedProfile.behavior.flow === flow
-                          ? "border-primary bg-primary/15 font-semibold"
-                          : "border-border bg-background/70 hover:bg-background"
-                      )}
-                    >
-                      {t(`local.reader.settings.flow_${flow}`)}
-                    </button>
-                  ))}
-                </div>
+                <ToggleGroup
+                  aria-label={t("local.reader.settings.flow")}
+                  value={displayedProfile.behavior.flow}
+                  onValueChange={(flow) => updateField("behavior", "flow", flow)}
+                  options={flowOptions}
+                  disabled={!capabilities.supportsFlowSwitch}
+                  className={CARD_SEGMENTED_CLASS}
+                />
               </div>
             </div>
 

@@ -13,11 +13,11 @@ function NativeSelect({
   return (
     <div
       data-slot="native-select-wrapper"
-      className={cn("relative h-8 w-full min-w-0", className)}
+      className={cn("relative h-8 w-full min-w-0 pointer-coarse:h-10", className)}
     >
       <select
         data-slot="native-select"
-        className="size-full min-w-0 appearance-none rounded-lg border border-input bg-transparent pr-8 pl-2.5 text-sm transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20"
+        className="size-full min-w-0 appearance-none rounded-lg bg-muted pr-8 pl-3 text-sm transition-[color,background-color,box-shadow] outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:ring-2 aria-invalid:ring-destructive/30"
         {...props}
       />
       <ChevronDown

@@ -23,6 +23,11 @@ import {
   DialogTitle,
 } from "@shiro/ui-shared/components/ui/dialog"
 import { Input } from "@shiro/ui-shared/components/ui/input"
+import {
+  Field,
+  FieldDescription,
+  Label,
+} from "@shiro/ui-shared/components/ui/label"
 import { NativeSelect } from "@shiro/ui-shared/components/ui/native-select"
 import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
@@ -225,7 +230,7 @@ export function TagSearchBar({
       </div>
       <Button
         type="button"
-        variant="outline"
+        variant="soft"
         disabled={disabled}
         className="shrink-0"
         onClick={onDefine}
@@ -256,7 +261,7 @@ export function TagTreeBox({
 }) {
   const { t } = useTranslation()
   const boxClassName =
-    "min-h-40 overflow-y-auto rounded-lg border bg-background p-1"
+    "min-h-40 overflow-y-auto rounded-xl bg-muted/50 p-1.5"
 
   if (isLoading)
     return (
@@ -279,14 +284,16 @@ export function TagTreeBox({
         role="status"
         className={cn(
           boxClassName,
-          "flex flex-col items-center justify-center gap-2 border-dashed text-center text-muted-foreground"
+          "flex flex-col items-center justify-center gap-2 px-6 py-8 text-center text-muted-foreground"
         )}
       >
-        <Tags aria-hidden="true" className="size-10" />
-        <p className="text-sm font-medium text-foreground">
+        <span className="mb-1 flex size-14 items-center justify-center rounded-full bg-secondary text-secondary-foreground">
+          <Tags aria-hidden="true" className="size-7" />
+        </span>
+        <p className="text-sm font-semibold text-foreground">
           {t("local.tag.empty")}
         </p>
-        <p className="text-sm">{t("local.tag.empty_hint")}</p>
+        <p className="text-xs">{t("local.tag.empty_hint")}</p>
       </div>
     )
 
@@ -347,7 +354,7 @@ export function TagTreeItem({
         data-tag-id={node.id}
         onPointerDown={onPointerDown}
         style={{ paddingLeft: `${depth * 1.25 + 0.25}rem` }}
-        className="group/row flex min-h-9 items-center gap-1 rounded-md pr-1 transition-colors focus-within:bg-muted/60 hover:bg-muted/60"
+        className="group/row flex min-h-9 items-center gap-1 rounded-md pr-1 transition-colors focus-within:bg-accent/60 hover:bg-accent/60"
       >
         {hasChildren ? (
           <Button
@@ -433,7 +440,7 @@ export function CreateTagDialog({
           </DialogTitle>
         </DialogHeader>
         <div className="grid gap-4">
-          <label className="grid gap-1.5 text-sm font-medium">
+          <Label className="grid items-stretch gap-1.5">
             {t("local.tag.name")}
             <Input
               autoFocus
@@ -455,34 +462,34 @@ export function CreateTagDialog({
                 {t("local.tag.name_format")}
               </span>
             )}
-          </label>
-          <div className="grid gap-1.5 text-sm font-medium">
-            <span>{t("local.tag.color")}</span>
+          </Label>
+          <Field>
+            <span className="text-sm font-medium">{t("local.tag.color")}</span>
             <TagColorPopover
               color={color}
               disabled={isCreating}
               onSelect={setColor}
               trigger={
-                <button
+                <Button
                   type="button"
+                  variant="soft"
                   aria-label={t("local.tag.color.choose")}
                   disabled={isCreating}
-                  className="flex h-8 items-center gap-2 rounded-lg border border-input px-2.5 text-sm font-normal transition-colors outline-none hover:bg-muted/60 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+                  className="w-full justify-start gap-2 px-3 font-normal"
                 >
-                  <Hash
-                    aria-hidden="true"
-                    className="size-4"
-                    style={{ color }}
-                  />
+                  {/* The icon is drawn in the tag's own (user data) color. */}
+                  <Hash aria-hidden="true" style={{ color }} />
                   <span className="font-mono text-xs tracking-wide text-muted-foreground uppercase">
                     {color}
                   </span>
-                </button>
+                </Button>
               }
             />
-          </div>
-          <div className="grid gap-1.5 text-sm font-medium">
-            <span>{t("local.tag.value_type")}</span>
+          </Field>
+          <Field>
+            <span className="text-sm font-medium">
+              {t("local.tag.value_type")}
+            </span>
             <NativeSelect
               value={valueType}
               aria-label={t("local.tag.value_type")}
@@ -497,15 +504,13 @@ export function CreateTagDialog({
                 </option>
               ))}
             </NativeSelect>
-            <span className="text-xs font-normal text-muted-foreground">
-              {t("local.tag.allows_value_hint")}
-            </span>
-          </div>
+            <FieldDescription>{t("local.tag.allows_value_hint")}</FieldDescription>
+          </Field>
         </div>
         <DialogFooter>
           <DialogClose
             disabled={isCreating}
-            render={<Button variant="outline" />}
+            render={<Button variant="soft" />}
           >
             {t("local.common.cancel")}
           </DialogClose>

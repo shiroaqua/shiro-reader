@@ -1,41 +1,54 @@
+import type { ReactNode } from "react"
 import { useEffect } from "react"
 import {
   AppRuntimeProvider,
   useAppRuntime,
 } from "@shiro/ui-shared/context/app-runtime-context"
+import { StartupLoadingScreen } from "@shiro/ui-shared/features/startup/startup-loading-screen"
 import { translateLocal, useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { DesktopOverlayDock } from "./DesktopOverlayDock"
+import { WindowControls } from "./components/window-controls"
 import { DesktopDashboardScreen } from "./screens/Dashboard"
 import { DesktopStartupErrorScreen } from "./screens/StartupError"
-
-function DesktopLoadingScreen() {
-  const { t } = useTranslation()
-  return (
-    <div className="flex min-h-dvh items-center justify-center bg-background">
-      <div className="flex flex-col items-center gap-3">
-        <div className="size-8 animate-spin rounded-full border-2 border-primary/20 border-t-primary" />
-        <span className="text-sm text-muted-foreground">
-          {t("local.common.loading")}
-        </span>
-      </div>
-    </div>
-  )
-}
 
 function DesktopContent() {
   const { isLoading, bootstrap } = useAppRuntime()
 
   if (isLoading) {
-    return <DesktopLoadingScreen />
+    return (
+      <DesktopStartupFrame>
+        <StartupLoadingScreen />
+      </DesktopStartupFrame>
+    )
   }
-  if (!bootstrap) return <DesktopStartupErrorScreen />
+  const startupError = (
+    <DesktopStartupFrame>
+      <DesktopStartupErrorScreen />
+    </DesktopStartupFrame>
+  )
+  if (!bootstrap) return startupError
 
   switch (bootstrap.phase) {
     case "startup_failed":
-      return <DesktopStartupErrorScreen />
+      return startupError
     case "ready":
       return <DesktopDashboardScreen />
   }
+}
+
+/** Draggable title bar with window controls for screens shown before the dashboard. */
+function DesktopStartupFrame({ children }: { readonly children: ReactNode }) {
+  return (
+    <>
+      <header
+        data-tauri-drag-region=""
+        className="fixed inset-x-0 top-0 z-50 flex h-10 items-center justify-end px-2 select-none"
+      >
+        <WindowControls />
+      </header>
+      {children}
+    </>
+  )
 }
 
 function DesktopAppShell() {

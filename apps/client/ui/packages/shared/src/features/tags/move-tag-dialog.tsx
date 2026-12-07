@@ -9,6 +9,7 @@ import {
 } from "@shiro/ui-shared/components/ui/dialog"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import type { TagTreeNode } from "@shiro/ui-shared/lib/types"
+import { cn } from "cn"
 
 type TargetRow = { node: TagTreeNode; depth: number }
 
@@ -26,8 +27,14 @@ function flattenTargets(
   return rows
 }
 
-const TARGET_CLASS_NAME =
-  "flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm outline-none hover:bg-muted/60 focus-visible:bg-muted/60 active:bg-accent disabled:pointer-events-none disabled:opacity-60 [&_svg]:size-4 [&_svg]:shrink-0"
+/** A ghost row; the current parent is shown selected (and is not a valid target). */
+function targetClassName(current: boolean) {
+  return cn(
+    "h-10 w-full justify-start gap-2.5 rounded-md px-3 text-left font-normal pointer-coarse:h-11",
+    current &&
+      "bg-accent font-medium text-accent-foreground disabled:opacity-100"
+  )
+}
 
 /**
  * Touch-friendly alternative to dragging: pick the new parent from a list.
@@ -67,10 +74,11 @@ export function MoveTagDialog({
         </DialogHeader>
         <ul className="-mx-1 flex min-h-0 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1">
           <li>
-            <button
+            <Button
               type="button"
+              variant="ghost"
               disabled={node.parent_id === null}
-              className={TARGET_CLASS_NAME}
+              className={targetClassName(node.parent_id === null)}
               onClick={() => onSelect(null)}
             >
               <Layers aria-hidden="true" />
@@ -78,15 +86,16 @@ export function MoveTagDialog({
                 {t("local.tag.move_root")}
               </span>
               {node.parent_id === null && <Check aria-hidden="true" />}
-            </button>
+            </Button>
           </li>
           {rows.map(({ node: target, depth }) => (
             <li key={target.id}>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
                 disabled={target.id === node.parent_id}
                 style={{ paddingLeft: `${depth * 1.25 + 0.75}rem` }}
-                className={TARGET_CLASS_NAME}
+                className={targetClassName(target.id === node.parent_id)}
                 onClick={() => onSelect(target.id)}
               >
                 <TagIcon aria-hidden="true" />
@@ -94,11 +103,11 @@ export function MoveTagDialog({
                   {labelFor(target)}
                 </span>
                 {target.id === node.parent_id && <Check aria-hidden="true" />}
-              </button>
+              </Button>
             </li>
           ))}
         </ul>
-        <DialogClose render={<Button variant="outline" />}>
+        <DialogClose render={<Button variant="soft" />}>
           {t("local.common.cancel")}
         </DialogClose>
       </DialogContent>

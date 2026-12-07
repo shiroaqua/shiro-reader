@@ -22,6 +22,9 @@ import {
   X,
 } from "lucide-react"
 import { cn } from "cn"
+import { Badge } from "@shiro/ui-shared/components/ui/badge"
+import { Button } from "@shiro/ui-shared/components/ui/button"
+import { Kbd } from "@shiro/ui-shared/components/ui/kbd"
 import { BookCover } from "@shiro/ui-shared/features/books/book-cover"
 import { useBookTagIndex } from "@shiro/ui-shared/features/books/use-book-tag-index"
 import { tagNameColor } from "@shiro/ui-shared/features/tags/tag-color-picker"
@@ -361,7 +364,9 @@ export function BookSearch({
         className
       )}
     >
+      {/* Opt the field (and its inline listbox) out of a surrounding desktop title-bar drag region. */}
       <div
+        data-tauri-drag-region="false"
         className={cn(
           "relative w-full max-w-60 transition-[max-width] duration-300 ease-out",
           (focused || value !== "") && "max-w-lg",
@@ -371,8 +376,8 @@ export function BookSearch({
         <div
           data-focused={focused || undefined}
           className={cn(
-            "group/field flex h-9 items-center gap-2 rounded-full border border-transparent bg-muted/70 pr-1.5 pl-3 text-sm transition-[background-color,border-color,box-shadow] duration-200 hover:bg-muted",
-            "data-focused:border-ring/50 data-focused:bg-background data-focused:shadow-lg data-focused:ring-4 data-focused:shadow-black/5 data-focused:ring-ring/15"
+            "group/field flex h-9 items-center gap-2 rounded-full bg-muted pr-1.5 pl-3 text-sm transition-[background-color,box-shadow] duration-200 hover:bg-accent/60",
+            "data-focused:bg-card data-focused:ring-2 data-focused:ring-ring/50 data-focused:hover:bg-card"
           )}
           onMouseDown={(event) => {
             if (event.target !== inputRef.current) {
@@ -481,18 +486,20 @@ export function BookSearch({
             </div>
           </div>
           {value !== "" ? (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-xs"
               tabIndex={-1}
               aria-label={t("local.search.clear")}
               title={t("local.search.clear")}
               onClick={clear}
-              className="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted-foreground/15 hover:text-foreground"
+              className="rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground pointer-coarse:size-6"
             >
               <X aria-hidden="true" className="size-3.5" />
-            </button>
+            </Button>
           ) : (
-            <Kbd className="mr-0.5 hidden transition-opacity group-data-focused/field:opacity-0 sm:inline-flex">
+            <Kbd className="mr-0.5 hidden bg-card transition-opacity group-data-focused/field:opacity-0 sm:inline-flex">
               {shortcut}
             </Kbd>
           )}
@@ -579,9 +586,6 @@ function MirrorTag({
     backgroundColor: tinted
       ? "color-mix(in oklab, var(--tag-accent) 12%, transparent)"
       : undefined,
-    boxShadow: tinted
-      ? "inset 0 0 0 1px color-mix(in oklab, var(--tag-accent) 25%, transparent)"
-      : undefined,
   } as CSSProperties
 
   const nameEnd = segment.nameEnd - segment.start
@@ -650,7 +654,7 @@ function SuggestionPanel({
 
   return (
     <div
-      className="absolute top-full right-0 z-50 mt-2 w-[min(28rem,calc(100vw-2rem))] origin-top-right overflow-hidden rounded-2xl border bg-popover/95 text-popover-foreground shadow-2xl ring-1 shadow-black/10 ring-foreground/5 backdrop-blur-xl duration-150 animate-in fade-in-0 zoom-in-95 slide-in-from-top-1"
+      className="absolute top-full right-0 z-50 mt-2 w-[min(28rem,calc(100vw-2rem))] origin-top-right overflow-hidden rounded-xl bg-popover text-popover-foreground shadow-overlay duration-150 animate-in fade-in-0 zoom-in-95 slide-in-from-top-1"
       // Keep focus in the input while clicking inside the panel.
       onMouseDown={(event) => event.preventDefault()}
     >
@@ -691,7 +695,7 @@ function SuggestionPanel({
               key={`${group.id}:${group.entry?.tag.id ?? ""}`}
               role="group"
               aria-label={groupLabel(group, t)}
-              className="not-first:mt-1.5 not-first:border-t not-first:pt-1.5"
+              className="not-first:mt-2"
             >
               <GroupHeading
                 group={group}
@@ -713,7 +717,7 @@ function SuggestionPanel({
         )}
       </div>
 
-      <div className="flex items-center justify-between gap-3 border-t bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
+      <div className="flex items-center justify-between gap-3 bg-muted px-3 py-2 text-2xs text-muted-foreground">
         {isLoading ? (
           <span className="flex items-center gap-1.5 tabular-nums">
             <LoaderCircle aria-hidden="true" className="size-3 animate-spin" />
@@ -722,32 +726,34 @@ function SuggestionPanel({
               .replace("{total}", String(total))}
           </span>
         ) : (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
             onClick={onInsertHash}
-            className="group/hint flex min-w-0 items-center gap-1.5 rounded-md text-left transition-colors hover:text-foreground"
+            className="-ml-1.5 min-w-0 justify-start gap-1.5 px-1.5 text-2xs font-normal text-muted-foreground hover:bg-foreground/5 hover:text-foreground"
           >
             <Tags aria-hidden="true" className="size-3.5 shrink-0" />
             <span className="truncate">{t("local.search.syntax_hint")}</span>
-            <code className="shrink-0 rounded-md border bg-background px-1.5 py-0.5 font-mono text-[10.5px] text-foreground/80 shadow-xs transition-colors group-hover/hint:border-ring/50">
+            <code className="shrink-0 rounded-sm bg-card px-1.5 py-0.5 font-mono text-2xs text-foreground/80">
               {t("local.search.syntax_example")}
             </code>
-          </button>
+          </Button>
         )}
         <div className="hidden shrink-0 items-center gap-2.5 sm:flex">
           <span className="flex items-center gap-1">
-            <Kbd>↑</Kbd>
-            <Kbd>↓</Kbd>
+            <Kbd className="bg-card">↑</Kbd>
+            <Kbd className="bg-card">↓</Kbd>
             {t("local.search.hint.navigate")}
           </span>
           <span className="flex items-center gap-1">
-            <Kbd>
+            <Kbd className="bg-card">
               <CornerDownLeft aria-hidden="true" className="size-2.5" />
             </Kbd>
             {t("local.search.hint.select")}
           </span>
           <span className="flex items-center gap-1">
-            <Kbd>Esc</Kbd>
+            <Kbd className="bg-card">Esc</Kbd>
             {t("local.search.hint.close")}
           </span>
         </div>
@@ -773,7 +779,7 @@ function GroupHeading({
       <BookOpen aria-hidden="true" className="size-3" />
     )
   return (
-    <div className="flex items-center gap-1.5 px-2.5 pt-1.5 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground">
+    <div className="flex items-center gap-1.5 px-2.5 pt-1.5 pb-1 text-2xs font-medium tracking-wide text-muted-foreground">
       {icon}
       {group.id === "values" && group.entry ? (
         <span className="flex min-w-0 items-center gap-1">
@@ -825,7 +831,7 @@ function SuggestionRow({
     leading = (
       <BookCover
         bookId={item.book.id}
-        className="h-10 w-7 shrink-0 rounded-[5px] shadow-xs"
+        className="h-10 w-7 shrink-0 rounded-sm"
         iconClassName="size-3.5"
       />
     )
@@ -837,7 +843,7 @@ function SuggestionRow({
       <span
         aria-hidden="true"
         style={{ "--tag-accent": accent } as CSSProperties}
-        className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[color-mix(in_oklab,var(--tag-accent)_14%,transparent)] text-(--tag-accent) ring-1 ring-[color-mix(in_oklab,var(--tag-accent)_22%,transparent)] ring-inset"
+        className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-[color-mix(in_oklab,var(--tag-accent)_14%,transparent)] text-(--tag-accent)"
       >
         {item.kind === "tag" ? (
           <Hash className="size-4" />
@@ -849,9 +855,9 @@ function SuggestionRow({
       </span>
     )
     trailing = (
-      <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground tabular-nums">
+      <Badge variant="muted" className="font-normal">
         {countLabel(item.count)}
-      </span>
+      </Badge>
     )
     if (item.kind === "tag") {
       title = (
@@ -860,9 +866,9 @@ function SuggestionRow({
             <Highlight text={item.entry.displayName} keyword={keyword} />
           </span>
           {item.entry.tag.value_type !== "none" && (
-            <span className="shrink-0 rounded-[4px] border px-1 py-px text-[10px] leading-none font-normal text-muted-foreground">
+            <Badge variant="muted" size="sm" className="font-normal">
               {t("local.search.valued")}
-            </span>
+            </Badge>
           )}
         </span>
       )
@@ -874,14 +880,14 @@ function SuggestionRow({
         </span>
       )
       subtitle = (
-        <code className="truncate font-mono text-[11px]">
+        <code className="truncate font-mono text-2xs">
           {formatTagToken(item.entry.tokenName, item.value)}
         </code>
       )
     } else {
       title = <span className="truncate">{t("local.search.any_value")}</span>
       subtitle = (
-        <code className="truncate font-mono text-[11px]">#{item.entry.tokenName}</code>
+        <code className="truncate font-mono text-2xs">#{item.entry.tokenName}</code>
       )
     }
   }
@@ -916,7 +922,7 @@ function SuggestionRow({
 
 function TagPath({ entry }: { entry: IndexedTag }) {
   if (entry.path.length === 0) {
-    return <code className="truncate font-mono text-[11px]">#{entry.tokenName}</code>
+    return <code className="truncate font-mono text-2xs">#{entry.tokenName}</code>
   }
   return (
     <span className="flex min-w-0 items-center gap-1 truncate">
@@ -939,24 +945,11 @@ function Highlight({ text, keyword }: { text: string; keyword: string }) {
   return (
     <>
       {text.slice(0, position)}
-      <mark className="rounded-[3px] bg-amber-300/40 px-px text-inherit">
+      <mark className="rounded-xs bg-warning/25 px-px text-inherit">
         {text.slice(position, position + keyword.length)}
       </mark>
       {text.slice(position + keyword.length)}
     </>
-  )
-}
-
-function Kbd({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <kbd
-      className={cn(
-        "inline-flex h-5 min-w-5 items-center justify-center rounded-md border border-b-2 bg-background px-1 font-sans text-[10px] font-medium text-muted-foreground",
-        className
-      )}
-    >
-      {children}
-    </kbd>
   )
 }
 
@@ -996,33 +989,37 @@ function TagFilterChip({
     <span
       style={{ "--tag-accent": accent } as CSSProperties}
       className={cn(
-        "inline-flex h-6 max-w-48 shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--tag-accent)_12%,transparent)] pr-0.5 pl-2 text-xs text-(--tag-accent) ring-1 ring-[color-mix(in_oklab,var(--tag-accent)_25%,transparent)] duration-150 ring-inset animate-in fade-in-0 zoom-in-95",
+        "inline-flex h-6 max-w-48 shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--tag-accent)_12%,transparent)] pr-0.5 pl-2 text-xs text-(--tag-accent) duration-150 animate-in fade-in-0 zoom-in-95",
         className
       )}
     >
       {onEdit ? (
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size={null}
           tabIndex={-1}
           title={label}
           onClick={onEdit}
-          className="flex min-w-0 cursor-pointer items-center gap-1 rounded-l-full outline-none transition-opacity hover:opacity-80"
+          className="min-w-0 shrink cursor-pointer justify-start gap-1 rounded-l-full rounded-r-none text-xs font-normal transition-opacity hover:bg-transparent hover:text-current hover:opacity-80"
         >
           {body}
-        </button>
+        </Button>
       ) : (
         body
       )}
-      <button
+      <Button
         type="button"
+        variant="ghost"
+        size="icon-xs"
         tabIndex={onEdit ? -1 : undefined}
         aria-label={t("local.search.remove_filter").replace("{name}", label)}
         title={t("local.search.remove_filter").replace("{name}", label)}
         onClick={onRemove}
-        className="flex size-5 shrink-0 items-center justify-center rounded-full opacity-70 transition hover:bg-[color-mix(in_oklab,var(--tag-accent)_20%,transparent)] hover:opacity-100"
+        className="size-5 rounded-full opacity-70 hover:bg-[color-mix(in_oklab,var(--tag-accent)_20%,transparent)] hover:text-current hover:opacity-100 pointer-coarse:size-5"
       >
         <X aria-hidden="true" className="size-3" />
-      </button>
+      </Button>
     </span>
   )
 }
@@ -1055,13 +1052,15 @@ export function ActiveSearchFilters({
       ))}
       {segments.length > 1 && (
         <li>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="xs"
             onClick={onClear}
-            className="h-6 rounded-full px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="rounded-full font-normal text-muted-foreground"
           >
             {t("local.search.clear_filters")}
-          </button>
+          </Button>
         </li>
       )}
     </ul>

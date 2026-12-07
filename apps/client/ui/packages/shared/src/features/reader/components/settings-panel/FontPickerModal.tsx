@@ -21,6 +21,9 @@ const SYSTEM_LIST_ROW_HEIGHT = 34
 const SYSTEM_LIST_VIEWPORT_HEIGHT = 204
 const SYSTEM_LIST_OVERSCAN = 6
 
+const FONT_ROW_SELECTED_CLASS =
+  "bg-accent font-medium text-accent-foreground hover:bg-accent"
+
 export interface FontPickerModalProps {
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
@@ -129,7 +132,7 @@ export function FontPickerModal({
         data-dark-surface={
           isDarkSurface === undefined ? undefined : isDarkSurface ? "true" : "false"
         }
-        className="flex max-h-[82dvh] flex-col gap-3 overflow-hidden shadow-lg max-sm:max-h-[45dvh] max-sm:overflow-hidden sm:max-w-md"
+        className="flex max-h-[82dvh] flex-col gap-3 overflow-hidden max-sm:max-h-[45dvh] max-sm:overflow-hidden sm:max-w-md"
       >
         <DialogHeader>
           <DialogTitle>{t("local.reader.settings.font.label")}</DialogTitle>
@@ -140,32 +143,31 @@ export function FontPickerModal({
           {presetItems.map((item) => {
             const selected = isSameChoice(value, item.choice)
             return (
-              <button
+              <Button
                 key={item.label}
                 type="button"
+                variant="ghost"
                 onClick={() => chooseAndClose(item.choice)}
                 className={cn(
-                  "flex items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
-                  selected
-                    ? "bg-primary/15 font-semibold"
-                    : "hover:bg-muted/70"
+                  "h-auto justify-between rounded-md px-2.5 py-2 text-left text-xs font-normal",
+                  selected && FONT_ROW_SELECTED_CLASS
                 )}
               >
                 <span>{item.label}</span>
                 {selected && <Check className="size-3.5" aria-hidden="true" />}
-              </button>
+              </Button>
             )
           })}
         </div>
 
-        <div className="flex flex-col gap-1.5 border-t pt-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-muted-foreground">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-xs font-semibold text-muted-foreground">
               {t("local.reader.settings.font.custom_section")}
             </span>
             <Button
               type="button"
-              variant="outline"
+              variant="soft"
               size="xs"
               onClick={onImportCustomFont}
             >
@@ -181,23 +183,22 @@ export function FontPickerModal({
             })
             return (
               <div key={font.fontId} className="flex items-center gap-1">
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
                   onClick={() =>
                     chooseAndClose({ kind: "custom", fontId: font.fontId })
                   }
                   className={cn(
-                    "flex min-w-0 flex-1 items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
-                    selected
-                      ? "bg-primary/15 font-semibold"
-                      : "hover:bg-muted/70"
+                    "h-auto min-w-0 flex-1 justify-between rounded-md px-2.5 py-1.5 text-left text-xs font-normal",
+                    selected && FONT_ROW_SELECTED_CLASS
                   )}
                 >
                   <span className="truncate">{font.familyName}</span>
                   {selected && (
                     <Check className="size-3.5 shrink-0" aria-hidden="true" />
                   )}
-                </button>
+                </Button>
                 <Button
                   type="button"
                   variant="ghost"
@@ -213,8 +214,8 @@ export function FontPickerModal({
         </div>
 
         {canEnumerateSystemFonts && (
-          <div className="flex flex-col gap-2 border-t pt-2">
-            <span className="text-xs font-medium text-muted-foreground">
+          <div className="flex flex-col gap-2">
+            <span className="px-1 text-xs font-semibold text-muted-foreground">
               {t("local.reader.settings.font.system_section")}
             </span>
             <div className="relative">
@@ -250,7 +251,7 @@ export function FontPickerModal({
                 onScroll={(event) =>
                   setScrollTop(event.currentTarget.scrollTop)
                 }
-                className="relative overflow-y-auto rounded-lg border"
+                className="relative overflow-y-auto rounded-lg bg-muted"
               >
                 <div style={{ height: `${totalHeight}px` }} className="relative">
                   {visibleSystemFonts.map((font, offset) => {
@@ -260,9 +261,10 @@ export function FontPickerModal({
                       family: font.family,
                     })
                     return (
-                      <button
+                      <Button
                         key={font.family}
                         type="button"
+                        variant="ghost"
                         style={{
                           position: "absolute",
                           top: `${rowIndex * SYSTEM_LIST_ROW_HEIGHT}px`,
@@ -274,17 +276,15 @@ export function FontPickerModal({
                           chooseAndClose({ kind: "system", family: font.family })
                         }
                         className={cn(
-                          "flex items-center justify-between px-2.5 text-left text-xs transition-colors",
-                          selected
-                            ? "bg-primary/15 font-semibold"
-                            : "hover:bg-muted/70"
+                          "justify-between rounded-none px-2.5 text-left text-xs font-normal",
+                          selected && FONT_ROW_SELECTED_CLASS
                         )}
                       >
                         <span className="truncate">{font.family}</span>
                         {selected && (
                           <Check className="size-3.5 shrink-0" aria-hidden="true" />
                         )}
-                      </button>
+                      </Button>
                     )
                   })}
                 </div>

@@ -48,7 +48,7 @@ export const ImportTaskItem = memo(function ImportTaskItem({
   return (
     <div
       data-import-task={task.id}
-      className="flex flex-col gap-1.5 rounded-xl border bg-muted/50 p-2.5 text-xs"
+      className="flex flex-col gap-1.5 rounded-xl bg-muted p-2.5 text-xs"
     >
       <div className="flex items-start gap-2">
         <span className="mt-0.5 shrink-0" aria-hidden="true">
@@ -59,7 +59,7 @@ export const ImportTaskItem = memo(function ImportTaskItem({
             <LoaderCircle className="size-3.5 animate-spin text-foreground" />
           )}
           {status.state === "succeeded" && (
-            <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+            <CheckCircle2 className="size-3.5 text-success" />
           )}
           {status.state === "failed" && (
             <CircleAlert className="size-3.5 text-destructive" />
@@ -71,12 +71,12 @@ export const ImportTaskItem = memo(function ImportTaskItem({
             {task.fileName}
           </p>
           {status.state === "queued" && (
-            <p className="mt-0.5 text-[11px] text-muted-foreground">
+            <p className="mt-0.5 text-2xs text-muted-foreground">
               {t("local.import.stage.queued")}
             </p>
           )}
           {status.state === "succeeded" && (
-            <p className="mt-0.5 text-[11px] text-emerald-700 dark:text-emerald-400">
+            <p className="mt-0.5 text-2xs text-success">
               {t("local.import.stage.succeeded")}
             </p>
           )}
@@ -141,22 +141,22 @@ export const ImportTaskItem = memo(function ImportTaskItem({
           aria-valuemax={100}
           aria-valuenow={status.progressPercent}
           aria-label={task.fileName}
-          className="relative h-5 w-full overflow-hidden rounded-full bg-foreground/10 ring-1 ring-inset ring-border/60"
+          className="relative h-5 w-full overflow-hidden rounded-full bg-primary/30"
         >
           <div
-            className="h-full bg-primary ring-1 ring-inset ring-foreground/15 transition-[width] duration-150"
+            className="h-full rounded-full bg-primary transition-[width] duration-150"
             style={{
               width: `${Math.min(100, Math.max(0, status.progressPercent))}%`,
             }}
           />
-          <span className="absolute inset-0 flex items-center justify-center truncate px-2 text-[11px] font-medium text-primary-foreground tabular-nums">
+          <span className="absolute inset-0 flex items-center justify-center truncate px-2 text-2xs font-medium text-primary-foreground tabular-nums">
             {progressText}
           </span>
         </div>
       )}
 
       {status.state === "failed" && (
-        <p className="wrap-anywhere text-[11px] leading-snug text-destructive">
+        <p className="wrap-anywhere text-2xs leading-snug text-destructive">
           {status.error.message}
         </p>
       )}

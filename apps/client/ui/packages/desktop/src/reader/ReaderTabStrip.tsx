@@ -1,6 +1,5 @@
 import type { CSSProperties } from "react"
-import { Fragment, useEffect, useRef, useState } from "react"
-import { getCurrentWindow } from "@tauri-apps/api/window"
+import { Fragment, useEffect, useRef } from "react"
 import {
   Bookmark,
   BookOpen,
@@ -8,7 +7,6 @@ import {
   List,
   Maximize2,
   Minimize2,
-  Minus,
   SlidersHorizontal,
   X,
 } from "lucide-react"
@@ -25,8 +23,10 @@ import {
   ContextMenuTrigger,
 } from "@shiro/ui-shared/components/ui/context-menu"
 import { Separator } from "@shiro/ui-shared/components/ui/separator"
+import { Toggle } from "@shiro/ui-shared/components/ui/toggle"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { cn } from "cn"
+import { WindowControls } from "../components/window-controls"
 import { useTabDrag } from "./use-tab-drag"
 
 export interface ReaderTabStripProps {
@@ -100,7 +100,6 @@ export function ReaderTabStrip({
   const stripRef = useRef<HTMLDivElement | null>(null)
   const controlsRef = useRef<HTMLDivElement | null>(null)
   const tabsScrollRef = useRef<HTMLDivElement | null>(null)
-  const [isMaximized, setIsMaximized] = useState(false)
 
   const {
     dragPhase,
@@ -151,59 +150,6 @@ export function ReaderTabStrip({
     return () => observer.disconnect()
   }, [onReportMetrics])
 
-  useEffect(() => {
-    let active = true
-    let unlisten: (() => void) | undefined
-    const win = getCurrentWindow()
-
-    const syncMaximized = async () => {
-      try {
-        const max = await win.isMaximized()
-        if (active) setIsMaximized(max)
-      } catch {
-        // Ignore if window state cannot be queried.
-      }
-    }
-
-    void syncMaximized()
-    void win
-      .onResized(() => {
-        void syncMaximized()
-      })
-      .then((fn) => {
-        if (active) unlisten = fn
-        else fn()
-      })
-      .catch(() => {})
-
-    return () => {
-      active = false
-      unlisten?.()
-    }
-  }, [])
-
-  const handleToggleMaximize = () => {
-    void getCurrentWindow()
-      .toggleMaximize()
-      .then(async () => {
-        const max = await getCurrentWindow().isMaximized()
-        setIsMaximized(max)
-      })
-      .catch(() => {})
-  }
-
-  const handleMinimize = () => {
-    void getCurrentWindow().minimize().catch(() => {})
-  }
-
-  const handleCloseWindow = () => {
-    if (onCloseWindow) {
-      onCloseWindow()
-    } else {
-      void getCurrentWindow().close().catch(() => {})
-    }
-  }
-
   const previewInsertIndex =
     dropPreview && dropPreview.windowId === windowId
       ? dropPreview.insertIndex
@@ -213,12 +159,7 @@ export function ReaderTabStrip({
     <header
       ref={stripRef}
       data-tauri-drag-region=""
-      className="relative flex h-10 shrink-0 items-center justify-between gap-2 border-b px-2 select-none"
-      style={{
-        backgroundColor: "var(--reader-chrome-bg, var(--background))",
-        borderColor: "var(--reader-chrome-border, var(--border))",
-        color: "var(--reader-fg, var(--foreground))",
-      }}
+      className="relative flex h-10 shrink-0 items-center justify-between gap-2 border-b border-sidebar-border bg-sidebar px-2 text-sidebar-foreground select-none"
     >
       <div
         ref={tabsScrollRef}
@@ -279,13 +220,13 @@ export function ReaderTabStrip({
                         }
                       }}
                       className={cn(
-                        "group flex h-7 max-w-48 min-w-28 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs transition-colors",
+                        "group flex h-7 max-w-48 min-w-28 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50",
                         isActive
-                          ? "border-primary/40 bg-background/80 font-medium shadow-xs"
-                          : "border-transparent opacity-75 hover:bg-[var(--reader-hover-bg,rgba(0,0,0,0.05))] hover:opacity-100",
+                          ? "bg-accent font-medium text-accent-foreground"
+                          : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground",
                         isDragging &&
                           dragPhase !== "pending" &&
-                          "opacity-50 ring-1 ring-primary"
+                          "opacity-60 ring-2 ring-primary/40"
                       )}
                     />
                   }
@@ -295,18 +236,20 @@ export function ReaderTabStrip({
                     aria-hidden="true"
                   />
                   <span className="min-w-0 flex-1 truncate">{tab.title}</span>
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-xs"
                     aria-label={`${t("local.reader.tabs.close")}: ${tab.title}`}
                     onPointerDown={(event) => event.stopPropagation()}
                     onClick={(event) => {
                       event.stopPropagation()
                       onCloseTab(tab.tabId)
                     }}
-                    className="rounded p-0.5 opacity-60 hover:bg-[var(--reader-hover-strong-bg,rgba(0,0,0,0.1))] hover:opacity-100"
+                    className="size-5 rounded-sm opacity-60 hover:bg-foreground/10 hover:text-current hover:opacity-100 pointer-coarse:size-5"
                   >
                     <X className="size-3" aria-hidden="true" />
-                  </button>
+                  </Button>
                 </ContextMenuTrigger>
 
                 <ContextMenuContent
@@ -392,7 +335,7 @@ export function ReaderTabStrip({
       {dragPhase === "tear_off_preview" && tabs.length > 1 && (
         <div
           data-testid="reader-tear-off-preview-banner"
-          className="pointer-events-none absolute top-11 left-1/2 z-50 -translate-x-1/2 rounded-full border bg-popover px-3 py-1 text-xs font-medium text-popover-foreground shadow-md"
+          className="pointer-events-none absolute top-11 left-1/2 z-50 -translate-x-1/2 rounded-full bg-popover px-3 py-1 text-xs font-medium text-popover-foreground shadow-overlay"
         >
           {t("local.reader.tabs.tear_off_hint")}
         </div>
@@ -402,100 +345,61 @@ export function ReaderTabStrip({
         ref={controlsRef}
         className="flex shrink-0 items-center gap-1"
       >
-        <Button
-          type="button"
-          variant={tocOpen ? "secondary" : "ghost"}
-          size="icon-xs"
+        <Toggle
+          size="icon-sm"
           aria-label={t("local.reader.toc.title")}
-          aria-pressed={tocOpen}
-          onClick={onToggleToc}
+          pressed={tocOpen}
+          onPressedChange={onToggleToc}
         >
           <List aria-hidden="true" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
+        </Toggle>
+        <Toggle
+          size="icon-sm"
           disabled={bookmarkDisabled}
           aria-label={
             isBookmarked
               ? t("local.reader.bookmark.remove")
               : t("local.reader.bookmark.add")
           }
-          aria-pressed={isBookmarked}
-          onClick={onToggleBookmark}
+          pressed={isBookmarked}
+          onPressedChange={() => onToggleBookmark?.()}
         >
           <Bookmark
             aria-hidden="true"
             className={cn(isBookmarked && "fill-current")}
           />
-        </Button>
-        <Button
-          type="button"
-          variant={settingsOpen ? "secondary" : "ghost"}
-          size="icon-xs"
+        </Toggle>
+        <Toggle
+          size="icon-sm"
           aria-label={t("local.reader.settings.title")}
-          aria-pressed={settingsOpen}
-          onClick={onToggleSettings}
+          pressed={settingsOpen}
+          onPressedChange={onToggleSettings}
         >
           <SlidersHorizontal aria-hidden="true" />
-        </Button>
-        <Button
-          type="button"
-          variant={zenMode ? "secondary" : "ghost"}
-          size="icon-xs"
+        </Toggle>
+        <Toggle
+          size="icon-sm"
           aria-label={
             zenMode
               ? t("local.reader.chrome.zen_exit")
               : t("local.reader.chrome.zen_enter")
           }
-          aria-pressed={zenMode}
-          onClick={onToggleZen}
+          pressed={zenMode}
+          onPressedChange={onToggleZen}
         >
           {zenMode ? (
             <Minimize2 aria-hidden="true" />
           ) : (
             <Maximize2 aria-hidden="true" />
           )}
-        </Button>
+        </Toggle>
 
-        <Separator orientation="vertical" className="mx-0.5 h-4" />
+        <Separator
+          orientation="vertical"
+          className="mx-1 bg-sidebar-border data-vertical:h-4 data-vertical:self-center"
+        />
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={t("local.reader.window.minimize")}
-          onClick={handleMinimize}
-        >
-          <Minus aria-hidden="true" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={
-            isMaximized
-              ? t("local.reader.window.restore")
-              : t("local.reader.window.maximize")
-          }
-          onClick={handleToggleMaximize}
-        >
-          {isMaximized ? (
-            <Minimize2 aria-hidden="true" />
-          ) : (
-            <Maximize2 aria-hidden="true" />
-          )}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label={t("local.reader.window.close")}
-          onClick={handleCloseWindow}
-        >
-          <X aria-hidden="true" />
-        </Button>
+        <WindowControls onClose={onCloseWindow} />
       </div>
     </header>
   )

@@ -9,6 +9,8 @@ import {
 } from "react"
 import { createPortal } from "react-dom"
 import { Check, Trash2 } from "lucide-react"
+import { Button } from "@shiro/ui-shared/components/ui/button"
+import { Toggle } from "@shiro/ui-shared/components/ui/toggle"
 import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { cn } from "cn"
@@ -52,6 +54,10 @@ import {
   DEFAULT_HIGHLIGHT_APPEARANCE,
 } from "../selection/plugins/highlight-actions"
 import { HighlightStyleIcon } from "./highlight-style-icons"
+
+/** Ghost action on the reader chrome: neutral scrim hover that works on any reader surface. */
+const ACTION_BUTTON_CLASS =
+  "text-xs hover:bg-foreground/5 hover:text-current aria-expanded:bg-transparent aria-expanded:text-current aria-expanded:hover:bg-foreground/5 [&_svg:not([class*='size-'])]:size-4"
 
 export interface SelectionToolbarViewportBounds {
   readonly left: number
@@ -339,13 +345,10 @@ export function SelectionToolbar({
             left: `${copiedToastPos.left}px`,
             top: `${copiedToastPos.top}px`,
             zIndex: 120,
-            backgroundColor: "var(--reader-chrome-bg, var(--popover))",
-            color: "var(--reader-fg, var(--popover-foreground))",
-            borderColor: "var(--reader-chrome-border, var(--border))",
           }}
-          className="pointer-events-none inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium shadow-lg backdrop-blur-sm select-none"
+          className="pointer-events-none inline-flex items-center gap-1.5 rounded-xl bg-sidebar px-3 py-1.5 text-xs font-medium text-sidebar-foreground shadow-overlay select-none"
         >
-          <Check className="size-3.5 text-primary" aria-hidden="true" />
+          <Check className="size-3.5 text-success" aria-hidden="true" />
           <span>{t("local.reader.selection.copied")}</span>
         </div>,
         document.body
@@ -676,11 +679,8 @@ export function SelectionToolbar({
   const secondaryPanel = showHighlightPanel ? (
     <div
       data-testid="selection-toolbar-highlight-panel"
-      style={{
-        borderColor: "var(--reader-chrome-border, var(--border))",
-      }}
       className={cn(
-        "flex flex-nowrap items-center justify-center gap-1.5 px-2.5 py-1.5",
+        "flex flex-nowrap items-center justify-center gap-1.5 border-sidebar-border px-2.5 py-1.5",
         panelBorderClass
       )}
     >
@@ -696,41 +696,32 @@ export function SelectionToolbar({
             preset.hex
           )
           return (
-            <button
+            <Toggle
               key={preset.id}
               type="button"
+              size="icon-sm"
               aria-label={t(preset.labelKey)}
-              aria-pressed={selected}
               title={t(preset.labelKey)}
+              pressed={selected}
               style={{ backgroundColor: preset.hex }}
               onMouseDown={(event) => {
                 event.preventDefault()
               }}
-              onClick={() => handleColorSelect(preset.hex)}
+              onPressedChange={() => handleColorSelect(preset.hex)}
               className={cn(
-                "flex size-5 shrink-0 items-center justify-center rounded-full ring-1 transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                isDarkSurface ? "ring-white/30" : "ring-black/15",
+                "size-5 rounded-full ring-1 transition-transform hover:scale-110 pointer-coarse:size-7",
+                isDarkSurface ? "ring-foreground/30" : "ring-foreground/15",
                 selected &&
-                  "ring-2 ring-foreground ring-offset-2 ring-offset-background"
+                  "ring-2 ring-foreground ring-offset-2 ring-offset-sidebar"
               )}
-            >
-              {selected && (
-                <Check
-                  className="size-3 text-white drop-shadow-xs"
-                  aria-hidden="true"
-                />
-              )}
-            </button>
+            />
           )
         })}
       </div>
 
       <span
         aria-hidden="true"
-        style={{
-          backgroundColor: "var(--reader-chrome-border, var(--border))",
-        }}
-        className="mx-1 h-4 w-px shrink-0"
+        className="mx-1 h-4 w-px shrink-0 bg-sidebar-border"
       />
 
       <div
@@ -742,22 +733,19 @@ export function SelectionToolbar({
         {HIGHLIGHT_STYLES.map((style) => {
           const selected = highlightUi.appearance.style === style
           return (
-            <button
+            <Toggle
               key={style}
               type="button"
+              variant="ghost"
+              size="icon-sm"
               aria-label={t(getHighlightStyleLabelKey(style))}
-              aria-pressed={selected}
               title={t(getHighlightStyleLabelKey(style))}
+              pressed={selected}
               onMouseDown={(event) => {
                 event.preventDefault()
               }}
-              onClick={() => handleStyleSelect(style)}
-              className={cn(
-                "inline-flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                isDarkSurface ? "hover:bg-white/10" : "hover:bg-black/5",
-                selected && (isDarkSurface ? "bg-white/15" : "bg-black/10")
-              )}
+              onPressedChange={() => handleStyleSelect(style)}
+              className="rounded-lg hover:bg-foreground/5"
             >
               <HighlightStyleIcon
                 style={style}
@@ -767,7 +755,7 @@ export function SelectionToolbar({
                     : styleColors[style]
                 }
               />
-            </button>
+            </Toggle>
           )
         })}
       </div>
@@ -775,10 +763,7 @@ export function SelectionToolbar({
   ) : activeSubpanelPlugin?.renderSubpanel ? (
     <div
       data-testid="selection-toolbar-subpanel"
-      style={{
-        borderColor: "var(--reader-chrome-border, var(--border))",
-      }}
-      className={cn("p-2 text-xs", panelBorderClass)}
+      className={cn("border-sidebar-border p-2 text-xs", panelBorderClass)}
     >
       {activeSubpanelPlugin.renderSubpanel(selection, {
         closeToolbar: () => {
@@ -836,15 +821,13 @@ export function SelectionToolbar({
               {showGroupDivider && (
                 <span
                   aria-hidden="true"
-                  style={{
-                    backgroundColor:
-                      "var(--reader-chrome-border, var(--border))",
-                  }}
-                  className="mx-0.5 h-4 w-px"
+                  className="mx-0.5 h-4 w-px bg-sidebar-border"
                 />
               )}
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size={plugin.iconOnly ? "icon-sm" : "sm"}
                 disabled={!isHighlightAction && executingId === plugin.id}
                 title={title}
                 aria-label={label}
@@ -860,13 +843,12 @@ export function SelectionToolbar({
                   void handleActionClick(plugin)
                 }}
                 className={cn(
-                  "inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors",
-                  plugin.iconOnly ? "px-2" : "px-2.5",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  isDarkSurface ? "hover:bg-white/10" : "hover:bg-black/5",
-                  isRemoveHighlightAction && "text-destructive",
+                  ACTION_BUTTON_CLASS,
+                  !plugin.iconOnly && "gap-1.5 px-2.5",
+                  isRemoveHighlightAction &&
+                    "text-destructive hover:text-destructive aria-expanded:text-destructive",
                   isActiveButton &&
-                    (isDarkSurface ? "bg-white/15" : "bg-black/10")
+                    "bg-accent text-accent-foreground hover:bg-accent hover:text-accent-foreground"
                 )}
               >
                 {isHighlightAction ? (
@@ -882,7 +864,7 @@ export function SelectionToolbar({
                   plugin.renderIcon()
                 )}
                 {!plugin.iconOnly && <span>{label}</span>}
-              </button>
+              </Button>
             </Fragment>
           )
         })}
@@ -905,13 +887,8 @@ export function SelectionToolbar({
         left: `${position.left}px`,
         top: `${position.top}px`,
         zIndex: 120,
-        backgroundColor: "var(--reader-chrome-bg, var(--popover))",
-        color: "var(--reader-fg, var(--popover-foreground))",
-        borderColor: "var(--reader-chrome-border, var(--border))",
       }}
-      className={cn(
-        "relative flex flex-col rounded-xl border shadow-lg backdrop-blur-sm select-none"
-      )}
+      className="relative flex flex-col rounded-xl bg-sidebar text-sidebar-foreground shadow-overlay select-none"
     >
       {expandPanelAbove && secondaryPanel}
       {actionRow}
@@ -922,14 +899,10 @@ export function SelectionToolbar({
           aria-hidden="true"
           style={{
             left: `${position.arrowOffsetX}px`,
-            backgroundColor: "var(--reader-chrome-bg, var(--popover))",
-            borderColor: "var(--reader-chrome-border, var(--border))",
           }}
           className={cn(
-            "pointer-events-none absolute size-2.5 -translate-x-1/2 rotate-45 border",
-            position.placement === "top"
-              ? "-bottom-1.5 border-t-0 border-l-0"
-              : "-top-1.5 border-r-0 border-b-0"
+            "pointer-events-none absolute size-2.5 -translate-x-1/2 rotate-45 bg-sidebar",
+            position.placement === "top" ? "-bottom-1.5" : "-top-1.5"
           )}
         />
       )}

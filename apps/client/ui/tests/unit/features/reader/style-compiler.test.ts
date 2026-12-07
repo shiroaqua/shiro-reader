@@ -59,7 +59,7 @@ describe("StyleCompiler and reader settings store", () => {
           expect(compiled.viewportCssVars["--border"]).toBeTruthy()
           expect(compiled.viewportCssVars["--primary"]).toBeTruthy()
           expect(compiled.viewportCssVars["--destructive"]).toBe("#f87171")
-          expect(compiled.viewportCssVars["--reader-hover-bg"]).toContain("255")
+          expect(compiled.viewportCssVars["--sidebar"]).toBeTruthy()
         } else {
           expect(compiled.isDarkSurface).toBe(false)
           if (preset === "follow_app") {
@@ -695,7 +695,7 @@ describe("StyleCompiler and reader settings store", () => {
       true,
       390
     )
-    expect(lightCompiled.chapterCss).toContain("--theme-bg-color: #fff4fe;")
+    expect(lightCompiled.chapterCss).toContain("--theme-bg-color: #fff7fa;")
     expect(lightCompiled.chapterCss).toContain("html:root {")
 
     const darkCompiled = compileReaderStyle(
@@ -764,7 +764,7 @@ describe("StyleCompiler and reader settings store", () => {
       const quoteStyle = getComputedStyle(container.querySelector("blockquote")!)
       const hrStyle = getComputedStyle(container.querySelector("hr")!)
 
-      expect(rootStyle.backgroundColor).toBe("rgb(255, 244, 254)")
+      expect(rootStyle.backgroundColor).toBe("rgb(255, 247, 250)")
       expect(rootStyle.backgroundImage).toBe("none")
 
       for (const s of [bodyStyle, title1Style, unStyle, spanStyle, quoteStyle]) {

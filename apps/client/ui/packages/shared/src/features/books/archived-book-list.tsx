@@ -18,8 +18,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@shiro/ui-shared/components/ui/alert-dialog"
+import { Badge } from "@shiro/ui-shared/components/ui/badge"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Checkbox } from "@shiro/ui-shared/components/ui/checkbox"
+import { Label } from "@shiro/ui-shared/components/ui/label"
 import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
 import { BookCover } from "@shiro/ui-shared/features/books/book-cover"
 import { GroupCover } from "@shiro/ui-shared/features/books/group-cover"
@@ -293,7 +295,7 @@ export function ArchivedBookList({
         start={
           archivedItems &&
           archivedItems.length > 0 && (
-            <label className="flex cursor-pointer items-center gap-2.5 select-none">
+            <Label className="cursor-pointer gap-2.5 font-normal text-muted-foreground">
               <Checkbox
                 checked={isAllSelected}
                 indeterminate={isSomeSelected}
@@ -313,7 +315,7 @@ export function ArchivedBookList({
                       t
                     )}
               </span>
-            </label>
+            </Label>
           )
         }
         end={
@@ -322,7 +324,7 @@ export function ArchivedBookList({
               <>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="soft"
                   size="sm"
                   onClick={handleRestoreSelected}
                   disabled={isRestoring || isPurging}
@@ -371,7 +373,7 @@ export function ArchivedBookList({
           {Array.from({ length: 5 }, (_, index) => (
             <div key={index} className={cn(ITEM_CLASS_NAME, "bg-card")}>
               <Skeleton className="size-4 shrink-0" />
-              <Skeleton className="h-14 w-[42px] shrink-0 rounded-md" />
+              <Skeleton className="h-14 w-10.5 shrink-0 rounded-md" />
               <div className="min-w-0 flex-1 space-y-2">
                 <Skeleton className="h-4 w-3/4" />
                 <Skeleton className="h-3 w-1/4" />
@@ -438,7 +440,7 @@ export function ArchivedBookList({
           <AlertDialogFooter>
             <AlertDialogClose
               disabled={isPurging}
-              render={<Button variant="outline" />}
+              render={<Button variant="soft" />}
             >
               {t("local.common.cancel")}
             </AlertDialogClose>
@@ -463,7 +465,7 @@ export function ArchivedBookList({
 const LIST_CLASS_NAME = "flex min-w-0 flex-col gap-2"
 
 const ITEM_CLASS_NAME =
-  "flex w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-xl border p-2.5 sm:gap-4 sm:p-3"
+  "flex w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-xl p-2.5 sm:gap-4 sm:p-3"
 
 function ArchivedBookListItem({
   item,
@@ -487,7 +489,7 @@ function ArchivedBookListItem({
       data-selected={selected || undefined}
       className={cn(
         ITEM_CLASS_NAME,
-        "bg-card transition-colors hover:bg-accent/50 data-selected:bg-accent"
+        "bg-card transition-colors hover:bg-accent/60 data-selected:bg-accent"
       )}
     >
       <Checkbox
@@ -500,7 +502,7 @@ function ArchivedBookListItem({
 
       <BookCover
         bookId={item.id}
-        className="h-14 w-[42px] shrink-0 rounded-md"
+        className="h-14 w-10.5 shrink-0 rounded-md"
         iconClassName="size-5"
       />
 
@@ -550,7 +552,7 @@ function ArchivedGroupListItem({
       data-selected={selected || undefined}
       className={cn(
         ITEM_CLASS_NAME,
-        "bg-card transition-colors hover:bg-accent/50 data-selected:bg-accent"
+        "bg-card transition-colors hover:bg-accent/60 data-selected:bg-accent"
       )}
     >
       <Checkbox
@@ -563,9 +565,9 @@ function ArchivedGroupListItem({
 
       <GroupCover
         previewBookIds={item.preview_book_ids}
-        className="h-14 w-[42px] shrink-0 rounded-md p-0.5"
+        className="h-14 w-10.5 shrink-0 rounded-md p-0.5"
         gridClassName="gap-0.5"
-        coverClassName="rounded-[2px] border-0"
+        coverClassName="rounded-xs"
         iconClassName="size-2.5"
       />
 
@@ -574,9 +576,9 @@ function ArchivedGroupListItem({
           <h3 title={item.name} className="truncate text-sm font-medium">
             {item.name}
           </h3>
-          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+          <Badge variant="muted" size="sm">
             {t("local.group.badge")}
-          </span>
+          </Badge>
         </div>
         <p className="mt-1 truncate text-xs text-muted-foreground">
           {t("local.trash.deleted_at")}{" "}
@@ -612,7 +614,7 @@ function ArchivedItemActions({
     <div className="flex shrink-0 items-center gap-1.5">
       <Button
         type="button"
-        variant="outline"
+        variant="soft"
         size="sm"
         className="px-2 sm:px-2.5"
         onClick={onRestore}

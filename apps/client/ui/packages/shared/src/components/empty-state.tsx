@@ -30,13 +30,13 @@ export function EmptyState({
           "flex size-16 items-center justify-center rounded-2xl [&_svg:not([class*='size-'])]:size-8",
           tone === "destructive"
             ? "bg-destructive/10 text-destructive"
-            : "bg-muted/80 text-muted-foreground"
+            : "bg-secondary text-secondary-foreground"
         )}
       >
         {icon}
       </div>
-      <div className="grid gap-1">
-        <p className="text-sm font-medium text-foreground">{title}</p>
+      <div className="grid max-w-sm gap-1">
+        <p className="text-base font-semibold text-foreground">{title}</p>
         {description && (
           <p className="text-sm text-muted-foreground">{description}</p>
         )}

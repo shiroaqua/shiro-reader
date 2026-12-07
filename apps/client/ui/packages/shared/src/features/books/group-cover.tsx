@@ -18,7 +18,7 @@ export function GroupCover({
     <div
       data-slot="group-cover"
       className={cn(
-        "relative overflow-hidden rounded-xl border bg-muted/55 p-2",
+        "relative overflow-hidden rounded-xl bg-secondary p-2",
         className
       )}
     >
@@ -33,7 +33,7 @@ export function GroupCover({
             key={bookId}
             bookId={bookId}
             className={cn(
-              "size-full rounded-md border-border/60",
+              "size-full rounded-md",
               coverClassName
             )}
             iconClassName={cn("size-4", iconClassName)}

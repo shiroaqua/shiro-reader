@@ -1,10 +1,29 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
+/*
+ * ShiroReader design tokens.
+ *
+ * Visual language: flat, borderless, soft pastel ("二次元") palette.
+ * - Hierarchy comes from surface tone (background < sidebar < muted < card),
+ *   not from borders or drop shadows.
+ * - Shadows are reserved for floating layers: `shadow-raised` (FAB, floating
+ *   toolbars) and `shadow-overlay` (menus, popovers, dialogs, sheets).
+ * - Type scale: text-2xs (11px) / xs (12) / sm (14) / base (16) / lg (18) / xl (20).
+ * - Radius scale: rounded-xs / rounded (tiny marks: checkbox, arrow) / sm (chips
+ *   inside controls) / md (compact controls) / lg (controls) / xl (cards, menus)
+ *   / 2xl (dialogs, sheets) / full (pills, avatars, switches).
+ */
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
-    --color-theme-gradient-foreground: var(--theme-gradient-foreground);
+
+    --text-2xs: 0.6875rem;
+    --text-2xs--line-height: 1rem;
+
+    --shadow-raised: 0 2px 10px -2px var(--shadow-color);
+    --shadow-overlay: 0 12px 32px -8px var(--shadow-color), 0 2px 6px -2px var(--shadow-color);
+
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -13,11 +32,9 @@
     --color-sidebar-primary: var(--sidebar-primary);
     --color-sidebar-foreground: var(--sidebar-foreground);
     --color-sidebar: var(--sidebar);
-    --color-chart-5: var(--chart-5);
-    --color-chart-4: var(--chart-4);
-    --color-chart-3: var(--chart-3);
-    --color-chart-2: var(--chart-2);
-    --color-chart-1: var(--chart-1);
+    --color-success: var(--success);
+    --color-warning: var(--warning);
+    --color-info: var(--info);
     --color-ring: var(--ring);
     --color-input: var(--input);
     --color-border: var(--border);
@@ -36,154 +53,190 @@
     --color-card: var(--card);
     --color-foreground: var(--foreground);
     --color-background: var(--background);
-    --radius-sm: calc(var(--radius) * 0.6);
-    --radius-md: calc(var(--radius) * 0.8);
+    --radius-xs: 0.125rem;
+    --radius-sm: 0.375rem;
+    --radius-md: 0.5rem;
     --radius-lg: var(--radius);
-    --radius-xl: calc(var(--radius) * 1.4);
-    --radius-2xl: calc(var(--radius) * 1.8);
-    --radius-3xl: calc(var(--radius) * 2.2);
-    --radius-4xl: calc(var(--radius) * 2.6);
+    --radius-xl: 1rem;
+    --radius-2xl: 1.25rem;
+    --radius-3xl: 1.5rem;
+    --radius-4xl: 2rem;
 }
 
+/*
+ * Per-theme inputs. `--background` is a literal hex because the Android
+ * status bar mirrors it; keep it aligned with `sync_android_status_bar` in
+ * `src-tauri/src/commands.rs` and `FOLLOW_APP_PALETTES` in reader defaults.
+ */
 :root,
-[data-theme="pink"] {
-    --theme-system-bar-color: #fff4fe;
-    --mobile-nav-active: rgb(99, 65, 76);
-    --mobile-nav-inactive: rgb(118, 98, 107);
-    --theme-hue: 345;
-    --theme-chroma-strong: 0.11;
-    --theme-chroma-scale: 0.7;
-    --theme-primary-lightness: 0.78;
-    --theme-primary-foreground: oklch(0.24 calc(0.02 * var(--theme-chroma-scale)) var(--theme-hue));
-}
-
 [data-theme="default"] {
-    --theme-system-bar-color: #fafafa;
-    --mobile-nav-active: rgb(64, 64, 64);
-    --mobile-nav-inactive: rgb(112, 112, 112);
-    --theme-hue: 0;
-    --theme-chroma-strong: 0;
-    --theme-chroma-scale: 0;
-    --theme-primary-lightness: 0.9;
-    --theme-primary-foreground: oklch(0.24 0 0);
+    /* 素白: cool snow-white with an ink primary. */
+    --theme-hue: 260;
+    --theme-tint: 0.25;
+    --background: #f9fafc;
+    --primary: oklch(0.36 0.03 260);
+    --primary-foreground: #ffffff;
 }
 
-[data-theme]:not([data-theme="default"]) {
-    --theme-primary-lightness: 0.78;
-    --theme-primary-foreground: oklch(0.24 calc(0.02 * var(--theme-chroma-scale)) var(--theme-hue));
+[data-theme="pink"] {
+    /* 樱粉 */
+    --theme-hue: 0;
+    --theme-tint: 1;
+    --background: #fff7fa;
+    --primary: oklch(0.65 0.17 0);
+    --primary-foreground: #ffffff;
 }
 
 [data-theme="green"] {
-    --theme-system-bar-color: #effff2;
-    --mobile-nav-active: rgb(52, 89, 71);
-    --mobile-nav-inactive: rgb(102, 128, 116);
-    --theme-hue: 150;
-    --theme-chroma-strong: 0.1;
-    --theme-chroma-scale: 0.7;
+    /* 薄荷 */
+    --theme-hue: 170;
+    --theme-tint: 1;
+    --background: #f3fdf9;
+    --primary: oklch(0.63 0.12 172);
+    --primary-foreground: #ffffff;
 }
 
 [data-theme="blue"] {
-    --theme-system-bar-color: #e8ffff;
-    --mobile-nav-active: rgb(49, 86, 97);
-    --mobile-nav-inactive: rgb(101, 127, 135);
-    --theme-hue: 198;
-    --theme-chroma-strong: 0.1;
-    --theme-chroma-scale: 0.7;
+    /* 天蓝 */
+    --theme-hue: 245;
+    --theme-tint: 1;
+    --background: #f4fbff;
+    --primary: oklch(0.62 0.15 248);
+    --primary-foreground: #ffffff;
 }
 
 [data-theme="yellow"] {
-    --theme-system-bar-color: #fff8e9;
-    --mobile-nav-active: rgb(92, 79, 46);
-    --mobile-nav-inactive: rgb(126, 112, 75);
-    --theme-hue: 70;
-    --theme-chroma-strong: 0.105;
-    --theme-chroma-scale: 0.7;
+    /* 柠黄: light primary, so it carries a dark foreground. */
+    --theme-hue: 85;
+    --theme-tint: 1;
+    --background: #fefaf1;
+    --primary: oklch(0.84 0.15 85);
+    --primary-foreground: oklch(0.32 0.07 70);
 }
 
 :root,
 [data-theme] {
     color-scheme: light;
 
-    /* Surfaces: near-white with a whisper of the theme hue. */
-    --background: var(--theme-system-bar-color);
-    --foreground: oklch(0.24 calc(0.02 * var(--theme-chroma-scale)) var(--theme-hue));
-    --card: oklch(0.995 calc(0.025 * var(--theme-chroma-scale)) var(--theme-hue));
-    --card-foreground: oklch(0.24 calc(0.02 * var(--theme-chroma-scale)) var(--theme-hue));
-    --popover: oklch(0.995 calc(0.025 * var(--theme-chroma-scale)) var(--theme-hue));
-    --popover-foreground: oklch(0.24 calc(0.02 * var(--theme-chroma-scale)) var(--theme-hue));
+    /* Text */
+    --foreground: oklch(0.28 calc(0.03 * var(--theme-tint)) var(--theme-hue));
+    --muted-foreground: oklch(0.54 calc(0.03 * var(--theme-tint)) var(--theme-hue));
 
-    /* Pastel primary fill with a dark, high-contrast foreground. */
-    --primary: oklch(var(--theme-primary-lightness) calc(var(--theme-chroma-strong) * var(--theme-chroma-scale)) var(--theme-hue));
-    --primary-foreground: var(--theme-primary-foreground);
+    /* Surfaces, lightest to deepest: card > background > sidebar > muted > secondary > accent. */
+    --card: oklch(1 0 0);
+    --card-foreground: var(--foreground);
+    --popover: oklch(1 0 0);
+    --popover-foreground: var(--foreground);
+    --muted: oklch(0.96 calc(0.016 * var(--theme-tint)) var(--theme-hue));
 
-    /* Soft tones: L 0.88-0.95, theme-scaled chroma. */
-    --secondary: oklch(0.93 calc(0.055 * var(--theme-chroma-scale)) var(--theme-hue));
-    --secondary-foreground: oklch(0.32 calc(0.06 * var(--theme-chroma-scale)) var(--theme-hue));
-    --muted: oklch(0.95 calc(0.04 * var(--theme-chroma-scale)) var(--theme-hue));
-    --muted-foreground: oklch(0.48 calc(0.03 * var(--theme-chroma-scale)) var(--theme-hue));
-    --accent: oklch(0.9 calc(0.08 * var(--theme-chroma-scale)) var(--theme-hue));
-    --accent-foreground: oklch(0.32 calc(0.06 * var(--theme-chroma-scale)) var(--theme-hue));
+    /* Tonal fills: tinted background with a deep, same-hue foreground. */
+    --secondary: oklch(0.945 calc(0.04 * var(--theme-tint)) var(--theme-hue));
+    --secondary-foreground: oklch(0.42 calc(0.1 * var(--theme-tint)) var(--theme-hue));
+    --accent: oklch(0.93 calc(0.05 * var(--theme-tint)) var(--theme-hue));
+    --accent-foreground: oklch(0.38 calc(0.11 * var(--theme-tint)) var(--theme-hue));
 
-    --destructive: oklch(0.577 0.245 27.325);
+    /* Status */
+    --destructive: oklch(0.6 0.19 20);
+    --success: oklch(0.6 0.13 155);
+    --warning: oklch(0.66 0.14 60);
+    --info: oklch(0.6 0.13 245);
 
-    /* Theme-scaled strokes. */
-    --border: oklch(0.9 calc(0.025 * var(--theme-chroma-scale)) var(--theme-hue));
-    --input: oklch(0.87 calc(0.03 * var(--theme-chroma-scale)) var(--theme-hue));
-    --ring: oklch(0.68 calc(0.08 * var(--theme-chroma-scale)) var(--theme-hue));
+    /* Strokes: used sparingly (separators, switch tracks, focus). */
+    --border: oklch(0.92 calc(0.014 * var(--theme-tint)) var(--theme-hue));
+    --input: oklch(0.9 calc(0.02 * var(--theme-tint)) var(--theme-hue));
+    --ring: var(--primary);
 
-    /* Equal-lightness hue rotation for data viz. */
-    --chart-1: oklch(0.74 0.09 var(--theme-hue));
-    --chart-2: oklch(0.74 0.09 calc(var(--theme-hue) + 72));
-    --chart-3: oklch(0.74 0.09 calc(var(--theme-hue) + 144));
-    --chart-4: oklch(0.74 0.09 calc(var(--theme-hue) + 216));
-    --chart-5: oklch(0.74 0.09 calc(var(--theme-hue) + 288));
+    --shadow-color: oklch(0.3 calc(0.04 * var(--theme-tint)) var(--theme-hue) / 0.12);
 
-    --radius: 0.625rem;
+    --radius: 0.75rem;
 
-    --sidebar: oklch(0.96 calc(0.055 * var(--theme-chroma-scale)) var(--theme-hue));
-    --sidebar-foreground: oklch(0.24 calc(0.02 * var(--theme-chroma-scale)) var(--theme-hue));
-    --sidebar-primary: oklch(var(--theme-primary-lightness) calc(var(--theme-chroma-strong) * var(--theme-chroma-scale)) var(--theme-hue));
-    --sidebar-primary-foreground: var(--theme-primary-foreground);
-    --sidebar-accent: oklch(0.92 calc(0.075 * var(--theme-chroma-scale)) var(--theme-hue));
-    --sidebar-accent-foreground: oklch(0.32 calc(0.06 * var(--theme-chroma-scale)) var(--theme-hue));
-    --sidebar-border: oklch(0.9 calc(0.025 * var(--theme-chroma-scale)) var(--theme-hue));
-    --sidebar-ring: oklch(0.68 calc(0.08 * var(--theme-chroma-scale)) var(--theme-hue));
-
-    /* Micro-gradients: same hue, light top -> deeper bottom. */
-    --theme-gradient: linear-gradient(
-        to bottom,
-        oklch(0.92 calc(0.04 * var(--theme-chroma-scale)) var(--theme-hue)),
-        oklch(0.82 calc(0.07 * var(--theme-chroma-scale)) var(--theme-hue))
-    );
-    --theme-gradient-foreground: oklch(0.26 calc(0.06 * var(--theme-chroma-scale)) var(--theme-hue));
-    --theme-gradient-primary: linear-gradient(
-        to bottom,
-        oklch(0.54 calc(var(--theme-chroma-strong) * var(--theme-chroma-scale)) var(--theme-hue)),
-        oklch(0.46 calc(var(--theme-chroma-strong) * var(--theme-chroma-scale)) var(--theme-hue))
-    );
-    --theme-gradient-subtle: linear-gradient(
-        to bottom,
-        oklch(0.96 calc(0.018 * var(--theme-chroma-scale)) var(--theme-hue)),
-        oklch(0.99 calc(0.004 * var(--theme-chroma-scale)) var(--theme-hue))
-    );
+    /* App chrome (dashboard sidebar, reader toolbars and side panels). */
+    --sidebar: oklch(0.97 calc(0.016 * var(--theme-tint)) var(--theme-hue));
+    --sidebar-foreground: var(--foreground);
+    --sidebar-primary: var(--primary);
+    --sidebar-primary-foreground: var(--primary-foreground);
+    --sidebar-accent: var(--accent);
+    --sidebar-accent-foreground: var(--accent-foreground);
+    --sidebar-border: var(--border);
+    --sidebar-ring: var(--ring);
 }
 
-/* Micro-gradient backgrounds as Tailwind utilities. */
-@utility bg-theme-gradient {
-    background-image: var(--theme-gradient);
-}
-
-@utility bg-theme-gradient-primary {
-    background-image: var(--theme-gradient-primary);
-}
-
-@utility bg-theme-gradient-subtle {
-    background-image: var(--theme-gradient-subtle);
+/* Flat range slider; `--slider-fill` is set by the `Slider` component. */
+@layer components {
+  [data-slot="slider"] {
+    appearance: none;
+    height: 1.25rem;
+    background: transparent;
+    cursor: pointer;
+    outline: none;
+  }
+  [data-slot="slider"]:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+  [data-slot="slider"]::-webkit-slider-runnable-track {
+    height: 0.375rem;
+    border-radius: 9999px;
+    background: linear-gradient(to right, var(--primary) var(--slider-fill, 0%), var(--input) var(--slider-fill, 0%));
+  }
+  [data-slot="slider"]::-moz-range-track {
+    height: 0.375rem;
+    border-radius: 9999px;
+    background: var(--input);
+  }
+  [data-slot="slider"]::-moz-range-progress {
+    height: 0.375rem;
+    border-radius: 9999px;
+    background: var(--primary);
+  }
+  [data-slot="slider"]::-webkit-slider-thumb {
+    appearance: none;
+    width: 1rem;
+    height: 1rem;
+    margin-top: -0.3125rem;
+    border-radius: 9999px;
+    border: 3px solid var(--card);
+    background: var(--primary);
+    box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 35%, transparent);
+    transition: box-shadow 150ms;
+  }
+  [data-slot="slider"]::-moz-range-thumb {
+    width: 1rem;
+    height: 1rem;
+    box-sizing: border-box;
+    border-radius: 9999px;
+    border: 3px solid var(--card);
+    background: var(--primary);
+    box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 35%, transparent);
+  }
+  [data-slot="slider"]:focus-visible::-webkit-slider-thumb {
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--ring) 40%, transparent);
+  }
+  [data-slot="slider"]:focus-visible::-moz-range-thumb {
+    box-shadow: 0 0 0 4px color-mix(in oklab, var(--ring) 40%, transparent);
+  }
+  @media (pointer: coarse) {
+    [data-slot="slider"] {
+      height: 2rem;
+    }
+    [data-slot="slider"]::-webkit-slider-thumb {
+      width: 1.375rem;
+      height: 1.375rem;
+      margin-top: -0.5rem;
+    }
+    [data-slot="slider"]::-moz-range-thumb {
+      width: 1.375rem;
+      height: 1.375rem;
+    }
+  }
 }
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
+    }
+  ::selection {
+    background-color: color-mix(in oklab, var(--primary) 25%, transparent);
     }
   body {
     @apply bg-background text-foreground antialiased;
@@ -194,6 +247,8 @@
     overscroll-behavior: none;
     touch-action: pan-x pan-y;
     -webkit-text-size-adjust: 100%;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--foreground) 18%, transparent) transparent;
     }
   body {
     overscroll-behavior: none;

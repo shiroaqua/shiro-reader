@@ -1,4 +1,6 @@
 import { Upload } from "lucide-react"
+import { Badge } from "@shiro/ui-shared/components/ui/badge"
+import { Button } from "@shiro/ui-shared/components/ui/button"
 import { cn } from "cn"
 
 export function ImportPanelMinimizedButton({
@@ -13,33 +15,39 @@ export function ImportPanelMinimizedButton({
   onExpand: () => void
 }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
+      size="icon-lg"
       aria-label={label}
       title={label}
       onClick={onExpand}
-      className="relative flex size-12 items-center justify-center rounded-full border bg-popover text-popover-foreground shadow-xl ring-1 ring-foreground/10 transition-colors hover:bg-accent"
+      className="relative size-12 rounded-full bg-popover text-popover-foreground shadow-raised hover:bg-accent hover:text-accent-foreground pointer-coarse:size-12"
     >
       <Upload
         aria-hidden="true"
         className={cn("size-5", remaining > 0 && "animate-pulse")}
       />
       {remaining > 0 && (
-        <span
+        <Badge
           data-import-badge-remaining=""
-          className="absolute -top-1 -left-1 flex min-w-5 items-center justify-center rounded-full bg-primary px-1 text-[11px] font-semibold text-primary-foreground tabular-nums shadow-xs ring-1 ring-foreground/15"
+          variant="solid"
+          size="sm"
+          className="absolute -top-1 -left-1 ring-2 ring-background"
         >
           {remaining}
-        </span>
+        </Badge>
       )}
       {failed > 0 && (
-        <span
+        <Badge
           data-import-badge-failed=""
-          className="absolute -top-1 -right-1 flex min-w-5 items-center justify-center rounded-full bg-destructive px-1 text-[11px] font-semibold text-white tabular-nums shadow-xs"
+          variant="destructive"
+          size="sm"
+          className="absolute -top-1 -right-1 ring-2 ring-background"
         >
           {failed}
-        </span>
+        </Badge>
       )}
-    </button>
+    </Button>
   )
 }

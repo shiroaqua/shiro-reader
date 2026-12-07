@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react"
 import { LoaderCircle, Trash2 } from "lucide-react"
+import { Badge } from "@shiro/ui-shared/components/ui/badge"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Dialog, DialogClose, DialogContent } from "@shiro/ui-shared/components/ui/dialog"
 import {
@@ -542,21 +543,20 @@ function TagManageForm({
             String(selected.size)
           )}
           {pendingCount > 0 && (
-            <span className="ml-2">
+            <Badge variant="warning" size="sm" className="ml-2">
               {formatCountMessage(
                 pendingCount,
                 "local.tag.pending_changes_one",
                 "local.tag.pending_changes",
                 t
               )}
-            </span>
+            </Badge>
           )}
         </span>
         <Button
           type="button"
-          variant="outline"
+          variant="destructive"
           disabled={selectedRoots.length === 0 || isSaving}
-          className="text-destructive hover:text-destructive"
           onClick={() =>
             setActive({
               kind: "batch-delete",

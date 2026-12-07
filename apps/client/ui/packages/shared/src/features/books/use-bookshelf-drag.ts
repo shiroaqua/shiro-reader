@@ -79,28 +79,10 @@ function createDragPreview(
   text.textContent = label
   text.className = "min-w-0 truncate text-sm font-medium"
   preview.append(text)
-  Object.assign(preview.style, {
-    position: "fixed",
-    left: `${clientX}px`,
-    top: `${clientY}px`,
-    display: "flex",
-    alignItems: "center",
-    gap: "0.5rem",
-    width: "max-content",
-    maxWidth: "min(16rem, calc(100vw - 2rem))",
-    minHeight: "2.25rem",
-    padding: "0.375rem 0.75rem",
-    transform: "translate(-50%, -50%) scale(0.92)",
-    transformOrigin: "center",
-    opacity: "0.85",
-    pointerEvents: "none",
-    zIndex: "100",
-    backgroundColor: "var(--popover)",
-    color: "var(--popover-foreground)",
-    border: "1px solid var(--border)",
-    borderRadius: "0.5rem",
-    boxShadow: "0 10px 28px rgb(0 0 0 / 0.16)",
-  })
+  preview.className =
+    "pointer-events-none fixed z-100 flex min-h-9 w-max max-w-[min(16rem,calc(100vw-2rem))] origin-center -translate-1/2 scale-92 items-center gap-2 rounded-lg bg-popover px-3 py-1.5 text-popover-foreground opacity-85 shadow-raised"
+  preview.style.left = `${clientX}px`
+  preview.style.top = `${clientY}px`
   preview.setAttribute("aria-hidden", "true")
   preview.inert = true
   document.body.append(preview)

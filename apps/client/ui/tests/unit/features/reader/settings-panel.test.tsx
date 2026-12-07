@@ -311,6 +311,49 @@ describe("ReaderSettingsPanel", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument()
   })
 
+  it("omits the paragraph indent default toggle button and maps slider 0 back to auto", async () => {
+    const bridge = createMockReaderBridge()
+    const updateGlobalSpy = vi.spyOn(bridge, "readerUpdateGlobalSettings")
+    setReaderBridgeForTest(bridge)
+    await ensureReaderSettingsLoaded()
+
+    render(
+      <ReaderSettingsPanel
+        bookHash="indent-book-hash"
+        capabilities={REFLOW_CAPS}
+        isMobile={false}
+      />
+    )
+
+    const indentSlider = screen.getByRole("slider", {
+      name: /Paragraph Indent|首行缩进/i,
+    }) as HTMLInputElement
+    const indentField = indentSlider.closest(".flex.flex-col")!
+    expect(indentField.querySelector("button")).toBeNull()
+    expect(indentSlider.value).toBe("0")
+    expect(indentField.textContent).toMatch(/Auto|默认/)
+
+    fireEvent.change(indentSlider, { target: { value: "2" } })
+    expect(indentSlider.value).toBe("2")
+    expect(indentField.textContent).toContain("2.0em")
+    await flushPendingReaderSettingsWrites()
+    expect(updateGlobalSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        layout: expect.objectContaining({ paragraphIndentEm: 2 }),
+      })
+    )
+
+    fireEvent.change(indentSlider, { target: { value: "0" } })
+    expect(indentSlider.value).toBe("0")
+    expect(indentField.textContent).toMatch(/Auto|默认/)
+    await flushPendingReaderSettingsWrites()
+    expect(updateGlobalSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        layout: expect.objectContaining({ paragraphIndentEm: "auto" }),
+      })
+    )
+  })
+
   it("virtualizes large system font lists in FontPickerModal, resets scrollTop on search, supports custom font actions, and hides system section when unsupported", () => {
     const systemFonts = Array.from({ length: 200 }, (_, i) => ({
       family: `SysFont-${String(i).padStart(3, "0")}`,

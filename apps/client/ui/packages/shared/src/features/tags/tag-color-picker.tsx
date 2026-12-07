@@ -1,8 +1,13 @@
-import { useState, type ReactElement, type ReactNode } from "react"
-import { Popover as PopoverPrimitive } from "@base-ui/react/popover"
+import { useState, type ReactElement } from "react"
 import { Check } from "lucide-react"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Input } from "@shiro/ui-shared/components/ui/input"
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@shiro/ui-shared/components/ui/popover"
+import { Toggle } from "@shiro/ui-shared/components/ui/toggle"
 import { translateTagName, useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { cn } from "cn"
 
@@ -69,17 +74,19 @@ export function TagColorSwatch({
   onSelect: (color: string) => void
 }) {
   return (
-    <button
-      type="button"
+    <Toggle
       aria-label={label}
-      aria-pressed={selected}
+      pressed={selected}
       disabled={disabled}
       title={label}
-      onClick={() => onSelect(color)}
+      onPressedChange={() => onSelect(color)}
+      // The swatch fill is the user's tag color (data), not a theme token.
       style={{ backgroundColor: color }}
       className={cn(
-        "flex size-7 items-center justify-center rounded-full ring-1 ring-foreground/15 transition-transform outline-none ring-inset hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
-        selected && "ring-2 ring-ring ring-offset-2 ring-offset-popover"
+        "size-7 rounded-full p-0 transition-transform hover:scale-110 pointer-coarse:size-8",
+        selected
+          ? "ring-2 ring-primary/60 ring-offset-2 ring-offset-popover"
+          : "ring-1 ring-foreground/10 ring-inset"
       )}
     >
       {selected && (
@@ -89,7 +96,7 @@ export function TagColorSwatch({
           style={{ color: readableTextColor(color) }}
         />
       )}
-    </button>
+    </Toggle>
   )
 }
 
@@ -134,7 +141,7 @@ export function TagColorPalette({
         <span
           aria-hidden="true"
           style={{ backgroundColor: custom ?? color }}
-          className="size-7 shrink-0 rounded-full ring-1 ring-foreground/15 ring-inset"
+          className="size-7 shrink-0 rounded-full ring-1 ring-foreground/10 ring-inset"
         />
         <Input
           value={draft}
@@ -156,10 +163,9 @@ export function TagColorPalette({
         <Button
           type="button"
           size="sm"
-          variant="outline"
+          variant="soft"
           disabled={disabled || custom === null}
           onClick={applyCustom}
-          className="h-7 px-2"
         >
           {t("local.tag.color.apply")}
         </Button>
@@ -200,19 +206,20 @@ export function TagColorName({
       disabled={disabled}
       onSelect={onSelect}
       trigger={
-        <button
-          type="button"
+        <Button
+          variant="link"
           aria-label={label}
           title={displayName}
           disabled={disabled}
+          // Tag color is user data; the default color falls back to the theme foreground.
           style={{ color: tagNameColor(color) }}
           className={cn(
-            "min-w-0 cursor-pointer truncate rounded-sm text-left font-medium outline-none hover:underline hover:underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:no-underline",
+            "block h-auto min-w-0 cursor-pointer truncate rounded-sm p-0 text-left text-foreground disabled:no-underline",
             className
           )}
         >
           {displayName}
-        </button>
+        </Button>
       }
     />
   )
@@ -228,43 +235,31 @@ export function TagColorPopover({
   color: string
   disabled?: boolean | undefined
   onSelect: (color: string) => void
-  trigger: ReactNode
+  trigger: ReactElement
 }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   return (
-    <PopoverPrimitive.Root
+    <Popover
       open={open}
       onOpenChange={(next) => {
         if (!disabled || !next) setOpen(next)
       }}
     >
-      <PopoverPrimitive.Trigger
-        disabled={disabled}
-        render={trigger as ReactElement}
-      />
-      <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Positioner
-          side="bottom"
-          align="start"
-          sideOffset={6}
-          className="z-50 outline-none"
-        >
-          <PopoverPrimitive.Popup className="origin-(--transform-origin) rounded-xl bg-popover p-3 text-popover-foreground shadow-lg ring-1 ring-foreground/10 outline-none data-ending-style:opacity-0 data-starting-style:opacity-0">
-            <p className="mb-2 text-xs font-medium text-muted-foreground">
-              {t("local.tag.color")}
-            </p>
-            <TagColorPalette
-              color={color}
-              disabled={disabled}
-              onSelect={(nextColor) => {
-                onSelect(nextColor)
-                setOpen(false)
-              }}
-            />
-          </PopoverPrimitive.Popup>
-        </PopoverPrimitive.Positioner>
-      </PopoverPrimitive.Portal>
-    </PopoverPrimitive.Root>
+      <PopoverTrigger disabled={disabled} render={trigger} />
+      <PopoverContent side="bottom" align="start">
+        <p className="mb-2 text-xs font-medium text-muted-foreground">
+          {t("local.tag.color")}
+        </p>
+        <TagColorPalette
+          color={color}
+          disabled={disabled}
+          onSelect={(nextColor) => {
+            onSelect(nextColor)
+            setOpen(false)
+          }}
+        />
+      </PopoverContent>
+    </Popover>
   )
 }

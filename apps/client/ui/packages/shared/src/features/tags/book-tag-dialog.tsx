@@ -265,7 +265,7 @@ function BookTagForm({
         </span>
         <Button
           type="button"
-          variant="outline"
+          variant="soft"
           disabled={isSaving}
           onClick={() => setManaging(true)}
         >

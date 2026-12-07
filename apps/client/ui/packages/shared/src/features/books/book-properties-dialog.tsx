@@ -21,6 +21,7 @@ import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { shouldCancelUnderlyingModalDismiss } from "@shiro/ui-shared/components/ui/dialog"
 import { Input } from "@shiro/ui-shared/components/ui/input"
+import { Label } from "@shiro/ui-shared/components/ui/label"
 import { NativeSelect } from "@shiro/ui-shared/components/ui/native-select"
 import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
 import { Textarea } from "@shiro/ui-shared/components/ui/textarea"
@@ -223,7 +224,7 @@ export function BookPropertiesDialog({
     >
       <DialogPrimitive.Portal>
         {!isMobile && (
-          <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-black/15 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 supports-backdrop-filter:backdrop-blur-xs max-sm:hidden" />
+          <DialogPrimitive.Backdrop className="fixed inset-0 z-50 bg-foreground/15 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 supports-backdrop-filter:backdrop-blur-xs max-sm:hidden" />
         )}
         <DialogPrimitive.Popup
           data-slot="book-properties-dialog"
@@ -232,7 +233,7 @@ export function BookPropertiesDialog({
             "fixed z-50 flex flex-col bg-background text-sm text-foreground outline-none transition-[opacity,translate] duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0",
             isMobile
               ? "inset-0"
-              : "max-sm:inset-0 sm:top-1/2 sm:left-1/2 sm:max-h-[min(44rem,calc(100dvh-2rem))] sm:w-full sm:max-w-lg sm:-translate-x-1/2 sm:-translate-y-1/2 sm:overflow-hidden sm:rounded-2xl sm:bg-popover sm:text-popover-foreground sm:shadow-xl sm:ring-1 sm:ring-foreground/10"
+              : "max-sm:inset-0 sm:top-1/2 sm:left-1/2 sm:max-h-[min(44rem,calc(100dvh-2rem))] sm:w-full sm:max-w-lg sm:-translate-x-1/2 sm:-translate-y-1/2 sm:overflow-hidden sm:rounded-2xl sm:bg-popover sm:text-popover-foreground sm:shadow-overlay"
           )}
         >
           {open && !isDetailMissing && (
@@ -549,7 +550,7 @@ function BookPropertiesBody({
             <div className="flex items-start gap-4">
               <BookCover
                 bookId={book.id}
-                className="aspect-[5/7] w-24 shrink-0 rounded-xl shadow-sm sm:w-28"
+                className="aspect-[5/7] w-24 shrink-0 rounded-xl sm:w-28"
               />
               <div className="flex min-w-0 flex-1 flex-col gap-1 pt-1">
                 <p className="text-base leading-snug font-semibold wrap-break-word text-foreground">
@@ -636,7 +637,7 @@ function BookPropertiesBody({
                   value={formatBookDateTime(metadata.updated_at, locale)}
                   fallback={t("local.book.metadata.unknown")}
                 />
-                <dt className="font-semibold text-foreground">
+                <dt className="font-medium text-muted-foreground">
                   {t("local.book.group")}
                 </dt>
                 <dd className="min-w-0 wrap-break-word text-foreground">
@@ -653,16 +654,18 @@ function BookPropertiesBody({
                       {t("local.group.ungrouped")}
                     </span>
                   ) : onNavigateGroup ? (
-                    <button
+                    <Button
                       type="button"
+                      variant="link"
+                      size={null}
                       onClick={() => {
                         onClose()
                         onNavigateGroup(groupId)
                       }}
-                      className="inline-flex max-w-full cursor-pointer items-center rounded text-left text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      className="max-w-full justify-start rounded text-left font-normal"
                     >
                       <span className="truncate">{groupPathLabel}</span>
-                    </button>
+                    </Button>
                   ) : (
                     groupPathLabel
                   )}
@@ -686,15 +689,17 @@ function BookPropertiesBody({
                       value !== null ? `${displayName}: ${value}` : displayName
                     return (
                       <li key={tag.id}>
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
+                          size={null}
                           title={label}
                           style={{ "--tag-accent": accent } as CSSProperties}
                           onClick={() => {
                             onClose()
                             onSearchTag?.(query)
                           }}
-                          className="inline-flex h-7 max-w-full cursor-pointer items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--tag-accent)_12%,transparent)] px-2.5 text-xs text-(--tag-accent) ring-1 ring-[color-mix(in_oklab,var(--tag-accent)_25%,transparent)] transition-opacity ring-inset hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                          className="h-7 max-w-full gap-1 rounded-full bg-[color-mix(in_oklab,var(--tag-accent)_12%,transparent)] px-2.5 text-xs font-normal text-(--tag-accent) hover:bg-[color-mix(in_oklab,var(--tag-accent)_20%,transparent)] hover:text-(--tag-accent) pointer-coarse:h-8"
                         >
                           <Hash
                             aria-hidden="true"
@@ -708,7 +713,7 @@ function BookPropertiesBody({
                               {value}
                             </span>
                           )}
-                        </button>
+                        </Button>
                       </li>
                     )
                   })}
@@ -729,19 +734,16 @@ function BookPropertiesBody({
             <div className="flex items-start gap-4">
               <BookCover
                 bookId={book.id}
-                className="aspect-[5/7] w-24 shrink-0 rounded-xl shadow-sm sm:w-28"
+                className="aspect-[5/7] w-24 shrink-0 rounded-xl sm:w-28"
               />
               <div className="flex min-w-0 flex-1 flex-col gap-3">
                 <div className="flex flex-col gap-1.5">
-                  <label
-                    htmlFor={`${formIdPrefix}-title`}
-                    className="text-sm font-semibold text-foreground"
-                  >
+                  <Label htmlFor={`${formIdPrefix}-title`}>
                     {t("local.book.title")}{" "}
                     <span className="text-destructive" aria-hidden="true">
                       *
                     </span>
-                  </label>
+                  </Label>
                   <Input
                     id={`${formIdPrefix}-title`}
                     value={draft.title}
@@ -758,12 +760,9 @@ function BookPropertiesBody({
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <label
-                    htmlFor={`${formIdPrefix}-subtitle`}
-                    className="text-sm font-semibold text-foreground"
-                  >
+                  <Label htmlFor={`${formIdPrefix}-subtitle`}>
                     {t("local.book.metadata.subtitle")}
-                  </label>
+                  </Label>
                   <Input
                     id={`${formIdPrefix}-subtitle`}
                     maxLength={256}
@@ -788,7 +787,7 @@ function BookPropertiesBody({
             >
               <span
                 id={`${formIdPrefix}-authors-label`}
-                className="text-sm font-semibold text-foreground"
+                className="text-sm font-medium text-foreground"
               >
                 {t("local.book.metadata.authors")}
               </span>
@@ -830,7 +829,7 @@ function BookPropertiesBody({
                       />
                       <Button
                         type="button"
-                        variant="outline"
+                        variant="soft"
                         size="icon-sm"
                         className="shrink-0 pointer-coarse:size-10"
                         aria-label={`${t("local.book.metadata.remove_author")} ${index + 1}`}
@@ -852,7 +851,7 @@ function BookPropertiesBody({
               )}
               <Button
                 type="button"
-                variant="outline"
+                variant="soft"
                 size="sm"
                 className="self-start"
                 disabled={isSaving || draft.authors.length >= MAX_BOOK_AUTHORS}
@@ -872,12 +871,9 @@ function BookPropertiesBody({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor={`${formIdPrefix}-description`}
-                className="text-sm font-semibold text-foreground"
-              >
+              <Label htmlFor={`${formIdPrefix}-description`}>
                 {t("local.book.metadata.description")}
-              </label>
+              </Label>
               <Textarea
                 id={`${formIdPrefix}-description`}
                 rows={4}
@@ -895,12 +891,9 @@ function BookPropertiesBody({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor={`${formIdPrefix}-language`}
-                className="text-sm font-semibold text-foreground"
-              >
+              <Label htmlFor={`${formIdPrefix}-language`}>
                 {t("local.book.metadata.language")}
-              </label>
+              </Label>
               <NativeSelect
                 id={`${formIdPrefix}-language`}
                 value={draft.language}
@@ -930,12 +923,9 @@ function BookPropertiesBody({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor={`${formIdPrefix}-publisher`}
-                className="text-sm font-semibold text-foreground"
-              >
+              <Label htmlFor={`${formIdPrefix}-publisher`}>
                 {t("local.book.metadata.publisher")}
-              </label>
+              </Label>
               <Input
                 id={`${formIdPrefix}-publisher`}
                 maxLength={256}
@@ -952,12 +942,9 @@ function BookPropertiesBody({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor={`${formIdPrefix}-identifier`}
-                className="text-sm font-semibold text-foreground"
-              >
+              <Label htmlFor={`${formIdPrefix}-identifier`}>
                 {t("local.book.metadata.identifier")}
-              </label>
+              </Label>
               <Input
                 id={`${formIdPrefix}-identifier`}
                 maxLength={128}
@@ -974,12 +961,9 @@ function BookPropertiesBody({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor={`${formIdPrefix}-published-date`}
-                className="text-sm font-semibold text-foreground"
-              >
+              <Label htmlFor={`${formIdPrefix}-published-date`}>
                 {t("local.book.metadata.published_date")}
-              </label>
+              </Label>
               <div className="flex items-center gap-2">
                 <Input
                   id={`${formIdPrefix}-published-date`}
@@ -998,7 +982,7 @@ function BookPropertiesBody({
                 />
                 <div
                   className={cn(
-                    "relative flex size-8 pointer-coarse:size-10 shrink-0 items-center justify-center rounded-lg border border-input bg-background text-muted-foreground transition-colors hover:bg-muted hover:text-foreground has-focus-visible:border-ring has-focus-visible:ring-3 has-focus-visible:ring-ring/50",
+                    "relative flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring/50 pointer-coarse:size-10",
                     isSaving && "pointer-events-none opacity-50"
                   )}
                 >
@@ -1045,7 +1029,7 @@ function MetadataReadOnlyRow({
   const hasValue = value !== null && value !== undefined && value !== ""
   return (
     <>
-      <dt className="font-semibold text-foreground">{label}</dt>
+      <dt className="font-medium text-muted-foreground">{label}</dt>
       <dd
         className={cn(
           "min-w-0 wrap-break-word",

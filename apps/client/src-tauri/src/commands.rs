@@ -116,13 +116,13 @@ fn sync_android_status_bar(app: &AppHandle, theme: AppTheme) {
     let Some(webview) = app.get_webview_window("main") else {
         return;
     };
-    // Keep these values aligned with --theme-system-bar-color in index.css.
+    // Keep these values aligned with the per-theme --background in styles.css.
     let color = match theme {
-        AppTheme::Default => "#fafafa",
-        AppTheme::Pink => "#fff4fe",
-        AppTheme::Green => "#effff2",
-        AppTheme::Blue => "#e8ffff",
-        AppTheme::Yellow => "#fff8e9",
+        AppTheme::Default => "#f9fafc",
+        AppTheme::Pink => "#fff7fa",
+        AppTheme::Green => "#f3fdf9",
+        AppTheme::Blue => "#f4fbff",
+        AppTheme::Yellow => "#fefaf1",
     }
     .to_owned();
 

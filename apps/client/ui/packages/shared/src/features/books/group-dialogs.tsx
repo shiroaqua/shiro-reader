@@ -21,6 +21,7 @@ import {
   DialogTitle,
 } from "@shiro/ui-shared/components/ui/dialog"
 import { Input } from "@shiro/ui-shared/components/ui/input"
+import { cn } from "cn"
 import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import {
   collectGroupSubtreeIds,
@@ -34,7 +35,9 @@ import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import type { Book, GroupTreeNode } from "@shiro/ui-shared/lib/types"
 
 const TARGET_ROW_CLASS_NAME =
-  "flex h-11 w-full items-center gap-2 rounded-lg px-3 text-left text-sm outline-none hover:bg-muted/60 focus-visible:bg-muted/60 active:bg-accent disabled:pointer-events-none disabled:opacity-60 [&_svg]:size-4 [&_svg]:shrink-0"
+  "h-11 w-full justify-start gap-2 px-3 text-left font-normal pointer-coarse:h-11 active:bg-accent"
+const CURRENT_TARGET_ROW_CLASS_NAME =
+  "bg-accent text-accent-foreground disabled:opacity-100"
 
 export function CreateGroupDialog({
   open,
@@ -137,7 +140,7 @@ export function CreateGroupDialog({
           <DialogFooter>
             <DialogClose
               disabled={isCreating}
-              render={<Button type="button" variant="outline" />}
+              render={<Button type="button" variant="soft" />}
             >
               {t("local.common.cancel")}
             </DialogClose>
@@ -204,10 +207,14 @@ export function MoveGroupDialog({
         {group && (
           <ul className="-mx-1 flex min-h-0 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1">
             <li>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
                 disabled={isMoving || group.parent_id === null}
-                className={TARGET_ROW_CLASS_NAME}
+                className={cn(
+                  TARGET_ROW_CLASS_NAME,
+                  group.parent_id === null && CURRENT_TARGET_ROW_CLASS_NAME
+                )}
                 onClick={() => {
                   void handleSelect(null)
                 }}
@@ -216,15 +223,19 @@ export function MoveGroupDialog({
                   {t("local.dashboard.bookshelf")}
                 </span>
                 {group.parent_id === null && <Check aria-hidden="true" />}
-              </button>
+              </Button>
             </li>
             {rows.map(({ node: target, depth }) => (
               <li key={target.id}>
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
                   disabled={isMoving || target.id === group.parent_id}
                   style={{ paddingLeft: `${(depth + 1) * 1.25 + 0.75}rem` }}
-                  className={TARGET_ROW_CLASS_NAME}
+                  className={cn(
+                    TARGET_ROW_CLASS_NAME,
+                    target.id === group.parent_id && CURRENT_TARGET_ROW_CLASS_NAME
+                  )}
                   onClick={() => {
                     void handleSelect(target.id)
                   }}
@@ -233,14 +244,14 @@ export function MoveGroupDialog({
                   {target.id === group.parent_id && (
                     <Check aria-hidden="true" />
                   )}
-                </button>
+                </Button>
               </li>
             ))}
           </ul>
         )}
         <DialogClose
           disabled={isMoving}
-          render={<Button type="button" variant="outline" />}
+          render={<Button type="button" variant="soft" />}
         >
           {t("local.common.cancel")}
         </DialogClose>
@@ -312,10 +323,14 @@ export function MoveBooksToGroupDialog({
         </DialogHeader>
         <ul className="-mx-1 flex min-h-0 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1">
           <li>
-            <button
+            <Button
               type="button"
+              variant="ghost"
               disabled={isMoving || sharedGroupId === null}
-              className={TARGET_ROW_CLASS_NAME}
+              className={cn(
+                TARGET_ROW_CLASS_NAME,
+                sharedGroupId === null && CURRENT_TARGET_ROW_CLASS_NAME
+              )}
               onClick={() => {
                 void handleSelect(null)
               }}
@@ -324,28 +339,32 @@ export function MoveBooksToGroupDialog({
                 {t("local.dashboard.bookshelf")}
               </span>
               {sharedGroupId === null && <Check aria-hidden="true" />}
-            </button>
+            </Button>
           </li>
           {rows.map(({ node: target, depth }) => (
             <li key={target.id}>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
                 disabled={isMoving || target.id === sharedGroupId}
                 style={{ paddingLeft: `${(depth + 1) * 1.25 + 0.75}rem` }}
-                className={TARGET_ROW_CLASS_NAME}
+                className={cn(
+                  TARGET_ROW_CLASS_NAME,
+                  target.id === sharedGroupId && CURRENT_TARGET_ROW_CLASS_NAME
+                )}
                 onClick={() => {
                   void handleSelect(target.id)
                 }}
               >
                 <span className="min-w-0 flex-1 truncate">{target.name}</span>
                 {target.id === sharedGroupId && <Check aria-hidden="true" />}
-              </button>
+              </Button>
             </li>
           ))}
         </ul>
         <DialogClose
           disabled={isMoving}
-          render={<Button type="button" variant="outline" />}
+          render={<Button type="button" variant="soft" />}
         >
           {t("local.common.cancel")}
         </DialogClose>
@@ -410,7 +429,7 @@ export function DissolveGroupDialog({
         <AlertDialogFooter>
           <AlertDialogClose
             disabled={isDissolving}
-            render={<Button variant="outline" />}
+            render={<Button variant="soft" />}
           >
             {t("local.common.cancel")}
           </AlertDialogClose>
@@ -503,7 +522,7 @@ export function ArchiveGroupDialog({
         <AlertDialogFooter>
           <AlertDialogClose
             disabled={isArchiving}
-            render={<Button variant="outline" />}
+            render={<Button variant="soft" />}
           >
             {t("local.common.cancel")}
           </AlertDialogClose>

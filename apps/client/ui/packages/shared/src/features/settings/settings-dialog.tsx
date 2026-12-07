@@ -16,11 +16,21 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@shiro/ui-shared/components/ui/dialog"
+import { Field } from "@shiro/ui-shared/components/ui/label"
+import {
+  ToggleGroup,
+  type ToggleGroupOption,
+} from "@shiro/ui-shared/components/ui/toggle-group"
 import { useAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
 import { useTranslation, type Locale } from "@shiro/ui-shared/lib/i18n"
 import { APP_THEME_LABEL_KEYS, APP_THEMES, type AppTheme } from "@shiro/ui-shared/lib/theme"
 import { cn } from "cn"
+
+const LOCALE_OPTIONS: readonly ToggleGroupOption<Locale>[] = [
+  { value: "zh", label: "简体中文" },
+  { value: "en", label: "English" },
+]
 
 export function SettingsDialog({
   open,
@@ -55,6 +65,7 @@ function SettingsForm({ onClose }: { onClose: () => void }) {
     exitApp,
   } = useAppRuntime()
   const themeLabelId = useId()
+  const localeLabelId = useId()
 
   const [libraryRootDraft, setLibraryRootDraft] = useState(
     bootstrap?.configuredLibraryRoot ?? ""
@@ -121,7 +132,7 @@ function SettingsForm({ onClose }: { onClose: () => void }) {
         <DialogTitle>{t("local.settings.title")}</DialogTitle>
       </DialogHeader>
 
-      <div className="space-y-4 py-1">
+      <div className="flex flex-col gap-5 py-1">
         {bootstrap.pendingRestart && (
           <Alert>
             <AlertCircle />
@@ -130,7 +141,7 @@ function SettingsForm({ onClose }: { onClose: () => void }) {
               <Button
                 type="button"
                 size="xs"
-                variant="outline"
+                variant="secondary"
                 onClick={() => void exitApp()}
               >
                 <Power />
@@ -140,62 +151,48 @@ function SettingsForm({ onClose }: { onClose: () => void }) {
           </Alert>
         )}
 
-        {/* Language */}
-        <div className="space-y-1.5">
-          <span className="block text-sm font-medium">
+        <Field>
+          <span id={localeLabelId} className="text-sm font-medium">
             {t("local.settings.language")}
           </span>
-          <div className="grid grid-cols-2 gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant={locale === "zh" ? "default" : "outline"}
-              onClick={() => void handleLocale("zh")}
-            >
-              简体中文
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={locale === "en" ? "default" : "outline"}
-              onClick={() => void handleLocale("en")}
-            >
-              English
-            </Button>
-          </div>
-        </div>
+          <ToggleGroup<Locale>
+            aria-labelledby={localeLabelId}
+            value={locale}
+            onValueChange={(next) => void handleLocale(next)}
+            options={LOCALE_OPTIONS}
+            size="default"
+          />
+        </Field>
 
-        {/* Color theme */}
-        <div className="space-y-1.5 border-t pt-3">
-          <span id={themeLabelId} className="block text-sm font-medium">
+        <Field>
+          <span id={themeLabelId} className="text-sm font-medium">
             {t("local.settings.theme")}
           </span>
           <div
             role="radiogroup"
             aria-labelledby={themeLabelId}
-            className="grid grid-cols-5 gap-2"
+            className="grid grid-cols-5 gap-1"
           >
             {APP_THEMES.map((option) => {
               const selected = option === bootstrap.theme
               return (
-                <button
+                <Button
                   key={option}
                   type="button"
+                  variant="ghost"
                   role="radio"
                   aria-checked={selected}
                   data-theme={option}
                   disabled={saving}
                   onClick={() => void handleTheme(option)}
-                  className={cn(
-                    "flex min-w-0 flex-col items-center gap-1.5 rounded-md border bg-card px-1 py-2 text-xs transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50",
-                    selected
-                      ? "border-primary ring-1 ring-primary"
-                      : "hover:bg-muted/60"
-                  )}
+                  className="h-auto min-w-0 flex-col gap-1.5 px-1 py-2 text-xs font-normal"
                 >
                   <span
                     aria-hidden="true"
-                    className="flex size-7 items-center justify-center rounded-full bg-primary text-primary-foreground ring-1 ring-border"
+                    className={cn(
+                      "flex size-8 items-center justify-center rounded-full bg-primary text-primary-foreground transition-shadow",
+                      selected && "ring-2 ring-primary ring-offset-2 ring-offset-popover"
+                    )}
                   >
                     {selected && <Check className="size-4" />}
                   </span>
@@ -209,26 +206,26 @@ function SettingsForm({ onClose }: { onClose: () => void }) {
                   >
                     {t(APP_THEME_LABEL_KEYS[option])}
                   </span>
-                </button>
+                </Button>
               )
             })}
           </div>
-        </div>
+        </Field>
 
         {/* Local library directory (desktop only) */}
         {canPickDir && (
-          <div className="space-y-2 border-t pt-3">
-            <span className="block text-sm font-medium">
+          <Field>
+            <span className="text-sm font-medium">
               {t("local.settings.library_dir")}
             </span>
-            <div className="rounded-md border bg-muted/40 px-2.5 py-1.5 text-xs break-all">
+            <div className="rounded-lg bg-muted px-3 py-2 text-xs break-all text-muted-foreground">
               {libraryRootDraft || bootstrap.defaultLibraryRoot}
             </div>
             <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
                 size="xs"
-                variant="outline"
+                variant="secondary"
                 onClick={() => void handlePickDir()}
                 disabled={saving}
               >
@@ -249,7 +246,7 @@ function SettingsForm({ onClose }: { onClose: () => void }) {
                 </Button>
               )}
             </div>
-          </div>
+          </Field>
         )}
       </div>
 
@@ -260,7 +257,7 @@ function SettingsForm({ onClose }: { onClose: () => void }) {
               render={
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="soft"
                   onClick={onClose}
                   disabled={saving}
                 />

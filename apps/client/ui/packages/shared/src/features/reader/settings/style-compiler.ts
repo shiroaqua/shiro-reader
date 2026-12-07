@@ -266,6 +266,12 @@ export function compileReaderStyle(
             "--input": palette.chromeBorderHex,
             "--ring": palette.linkHex,
             "--destructive": "#f87171",
+            "--sidebar": palette.chromeBgHex,
+            "--sidebar-foreground": palette.foregroundHex,
+            "--sidebar-border": palette.chromeBorderHex,
+            "--sidebar-accent": surface === "amoled_black" ? "#1e2129" : "#343844",
+            "--sidebar-accent-foreground": palette.foregroundHex,
+            "--shadow-color": "rgba(0, 0, 0, 0.5)",
           }
         : {
             "--background": palette.backgroundHex,
@@ -285,6 +291,12 @@ export function compileReaderStyle(
             "--border": palette.chromeBorderHex,
             "--input": palette.chromeBorderHex,
             "--ring": palette.linkHex,
+            "--sidebar": palette.chromeBgHex,
+            "--sidebar-foreground": palette.foregroundHex,
+            "--sidebar-border": palette.chromeBorderHex,
+            "--sidebar-accent": palette.borderHex,
+            "--sidebar-accent-foreground": palette.foregroundHex,
+            "--shadow-color": "rgba(0, 0, 0, 0.12)",
           }
 
   const viewportCssVars: Readonly<Record<string, string>> = {
@@ -293,17 +305,9 @@ export function compileReaderStyle(
     "--reader-fg": palette.foregroundHex,
     "--reader-muted": palette.mutedHex,
     "--reader-border": palette.borderHex,
-    "--reader-chrome-bg": palette.chromeBgHex,
-    "--reader-chrome-border": palette.chromeBorderHex,
     "--reader-selection-bg": palette.selectionBgHex,
     "--reader-selection-fg": palette.selectionFgHex,
     "--reader-link": palette.linkHex,
-    "--reader-hover-bg": palette.isDark
-      ? "rgba(255, 255, 255, 0.1)"
-      : "rgba(0, 0, 0, 0.05)",
-    "--reader-hover-strong-bg": palette.isDark
-      ? "rgba(255, 255, 255, 0.16)"
-      : "rgba(0, 0, 0, 0.1)",
   }
 
   const { bodyFontCss, customFontFace } = resolveFontStack(

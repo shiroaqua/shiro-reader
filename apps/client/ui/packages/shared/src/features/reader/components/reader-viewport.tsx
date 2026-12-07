@@ -689,7 +689,7 @@ export function ReaderViewport({
       {pageNumberLabel !== null && (
         <div
           data-testid="reader-page-number-overlay"
-          className="pointer-events-none absolute right-3 bottom-2 z-10 select-none text-[11px] leading-none tabular-nums opacity-60"
+          className="pointer-events-none absolute right-3 bottom-2 z-10 select-none text-2xs leading-none tabular-nums opacity-60"
           style={{ color: "var(--reader-muted, var(--reader-fg, inherit))" }}
         >
           {pageNumberLabel}
@@ -733,7 +733,7 @@ export function ReaderViewport({
           <p className="max-w-md text-sm font-medium">{errorMessage}</p>
           <Button
             type="button"
-            variant="outline"
+            variant="soft"
             size="sm"
             onClick={() => setOpenAttempt((prev) => prev + 1)}
           >

@@ -19,7 +19,7 @@ function ErrorFallback({ onReload }: { onReload: () => void }) {
         title={t("local.common.unexpected_error")}
         description={t("local.common.unexpected_error_hint")}
         action={
-          <Button type="button" variant="outline" size="sm" onClick={onReload}>
+          <Button type="button" variant="soft" size="sm" onClick={onReload}>
             <RotateCcw aria-hidden="true" />
             {t("local.common.reload")}
           </Button>

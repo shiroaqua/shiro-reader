@@ -12,6 +12,7 @@ import {
   Settings,
   Trash,
 } from "lucide-react"
+import { Badge, StatusDot } from "@shiro/ui-shared/components/ui/badge"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import {
   DropdownMenu,
@@ -35,6 +36,7 @@ import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
 import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { mobileReaderStore } from "../reader/mobile-reader-store"
+import { cn } from "cn"
 
 export function MobileDashboardScreen() {
   const { t } = useTranslation()
@@ -98,7 +100,7 @@ export function MobileDashboardScreen() {
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background">
-      <header className="group/header box-content flex h-14 shrink-0 items-center gap-2 border-b pt-[env(safe-area-inset-top)] pr-[max(1rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-left))] transition-colors has-data-[slot=selection-bar]:bg-muted/60">
+      <header className="group/header box-content flex h-14 shrink-0 items-center gap-2 border-b pt-[env(safe-area-inset-top)] pr-[max(1rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-left))] transition-colors has-data-[slot=selection-bar]:bg-secondary">
         {searching ? (
           <div className="flex min-w-0 flex-1 items-center gap-1 group-has-data-[slot=selection-bar]/header:hidden">
             <Button
@@ -149,9 +151,10 @@ export function MobileDashboardScreen() {
               >
                 <Search aria-hidden="true" />
                 {bookSearch !== "" && (
-                  <span
+                  <StatusDot
                     aria-hidden="true"
-                    className="absolute top-2 right-2 size-2 rounded-full bg-primary"
+                    tone="primary"
+                    className="absolute top-2 right-2"
                   />
                 )}
               </Button>
@@ -229,12 +232,12 @@ function MobileAccountMenu({
 }) {
   const { t } = useTranslation()
 
-  const triggerDotClass = pendingRestart
-    ? "bg-amber-500"
+  const triggerDotTone = pendingRestart
+    ? "warning"
     : importFailed > 0
-      ? "bg-destructive"
+      ? "destructive"
       : importRemaining > 0
-        ? "bg-primary"
+        ? "primary"
         : null
 
   return (
@@ -250,10 +253,11 @@ function MobileAccountMenu({
         }
       >
         <EllipsisVertical aria-hidden="true" />
-        {triggerDotClass && (
-          <span
+        {triggerDotTone && (
+          <StatusDot
             aria-hidden="true"
-            className={`absolute top-2 right-2 size-2 rounded-full ${triggerDotClass}`}
+            tone={triggerDotTone}
+            className="absolute top-2 right-2"
           />
         )}
       </DropdownMenuTrigger>
@@ -261,7 +265,7 @@ function MobileAccountMenu({
         <div className="grid gap-0.5 px-2 py-1.5">
           <span className="truncate text-sm font-medium">{title}</span>
           {pendingRestart && (
-            <span className="text-xs text-amber-600">
+            <span className="text-xs text-warning">
               {t("local.dashboard.restart_pending")}
             </span>
           )}
@@ -273,20 +277,22 @@ function MobileAccountMenu({
               <ListTodo />
               <span className="flex-1">{t("local.dashboard.tasks")}</span>
               {importRemaining > 0 && (
-                <span
+                <Badge
                   data-import-menu-remaining=""
-                  className="rounded-full bg-primary px-1.5 py-0.5 text-[11px] font-medium leading-none text-primary-foreground tabular-nums"
+                  variant="solid"
+                  size="sm"
                 >
                   {importRemaining}
-                </span>
+                </Badge>
               )}
               {importFailed > 0 && (
-                <span
+                <Badge
                   data-import-menu-failed=""
-                  className="rounded-full bg-destructive px-1.5 py-0.5 text-[11px] font-medium leading-none text-destructive-foreground tabular-nums"
+                  variant="destructive"
+                  size="sm"
                 >
                   {importFailed}
-                </span>
+                </Badge>
               )}
             </DropdownMenuItem>
           )}
@@ -310,24 +316,32 @@ function MobileNav({
   return (
     <nav
       aria-label={label}
-      className="flex shrink-0 border-t bg-sidebar pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)]"
+      className="flex shrink-0 bg-sidebar pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]"
     >
       {menus.map((item) => (
-        <button
+        <Button
           key={item.id}
           type="button"
+          variant="ghost"
           aria-current={item.isActive ? "page" : undefined}
           onClick={item.onSelect}
-          className="flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium outline-none transition-colors [&_svg]:size-5 [&_svg]:shrink-0"
-          style={{
-            color: item.isActive
-              ? "var(--mobile-nav-active)"
-              : "var(--mobile-nav-inactive)",
-          }}
+          className={cn(
+            "h-16 min-w-0 flex-1 flex-col gap-1 rounded-none px-1 text-2xs font-medium hover:bg-transparent pointer-coarse:h-16 [&_svg:not([class*='size-'])]:size-5",
+            item.isActive
+              ? "text-accent-foreground hover:text-accent-foreground"
+              : "text-muted-foreground hover:text-foreground"
+          )}
         >
-          {item.icon}
+          <span
+            className={cn(
+              "flex h-7 w-14 items-center justify-center rounded-full transition-colors",
+              item.isActive && "bg-accent"
+            )}
+          >
+            {item.icon}
+          </span>
           <span className="max-w-full truncate">{item.name}</span>
-        </button>
+        </Button>
       ))}
     </nav>
   )

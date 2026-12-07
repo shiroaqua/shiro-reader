@@ -41,7 +41,7 @@ export function BookCover({
     <div
       ref={containerRef}
       data-slot="book-cover"
-      className={cn("relative overflow-hidden rounded-lg border bg-muted", className)}
+      className={cn("relative overflow-hidden rounded-lg bg-muted", className)}
     >
       {coverUrl && failedUrl !== coverUrl ? (
         <img
@@ -53,7 +53,7 @@ export function BookCover({
           onError={() => setFailedUrl(coverUrl)}
         />
       ) : (
-        <div className="flex size-full items-center justify-center bg-gradient-to-br from-muted to-muted-foreground/5 text-muted-foreground">
+        <div className="flex size-full items-center justify-center bg-muted text-muted-foreground">
           <BookOpen aria-hidden="true" className={cn("size-8 opacity-40", iconClassName)} />
         </div>
       )}

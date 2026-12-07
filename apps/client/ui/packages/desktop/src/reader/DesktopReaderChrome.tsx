@@ -52,6 +52,7 @@ import {
 } from "@shiro/ui-shared/features/reader/workspace/tab-session-store"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { DEFAULT_APP_THEME } from "@shiro/ui-shared/lib/theme"
+import { cn } from "cn"
 import { ReaderTabStrip } from "./ReaderTabStrip"
 
 const REFLOW_DEFAULT_CAPS: EngineCapabilities = {
@@ -518,7 +519,9 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
             topBarHoveredRef.current = false
             if (zenMode && !tabContextMenuOpen) setZenTopHover(false)
           }}
-          className={zenMode ? "fixed inset-x-0 top-0 z-50 shadow-md" : "shrink-0"}
+          className={
+            zenMode ? "fixed inset-x-0 top-0 z-50 shadow-raised" : "shrink-0"
+          }
         >
           <ReaderTabStrip
             windowId={windowId}
@@ -609,23 +612,19 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
 
       {showTopChrome && !snapshot && (
         <header
-          style={{
-            backgroundColor: "var(--reader-chrome-bg, var(--background))",
-            borderColor: "var(--reader-chrome-border, var(--border))",
-            color: "var(--reader-fg, var(--foreground))",
-          }}
-          className={
+          className={cn(
+            "flex h-10 items-center justify-between border-b border-sidebar-border bg-sidebar px-2 text-sidebar-foreground select-none",
             zenMode
-              ? "fixed inset-x-0 top-0 z-50 flex h-10 items-center justify-between border-b px-2 select-none shadow-md"
-              : "flex h-10 shrink-0 items-center justify-between border-b px-2 select-none"
-          }
+              ? "fixed inset-x-0 top-0 z-50 shadow-raised"
+              : "shrink-0"
+          )}
         >
           <div data-tauri-drag-region="" className="h-full flex-1" />
           <Button
             type="button"
             variant="ghost"
-            size="icon-xs"
-            aria-label={t("local.reader.window.close")}
+            size="icon-sm"
+            aria-label={t("local.window.close")}
             onClick={handleCloseWindow}
           >
             <X aria-hidden="true" />
@@ -637,14 +636,10 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
         {tocOpen && activeTab && (
           <aside
             aria-label={t("local.reader.toc.title")}
-            style={{
-              backgroundColor: "var(--reader-chrome-bg, var(--background))",
-              borderColor: "var(--reader-chrome-border, var(--border))",
-            }}
-            className="flex w-72 shrink-0 flex-col border-r"
+            className="flex w-72 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground"
           >
-            <div className="flex items-center justify-between border-b px-3 py-2 text-xs font-semibold">
-              <span>
+            <div className="flex shrink-0 items-center gap-2 border-b border-sidebar-border px-4 py-2.5">
+              <span className="text-base font-semibold">
                 {navPanelTab === "bookmarks"
                   ? t("local.reader.bookmark.title")
                   : navPanelTab === "highlights"
@@ -743,7 +738,7 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
               }}
             />
           ) : (
-            <div className="grid flex-1 place-items-center text-sm opacity-60">
+            <div className="grid flex-1 place-items-center text-sm text-muted-foreground">
               {t("local.reader.empty")}
             </div>
           )}
@@ -752,11 +747,7 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
         {settingsOpen && activeTab && (
           <aside
             aria-label={t("local.reader.settings.title")}
-            style={{
-              backgroundColor: "var(--reader-chrome-bg, var(--background))",
-              borderColor: "var(--reader-chrome-border, var(--border))",
-            }}
-            className="flex w-80 shrink-0 flex-col border-l"
+            className="flex w-80 shrink-0 flex-col border-l border-sidebar-border bg-sidebar text-sidebar-foreground"
           >
             <ReaderSettingsPanel
               bookHash={activeTab.bookHash}
@@ -783,15 +774,10 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
           onMouseLeave={() => {
             if (zenMode) setZenBottomHover(false)
           }}
-          style={{
-            backgroundColor: "var(--reader-chrome-bg, var(--background))",
-            borderColor: "var(--reader-chrome-border, var(--border))",
-          }}
-          className={
-            zenMode
-              ? "fixed inset-x-0 bottom-0 z-50 border-t shadow-md"
-              : "shrink-0 border-t"
-          }
+          className={cn(
+            "border-t border-sidebar-border bg-sidebar text-sidebar-foreground",
+            zenMode ? "fixed inset-x-0 bottom-0 z-50 shadow-raised" : "shrink-0"
+          )}
         >
           <ProgressScrubber
             fraction={activeFraction}

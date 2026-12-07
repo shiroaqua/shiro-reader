@@ -69,8 +69,8 @@ export function DesktopDropImportOverlay({ enabled }: { enabled: boolean }) {
       data-drop-import-overlay=""
       className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/80 p-6 backdrop-blur-xs"
     >
-      <div className="flex max-w-sm flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-primary bg-popover/95 px-8 py-6 text-center shadow-2xl">
-        <div className="flex size-14 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm">
+      <div className="flex max-w-sm flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-primary/60 bg-popover px-8 py-6 text-center shadow-overlay">
+        <div className="flex size-14 items-center justify-center rounded-full bg-primary text-primary-foreground">
           <Upload aria-hidden="true" className="size-7 animate-bounce" />
         </div>
         <p className="text-base font-semibold text-foreground">

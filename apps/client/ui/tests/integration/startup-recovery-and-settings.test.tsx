@@ -209,20 +209,20 @@ describe("StartupError screens and SettingsDialog", () => {
       const saveBtn = screen.getByRole("button", { name: "Save" })
       expect(saveBtn).toBeDisabled()
 
-      const defaultTheme = screen.getByRole("radio", { name: "Gray" })
+      const defaultTheme = screen.getByRole("radio", { name: "Snow" })
       await waitFor(() => {
         expect(document.documentElement.dataset.theme).toBe("default")
       })
       expect(defaultTheme).toHaveAttribute("aria-checked", "true")
 
-      await user.click(screen.getByRole("radio", { name: "Green" }))
+      await user.click(screen.getByRole("radio", { name: "Mint" }))
       await waitFor(() => {
         expect(document.documentElement.dataset.theme).toBe("green")
       })
       expect(tauriTestHost.invokeCalls("set_app_theme")[0]!.args).toEqual({
         theme: "green",
       })
-      expect(screen.getByRole("radio", { name: "Green" })).toHaveAttribute(
+      expect(screen.getByRole("radio", { name: "Mint" })).toHaveAttribute(
         "aria-checked",
         "true"
       )
@@ -356,7 +356,7 @@ describe("StartupError screens and SettingsDialog", () => {
         screen.queryByRole("button", { name: "Close" })
       ).not.toBeInTheDocument()
 
-      await user.click(screen.getByRole("radio", { name: "Green" }))
+      await user.click(screen.getByRole("radio", { name: "Mint" }))
       await waitFor(() => {
         expect(document.documentElement.dataset.theme).toBe("green")
       })

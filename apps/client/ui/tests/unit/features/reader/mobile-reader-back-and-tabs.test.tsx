@@ -488,8 +488,8 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
         expect(opened).toHaveLength(1)
       })
 
-      // Initial follow_app (default theme) surface syncs light status bar (#fafafa, isDarkSurface=false)
-      expect(setSystemUi).toHaveBeenLastCalledWith(true, true, false, "#fafafa")
+      // Initial follow_app (default theme) surface syncs light status bar (#f9fafc, isDarkSurface=false)
+      expect(setSystemUi).toHaveBeenLastCalledWith(true, true, false, "#f9fafc")
 
       // Selection near top-left clamps using parsed JSON insets (top=44 -> 44+12=56px, left=-4 clamped to 0 -> 0+12=12px)
       act(() => {

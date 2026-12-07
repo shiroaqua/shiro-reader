@@ -39,19 +39,13 @@ export function FixedZoomControls({
     <div
       data-testid="reader-fixed-zoom-controls"
       data-reader-chrome="zoom"
-      style={{
-        backgroundColor: "var(--reader-chrome-bg, var(--background))",
-        borderColor: "var(--reader-chrome-border, var(--border))",
-        color: "var(--reader-fg, inherit)",
-      }}
-      className="pointer-events-auto absolute bottom-3 left-3 z-10 flex items-center gap-0.5 rounded-lg border px-1 py-0.5 shadow-md backdrop-blur-md"
+      className="pointer-events-auto absolute bottom-3 left-3 z-10 flex items-center gap-0.5 rounded-xl bg-sidebar p-1 text-sidebar-foreground shadow-raised"
     >
       <Button
         type="button"
-        variant="ghost"
-        size="icon-xs"
-        className="size-7"
-        disabled={!canZoomOut}
+        variant="chrome"
+        size="icon-sm"
+                disabled={!canZoomOut}
         aria-label={t("local.reader.zoom.out")}
         onClick={() => onChangeZoom(clampZoom(numericZoom - FIXED_ZOOM_STEP))}
       >
@@ -60,9 +54,9 @@ export function FixedZoomControls({
 
       <Button
         type="button"
-        variant="ghost"
-        size="xs"
-        className="h-7 min-w-14 px-2 text-[11px] tabular-nums"
+        variant="chrome"
+        size="sm"
+        className="min-w-14 px-2 text-2xs tabular-nums"
         aria-label={
           nextPreset === "fit-width"
             ? t("local.reader.zoom.fit_width")
@@ -80,10 +74,9 @@ export function FixedZoomControls({
 
       <Button
         type="button"
-        variant="ghost"
-        size="icon-xs"
-        className="size-7"
-        disabled={!canZoomIn}
+        variant="chrome"
+        size="icon-sm"
+                disabled={!canZoomIn}
         aria-label={t("local.reader.zoom.in")}
         onClick={() => onChangeZoom(clampZoom(numericZoom + FIXED_ZOOM_STEP))}
       >

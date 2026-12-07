@@ -1,6 +1,7 @@
 import { useRef, useState } from "react"
 import { Undo2 } from "lucide-react"
 import { Button } from "@shiro/ui-shared/components/ui/button"
+import { Slider } from "@shiro/ui-shared/components/ui/slider"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { cn } from "cn"
 import type { ReaderPageStats } from "../contracts/engine"
@@ -80,11 +81,11 @@ export function ProgressScrubber({
             </Button>
           )}
           {activeChapterTitle && (
-            <span className="truncate opacity-75">{activeChapterTitle}</span>
+            <span className="truncate text-muted-foreground">{activeChapterTitle}</span>
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 tabular-nums opacity-80">
+        <div className="flex shrink-0 items-center gap-2 text-muted-foreground tabular-nums">
           {pageStats && (
             <span data-testid="reader-page-stats">
               {t("local.reader.progress.page_of")
@@ -96,8 +97,7 @@ export function ProgressScrubber({
         </div>
       </div>
 
-      <input
-        type="range"
+      <Slider
         min={0}
         max={SLIDER_RESOLUTION}
         step={1}
@@ -114,7 +114,6 @@ export function ProgressScrubber({
         onTouchEnd={commitIfPending}
         onKeyUp={commitIfPending}
         onBlur={commitIfPending}
-        className="h-2 w-full cursor-pointer accent-primary disabled:cursor-not-allowed disabled:opacity-50"
       />
     </div>
   )

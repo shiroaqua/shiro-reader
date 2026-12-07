@@ -77,7 +77,7 @@ function DialogContent({
       <DialogPrimitive.Backdrop
         data-slot="dialog-overlay"
         className={cn(
-          "fixed inset-0 z-50 bg-black/10 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0",
+          "fixed inset-0 z-50 bg-foreground/15 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0",
           blurOverlay && "supports-backdrop-filter:backdrop-blur-xs",
           overlayClassName
         )}
@@ -86,10 +86,10 @@ function DialogContent({
         data-slot="dialog-content"
         className={cn(
           // Phones: bottom sheet. sm and up: centered modal.
-          "fixed z-50 flex flex-col gap-4 bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 outline-none transition-[opacity,translate] duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0",
+          "fixed z-50 flex flex-col gap-4 bg-popover p-5 text-sm text-popover-foreground shadow-overlay outline-none transition-[opacity,translate] duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0",
           "max-sm:inset-x-0 max-sm:bottom-0 max-sm:max-h-[92dvh] max-sm:w-full max-sm:overflow-y-auto max-sm:overscroll-contain max-sm:rounded-t-2xl max-sm:pb-[max(1rem,env(safe-area-inset-bottom))] max-sm:data-ending-style:translate-y-8 max-sm:data-starting-style:translate-y-8",
           "max-sm:before:mx-auto max-sm:before:-mb-2 max-sm:before:h-1 max-sm:before:w-10 max-sm:before:shrink-0 max-sm:before:rounded-full max-sm:before:bg-muted-foreground/25 max-sm:before:content-['']",
-          "sm:top-1/2 sm:left-1/2 sm:max-h-[calc(100%-2rem)] sm:w-full sm:max-w-md sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl",
+          "sm:top-1/2 sm:left-1/2 sm:max-h-[calc(100%-2rem)] sm:w-full sm:max-w-md sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl",
           className
         )}
         {...props}
@@ -114,7 +114,7 @@ function DialogFooter({ className, ...props }: React.ComponentProps<"div">) {
 function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
   return (
     <DialogPrimitive.Title
-      className={cn("font-heading text-base font-medium", className)}
+      className={cn("font-heading text-base font-semibold", className)}
       {...props}
     />
   )

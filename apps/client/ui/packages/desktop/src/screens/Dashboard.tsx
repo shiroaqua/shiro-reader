@@ -18,6 +18,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@shiro/ui-shared/components/ui/dropdown-menu"
+import { StatusDot } from "@shiro/ui-shared/components/ui/badge"
 import { Separator } from "@shiro/ui-shared/components/ui/separator"
 import {
   Sidebar,
@@ -37,6 +38,7 @@ import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
 import { BookshelfHeaderTitle } from "@shiro/ui-shared/features/books/bookshelf-header-title"
 import { DesktopDropImportOverlay } from "../components/desktop-drop-import-overlay"
+import { WindowControls } from "../components/window-controls"
 import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-list"
 import { assertBookSupportedInReader } from "@shiro/ui-shared/features/reader/workspace/book-launch"
 import { SettingsDialog } from "@shiro/ui-shared/features/settings/settings-dialog"
@@ -117,7 +119,10 @@ export function DesktopDashboardScreen() {
     <SidebarProvider className="h-dvh overflow-hidden">
       <Sidebar collapsible="icon">
         <SidebarHeader>
-          <div className="flex h-12 items-center gap-2.5 px-2 group-data-[collapsible=icon]:px-0">
+          <div
+            data-tauri-drag-region="deep"
+            className="flex h-12 items-center gap-2.5 px-2 select-none group-data-[collapsible=icon]:px-0"
+          >
             <BrandMark />
             <span className="truncate text-base font-semibold tracking-tight group-data-[collapsible=icon]:hidden">
               ShiroReader
@@ -143,7 +148,10 @@ export function DesktopDashboardScreen() {
         </SidebarFooter>
       </Sidebar>
       <main className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-        <header className="group/header box-content flex h-14 shrink-0 items-center gap-2 border-b px-4 transition-colors has-data-[slot=selection-bar]:bg-muted/60">
+        <header
+          data-tauri-drag-region="deep"
+          className="group/header box-content flex h-14 shrink-0 items-center gap-3 border-b pr-2 pl-4 transition-colors select-none has-data-[slot=selection-bar]:bg-secondary"
+        >
           <div className="flex min-w-0 items-center gap-2 group-has-data-[slot=selection-bar]/header:hidden">
             <SidebarTrigger />
             <Separator
@@ -156,7 +164,7 @@ export function DesktopDashboardScreen() {
                 onSelectGroup={setCurrentGroupId}
               />
             ) : (
-              <h1 className="truncate text-base font-semibold tracking-tight">
+              <h1 className="truncate text-lg font-semibold tracking-tight">
                 {activeTitle}
               </h1>
             )}
@@ -172,6 +180,14 @@ export function DesktopDashboardScreen() {
               groupId={currentGroupId}
             />
           )}
+          {activeMenu !== "bookshelf" && (
+            <div className="flex-1 group-has-data-[slot=selection-bar]/header:hidden" />
+          )}
+          <Separator
+            orientation="vertical"
+            className="data-vertical:h-4 data-vertical:self-center"
+          />
+          <WindowControls />
         </header>
         <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain">
           {activeMenu === "bookshelf" && (
@@ -249,15 +265,15 @@ function UserProfileMenu({
               />
             }
           >
-            <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+            <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-secondary-foreground">
               <HardDrive className="size-4" />
             </div>
             <div className="grid flex-1 text-left text-sm leading-tight">
               <span className="truncate font-medium">{title}</span>
             </div>
             {pendingRestart && (
-              <span
-                className="size-2 shrink-0 rounded-full bg-amber-500"
+              <StatusDot
+                tone="warning"
                 title={t("local.dashboard.restart_pending")}
               />
             )}

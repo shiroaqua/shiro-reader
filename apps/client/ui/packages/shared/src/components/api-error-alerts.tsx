@@ -70,7 +70,7 @@ export function ApiErrorAlerts() {
         <Alert
           key={notification.id}
           variant="destructive"
-          className="shrink-0 pb-7 shadow-lg"
+          className="shrink-0 pb-7 shadow-overlay"
           style={{ paddingRight: "0.625rem" }}
         >
           <AlertCircle />

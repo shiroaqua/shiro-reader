@@ -16,9 +16,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@shiro/ui-shared/components/ui/alert-dialog"
+import { Badge } from "@shiro/ui-shared/components/ui/badge"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Checkbox } from "@shiro/ui-shared/components/ui/checkbox"
 import { Input } from "@shiro/ui-shared/components/ui/input"
+import { Label } from "@shiro/ui-shared/components/ui/label"
 import { useIsTouch } from "@shiro/ui-shared/hooks/use-touch"
 import { notifyLocalError } from "@shiro/ui-shared/lib/error-notifications"
 import { translateTagName, useTranslation } from "@shiro/ui-shared/lib/i18n"
@@ -129,38 +131,41 @@ export function ManageTreeRow({
               onSelect={(color) => onStageRecolor(node.id, color)}
             />
             {pendingCreate && !isPendingDeletion && (
-              <span className="shrink-0 text-xs text-muted-foreground">
+              <Badge variant="info" size="sm">
                 {t("local.tag.pending_create")}
-              </span>
+              </Badge>
             )}
             {pendingRename !== undefined &&
               !isPendingDeletion &&
               !pendingCreate && (
-                <span className="shrink-0 text-xs text-muted-foreground">
+                <Badge variant="muted" size="sm">
                   {t("local.tag.pending")}
-                </span>
+                </Badge>
               )}
             {pendingRecolor !== undefined &&
               !isPendingDeletion &&
               !pendingCreate &&
               pendingRename === undefined && (
-                <span className="shrink-0 text-xs text-muted-foreground">
+                <Badge variant="muted" size="sm">
                   {t("local.tag.pending")}
-                </span>
+                </Badge>
               )}
             {pendingMove && !isPendingDeletion && (
-              <span className="shrink-0 text-xs text-muted-foreground">
+              <Badge variant="muted" size="sm">
                 {t("local.tag.pending_move")}
-              </span>
+              </Badge>
             )}
             {isPendingDeletion && (
-              <span className="shrink-0 text-xs text-muted-foreground">
+              <Badge variant="destructive" size="sm">
                 {t("local.tag.pending_delete")}
-              </span>
+              </Badge>
             )}
           </div>
           <div
-            className={`flex shrink-0 items-center gap-0.5 ${dragging ? "invisible" : ""}`}
+            className={cn(
+              "flex shrink-0 items-center gap-0.5",
+              dragging && "invisible"
+            )}
           >
             {pendingDelete ? (
               <Button
@@ -217,7 +222,7 @@ export function ManageTreeRow({
                   size="icon-xs"
                   aria-label={t("local.tag.delete")}
                   title={t("local.tag.delete")}
-                  className="text-destructive hover:text-destructive"
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                   disabled={disabled}
                   onClick={() => onDelete(node)}
                 >
@@ -348,9 +353,9 @@ export function DeleteTagDialog({
         {hasChildren && (
           <div role="radiogroup" className="grid gap-2">
             {options.map((option) => (
-              <label
+              <Label
                 key={option.value}
-                className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-left transition-colors has-checked:border-primary has-checked:bg-primary/5"
+                className="cursor-pointer items-start gap-3 rounded-xl bg-muted p-3 text-left font-normal transition-colors select-auto hover:bg-accent/60 has-checked:bg-secondary has-checked:text-secondary-foreground has-checked:ring-2 has-checked:ring-primary/40 has-focus-visible:ring-2 has-focus-visible:ring-ring/50"
               >
                 <input
                   type="radio"
@@ -358,7 +363,7 @@ export function DeleteTagDialog({
                   value={option.value}
                   checked={strategy === option.value}
                   onChange={() => setStrategy(option.value)}
-                  className="mt-0.5 accent-primary"
+                  className="mt-0.5 accent-primary outline-none"
                 />
                 <span className="grid gap-0.5">
                   <span className="text-sm font-medium">{option.label}</span>
@@ -366,12 +371,12 @@ export function DeleteTagDialog({
                     {option.hint}
                   </span>
                 </span>
-              </label>
+              </Label>
             ))}
           </div>
         )}
         <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="outline" />}>
+          <AlertDialogClose render={<Button variant="soft" />}>
             {t("local.common.cancel")}
           </AlertDialogClose>
           <Button variant="destructive" onClick={() => onConfirm(strategy)}>
@@ -414,7 +419,7 @@ export function BatchDeleteTagDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="outline" />}>
+          <AlertDialogClose render={<Button variant="soft" />}>
             {t("local.common.cancel")}
           </AlertDialogClose>
           <Button variant="destructive" onClick={onConfirm}>

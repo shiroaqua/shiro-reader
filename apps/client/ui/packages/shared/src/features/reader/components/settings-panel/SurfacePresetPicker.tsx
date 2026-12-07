@@ -1,7 +1,7 @@
 import { Check } from "lucide-react"
 import type { AppTheme } from "@shiro/ui-shared/lib/theme"
 import { useTranslation, type LocalTranslationKey } from "@shiro/ui-shared/lib/i18n"
-import { cn } from "cn"
+import { Toggle } from "@shiro/ui-shared/components/ui/toggle"
 import type { ReaderSurfacePreset } from "../../contracts/settings"
 import {
   READER_SURFACE_PRESETS,
@@ -38,20 +38,17 @@ export function SurfacePresetPicker({
         const palette = resolveSurfacePalette(preset, appTheme)
         const selected = value === preset
         return (
-          <button
+          <Toggle
             key={preset}
             type="button"
-            aria-pressed={selected}
-            onClick={() => onChange(preset)}
-            className={cn(
-              "flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left text-xs transition-colors",
-              selected
-                ? "border-primary ring-2 ring-primary/25 font-medium"
-                : "border-border hover:border-foreground/30"
-            )}
+            variant="soft"
+            size="sm"
+            pressed={selected}
+            onPressedChange={() => onChange(preset)}
+            className="min-w-0 justify-start gap-2 bg-card px-2 font-normal data-pressed:font-medium in-data-[dark-surface=true]:bg-background"
           >
             <span
-              className="flex size-4 shrink-0 items-center justify-center rounded-full border border-foreground/20"
+              className="flex size-4 shrink-0 items-center justify-center rounded-full ring-1 ring-foreground/15"
               style={{
                 backgroundColor: palette.backgroundHex,
                 color: palette.foregroundHex,
@@ -60,7 +57,7 @@ export function SurfacePresetPicker({
               {selected && <Check className="size-2.5" aria-hidden="true" />}
             </span>
             <span className="truncate">{t(SURFACE_LABEL_KEYS[preset])}</span>
-          </button>
+          </Toggle>
         )
       })}
     </div>

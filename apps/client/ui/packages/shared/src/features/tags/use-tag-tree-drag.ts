@@ -10,6 +10,9 @@ import { collectSubtreeIds } from "@shiro/ui-shared/lib/tag-tree"
 import type { TagTreeNode } from "@shiro/ui-shared/lib/types"
 import type { PendingDelete } from "@shiro/ui-shared/features/tags/tag-manage-model"
 
+/** Tonal fill plus a soft ring on the row (or tree root) a drop would land in. */
+const DROP_TARGET_CLASSES = ["bg-accent", "ring-2", "ring-primary/40"] as const
+
 export function useTagTreeDrag({
   isSaving,
   pendingDeletes,
@@ -59,35 +62,18 @@ export function useTagTreeDrag({
     name.textContent = translateTagName(
       pendingRenames.get(node.id) ?? node.name
     )
-    name.className = "min-w-0 truncate text-sm"
+    name.className = "min-w-0 truncate text-sm font-medium"
+    // Tag color is user data; the default color keeps the theme foreground.
     const nameColor = tagNameColor(pendingRecolors.get(node.id) ?? node.color)
     if (nameColor) name.style.color = nameColor
-    name.style.fontWeight = "500"
     if (checkbox) preview.append(checkbox)
     preview.append(name)
     const originalOpacity = source.style.opacity
-    Object.assign(preview.style, {
-      position: "fixed",
-      left: `${event.clientX}px`,
-      top: `${event.clientY}px`,
-      display: "flex",
-      alignItems: "center",
-      gap: "0.5rem",
-      width: "max-content",
-      maxWidth: "min(15rem, calc(100vw - 2rem))",
-      minHeight: "2.25rem",
-      padding: "0.375rem 0.75rem",
-      transform: "translate(-50%, -50%) scale(0.88)",
-      transformOrigin: "center",
-      opacity: "0.7",
-      pointerEvents: "none",
-      zIndex: "100",
-      backgroundColor: "var(--popover)",
-      color: "var(--popover-foreground)",
-      border: "1px solid var(--border)",
-      borderRadius: "0.375rem",
-      boxShadow: "0 8px 24px rgb(0 0 0 / 0.15)",
-    })
+    // Floating drag ghost: a raised popover-toned pill, no outline.
+    preview.className =
+      "pointer-events-none fixed z-100 flex min-h-9 w-max max-w-[min(15rem,calc(100vw-2rem))] origin-center -translate-x-1/2 -translate-y-1/2 scale-90 items-center gap-2 rounded-lg bg-popover px-3 py-1.5 text-popover-foreground opacity-70 shadow-raised"
+    preview.style.left = `${event.clientX}px`
+    preview.style.top = `${event.clientY}px`
     preview.setAttribute("aria-hidden", "true")
     preview.inert = true
     document.body.append(preview)
@@ -114,8 +100,8 @@ export function useTagTreeDrag({
     let highlighted: HTMLElement | null = null
     const highlight = (target: HTMLElement | null) => {
       if (target === highlighted) return
-      highlighted?.classList.remove("ring-2", "ring-primary", "bg-primary/10")
-      target?.classList.add("ring-2", "ring-primary", "bg-primary/10")
+      highlighted?.classList.remove(...DROP_TARGET_CLASSES)
+      target?.classList.add(...DROP_TARGET_CLASSES)
       highlighted = target
     }
 

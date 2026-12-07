@@ -37,7 +37,7 @@ export function SortMenu<Field extends string>({
         render={
           <Button
             type="button"
-            variant="outline"
+            variant="soft"
             size="icon-sm"
             aria-label={label}
             title={title}

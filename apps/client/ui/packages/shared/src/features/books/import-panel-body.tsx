@@ -3,6 +3,7 @@ import { Ban, ChevronDown, Inbox, ListX, Settings, Trash2, X } from "lucide-reac
 import type { ImportPanelSnapshot } from "@shiro/ui-shared/api/tauri-bridge"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Input } from "@shiro/ui-shared/components/ui/input"
+import { Label } from "@shiro/ui-shared/components/ui/label"
 import {
   cancelAllImports,
   clearCompletedImports,
@@ -70,7 +71,7 @@ export function ImportPanelBody({
       className={
         variant === "fullscreen"
           ? "flex h-full min-h-0 w-full flex-col bg-background text-foreground"
-          : "flex w-84 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl border bg-popover text-popover-foreground shadow-xl ring-1 ring-foreground/10"
+          : "flex w-84 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl bg-popover text-popover-foreground shadow-overlay"
       }
     >
       <header
@@ -94,7 +95,7 @@ export function ImportPanelBody({
             )}
           </div>
           {hasTasks && (
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[11px] text-muted-foreground tabular-nums">
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-2xs text-muted-foreground tabular-nums">
               <span>
                 {t("local.import.panel.stat_succeeded").replace(
                   "{count}",
@@ -180,18 +181,21 @@ export function ImportPanelBody({
         <div
           className={
             variant === "fullscreen"
-              ? "flex items-center justify-between gap-3 border-b bg-muted/40 px-4 py-2.5 text-xs"
-              : "flex items-center justify-between gap-3 border-b bg-muted/40 px-3 py-2 text-xs"
+              ? "mx-3 mt-3 flex items-center justify-between gap-3 rounded-xl bg-muted px-3 py-2.5 text-xs"
+              : "mx-2.5 mt-2.5 flex items-center justify-between gap-3 rounded-xl bg-muted px-3 py-2 text-xs"
           }
         >
-          <label htmlFor={concurrencyInputId} className="flex flex-col">
+          <Label
+            htmlFor={concurrencyInputId}
+            className="flex-col items-start gap-0 text-xs"
+          >
             <span className="font-medium text-foreground">
               {t("local.import.panel.concurrency")}
             </span>
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-2xs font-normal text-muted-foreground">
               {t("local.import.panel.concurrency_hint")}
             </span>
-          </label>
+          </Label>
           <Input
             id={concurrencyInputId}
             type="text"
@@ -212,7 +216,7 @@ export function ImportPanelBody({
               if (e.key === "Enter") commitConcurrency(concurrencyValue)
               if (e.key === "Escape") setDraftConcurrency(null)
             }}
-            className="h-7 w-16 text-center text-xs tabular-nums"
+            className="h-7 w-16 bg-card text-center text-xs tabular-nums"
           />
         </div>
       )}
@@ -235,7 +239,7 @@ export function ImportPanelBody({
               <ImportTaskItem key={task.id} task={task} />
             ))}
             {hiddenCount > 0 && (
-              <p className="py-1 text-center text-[11px] text-muted-foreground tabular-nums">
+              <p className="py-1 text-center text-2xs text-muted-foreground tabular-nums">
                 {t("local.import.panel.more_queued").replace(
                   "{count}",
                   String(hiddenCount)

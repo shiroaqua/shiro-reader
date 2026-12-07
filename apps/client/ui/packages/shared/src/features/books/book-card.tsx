@@ -19,6 +19,7 @@ import {
 } from "@shiro/ui-shared/components/ui/context-menu"
 import { Input } from "@shiro/ui-shared/components/ui/input"
 import { Separator } from "@shiro/ui-shared/components/ui/separator"
+import { Toggle } from "@shiro/ui-shared/components/ui/toggle"
 import { BookCover } from "@shiro/ui-shared/features/books/book-cover"
 import { BookPropertiesDialog } from "@shiro/ui-shared/features/books/book-properties-dialog"
 import { assertBookSupportedInReader } from "@shiro/ui-shared/features/reader/workspace/book-launch"
@@ -190,19 +191,28 @@ export function BookCard({
         >
           <BookCover
             bookId={book.id}
-            className={cn(
-              "aspect-[5/7] w-full rounded-xl shadow-sm transition-shadow duration-200",
-              !selected &&
-                !willSelect &&
-                !willDeselect &&
-                "group-hover/card:shadow-lg group-hover/card:shadow-black/[0.08]"
-            )}
+            className="aspect-[5/7] w-full rounded-xl"
           />
           {!isRenaming && (
             <>
-              <button
+              <div
+                aria-hidden="true"
+                className={cn(
+                  "pointer-events-none absolute inset-0 rounded-xl transition-colors duration-150",
+                  selected && !willDeselect
+                    ? "bg-primary/20"
+                    : willSelect
+                      ? "bg-primary/10"
+                      : willDeselect
+                        ? "bg-primary/5"
+                        : "group-hover/card:bg-foreground/5"
+                )}
+              />
+              <Toggle
                 type="button"
-                aria-pressed={selected}
+                variant={null}
+                size={null}
+                pressed={selected}
                 aria-label={t("local.book.select_item").replace(
                   "{title}",
                   book.title
@@ -220,16 +230,16 @@ export function BookCard({
                   onToggleSelect(event.shiftKey)
                 }}
                 className={cn(
-                  "group/check peer/check absolute top-2 left-2 z-10 flex size-6 pointer-coarse:size-7 cursor-pointer items-center justify-center rounded-full transition-all duration-150 outline-none before:absolute before:-inset-1.5 before:content-[''] focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
+                  "group/check absolute top-2 left-2 z-10 size-6 cursor-pointer rounded-full transition-all duration-150 before:absolute before:-inset-1.5 before:content-[''] focus-visible:opacity-100 focus-visible:ring-ring pointer-coarse:size-7",
                   selected && !willDeselect
-                    ? "bg-primary text-primary-foreground opacity-100 shadow-sm ring-2 ring-background/80"
+                    ? "bg-primary text-primary-foreground opacity-100 ring-2 ring-background"
                     : willDeselect
-                      ? "bg-primary/50 text-primary-foreground opacity-100 shadow-sm ring-2 ring-background/60"
+                      ? "bg-primary/50 text-primary-foreground opacity-100 ring-2 ring-background/70"
                       : willSelect
-                        ? "border-2 border-primary bg-primary/20 text-primary opacity-100 shadow-xs backdrop-blur-[2px]"
+                        ? "bg-card/90 text-accent-foreground opacity-100 ring-2 ring-primary"
                         : isSelectionMode
-                          ? "border-2 border-white/90 bg-black/25 text-white opacity-85 shadow-xs backdrop-blur-[2px] hover:border-white hover:bg-black/45 hover:opacity-100"
-                          : "border-2 border-white/85 bg-black/25 text-white opacity-0 shadow-xs backdrop-blur-[2px] group-hover/card:opacity-90 hover:border-white hover:bg-black/45 hover:opacity-100"
+                          ? "bg-foreground/25 text-background opacity-90 ring-2 ring-background/90 hover:bg-foreground/45 hover:opacity-100"
+                          : "bg-foreground/25 text-background opacity-0 ring-2 ring-background/85 group-hover/card:opacity-90 hover:bg-foreground/45 hover:opacity-100"
                 )}
               >
                 <Check
@@ -245,18 +255,7 @@ export function BookCard({
                           : "scale-90 opacity-0 group-hover/check:scale-100 group-hover/check:opacity-100"
                   )}
                 />
-              </button>
-              <div
-                aria-hidden="true"
-                className={cn(
-                  "pointer-events-none absolute inset-x-0 top-0 h-14 rounded-t-xl bg-gradient-to-b from-black/45 via-black/15 to-transparent transition-opacity duration-150",
-                  selected
-                    ? "opacity-0"
-                    : isSelectionMode
-                      ? "opacity-70 group-hover/card:opacity-100"
-                      : "opacity-0 peer-focus-visible/check:opacity-100 group-hover/card:opacity-100"
-                )}
-              />
+              </Toggle>
             </>
           )}
         </div>

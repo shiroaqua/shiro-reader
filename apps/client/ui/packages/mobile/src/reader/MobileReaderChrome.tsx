@@ -8,6 +8,7 @@ import {
   X,
 } from "lucide-react"
 import { Button } from "@shiro/ui-shared/components/ui/button"
+import { Toggle } from "@shiro/ui-shared/components/ui/toggle"
 import { ProgressScrubber } from "@shiro/ui-shared/features/reader/components/progress-scrubber"
 import type { ReaderPageStats } from "@shiro/ui-shared/features/reader/contracts/engine"
 import type { ReaderTabSession } from "@shiro/ui-shared/features/reader/workspace/tab-session-store"
@@ -80,11 +81,8 @@ export function MobileReaderChrome({
           paddingTop: "var(--shiro-safe-top, env(safe-area-inset-top, 0px))",
           paddingLeft: "var(--shiro-safe-left, env(safe-area-inset-left, 0px))",
           paddingRight: "var(--shiro-safe-right, env(safe-area-inset-right, 0px))",
-          backgroundColor: "var(--reader-chrome-bg, var(--background))",
-          borderColor: "var(--reader-chrome-border, var(--border))",
-          color: "var(--reader-fg, inherit)",
         }}
-        className="pointer-events-auto absolute inset-x-0 top-0 z-20 border-b backdrop-blur-md"
+        className="pointer-events-auto absolute inset-x-0 top-0 z-20 border-b border-sidebar-border bg-sidebar text-sidebar-foreground"
       >
         <div className="flex h-11 items-center gap-1.5 px-2 select-none">
           <Button
@@ -120,10 +118,10 @@ export function MobileReaderChrome({
                     }
                   }}
                   className={cn(
-                    "group flex h-7 max-w-48 min-w-28 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-xs transition-colors",
+                    "group flex h-7 max-w-48 min-w-28 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50",
                     isActive
-                      ? "border-primary/40 bg-background/80 font-medium shadow-xs"
-                      : "border-transparent opacity-75 active:bg-[var(--reader-hover-bg,rgba(0,0,0,0.05))] active:opacity-100"
+                      ? "bg-accent font-medium text-accent-foreground"
+                      : "text-muted-foreground active:bg-foreground/5 active:text-foreground"
                   )}
                 >
                   <BookOpen
@@ -131,17 +129,19 @@ export function MobileReaderChrome({
                     aria-hidden="true"
                   />
                   <span className="min-w-0 flex-1 truncate">{tab.title}</span>
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-xs"
                     aria-label={`${t("local.reader.tabs.close")}: ${tab.title}`}
                     onClick={(event) => {
                       event.stopPropagation()
                       onCloseTab(tab.tabId)
                     }}
-                    className="rounded p-0.5 opacity-60 active:bg-[var(--reader-hover-strong-bg,rgba(0,0,0,0.1))] active:opacity-100"
+                    className="size-5 rounded-sm opacity-60 hover:bg-transparent hover:text-current active:bg-foreground/10 active:opacity-100 pointer-coarse:size-6"
                   >
                     <X className="size-3" aria-hidden="true" />
-                  </button>
+                  </Button>
                 </div>
               )
             })}
@@ -149,21 +149,18 @@ export function MobileReaderChrome({
         </div>
         <div
           data-testid="mobile-reader-toolbar"
-          style={{ borderColor: "var(--reader-chrome-border, var(--border))" }}
-          className="flex h-9 items-center justify-end border-t px-2 select-none"
+          className="flex h-9 items-center justify-end border-t border-sidebar-border px-2 select-none"
         >
-          <Button
-            type="button"
-            variant="ghost"
+          <Toggle
             size="icon-sm"
             disabled={bookmarkDisabled}
-            aria-pressed={isBookmarked}
+            pressed={isBookmarked}
             aria-label={
               isBookmarked
                 ? t("local.reader.bookmark.remove")
                 : t("local.reader.bookmark.add")
             }
-            onClick={onToggleBookmark}
+            onPressedChange={() => onToggleBookmark?.()}
           >
             <Bookmark
               aria-hidden="true"
@@ -172,7 +169,7 @@ export function MobileReaderChrome({
                 isBookmarked && "fill-current"
               )}
             />
-          </Button>
+          </Toggle>
         </div>
       </header>
 
@@ -183,11 +180,8 @@ export function MobileReaderChrome({
             "var(--shiro-safe-bottom, env(safe-area-inset-bottom, 0px))",
           paddingLeft: "var(--shiro-safe-left, env(safe-area-inset-left, 0px))",
           paddingRight: "var(--shiro-safe-right, env(safe-area-inset-right, 0px))",
-          backgroundColor: "var(--reader-chrome-bg, var(--background))",
-          borderColor: "var(--reader-chrome-border, var(--border))",
-          color: "var(--reader-fg, inherit)",
         }}
-        className="pointer-events-auto absolute inset-x-0 bottom-0 z-20 border-t backdrop-blur-md"
+        className="pointer-events-auto absolute inset-x-0 bottom-0 z-20 border-t border-sidebar-border bg-sidebar text-sidebar-foreground"
       >
         <ProgressScrubber
           fraction={fraction}

@@ -141,27 +141,23 @@ export function FootnotePopover({
         top: `${top}px`,
         width: `${width}px`,
         maxHeight: `${POPOVER_MAX_HEIGHT}px`,
-        backgroundColor: "var(--reader-chrome-bg, var(--popover))",
-        borderColor: "var(--reader-chrome-border, var(--border))",
-        color: "var(--reader-fg, var(--popover-foreground))",
       }}
-      className="pointer-events-auto absolute z-30 flex flex-col overflow-hidden rounded-xl border shadow-xl backdrop-blur-md"
+      className="pointer-events-auto absolute z-30 flex flex-col overflow-hidden rounded-xl bg-sidebar text-sidebar-foreground shadow-overlay"
     >
       <div
-        className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5"
-        style={{ borderColor: "var(--reader-chrome-border, var(--border))" }}
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-sidebar-border px-3 py-1.5"
       >
         <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium">
-          <BookOpenText className="size-3.5 shrink-0 opacity-75" aria-hidden="true" />
+          <BookOpenText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="truncate">{t(resolveFootnoteTitleKey(footnote.kind))}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {footnote.locator && (
             <Button
               type="button"
-              variant="ghost"
+              variant="chrome"
               size="xs"
-              className="h-6 gap-1 px-1.5 text-[11px]"
+              className="px-1.5 text-2xs"
               onClick={() => onJumpToSource(footnote)}
             >
               <span>{t("local.reader.footnote.jump")}</span>
@@ -170,9 +166,8 @@ export function FootnotePopover({
           )}
           <Button
             type="button"
-            variant="ghost"
+            variant="chrome"
             size="icon-xs"
-            className="size-6"
             aria-label={t("local.reader.footnote.close")}
             onClick={onClose}
           >

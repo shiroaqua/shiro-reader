@@ -228,7 +228,7 @@ describe("SelectionObserver, SelectionToolbar, and copyActionPlugin", () => {
         capabilities: BASE_CAPS,
         registry,
         viewportCssVars: {
-          "--reader-chrome-bg": "#1a1a1a",
+          "--sidebar": "#1a1a1a",
           "--reader-fg": "#f5f5f5",
         },
         isDarkSurface: true,
@@ -237,7 +237,7 @@ describe("SelectionObserver, SelectionToolbar, and copyActionPlugin", () => {
 
     const toolbar = screen.getByRole("toolbar")
     expect(toolbar).toHaveAttribute("data-dark-surface", "true")
-    expect(toolbar.style.getPropertyValue("--reader-chrome-bg")).toBe("#1a1a1a")
+    expect(toolbar.style.getPropertyValue("--sidebar")).toBe("#1a1a1a")
     expect(toolbar.style.getPropertyValue("--reader-fg")).toBe("#f5f5f5")
 
     const buttons = screen.getAllByRole("button")

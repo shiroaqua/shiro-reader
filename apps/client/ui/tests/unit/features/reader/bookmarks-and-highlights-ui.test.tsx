@@ -261,7 +261,7 @@ describe("Bookmarks & Highlights UI", () => {
     const blackSwatch = within(colorRow).getByRole("button", {
       name: /Sumi Black|墨黑/i,
     })
-    expect(blackSwatch).toHaveClass("ring-white/30")
+    expect(blackSwatch).toHaveClass("ring-foreground/30")
 
     const createdId =
       bookAnnotationStore.getSnapshot("book-hl-1").highlights[0]!.id

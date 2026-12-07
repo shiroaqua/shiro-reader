@@ -1,5 +1,6 @@
 import { useRef, type ReactNode } from "react"
 import { cn } from "cn"
+import { Button } from "@shiro/ui-shared/components/ui/button"
 import {
   Sheet,
   SheetContent,
@@ -63,21 +64,23 @@ export function ActionSheet({
         <ul className="flex flex-col gap-0.5 px-2 pb-2">
           {items.map((item) => (
             <li key={item.key}>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
                 disabled={item.disabled}
                 onClick={() => {
                   pendingAction.current = item.onSelect
                   onOpenChange(false)
                 }}
                 className={cn(
-                  "flex h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-base outline-none active:bg-accent disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-5 [&_svg]:shrink-0",
-                  item.destructive && "text-destructive"
+                  "h-12 w-full justify-start gap-3 rounded-xl px-3 text-left text-base font-normal pointer-coarse:h-12 active:bg-accent [&_svg:not([class*='size-'])]:size-5",
+                  item.destructive &&
+                    "text-destructive hover:bg-destructive/10 hover:text-destructive active:bg-destructive/15"
                 )}
               >
                 {item.icon}
                 <span className="min-w-0 truncate">{item.label}</span>
-              </button>
+              </Button>
             </li>
           ))}
         </ul>
