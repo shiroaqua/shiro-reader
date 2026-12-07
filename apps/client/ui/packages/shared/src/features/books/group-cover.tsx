@@ -3,12 +3,14 @@ import { cn } from "cn"
 
 export function GroupCover({
   previewBookIds,
+  eager = false,
   className,
   gridClassName,
   coverClassName,
   iconClassName,
 }: {
   previewBookIds: readonly string[]
+  eager?: boolean | undefined
   className?: string | undefined
   gridClassName?: string | undefined
   coverClassName?: string | undefined
@@ -18,7 +20,7 @@ export function GroupCover({
     <div
       data-slot="group-cover"
       className={cn(
-        "relative overflow-hidden rounded-xl bg-secondary p-2",
+        "relative overflow-hidden rounded-xl bg-secondary p-2 select-none",
         className
       )}
     >
@@ -32,6 +34,7 @@ export function GroupCover({
           <BookCover
             key={bookId}
             bookId={bookId}
+            eager={eager}
             className={cn(
               "size-full rounded-md",
               coverClassName

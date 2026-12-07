@@ -5,23 +5,26 @@ import { cn } from "cn"
 
 export function BookCover({
   bookId,
+  eager = false,
   className,
   iconClassName,
   imageClassName,
 }: {
   bookId: string
+  eager?: boolean | undefined
   className?: string | undefined
   iconClassName?: string | undefined
   imageClassName?: string | undefined
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(
-    () => typeof IntersectionObserver === "undefined"
+    () => eager || typeof IntersectionObserver === "undefined"
   )
   const [failedUrl, setFailedUrl] = useState<string>()
+  const effectiveVisible = eager || visible
 
   useEffect(() => {
-    if (visible || !containerRef.current) return
+    if (effectiveVisible || !containerRef.current) return
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
@@ -33,21 +36,25 @@ export function BookCover({
     )
     observer.observe(containerRef.current)
     return () => observer.disconnect()
-  }, [visible])
+  }, [effectiveVisible])
 
-  const coverUrl = visible ? getBookCoverProtocolUrl(bookId) : undefined
+  const coverUrl = effectiveVisible ? getBookCoverProtocolUrl(bookId) : undefined
 
   return (
     <div
       ref={containerRef}
       data-slot="book-cover"
-      className={cn("relative overflow-hidden rounded-lg bg-muted", className)}
+      className={cn(
+        "relative overflow-hidden rounded-lg bg-muted select-none",
+        className
+      )}
     >
       {coverUrl && failedUrl !== coverUrl ? (
         <img
           src={coverUrl}
           alt=""
-          loading="lazy"
+          draggable={false}
+          loading={eager ? "eager" : "lazy"}
           decoding="async"
           className={cn("size-full object-cover", imageClassName)}
           onError={() => setFailedUrl(coverUrl)}

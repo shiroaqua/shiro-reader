@@ -80,6 +80,7 @@ export function DesktopDashboardScreen() {
       icon: <LibraryBig />,
       name: t("local.dashboard.bookshelf"),
       isActive: activeMenu === "bookshelf",
+      dropRootTarget: activeMenu === "bookshelf",
       onSelect: () => {
         setActiveMenu("bookshelf")
         setCurrentGroupId(null)
@@ -162,6 +163,7 @@ export function DesktopDashboardScreen() {
               <BookshelfHeaderTitle
                 currentGroupId={currentGroupId}
                 onSelectGroup={setCurrentGroupId}
+                enableDropTarget
               />
             ) : (
               <h1 className="truncate text-lg font-semibold tracking-tight">
@@ -194,6 +196,7 @@ export function DesktopDashboardScreen() {
             <BookshelfBooks
               headerOverlay={headerOverlay}
               search={bookSearch}
+              enableDrag
               onSearchChange={setBookSearch}
               currentGroupId={currentGroupId}
               onCurrentGroupIdChange={setCurrentGroupId}
@@ -223,6 +226,7 @@ type DashboardMenu = {
   name: string
   icon: ReactNode
   isActive?: boolean | undefined
+  dropRootTarget?: boolean | undefined
   onSelect?: () => void
 }
 
@@ -233,6 +237,19 @@ function DashboardMenuItem({ item }: { item: DashboardMenu }) {
         tooltip={item.name}
         isActive={item.isActive}
         aria-current={item.isActive ? "page" : undefined}
+        {...(item.dropRootTarget
+          ? {
+              "data-drop-group-target": "true",
+              "data-drop-group-id": "",
+              "data-drop-group-name": item.name,
+              "data-drop-kind": "sidebar",
+            }
+          : {})}
+        className={
+          item.dropRootTarget
+            ? "transition-[transform,background-color,box-shadow,color] duration-150 data-[drop-active=true]:bg-accent data-[drop-active=true]:text-accent-foreground data-[drop-active=true]:ring-2 data-[drop-active=true]:ring-primary"
+            : undefined
+        }
         onClick={item.onSelect}
       >
         {item.icon}

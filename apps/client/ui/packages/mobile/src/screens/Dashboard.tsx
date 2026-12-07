@@ -126,6 +126,7 @@ export function MobileDashboardScreen() {
               <BookshelfHeaderTitle
                 currentGroupId={currentGroupId}
                 onSelectGroup={setCurrentGroupId}
+                enableDropTarget={false}
               />
             ) : (
               <h1 className="truncate text-base font-semibold tracking-tight">
@@ -176,6 +177,7 @@ export function MobileDashboardScreen() {
           <BookshelfBooks
             headerOverlay={headerOverlay}
             search={bookSearch}
+            enableDrag={false}
             onSearchChange={setBookSearch}
             currentGroupId={currentGroupId}
             onCurrentGroupIdChange={setCurrentGroupId}

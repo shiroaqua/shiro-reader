@@ -260,51 +260,128 @@ export function MoveGroupDialog({
   )
 }
 
+const EMPTY_GROUPS: readonly GroupTreeNode[] = []
+
+/** Moves books and groups into `targetGroupId` sequentially (one command per item) so partial conflicts do not abort other items. */
+export async function moveShelfItemsToGroup({
+  books,
+  groups,
+  targetGroupId,
+}: {
+  books: readonly Book[]
+  groups: readonly GroupTreeNode[]
+  targetGroupId: string | null
+}): Promise<{
+  movedBookIds: string[]
+  movedGroupIds: string[]
+  hasError: boolean
+}> {
+  const movedGroupIds: string[] = []
+  const movedBookIds: string[] = []
+  let hasError = false
+
+  for (const group of groups) {
+    if (group.parent_id === targetGroupId) continue
+    try {
+      await library.group.move(group.id, targetGroupId)
+      movedGroupIds.push(group.id)
+    } catch {
+      hasError = true
+    }
+  }
+
+  for (const book of books) {
+    if (book.group_id === targetGroupId) continue
+    try {
+      await library.bookshelf.book.moveToGroup(book.id, targetGroupId)
+      movedBookIds.push(book.id)
+    } catch {
+      hasError = true
+    }
+  }
+
+  return { movedBookIds, movedGroupIds, hasError }
+}
+
 export function MoveBooksToGroupDialog({
   books,
+  groups = EMPTY_GROUPS,
   open,
   onOpenChange,
   groupTree,
+  onItemsMoved,
   onSuccess,
 }: {
   books: readonly Book[]
+  groups?: readonly GroupTreeNode[] | undefined
   open: boolean
   onOpenChange: (open: boolean) => void
   groupTree: readonly GroupTreeNode[]
+  onItemsMoved?:
+    | ((movedBookIds: readonly string[], movedGroupIds: readonly string[]) => void)
+    | undefined
   onSuccess?: (() => void) | undefined
 }) {
   const { t } = useTranslation()
   const [isMoving, setIsMoving] = useState(false)
-  const rows = flattenGroupTargets(groupTree)
+  const excludedGroupIds =
+    groups.length > 0
+      ? new Set(groups.flatMap((item) => collectGroupSubtreeIds(item)))
+      : undefined
+  const rows = flattenGroupTargets(groupTree, excludedGroupIds)
 
-  const sharedGroupId: string | null | undefined =
-    books.length > 0 &&
-    books.every((item) => item.group_id === books[0]!.group_id)
+  const totalItems = books.length + groups.length
+  const firstLocation =
+    books.length > 0
       ? books[0]!.group_id
+      : groups.length > 0
+        ? groups[0]!.parent_id
+        : undefined
+  const sharedGroupId: string | null | undefined =
+    totalItems > 0 &&
+    books.every((item) => item.group_id === firstLocation) &&
+    groups.every((item) => item.parent_id === firstLocation)
+      ? firstLocation
       : undefined
 
   const title =
-    books.length === 1
+    groups.length === 0 && books.length === 1
       ? t("local.book.move_to_group_title").replace("{title}", books[0]!.title)
-      : t("local.book.move_batch_to_group_title").replace(
-          "{count}",
-          String(books.length)
-        )
+      : groups.length === 0 && books.length > 1
+        ? t("local.book.move_batch_to_group_title").replace(
+            "{count}",
+            String(books.length)
+          )
+        : books.length === 0 && groups.length === 1
+          ? t("local.group.move_title").replace("{name}", groups[0]!.name)
+          : t("local.group.move_batch_items_title").replace(
+              "{count}",
+              String(totalItems)
+            )
 
   const handleSelect = async (targetGroupId: string | null) => {
-    if (books.length === 0 || isMoving || targetGroupId === sharedGroupId) {
+    if (totalItems === 0 || isMoving || targetGroupId === sharedGroupId) {
       return
     }
     setIsMoving(true)
     try {
-      await library.bookshelf.book.moveBatchToGroup(
-        books.map((item) => item.id),
-        targetGroupId
-      )
-      onSuccess?.()
-      onOpenChange(false)
-    } catch {
-      // Error notification handled by global shiro://error stream.
+      const result = await moveShelfItemsToGroup({
+        books,
+        groups,
+        targetGroupId,
+      })
+      if (result.movedBookIds.length > 0 || result.movedGroupIds.length > 0) {
+        onItemsMoved?.(result.movedBookIds, result.movedGroupIds)
+      }
+      if (!result.hasError) {
+        onSuccess?.()
+        onOpenChange(false)
+      } else if (
+        result.movedBookIds.length > 0 ||
+        result.movedGroupIds.length > 0
+      ) {
+        onOpenChange(false)
+      }
     } finally {
       setIsMoving(false)
     }
@@ -312,7 +389,7 @@ export function MoveBooksToGroupDialog({
 
   return (
     <Dialog
-      open={open && books.length > 0}
+      open={open && totalItems > 0}
       onOpenChange={(nextOpen) => {
         if (!isMoving) onOpenChange(nextOpen)
       }}

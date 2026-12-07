@@ -140,11 +140,15 @@ export function BookCard({
       <ContextMenu disabled={isRenaming || isSelectionMode || isTouchMenu}>
       <ContextMenuTrigger
         render={<li />}
+        data-bookshelf-item-key={`book:${book.id}`}
         data-selected={selected || undefined}
         onMouseEnter={() => onHoverChange?.(true)}
         onMouseLeave={() => onHoverChange?.(false)}
         onMouseDown={(event) => {
           if (isSelectionMode && event.shiftKey) event.preventDefault()
+        }}
+        onDragStart={(event) => {
+          if (onDragPointerDown) event.preventDefault()
         }}
         onContextMenu={(event) => {
           if (isTouchMenu) event.preventDefault()
@@ -167,14 +171,17 @@ export function BookCard({
           }
         }}
         className={cn(
-          "group/card flex min-w-0 flex-col gap-1 transition-opacity",
+          "group/card flex min-w-0 flex-col gap-1 transition-[opacity,transform] duration-200 ease-out",
           Boolean(onOpenBook) &&
             !isSelectionMode &&
             !isRenaming &&
             "cursor-pointer",
-          isSelectionMode && "cursor-pointer select-none",
-          isTouchMenu && "[-webkit-touch-callout:none] select-none",
-          isDragged && "opacity-40"
+          !isRenaming &&
+            (isSelectionMode || Boolean(onDragPointerDown) || isTouchMenu) &&
+            "select-none",
+          isSelectionMode && "cursor-pointer",
+          isTouchMenu && "[-webkit-touch-callout:none]",
+          isDragged && "scale-[0.96] opacity-35"
         )}
       >
         <div

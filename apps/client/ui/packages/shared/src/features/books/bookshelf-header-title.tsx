@@ -7,14 +7,19 @@ import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { useLibraryRegion } from "@shiro/ui-shared/region"
 
 const BREADCRUMB_BUTTON_CLASS_NAME =
-  "h-8 shrink-0 px-1.5 text-base text-muted-foreground pointer-coarse:h-8 data-[drop-active=true]:bg-accent data-[drop-active=true]:text-accent-foreground data-[drop-active=true]:ring-2 data-[drop-active=true]:ring-primary"
+  "h-8 shrink-0 px-1.5 text-base text-muted-foreground pointer-coarse:h-8"
+
+const BREADCRUMB_DROP_CLASS_NAME =
+  "transition-[transform,background-color,box-shadow,color] duration-150 data-[drop-active=true]:scale-105 data-[drop-active=true]:bg-accent data-[drop-active=true]:text-accent-foreground data-[drop-active=true]:ring-2 data-[drop-active=true]:ring-primary data-[drop-invalid=true]:ring-2 data-[drop-invalid=true]:ring-destructive/60"
 
 export function BookshelfHeaderTitle({
   currentGroupId,
   onSelectGroup,
+  enableDropTarget = false,
 }: {
   currentGroupId: string | null
   onSelectGroup: (groupId: string | null) => void
+  enableDropTarget?: boolean | undefined
 }) {
   const { t } = useTranslation()
   const groupTreeRegion = useLibraryRegion(
@@ -34,6 +39,8 @@ export function BookshelfHeaderTitle({
     )
   }
 
+  const rootTitle = t("local.dashboard.bookshelf")
+
   return (
     <nav
       aria-label={t("local.group.breadcrumb_label")}
@@ -42,12 +49,21 @@ export function BookshelfHeaderTitle({
       <Button
         type="button"
         variant="ghost"
-        data-drop-group-target="true"
-        data-drop-group-id=""
+        {...(enableDropTarget
+          ? {
+              "data-drop-group-target": "true",
+              "data-drop-group-id": "",
+              "data-drop-group-name": rootTitle,
+              "data-drop-kind": "breadcrumb",
+            }
+          : {})}
         onClick={() => onSelectGroup(null)}
-        className={BREADCRUMB_BUTTON_CLASS_NAME}
+        className={cn(
+          BREADCRUMB_BUTTON_CLASS_NAME,
+          enableDropTarget && BREADCRUMB_DROP_CLASS_NAME
+        )}
       >
-        {t("local.dashboard.bookshelf")}
+        {rootTitle}
       </Button>
       {path.map((node, index) => {
         const isLast = index === path.length - 1
@@ -69,10 +85,20 @@ export function BookshelfHeaderTitle({
               <Button
                 type="button"
                 variant="ghost"
-                data-drop-group-target="true"
-                data-drop-group-id={node.id}
+                {...(enableDropTarget
+                  ? {
+                      "data-drop-group-target": "true",
+                      "data-drop-group-id": node.id,
+                      "data-drop-group-name": node.name,
+                      "data-drop-kind": "breadcrumb",
+                    }
+                  : {})}
                 onClick={() => onSelectGroup(node.id)}
-                className={cn(BREADCRUMB_BUTTON_CLASS_NAME, "max-w-36")}
+                className={cn(
+                  BREADCRUMB_BUTTON_CLASS_NAME,
+                  enableDropTarget && BREADCRUMB_DROP_CLASS_NAME,
+                  "max-w-36"
+                )}
               >
                 <span className="truncate">{node.name}</span>
               </Button>

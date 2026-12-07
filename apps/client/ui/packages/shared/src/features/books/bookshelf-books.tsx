@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import {
   CheckCheck,
@@ -28,6 +28,7 @@ import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
 import { BookCard } from "@shiro/ui-shared/features/books/book-card"
 import { ActiveSearchFilters } from "@shiro/ui-shared/features/books/book-search"
+import { BookshelfDragOverlay } from "@shiro/ui-shared/features/books/bookshelf-drag-overlay"
 import { GroupCard } from "@shiro/ui-shared/features/books/group-card"
 import {
   ArchiveGroupDialog,
@@ -35,12 +36,19 @@ import {
   DissolveGroupDialog,
   MoveBooksToGroupDialog,
   MoveGroupDialog,
+  moveShelfItemsToGroup,
 } from "@shiro/ui-shared/features/books/group-dialogs"
 import { ImportBookButton } from "@shiro/ui-shared/features/books/import-book-button"
 import { useBookTagIndex } from "@shiro/ui-shared/features/books/use-book-tag-index"
-import { useBookshelfDrag } from "@shiro/ui-shared/features/books/use-bookshelf-drag"
+import {
+  useBookshelfDrag,
+  type BookshelfDragPayload,
+  type DragPreviewItem,
+} from "@shiro/ui-shared/features/books/use-bookshelf-drag"
+import { useBookshelfGridFlip } from "@shiro/ui-shared/features/books/use-bookshelf-grid-flip"
 import { BatchBookTagDialog } from "@shiro/ui-shared/features/tags/book-tag-dialog"
 import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
+import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
 import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
 import {
   matchesBookSearch,
@@ -60,6 +68,7 @@ import {
   buildGroupSummaries,
   collectGroupSubtreeIds,
   collectScopeGroupIds,
+  findGroup,
   getDirectChildGroups,
   getGroupPath,
   sortGroups,
@@ -69,17 +78,34 @@ import { formatCountMessage, useTranslation } from "@shiro/ui-shared/lib/i18n"
 import type { Book, GroupTreeNode } from "@shiro/ui-shared/lib/types"
 import { useLibraryRegion } from "@shiro/ui-shared/region"
 
+type BookshelfSelectionKey = `group:${string}` | `book:${string}`
+
+type SelectableShelfItem =
+  | {
+      readonly kind: "group"
+      readonly key: BookshelfSelectionKey
+      readonly group: GroupTreeNode
+    }
+  | {
+      readonly kind: "book"
+      readonly key: BookshelfSelectionKey
+      readonly book: Book
+    }
+
 type SelectionAnchor = {
-  id: string
+  key: BookshelfSelectionKey
   action: "select" | "deselect"
 }
 
-type MoveBooksTarget = {
+type MoveItemsTarget = {
   readonly books: readonly Book[]
+  readonly groups: readonly GroupTreeNode[]
   readonly clearSelectionOnSuccess: boolean
 }
 
+const EMPTY_BOOKS: readonly Book[] = []
 const EMPTY_GROUPS: GroupTreeNode[] = []
+const EMPTY_KEY_SET: ReadonlySet<BookshelfSelectionKey> = new Set()
 
 const EMPTY_GROUP_SUMMARY: GroupSummary = {
   directBookCount: 0,
@@ -92,6 +118,7 @@ const EMPTY_GROUP_SUMMARY: GroupSummary = {
 export function BookshelfBooks({
   headerOverlay = null,
   search = "",
+  enableDrag = false,
   onSearchChange,
   onSearchTag,
   currentGroupId,
@@ -102,6 +129,7 @@ export function BookshelfBooks({
 }: {
   headerOverlay?: HTMLElement | null
   search?: string
+  enableDrag?: boolean | undefined
   onSearchChange?: (search: string) => void
   onSearchTag?: ((query: string) => void) | undefined
   currentGroupId?: string | null | undefined
@@ -111,6 +139,7 @@ export function BookshelfBooks({
   onBooksArchived?: ((bookIds: readonly string[]) => void) | undefined
 }) {
   const { t, locale } = useTranslation()
+  const isDragEnabled = enableDrag && !isMobilePlatform()
   const bookshelfRegion = useLibraryRegion({ kind: "bookshelf" })
   const groupTreeRegion = useLibraryRegion({ kind: "group_tree" })
   useLibraryRegion({ kind: "tag_tree" })
@@ -209,20 +238,37 @@ export function BookshelfBooks({
     [search]
   )
 
+  const visibleSelectableItems = useMemo<SelectableShelfItem[]>(() => {
+    const items: SelectableShelfItem[] = []
+    if (!isSearching) {
+      for (const group of directChildGroups) {
+        items.push({ kind: "group", key: `group:${group.id}`, group })
+      }
+    }
+    for (const book of visibleBooks) {
+      items.push({ kind: "book", key: `book:${book.id}`, book })
+    }
+    return items
+  }, [isSearching, directChildGroups, visibleBooks])
+
   const [selectionState, setSelectionState] = useState<{
     search: string
     groupId: string | null
-    ids: ReadonlySet<string>
-  }>(() => ({ search, groupId: activeGroupId, ids: EMPTY_ID_SET }))
+    keys: ReadonlySet<BookshelfSelectionKey>
+  }>(() => ({ search, groupId: activeGroupId, keys: EMPTY_KEY_SET }))
   const selectedDraft =
     selectionState.search === search && selectionState.groupId === activeGroupId
-      ? selectionState.ids
-      : EMPTY_ID_SET
-  const setSelectedDraft = (ids: ReadonlySet<string>) =>
-    setSelectionState({ search, groupId: activeGroupId, ids })
+      ? selectionState.keys
+      : EMPTY_KEY_SET
+  const setSelectedDraft = useCallback(
+    (keys: ReadonlySet<BookshelfSelectionKey>) =>
+      setSelectionState({ search, groupId: activeGroupId, keys }),
+    [search, activeGroupId]
+  )
 
   const [anchor, setAnchor] = useState<SelectionAnchor | null>(null)
-  const [hoveredBookId, setHoveredBookId] = useState<string | null>(null)
+  const [hoveredItemKey, setHoveredItemKey] =
+    useState<BookshelfSelectionKey | null>(null)
   const [shiftPressed, setShiftPressed] = useState(false)
   const [batchTagOpen, setBatchTagOpen] = useState(false)
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
@@ -234,35 +280,71 @@ export function BookshelfBooks({
     useState<GroupTreeNode | null>(null)
   const [archiveGroupTarget, setArchiveGroupTarget] =
     useState<GroupTreeNode | null>(null)
-  const [moveBooksTarget, setMoveBooksTarget] =
-    useState<MoveBooksTarget | null>(null)
+  const [moveItemsTarget, setMoveItemsTarget] =
+    useState<MoveItemsTarget | null>(null)
 
-  const validBookIds = useMemo(
-    () => new Set(visibleBooks.map((book) => book.id)),
-    [visibleBooks]
+  const validSelectionKeys = useMemo(
+    () => new Set(visibleSelectableItems.map((item) => item.key)),
+    [visibleSelectableItems]
   )
-  const selectedIds = useMemo(
-    () => new Set([...selectedDraft].filter((id) => validBookIds.has(id))),
-    [selectedDraft, validBookIds]
+  const selectedKeys = useMemo(
+    () => new Set([...selectedDraft].filter((key) => validSelectionKeys.has(key))),
+    [selectedDraft, validSelectionKeys]
+  )
+  const selectedGroups = useMemo(
+    () =>
+      visibleSelectableItems
+        .filter(
+          (item): item is Extract<SelectableShelfItem, { kind: "group" }> =>
+            item.kind === "group" && selectedKeys.has(item.key)
+        )
+        .map((item) => item.group),
+    [visibleSelectableItems, selectedKeys]
   )
   const selectedBooks = useMemo(
-    () => visibleBooks.filter((book) => selectedIds.has(book.id)),
-    [visibleBooks, selectedIds]
+    () =>
+      visibleSelectableItems
+        .filter(
+          (item): item is Extract<SelectableShelfItem, { kind: "book" }> =>
+            item.kind === "book" && selectedKeys.has(item.key)
+        )
+        .map((item) => item.book),
+    [visibleSelectableItems, selectedKeys]
   )
   const selectedBookIds = useMemo(
     () => selectedBooks.map((book) => book.id),
     [selectedBooks]
   )
-  const isSelectionMode = selectedIds.size > 0
+  const selectedCount = selectedKeys.size
+  const hasSelectedGroups = selectedGroups.length > 0
+  const isSelectionMode = selectedCount > 0
   const isAllSelected =
-    visibleBooks.length > 0 && selectedIds.size === visibleBooks.length
+    visibleSelectableItems.length > 0 &&
+    selectedCount === visibleSelectableItems.length
 
-  const clearSelection = () => {
-    setSelectedDraft(new Set())
+  const clearSelection = useCallback(() => {
+    setSelectedDraft(EMPTY_KEY_SET)
     setAnchor(null)
-    setHoveredBookId(null)
+    setHoveredItemKey(null)
     setShiftPressed(false)
-  }
+  }, [setSelectedDraft])
+
+  const removeFromSelection = useCallback(
+    (keysToRemove: ReadonlySet<BookshelfSelectionKey>) => {
+      if (keysToRemove.size === 0) return
+      const next = new Set(
+        [...selectedKeys].filter((key) => !keysToRemove.has(key))
+      )
+      setSelectedDraft(next)
+      if (next.size === 0) {
+        setAnchor(null)
+        setHoveredItemKey(null)
+        setShiftPressed(false)
+      }
+    },
+    [selectedKeys, setSelectedDraft]
+  )
+
   useBackHandler(isSelectionMode, BACK_PRIORITY.selection, clearSelection)
   useBackHandler(
     activeGroupId !== null,
@@ -276,69 +358,84 @@ export function BookshelfBooks({
     if (isAllSelected) {
       clearSelection()
     } else {
-      setSelectedDraft(new Set(visibleBooks.map((book) => book.id)))
+      setSelectedDraft(new Set(visibleSelectableItems.map((item) => item.key)))
       setAnchor(null)
     }
   }
 
-  const toggleSelectBook = (bookId: string, shiftKey: boolean) => {
+  const toggleSelectItem = (
+    itemKey: BookshelfSelectionKey,
+    shiftKey: boolean
+  ) => {
     if (shiftKey && isSelectionMode && anchor) {
-      const anchorIndex = visibleBooks.findIndex((book) => book.id === anchor.id)
-      const targetIndex = visibleBooks.findIndex((book) => book.id === bookId)
+      const anchorIndex = visibleSelectableItems.findIndex(
+        (item) => item.key === anchor.key
+      )
+      const targetIndex = visibleSelectableItems.findIndex(
+        (item) => item.key === itemKey
+      )
       if (anchorIndex !== -1 && targetIndex !== -1) {
         const start = Math.min(anchorIndex, targetIndex)
         const end = Math.max(anchorIndex, targetIndex)
-        const next = new Set(selectedIds)
+        const next = new Set(selectedKeys)
         for (let index = start; index <= end; index += 1) {
-          const id = visibleBooks[index]!.id
-          if (anchor.action === "select") next.add(id)
-          else next.delete(id)
+          const key = visibleSelectableItems[index]!.key
+          if (anchor.action === "select") next.add(key)
+          else next.delete(key)
         }
         setSelectedDraft(next)
         setAnchor(
-          next.size > 0 ? { id: bookId, action: anchor.action } : null
+          next.size > 0 ? { key: itemKey, action: anchor.action } : null
         )
         if (next.size === 0) {
-          setHoveredBookId(null)
+          setHoveredItemKey(null)
           setShiftPressed(false)
         }
         return
       }
     }
 
-    const willSelect = !selectedIds.has(bookId)
-    const next = new Set(selectedIds)
-    if (willSelect) next.add(bookId)
-    else next.delete(bookId)
+    const willSelect = !selectedKeys.has(itemKey)
+    const next = new Set(selectedKeys)
+    if (willSelect) next.add(itemKey)
+    else next.delete(itemKey)
     setSelectedDraft(next)
     setAnchor(
       next.size > 0
-        ? { id: bookId, action: willSelect ? "select" : "deselect" }
+        ? { key: itemKey, action: willSelect ? "select" : "deselect" }
         : null
     )
     if (next.size === 0) {
-      setHoveredBookId(null)
+      setHoveredItemKey(null)
       setShiftPressed(false)
     }
   }
 
   const previewRange = useMemo(() => {
-    if (!isSelectionMode || !shiftPressed || !anchor || !hoveredBookId) {
+    if (!isSelectionMode || !shiftPressed || !anchor || !hoveredItemKey) {
       return null
     }
-    const anchorIndex = visibleBooks.findIndex((book) => book.id === anchor.id)
-    const hoverIndex = visibleBooks.findIndex(
-      (book) => book.id === hoveredBookId
+    const anchorIndex = visibleSelectableItems.findIndex(
+      (item) => item.key === anchor.key
+    )
+    const hoverIndex = visibleSelectableItems.findIndex(
+      (item) => item.key === hoveredItemKey
     )
     if (anchorIndex === -1 || hoverIndex === -1) return null
     const start = Math.min(anchorIndex, hoverIndex)
     const end = Math.max(anchorIndex, hoverIndex)
-    const ids = new Set<string>()
+    const keys = new Set<BookshelfSelectionKey>()
     for (let index = start; index <= end; index += 1) {
-      ids.add(visibleBooks[index]!.id)
+      keys.add(visibleSelectableItems[index]!.key)
     }
-    return { ids, action: anchor.action }
-  }, [isSelectionMode, shiftPressed, anchor, hoveredBookId, visibleBooks])
+    return { keys, action: anchor.action }
+  }, [
+    isSelectionMode,
+    shiftPressed,
+    anchor,
+    hoveredItemKey,
+    visibleSelectableItems,
+  ])
 
   useEffect(() => {
     if (!isSelectionMode) return
@@ -347,7 +444,8 @@ export function BookshelfBooks({
       if (
         batchTagOpen ||
         batchDeleteOpen ||
-        moveBooksTarget !== null ||
+        moveItemsTarget !== null ||
+        archiveGroupTarget !== null ||
         event.defaultPrevented
       ) {
         return
@@ -358,10 +456,10 @@ export function BookshelfBooks({
         setSelectionState({
           search,
           groupId: activeGroupId,
-          ids: EMPTY_ID_SET,
+          keys: EMPTY_KEY_SET,
         })
         setAnchor(null)
-        setHoveredBookId(null)
+        setHoveredItemKey(null)
         setShiftPressed(false)
       } else if (
         (event.ctrlKey || event.metaKey) &&
@@ -371,7 +469,7 @@ export function BookshelfBooks({
         setSelectionState({
           search,
           groupId: activeGroupId,
-          ids: new Set(visibleBooks.map((book) => book.id)),
+          keys: new Set(visibleSelectableItems.map((item) => item.key)),
         })
         setAnchor(null)
       }
@@ -392,8 +490,9 @@ export function BookshelfBooks({
     isSelectionMode,
     batchTagOpen,
     batchDeleteOpen,
-    moveBooksTarget,
-    visibleBooks,
+    moveItemsTarget,
+    archiveGroupTarget,
+    visibleSelectableItems,
     search,
     activeGroupId,
   ])
@@ -401,7 +500,7 @@ export function BookshelfBooks({
   const [isBatchDeleting, setIsBatchDeleting] = useState(false)
   const [isDragMoving, setIsDragMoving] = useState(false)
 
-  const handleBatchDelete = async (ids: string[]) => {
+  const handleBatchDeleteBooks = async (ids: string[]) => {
     if (ids.length === 0 || isBatchDeleting) return
     setIsBatchDeleting(true)
     try {
@@ -416,48 +515,206 @@ export function BookshelfBooks({
     }
   }
 
-  const handleDropBooks = async (
-    bookIds: readonly string[],
+  const handleBatchDeleteSelection = async () => {
+    if (selectedCount === 0 || isBatchDeleting) return
+    if (selectedGroups.length === 0) {
+      await handleBatchDeleteBooks(selectedBookIds)
+      return
+    }
+    setIsBatchDeleting(true)
+    try {
+      const removedKeys = new Set<BookshelfSelectionKey>()
+      const archivedBookIds: string[] = []
+      let hasError = false
+
+      if (selectedBookIds.length > 0) {
+        try {
+          await library.bookshelf.book.archiveBatch(selectedBookIds)
+          for (const id of selectedBookIds) {
+            removedKeys.add(`book:${id}`)
+            archivedBookIds.push(id)
+          }
+        } catch {
+          hasError = true
+        }
+      }
+
+      for (const group of selectedGroups) {
+        const subtreeIds = new Set(collectGroupSubtreeIds(group))
+        const groupBookIds = (books ?? [])
+          .filter(
+            (book) => book.group_id !== null && subtreeIds.has(book.group_id)
+          )
+          .map((book) => book.id)
+        try {
+          await library.group.archive(group.id)
+          removedKeys.add(`group:${group.id}`)
+          archivedBookIds.push(...groupBookIds)
+        } catch {
+          hasError = true
+        }
+      }
+
+      if (archivedBookIds.length > 0) {
+        onBooksArchived?.(archivedBookIds)
+      }
+      if (removedKeys.size > 0) {
+        removeFromSelection(removedKeys)
+      }
+      if (!hasError || removedKeys.size > 0) {
+        setBatchDeleteOpen(false)
+      }
+    } finally {
+      setIsBatchDeleting(false)
+    }
+  }
+
+  const handleDropItems = async (
+    payload: BookshelfDragPayload,
     targetGroupId: string | null
   ) => {
-    if (bookIds.length === 0 || isDragMoving) return
+    if (payload.items.length === 0 || isDragMoving) return
+    const groupsToMove = payload.groupIds
+      .map((id) => findGroup(groupTree, id))
+      .filter((group): group is GroupTreeNode => group !== undefined)
+    const booksById = new Map((books ?? []).map((item) => [item.id, item]))
+    const booksToMove = payload.bookIds
+      .map((id) => booksById.get(id))
+      .filter((book): book is Book => book !== undefined)
+
     setIsDragMoving(true)
     try {
-      await library.bookshelf.book.moveBatchToGroup([...bookIds], targetGroupId)
-      if (bookIds.some((id) => selectedIds.has(id))) {
-        clearSelection()
+      const result = await moveShelfItemsToGroup({
+        books: booksToMove,
+        groups: groupsToMove,
+        targetGroupId,
+      })
+      const movedKeys = new Set<BookshelfSelectionKey>([
+        ...result.movedGroupIds.map((id) => `group:${id}` as const),
+        ...result.movedBookIds.map((id) => `book:${id}` as const),
+      ])
+      if (movedKeys.size > 0) {
+        removeFromSelection(movedKeys)
       }
-    } catch {
-      // Error notification handled by global shiro://error stream.
     } finally {
       setIsDragMoving(false)
     }
   }
 
-  const handleDropGroup = async (
-    groupId: string,
-    targetParentId: string | null
-  ) => {
-    if (isDragMoving) return
-    setIsDragMoving(true)
-    try {
-      await library.group.move(groupId, targetParentId)
-    } catch {
-      // Error notification handled by global shiro://error stream.
-    } finally {
-      setIsDragMoving(false)
-    }
-  }
-
-  const { activeDrag, startDrag, consumeDragClick } = useBookshelfDrag({
-    disabled: isBatchDeleting || isDragMoving,
-    onDropBooks: (bookIds, targetGroupId) => {
-      void handleDropBooks(bookIds, targetGroupId)
-    },
-    onDropGroup: (groupId, targetParentId) => {
-      void handleDropGroup(groupId, targetParentId)
+  const {
+    activeDrag,
+    isDragging,
+    overlayState,
+    overlayElRef,
+    pointerPosRef,
+    startDrag,
+    consumeDragClick,
+  } = useBookshelfDrag({
+    disabled: !isDragEnabled || isBatchDeleting || isDragMoving,
+    onDropItems: (payload, targetGroupId) => {
+      void handleDropItems(payload, targetGroupId)
     },
   })
+
+  const buildDragPayload = useCallback(
+    (leadKey: BookshelfSelectionKey): BookshelfDragPayload | null => {
+      const useSelection = selectedKeys.has(leadKey)
+      const rawGroups = useSelection
+        ? selectedGroups
+        : leadKey.startsWith("group:")
+          ? directChildGroups.filter((group) => `group:${group.id}` === leadKey)
+          : EMPTY_GROUPS
+      const rawBooks = useSelection
+        ? selectedBooks
+        : leadKey.startsWith("book:")
+          ? visibleBooks.filter((book) => `book:${book.id}` === leadKey)
+          : EMPTY_BOOKS
+
+      const allItems: DragPreviewItem[] = [
+        ...rawGroups.map((group) => ({
+          kind: "group" as const,
+          id: group.id,
+          title: group.name,
+          coverBookIds:
+            groupSummaries.get(group.id)?.previewBookIds ?? EMPTY_BOOK_IDS,
+        })),
+        ...rawBooks.map((book) => ({
+          kind: "book" as const,
+          id: book.id,
+          title: book.title,
+          coverBookIds: [book.id],
+        })),
+      ]
+      if (allItems.length === 0) return null
+
+      const leadIndex = allItems.findIndex(
+        (item) => `${item.kind}:${item.id}` === leadKey
+      )
+      const items =
+        leadIndex > 0
+          ? [
+              allItems[leadIndex]!,
+              ...allItems.slice(0, leadIndex),
+              ...allItems.slice(leadIndex + 1),
+            ]
+          : allItems
+
+      const summaryLabel =
+        items.length === 1
+          ? items[0]!.title
+          : rawGroups.length === 0
+            ? t("local.group.drag_books_count").replace(
+                "{count}",
+                String(rawBooks.length)
+              )
+            : rawBooks.length === 0
+              ? t("local.group.drag_groups_count").replace(
+                  "{count}",
+                  String(rawGroups.length)
+                )
+              : t("local.group.drag_items_count").replace(
+                  "{count}",
+                  String(items.length)
+                )
+
+      return {
+        items,
+        bookIds: rawBooks.map((book) => book.id),
+        groupIds: rawGroups.map((group) => group.id),
+        bookSourceGroupIds: new Map(
+          rawBooks.map((book) => [book.id, book.group_id])
+        ),
+        groupCurrentParentIds: new Map(
+          rawGroups.map((group) => [group.id, group.parent_id])
+        ),
+        groupDescendantIds: new Set(
+          rawGroups.flatMap((group) => collectGroupSubtreeIds(group))
+        ),
+        summaryLabel,
+      }
+    },
+    [
+      selectedKeys,
+      selectedGroups,
+      selectedBooks,
+      directChildGroups,
+      visibleBooks,
+      groupSummaries,
+      t,
+    ]
+  )
+
+  const gridRef = useRef<HTMLUListElement | null>(null)
+  const layoutSignature = useMemo(
+    () => visibleSelectableItems.map((item) => item.key).join("|"),
+    [visibleSelectableItems]
+  )
+  useBookshelfGridFlip(
+    gridRef,
+    `${activeGroupId ?? ""}:${search}`,
+    layoutSignature,
+    isDragEnabled
+  )
 
   const archiveSubtreeBookIds = useMemo(() => {
     if (!archiveGroupTarget || !books) return []
@@ -476,6 +733,18 @@ export function BookshelfBooks({
 
   const hasCurrentContent =
     directChildGroups.length > 0 || directBooks.length > 0
+
+  const showSelectionBar =
+    isSelectionMode && !(isDragging && activeGroupId !== null)
+
+  const draggedGroupIds = useMemo(
+    () => new Set(activeDrag?.groupIds ?? EMPTY_STRING_LIST),
+    [activeDrag]
+  )
+  const draggedBookIds = useMemo(
+    () => new Set(activeDrag?.bookIds ?? EMPTY_STRING_LIST),
+    [activeDrag]
+  )
 
   const searchSummaryNode = isSearching ? (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -517,25 +786,32 @@ export function BookshelfBooks({
 
   return (
     <PageSection aria-label={t("local.dashboard.bookshelf")}>
-      {isSelectionMode &&
+      {showSelectionBar &&
         headerOverlay &&
         createPortal(
           <BookshelfSelectionBar
-            selectedCount={selectedIds.size}
+            selectedCount={selectedCount}
+            hasSelectedGroups={hasSelectedGroups}
             isAllSelected={isAllSelected}
             disabled={isBatchDeleting}
             onClear={clearSelection}
             onToggleSelectAll={toggleSelectAll}
             onTag={() => setBatchTagOpen(true)}
             onMoveToGroup={() =>
-              setMoveBooksTarget({
+              setMoveItemsTarget({
                 books: selectedBooks,
+                groups: selectedGroups,
                 clearSelectionOnSuccess: true,
               })
             }
             onDelete={() => {
-              if (selectedBookIds.length === 1) {
-                void handleBatchDelete(selectedBookIds)
+              if (selectedGroups.length === 0 && selectedBookIds.length === 1) {
+                void handleBatchDeleteBooks(selectedBookIds)
+              } else if (
+                selectedBooks.length === 0 &&
+                selectedGroups.length === 1
+              ) {
+                setArchiveGroupTarget(selectedGroups[0]!)
               } else {
                 setBatchDeleteOpen(true)
               }
@@ -653,101 +929,117 @@ export function BookshelfBooks({
           }
         />
       ) : (
-        <ul aria-label={t("local.book.list")} className={GRID_CLASS_NAME}>
+        <ul
+          ref={gridRef}
+          aria-label={t("local.book.list")}
+          className={GRID_CLASS_NAME}
+        >
           {!isSearching &&
-            directChildGroups.map((group) => (
-              <GroupCard
-                key={`group:${group.id}`}
-                group={group}
-                summary={groupSummaries.get(group.id) ?? EMPTY_GROUP_SUMMARY}
+            directChildGroups.map((group) => {
+              const groupKey: BookshelfSelectionKey = `group:${group.id}`
+              return (
+                <GroupCard
+                  key={groupKey}
+                  group={group}
+                  summary={groupSummaries.get(group.id) ?? EMPTY_GROUP_SUMMARY}
+                  selected={selectedKeys.has(groupKey)}
+                  isSelectionMode={isSelectionMode}
+                  selectionPreview={
+                    previewRange?.keys.has(groupKey)
+                      ? previewRange.action
+                      : null
+                  }
+                  isDragged={draggedGroupIds.has(group.id)}
+                  enableDropTarget={isDragEnabled}
+                  onToggleSelect={(shiftKey) =>
+                    toggleSelectItem(groupKey, shiftKey)
+                  }
+                  onHoverChange={
+                    isSelectionMode
+                      ? (hovering) => {
+                          if (hovering) setHoveredItemKey(groupKey)
+                          else
+                            setHoveredItemKey((current) =>
+                              current === groupKey ? null : current
+                            )
+                        }
+                      : undefined
+                  }
+                  onOpenGroup={(id) => setActiveGroupId(id)}
+                  onRequestMove={setMoveGroupTarget}
+                  onRequestDissolve={setDissolveGroupTarget}
+                  onRequestArchive={setArchiveGroupTarget}
+                  consumeDragClick={isDragEnabled ? consumeDragClick : undefined}
+                  onDragPointerDown={
+                    isDragEnabled
+                      ? (event) => {
+                          const payload = buildDragPayload(groupKey)
+                          if (payload) startDrag(payload, event)
+                        }
+                      : undefined
+                  }
+                />
+              )
+            })}
+          {visibleBooks.map((book) => {
+            const bookKey: BookshelfSelectionKey = `book:${book.id}`
+            return (
+              <BookCard
+                key={book.id}
+                book={book}
+                selected={selectedKeys.has(bookKey)}
                 isSelectionMode={isSelectionMode}
-                isDragged={
-                  activeDrag?.kind === "group" &&
-                  activeDrag.groupId === group.id
+                selectionPreview={
+                  previewRange?.keys.has(bookKey) ? previewRange.action : null
                 }
-                onOpenGroup={(id) => setActiveGroupId(id)}
-                onRequestMove={setMoveGroupTarget}
-                onRequestDissolve={setDissolveGroupTarget}
-                onRequestArchive={setArchiveGroupTarget}
-                consumeDragClick={consumeDragClick}
-                onDragPointerDown={(event) => {
-                  if (isSelectionMode) return
-                  startDrag(
-                    {
-                      kind: "group",
-                      groupId: group.id,
-                      currentParentId: group.parent_id,
-                      descendantIds: new Set(collectGroupSubtreeIds(group)),
-                      label: group.name,
-                    },
-                    event
-                  )
-                }}
+                isDragged={draggedBookIds.has(book.id)}
+                onToggleSelect={(shiftKey) =>
+                  toggleSelectItem(bookKey, shiftKey)
+                }
+                onHoverChange={
+                  isSelectionMode
+                    ? (hovering) => {
+                        if (hovering) setHoveredItemKey(bookKey)
+                        else
+                          setHoveredItemKey((current) =>
+                            current === bookKey ? null : current
+                          )
+                      }
+                    : undefined
+                }
+                onOpenBook={onOpenBook}
+                onOpenBookInNewWindow={onOpenBookInNewWindow}
+                onBooksArchived={onBooksArchived}
+                onSearchTag={onSearchTag ?? onSearchChange}
+                onMoveToGroup={(targetBook) =>
+                  setMoveItemsTarget({
+                    books: [targetBook],
+                    groups: EMPTY_GROUPS,
+                    clearSelectionOnSuccess: false,
+                  })
+                }
+                onNavigateGroup={(groupId) => setActiveGroupId(groupId)}
+                consumeDragClick={isDragEnabled ? consumeDragClick : undefined}
+                onDragPointerDown={
+                  isDragEnabled
+                    ? (event) => {
+                        const payload = buildDragPayload(bookKey)
+                        if (payload) startDrag(payload, event)
+                      }
+                    : undefined
+                }
               />
-            ))}
-          {visibleBooks.map((book) => (
-            <BookCard
-              key={book.id}
-              book={book}
-              selected={selectedIds.has(book.id)}
-              isSelectionMode={isSelectionMode}
-              selectionPreview={
-                previewRange?.ids.has(book.id) ? previewRange.action : null
-              }
-              isDragged={
-                activeDrag?.kind === "books" &&
-                activeDrag.bookIds.includes(book.id)
-              }
-              onToggleSelect={(shiftKey) => toggleSelectBook(book.id, shiftKey)}
-              onHoverChange={
-                isSelectionMode
-                  ? (hovering) => {
-                      if (hovering) setHoveredBookId(book.id)
-                      else
-                        setHoveredBookId((current) =>
-                          current === book.id ? null : current
-                        )
-                    }
-                  : undefined
-              }
-              onOpenBook={onOpenBook}
-              onOpenBookInNewWindow={onOpenBookInNewWindow}
-              onBooksArchived={onBooksArchived}
-              onSearchTag={onSearchTag ?? onSearchChange}
-              onMoveToGroup={(targetBook) =>
-                setMoveBooksTarget({
-                  books: [targetBook],
-                  clearSelectionOnSuccess: false,
-                })
-              }
-              onNavigateGroup={(groupId) => setActiveGroupId(groupId)}
-              consumeDragClick={consumeDragClick}
-              onDragPointerDown={(event) => {
-                const draggedBooks = selectedIds.has(book.id)
-                  ? selectedBooks
-                  : [book]
-                const label =
-                  draggedBooks.length > 1
-                    ? t("local.group.drag_books_count").replace(
-                        "{count}",
-                        String(draggedBooks.length)
-                      )
-                    : book.title
-                startDrag(
-                  {
-                    kind: "books",
-                    bookIds: draggedBooks.map((item) => item.id),
-                    sourceGroupIds: new Set(
-                      draggedBooks.map((item) => item.group_id)
-                    ),
-                    label,
-                  },
-                  event
-                )
-              }}
-            />
-          ))}
+            )
+          })}
         </ul>
+      )}
+
+      {isDragEnabled && (
+        <BookshelfDragOverlay
+          state={overlayState}
+          overlayElRef={overlayElRef}
+          pointerPosRef={pointerPosRef}
+        />
       )}
 
       <CreateGroupDialog
@@ -765,16 +1057,20 @@ export function BookshelfBooks({
       />
 
       <MoveBooksToGroupDialog
-        books={moveBooksTarget?.books ?? []}
-        open={moveBooksTarget !== null}
+        books={moveItemsTarget?.books ?? EMPTY_BOOKS}
+        groups={moveItemsTarget?.groups ?? EMPTY_GROUPS}
+        open={moveItemsTarget !== null}
         onOpenChange={(open) => {
-          if (!open) setMoveBooksTarget(null)
+          if (!open) setMoveItemsTarget(null)
         }}
         groupTree={groupTree}
-        onSuccess={() => {
-          if (moveBooksTarget?.clearSelectionOnSuccess) {
-            clearSelection()
-          }
+        onItemsMoved={(movedBookIds, movedGroupIds) => {
+          if (!moveItemsTarget?.clearSelectionOnSuccess) return
+          const movedKeys = new Set<BookshelfSelectionKey>([
+            ...movedBookIds.map((id) => `book:${id}` as const),
+            ...movedGroupIds.map((id) => `group:${id}` as const),
+          ])
+          removeFromSelection(movedKeys)
         }}
       />
 
@@ -782,6 +1078,7 @@ export function BookshelfBooks({
         group={dissolveGroupTarget}
         onClose={() => setDissolveGroupTarget(null)}
         onDissolved={(group) => {
+          removeFromSelection(new Set<BookshelfSelectionKey>([`group:${group.id}`]))
           if (group.id === activeGroupId) {
             setActiveGroupId(group.parent_id)
           }
@@ -798,6 +1095,7 @@ export function BookshelfBooks({
         subtreeBookIds={archiveSubtreeBookIds}
         onClose={() => setArchiveGroupTarget(null)}
         onArchived={(group, archivedBookIds) => {
+          removeFromSelection(new Set<BookshelfSelectionKey>([`group:${group.id}`]))
           if (archivedBookIds.length > 0) {
             onBooksArchived?.(archivedBookIds)
           }
@@ -809,13 +1107,17 @@ export function BookshelfBooks({
 
       <BatchBookTagDialog
         bookIds={selectedBookIds}
-        open={batchTagOpen && selectedBookIds.length > 0}
+        open={
+          batchTagOpen &&
+          !hasSelectedGroups &&
+          selectedBookIds.length > 0
+        }
         onOpenChange={setBatchTagOpen}
         onSuccess={clearSelection}
       />
 
       <AlertDialog
-        open={batchDeleteOpen && selectedBookIds.length > 1}
+        open={batchDeleteOpen && selectedCount > 1}
         onOpenChange={(open) => {
           if (!isBatchDeleting) setBatchDeleteOpen(open)
         }}
@@ -823,13 +1125,18 @@ export function BookshelfBooks({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t("local.book.delete_batch_confirm_title")}
+              {t(
+                hasSelectedGroups
+                  ? "local.group.delete_batch_confirm_title"
+                  : "local.book.delete_batch_confirm_title"
+              )}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t("local.book.delete_batch_confirm_description").replace(
-                "{count}",
-                String(selectedBooks.length)
-              )}
+              {t(
+                hasSelectedGroups
+                  ? "local.group.delete_batch_confirm_description"
+                  : "local.book.delete_batch_confirm_description"
+              ).replace("{count}", String(selectedCount))}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -841,10 +1148,10 @@ export function BookshelfBooks({
             </AlertDialogClose>
             <Button
               variant="destructive"
-              disabled={isBatchDeleting || selectedBookIds.length === 0}
+              disabled={isBatchDeleting || selectedCount === 0}
               aria-busy={isBatchDeleting}
               onClick={() => {
-                void handleBatchDelete(selectedBookIds)
+                void handleBatchDeleteSelection()
               }}
             >
               {isBatchDeleting && (
@@ -861,6 +1168,7 @@ export function BookshelfBooks({
 
 function BookshelfSelectionBar({
   selectedCount,
+  hasSelectedGroups,
   isAllSelected,
   disabled,
   onClear,
@@ -870,6 +1178,7 @@ function BookshelfSelectionBar({
   onDelete,
 }: {
   selectedCount: number
+  hasSelectedGroups: boolean
   isAllSelected: boolean
   disabled: boolean
   onClear: () => void
@@ -903,10 +1212,11 @@ function BookshelfSelectionBar({
           <X aria-hidden="true" />
         </Button>
         <span className="truncate text-sm font-semibold tracking-tight tabular-nums sm:text-base">
-          {t("local.book.selected_count").replace(
-            "{count}",
-            String(selectedCount)
-          )}
+          {t(
+            hasSelectedGroups
+              ? "local.group.selected_items_count"
+              : "local.book.selected_count"
+          ).replace("{count}", String(selectedCount))}
         </span>
       </div>
       <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
@@ -922,18 +1232,20 @@ function BookshelfSelectionBar({
           <CheckCheck aria-hidden="true" />
           <span className="hidden sm:inline">{selectAllLabel}</span>
         </Button>
-        <Button
-          type="button"
-          variant="soft"
-          size="sm"
-          disabled={disabled}
-          aria-label={t("local.book.tags")}
-          title={t("local.book.tags")}
-          onClick={onTag}
-        >
-          <Tag aria-hidden="true" />
-          <span className="hidden sm:inline">{t("local.book.tags")}</span>
-        </Button>
+        {!hasSelectedGroups && (
+          <Button
+            type="button"
+            variant="soft"
+            size="sm"
+            disabled={disabled}
+            aria-label={t("local.book.tags")}
+            title={t("local.book.tags")}
+            onClick={onTag}
+          >
+            <Tag aria-hidden="true" />
+            <span className="hidden sm:inline">{t("local.book.tags")}</span>
+          </Button>
+        )}
         <Button
           type="button"
           variant="soft"
@@ -983,7 +1295,8 @@ function hasOpenOverlay(): boolean {
   )
 }
 
-const EMPTY_ID_SET: ReadonlySet<string> = new Set()
+const EMPTY_BOOK_IDS: readonly string[] = []
+const EMPTY_STRING_LIST: readonly string[] = []
 
 const GRID_CLASS_NAME =
   "grid grid-cols-2 gap-x-4 gap-y-6 min-[30rem]:grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] min-[30rem]:gap-x-5 min-[30rem]:gap-y-8 sm:grid-cols-[repeat(auto-fill,minmax(11rem,1fr))]"

@@ -25,9 +25,11 @@ import {
 
 function BookshelfGroupHarness({
   initialSearch = "",
+  enableDrag = true,
   onBooksArchived,
 }: {
   initialSearch?: string
+  enableDrag?: boolean
   onBooksArchived?: (bookIds: readonly string[]) => void
 }) {
   const [headerOverlay, setHeaderOverlay] = useState<HTMLDivElement | null>(
@@ -42,6 +44,7 @@ function BookshelfGroupHarness({
         <BookshelfHeaderTitle
           currentGroupId={currentGroupId}
           onSelectGroup={setCurrentGroupId}
+          enableDropTarget={enableDrag}
         />
         <div ref={setHeaderOverlay} />
         <BookSearch
@@ -53,6 +56,7 @@ function BookshelfGroupHarness({
       <BookshelfBooks
         headerOverlay={headerOverlay}
         search={search}
+        enableDrag={enableDrag}
         onSearchChange={setSearch}
         currentGroupId={currentGroupId}
         onCurrentGroupIdChange={setCurrentGroupId}
@@ -88,6 +92,7 @@ describe("Book Groups Frontend Integration", () => {
     tauriTestHost.attachLibrary(library)
 
     const { user } = renderWithProviders(<BookshelfGroupHarness />, {
+      withRuntime: true,
       withErrorAlerts: true,
     })
 
@@ -232,7 +237,7 @@ describe("Book Groups Frontend Integration", () => {
     // Empty group has 0 cover images, 0 placeholder slots, and no folder icon svg
     expect(emptyCard.querySelectorAll('[data-slot="book-cover"]')).toHaveLength(0)
     expect(emptyCard.querySelectorAll("img")).toHaveLength(0)
-    expect(emptyCard.querySelector("svg")).toBeNull()
+    expect(emptyCard.querySelector('[data-slot="group-cover"] svg')).toBeNull()
 
     // Navigate Literature -> Classic -> back to Literature -> back to Bookshelf
     await user.click(screen.getByRole("heading", { name: "Literature" }))
@@ -995,5 +1000,544 @@ describe("Book Groups Frontend Integration", () => {
     expect(imgs).toHaveLength(2)
     expect(imgs[0]!.getAttribute("src")).toContain("b1")
     expect(imgs[1]!.getAttribute("src")).toContain("b2")
+  })
+
+  it("supports mixed multi-selection (books + groups) and drags all selected items into a group with Explorer-style overlay", async () => {
+    const sub = makeGroupTreeNode({ id: "g-sub", name: "Sub" })
+    const folderA = makeGroupTreeNode({
+      id: "g-a",
+      name: "Folder A",
+      children: [sub],
+    })
+    const folderB = makeGroupTreeNode({ id: "g-b", name: "Folder B" })
+    const b1 = makeBook({ id: "b1", title: "Book One" })
+    const b2 = makeBook({ id: "b2", title: "Book Two" })
+
+    const library = new FakeLibrary()
+      .seedGroups([folderA, folderB])
+      .seedBooks([b1, b2])
+    tauriTestHost.attachLibrary(library)
+
+    const { user } = renderWithProviders(<BookshelfGroupHarness />)
+
+    const cardA = (
+      await screen.findByRole("heading", { name: "Folder A" })
+    ).closest("li")!
+    const cardB = screen
+      .getByRole("heading", { name: "Folder B" })
+      .closest("li")!
+    const bookOneCard = screen
+      .getByRole("heading", { name: "Book One" })
+      .closest("li")!
+
+    // Select Folder A + Book One + Book Two (mixed selection)
+    await user.click(
+      screen.getByRole("button", { name: 'Select group "Folder A"' })
+    )
+    await user.click(screen.getByRole("button", { name: 'Select "Book One"' }))
+    await user.click(screen.getByRole("button", { name: 'Select "Book Two"' }))
+
+    const toolbar = screen.getByRole("toolbar", { name: "Selection actions" })
+    expect(within(toolbar).getByText("3 selected")).toBeInTheDocument()
+    expect(
+      within(toolbar).queryByRole("button", { name: "Tags" })
+    ).not.toBeInTheDocument()
+
+    // Drag Book One (one of the selected items) onto Folder B
+    const restoreHit = stubElementFromPoint(() => cardB)
+    try {
+      fireEvent.pointerDown(bookOneCard, {
+        button: 0,
+        pointerId: 10,
+        pointerType: "mouse",
+        clientX: 10,
+        clientY: 10,
+      })
+      fireEvent.pointerMove(window, {
+        pointerId: 10,
+        clientX: 60,
+        clientY: 60,
+      })
+
+      const overlay = document.querySelector<HTMLElement>(
+        '[data-slot="bookshelf-drag-overlay"]'
+      )!
+      expect(overlay).toBeInTheDocument()
+      expect(overlay).toHaveAttribute("data-drag-phase", "dragging")
+      expect(overlay).toHaveAttribute("data-drop-hover-status", "valid")
+      expect(
+        overlay.querySelector('[data-slot="bookshelf-drag-count"]')
+      ).toHaveTextContent("3")
+      expect(
+        overlay.querySelector('[data-slot="bookshelf-drag-action"]')
+      ).toHaveTextContent('Move to "Folder B"')
+      expect(cardA).toHaveClass("opacity-35")
+      expect(bookOneCard).toHaveClass("opacity-35")
+      expect(cardB).toHaveAttribute("data-drop-active", "true")
+
+      fireEvent.pointerUp(window, {
+        pointerId: 10,
+        clientX: 60,
+        clientY: 60,
+      })
+    } finally {
+      restoreHit()
+    }
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("heading", { name: "Folder A" })
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole("heading", { name: "Book One" })
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole("heading", { name: "Book Two" })
+      ).not.toBeInTheDocument()
+    })
+
+    // Each item moved individually (not merged into a single batch transaction)
+    expect(
+      tauriTestHost.invokeCalls("group_move").map((call) => call.args)
+    ).toEqual([{ id: "g-a", parentId: "g-b" }])
+    expect(
+      tauriTestHost
+        .invokeCalls("books_move_to_group")
+        .map((call) => call.args)
+    ).toEqual([
+      { bookIds: ["b1"], groupId: "g-b" },
+      { bookIds: ["b2"], groupId: "g-b" },
+    ])
+    expect(screen.queryByRole("toolbar")).not.toBeInTheDocument()
+
+    // Enter Folder B and verify all 3 items are inside
+    await user.click(screen.getByRole("heading", { name: "Folder B" }))
+    expect(
+      await screen.findByRole("heading", { name: "Folder A" })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("heading", { name: "Book One" })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("heading", { name: "Book Two" })
+    ).toBeInTheDocument()
+  })
+
+  it("moves mixed items one by one so partial conflicts leave only failing items in place and selected", async () => {
+    const folderA = makeGroupTreeNode({ id: "g-a", name: "Folder A" })
+    const folderB = makeGroupTreeNode({ id: "g-b", name: "Folder B" })
+    const existingInB = makeBook({
+      id: "b-existing",
+      title: "Conflict Book",
+      group_id: "g-b",
+    })
+    const conflicting = makeBook({
+      id: "b-conflict",
+      title: "Conflict Book",
+      group_id: null,
+    })
+    const safeBook = makeBook({
+      id: "b-safe",
+      title: "Safe Book",
+      group_id: null,
+    })
+
+    const library = new FakeLibrary()
+      .seedGroups([folderA, folderB])
+      .seedBooks([existingInB, conflicting, safeBook])
+    tauriTestHost.attachLibrary(library)
+
+    const { user } = renderWithProviders(<BookshelfGroupHarness />, {
+      withRuntime: true,
+      withErrorAlerts: true,
+    })
+
+    const cardA = (
+      await screen.findByRole("heading", { name: "Folder A" })
+    ).closest("li")!
+    const cardB = screen
+      .getByRole("heading", { name: "Folder B" })
+      .closest("li")!
+
+    // Select Folder A + Conflict Book + Safe Book
+    await user.click(
+      screen.getByRole("button", { name: 'Select group "Folder A"' })
+    )
+    await user.click(
+      screen.getByRole("button", { name: 'Select "Conflict Book"' })
+    )
+    await user.click(screen.getByRole("button", { name: 'Select "Safe Book"' }))
+
+    const restoreHit = stubElementFromPoint(() => cardB)
+    try {
+      fireEvent.pointerDown(cardA, {
+        button: 0,
+        pointerId: 11,
+        pointerType: "mouse",
+        clientX: 10,
+        clientY: 10,
+      })
+      fireEvent.pointerMove(window, {
+        pointerId: 11,
+        clientX: 60,
+        clientY: 60,
+      })
+      fireEvent.pointerUp(window, {
+        pointerId: 11,
+        clientX: 60,
+        clientY: 60,
+      })
+    } finally {
+      restoreHit()
+    }
+
+    // Non-conflicting items succeed while conflicting book stays selected and reports error
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("heading", { name: "Folder A" })
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole("heading", { name: "Safe Book" })
+      ).not.toBeInTheDocument()
+    })
+
+    expect(
+      screen.getByRole("heading", { name: "Conflict Book" })
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByText("A book with this title already exists.")
+    ).toBeInTheDocument()
+    const toolbar = screen.getByRole("toolbar", { name: "Selection actions" })
+    expect(within(toolbar).getByText("1 selected")).toBeInTheDocument()
+    expect(library.getBooks().find((b) => b.id === "b-safe")?.group_id).toBe(
+      "g-b"
+    )
+    expect(library.getBooks().find((b) => b.id === "b-conflict")?.group_id).toBeNull()
+    expect(library.getGroups().find((g) => g.id === "g-a")?.parent_id).toBe("g-b")
+  })
+
+  it("shows invalid drop feedback when dragging a group onto itself or its descendant", async () => {
+    const folderA = makeGroupTreeNode({ id: "g-a", name: "Folder A" })
+    const b1 = makeBook({ id: "b1", title: "Book One" })
+    const library = new FakeLibrary().seedGroups([folderA]).seedBooks([b1])
+    tauriTestHost.attachLibrary(library)
+
+    const { user } = renderWithProviders(<BookshelfGroupHarness />)
+    const cardA = (
+      await screen.findByRole("heading", { name: "Folder A" })
+    ).closest("li")!
+    const bookOneCard = screen
+      .getByRole("heading", { name: "Book One" })
+      .closest("li")!
+
+    await user.click(
+      screen.getByRole("button", { name: 'Select group "Folder A"' })
+    )
+    await user.click(screen.getByRole("button", { name: 'Select "Book One"' }))
+
+    const restoreHit = stubElementFromPoint(() => cardA)
+    try {
+      fireEvent.pointerDown(bookOneCard, {
+        button: 0,
+        pointerId: 12,
+        pointerType: "mouse",
+        clientX: 10,
+        clientY: 10,
+      })
+      fireEvent.pointerMove(window, {
+        pointerId: 12,
+        clientX: 40,
+        clientY: 40,
+      })
+
+      expect(cardA).toHaveAttribute("data-drop-invalid", "true")
+      expect(cardA).not.toHaveAttribute("data-drop-active")
+      expect(document.documentElement.dataset["bookshelfDragging"]).toBe(
+        "invalid"
+      )
+      const overlay = document.querySelector<HTMLElement>(
+        '[data-slot="bookshelf-drag-overlay"]'
+      )!
+      expect(overlay).toHaveAttribute(
+        "data-drop-hover-status",
+        "self_or_descendant"
+      )
+      expect(
+        overlay.querySelector('[data-slot="bookshelf-drag-action"]')
+      ).toHaveTextContent("Cannot move into itself")
+
+      fireEvent.pointerUp(window, {
+        pointerId: 12,
+        clientX: 40,
+        clientY: 40,
+      })
+    } finally {
+      restoreHit()
+    }
+
+    expect(tauriTestHost.invokeCalls("group_move")).toHaveLength(0)
+    expect(tauriTestHost.invokeCalls("books_move_to_group")).toHaveLength(0)
+    expect(document.documentElement.dataset["bookshelfDragging"]).toBeUndefined()
+  })
+
+  it("reveals header breadcrumbs during multi-select drag in DesktopApp and allows dropping onto sidebar Bookshelf root", async () => {
+    const sub = makeGroupTreeNode({ id: "g-sub", name: "Subgroup" })
+    const parent = makeGroupTreeNode({
+      id: "g-parent",
+      name: "Parent",
+      children: [sub],
+    })
+    const b1 = makeBook({
+      id: "b1",
+      title: "Nested Book",
+      group_id: "g-parent",
+    })
+    const library = new FakeLibrary().seedGroups([parent]).seedBooks([b1])
+    const { user } = renderDesktopApp({ library })
+
+    await user.click(await screen.findByRole("heading", { name: "Parent" }))
+    expect(
+      await screen.findByRole("heading", { name: "Subgroup" })
+    ).toBeInTheDocument()
+
+    // Select both Subgroup and Nested Book inside Parent -> selection bar replaces header breadcrumbs
+    await user.click(
+      screen.getByRole("button", { name: 'Select group "Subgroup"' })
+    )
+    await user.click(
+      screen.getByRole("button", { name: 'Select "Nested Book"' })
+    )
+    expect(
+      screen.getByRole("toolbar", { name: "Selection actions" })
+    ).toBeInTheDocument()
+
+    const nestedBookCard = screen
+      .getByRole("heading", { name: "Nested Book" })
+      .closest("li")!
+    const sidebarBookshelfBtn = within(
+      document.querySelector('[data-slot="sidebar"]')!
+    ).getByRole("button", { name: "Bookshelf" })
+    expect(sidebarBookshelfBtn).toHaveAttribute("data-drop-group-target", "true")
+
+    let hitMode: "breadcrumb" | "sidebar" = "breadcrumb"
+    const restoreHit = stubElementFromPoint(() => {
+      if (hitMode === "sidebar") return sidebarBookshelfBtn
+      return within(
+        screen.getByRole("navigation", { name: "Group path" })
+      ).getByRole("button", { name: "Bookshelf" })
+    })
+
+    try {
+      fireEvent.pointerDown(nestedBookCard, {
+        button: 0,
+        pointerId: 13,
+        pointerType: "mouse",
+        clientX: 10,
+        clientY: 10,
+      })
+      fireEvent.pointerMove(window, {
+        pointerId: 13,
+        clientX: 30,
+        clientY: 10,
+      })
+
+      // Selection bar hides during active subgroup drag so header breadcrumbs appear
+      expect(
+        screen.queryByRole("toolbar", { name: "Selection actions" })
+      ).not.toBeInTheDocument()
+      const rootBreadcrumb = within(
+        screen.getByRole("navigation", { name: "Group path" })
+      ).getByRole("button", { name: "Bookshelf" })
+      expect(rootBreadcrumb).toHaveAttribute("data-drop-active", "true")
+
+      // Move pointer over sidebar Bookshelf button and drop
+      hitMode = "sidebar"
+      fireEvent.pointerMove(window, {
+        pointerId: 13,
+        clientX: 20,
+        clientY: 120,
+      })
+      expect(sidebarBookshelfBtn).toHaveAttribute("data-drop-active", "true")
+      fireEvent.pointerUp(window, {
+        pointerId: 13,
+        clientX: 20,
+        clientY: 120,
+      })
+    } finally {
+      restoreHit()
+    }
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("heading", { name: "Subgroup" })
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole("heading", { name: "Nested Book" })
+      ).not.toBeInTheDocument()
+    })
+    expect(library.getGroups().find((g) => g.id === "g-sub")?.parent_id).toBeNull()
+    expect(library.getBooks().find((b) => b.id === "b1")?.group_id).toBeNull()
+  })
+
+  it("triggers drop settling animations and prevents native image drag on covers", async () => {
+    const folderA = makeGroupTreeNode({ id: "g-a", name: "Folder A" })
+    const b1 = makeBook({ id: "b1", title: "Book One" })
+    const library = new FakeLibrary().seedGroups([folderA]).seedBooks([b1])
+    tauriTestHost.attachLibrary(library)
+
+    renderWithProviders(<BookshelfGroupHarness />)
+
+    const cardA = (
+      await screen.findByRole("heading", { name: "Folder A" })
+    ).closest("li")!
+    const bookOneCard = screen
+      .getByRole("heading", { name: "Book One" })
+      .closest("li")!
+
+    // Native HTML5 image/card drag is prevented so desktop WebView does not abort pointer drag
+    const img = bookOneCard.querySelector("img")!
+    expect(img).toHaveAttribute("draggable", "false")
+    const dragStartEvent = new Event("dragstart", {
+      bubbles: true,
+      cancelable: true,
+    })
+    bookOneCard.dispatchEvent(dragStartEvent)
+    expect(dragStartEvent.defaultPrevented).toBe(true)
+
+    // Cancel transitions overlay to cancelling settling phase
+    const restoreNoHit = stubElementFromPoint(() => null)
+    try {
+      fireEvent.pointerDown(bookOneCard, {
+        button: 0,
+        pointerId: 14,
+        pointerType: "mouse",
+        clientX: 10,
+        clientY: 10,
+      })
+      fireEvent.pointerMove(window, {
+        pointerId: 14,
+        clientX: 40,
+        clientY: 40,
+      })
+      fireEvent.keyDown(window, { key: "Escape" })
+      const cancelOverlay = document.querySelector<HTMLElement>(
+        '[data-slot="bookshelf-drag-overlay"]'
+      )
+      expect(cancelOverlay).toHaveAttribute("data-drag-phase", "cancelling")
+    } finally {
+      restoreNoHit()
+    }
+
+    // Valid drop sets data-drop-received on target and transitions overlay to dropping phase
+    const restoreHitA = stubElementFromPoint(() => cardA)
+    try {
+      fireEvent.pointerDown(bookOneCard, {
+        button: 0,
+        pointerId: 15,
+        pointerType: "mouse",
+        clientX: 10,
+        clientY: 10,
+      })
+      fireEvent.pointerMove(window, {
+        pointerId: 15,
+        clientX: 50,
+        clientY: 50,
+      })
+      fireEvent.pointerUp(window, {
+        pointerId: 15,
+        clientX: 50,
+        clientY: 50,
+      })
+
+      expect(cardA).toHaveAttribute("data-drop-received", "true")
+      const dropOverlay = document.querySelector<HTMLElement>(
+        '[data-slot="bookshelf-drag-overlay"]'
+      )
+      expect(dropOverlay).toHaveAttribute("data-drag-phase", "dropping")
+    } finally {
+      restoreHitA()
+    }
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("heading", { name: "Book One" })
+      ).not.toBeInTheDocument()
+    })
+  })
+
+  it("completely disables drag-and-drop and drop targets on MobileApp", async () => {
+    const folderA = makeGroupTreeNode({ id: "g-a", name: "Folder A" })
+    const folderB = makeGroupTreeNode({ id: "g-b", name: "Folder B" })
+    const b1 = makeBook({ id: "b1", title: "Mobile Book" })
+    const library = new FakeLibrary()
+      .seedGroups([folderA, folderB])
+      .seedBooks([b1])
+
+    // Even when platform() is left at default (not just android), MobileApp itself disables drag
+    renderMobileApp({ library })
+
+    const cardA = (
+      await screen.findByRole("heading", { name: "Folder A" })
+    ).closest("li")!
+    const cardB = screen
+      .getByRole("heading", { name: "Folder B" })
+      .closest("li")!
+    const bookCard = screen
+      .getByRole("heading", { name: "Mobile Book" })
+      .closest("li")!
+
+    expect(
+      document.querySelectorAll("[data-drop-group-target]")
+    ).toHaveLength(0)
+
+    const restoreHit = stubElementFromPoint(() => cardB)
+    try {
+      fireEvent.pointerDown(bookCard, {
+        button: 0,
+        pointerId: 16,
+        pointerType: "mouse",
+        clientX: 10,
+        clientY: 10,
+      })
+      fireEvent.pointerMove(window, {
+        pointerId: 16,
+        clientX: 60,
+        clientY: 60,
+      })
+      expect(
+        document.querySelector('[data-slot="bookshelf-drag-overlay"]')
+      ).toBeNull()
+      fireEvent.pointerUp(window, {
+        pointerId: 16,
+        clientX: 60,
+        clientY: 60,
+      })
+
+      fireEvent.pointerDown(cardA, {
+        button: 0,
+        pointerId: 17,
+        pointerType: "mouse",
+        clientX: 10,
+        clientY: 10,
+      })
+      fireEvent.pointerMove(window, {
+        pointerId: 17,
+        clientX: 60,
+        clientY: 60,
+      })
+      expect(
+        document.querySelector('[data-slot="bookshelf-drag-overlay"]')
+      ).toBeNull()
+      fireEvent.pointerUp(window, {
+        pointerId: 17,
+        clientX: 60,
+        clientY: 60,
+      })
+    } finally {
+      restoreHit()
+    }
+
+    expect(tauriTestHost.invokeCalls("books_move_to_group")).toHaveLength(0)
+    expect(tauriTestHost.invokeCalls("group_move")).toHaveLength(0)
   })
 })
