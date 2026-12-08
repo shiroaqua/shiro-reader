@@ -1,6 +1,9 @@
 import type { UUID } from "@shiro/ui-shared/lib/types"
 import type { SelectionContext } from "./selection"
-import type { CompiledReaderStyle } from "./settings"
+import type {
+  CompiledReaderStyle,
+  DetectedDocumentSurface,
+} from "./settings"
 
 export type BookFormat = "EPUB" | "PDF"
 
@@ -196,6 +199,9 @@ export interface ReaderEngineEvents {
   onCopySelection?: ((ctx: SelectionContext) => Promise<void>) | undefined
   onKeyCommand: (event: KeyboardEvent) => void
   onSessionChange?: ((sessionId: string) => void) | undefined
+  onDocumentSurfaceChange?:
+    | ((surface: DetectedDocumentSurface | null) => void)
+    | undefined
 }
 
 export interface OpenDocumentParams {

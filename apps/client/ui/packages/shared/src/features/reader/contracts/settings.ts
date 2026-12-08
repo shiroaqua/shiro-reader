@@ -1,9 +1,21 @@
 export type ReaderSurfacePreset =
+  | "default"
   | "paper_light"
   | "sepia_warm"
   | "eye_green"
   | "night_dark"
   | "amoled_black"
+
+export interface DetectedDocumentSurface {
+  readonly hasPublisherBackground: boolean
+  readonly backgroundColorHex: string
+  readonly backgroundImage: string | null
+  readonly backgroundRepeat: string | null
+  readonly backgroundPosition: string | null
+  readonly backgroundSize: string | null
+  readonly isDark: boolean
+  readonly foregroundColorHex: string | null
+}
 
 export type ReaderFontPreset = "sans" | "serif" | "mono"
 

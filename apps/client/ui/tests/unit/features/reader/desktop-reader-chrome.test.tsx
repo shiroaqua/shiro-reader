@@ -676,8 +676,8 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
     render(<DesktopReaderChrome windowId={win.windowId} />)
 
     const viewport = await screen.findByTestId("mock-desktop-viewport")
-    expect(viewport).toHaveAttribute("data-reader-surface", "paper_light")
-    expect(viewport).toHaveAttribute("data-surface-bg", "#fcfcfa")
+    expect(viewport).toHaveAttribute("data-reader-surface", "default")
+    expect(viewport).toHaveAttribute("data-surface-bg", "#ffffff")
 
     const root = document.querySelector<HTMLElement>("[data-reader-root]")!
     expect(root).not.toHaveAttribute("data-dark-surface")

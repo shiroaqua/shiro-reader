@@ -6,7 +6,12 @@ import type {
   RelocationSnapshot,
 } from "@shiro/ui-shared/features/reader/contracts/engine"
 import { TOC_FLAG_EXTERNAL_LINK } from "@shiro/ui-shared/features/reader/contracts/engine"
-import type { CompiledReaderStyle } from "@shiro/ui-shared/features/reader/contracts/settings"
+import type {
+  CompiledReaderStyle,
+  DetectedDocumentSurface,
+} from "@shiro/ui-shared/features/reader/contracts/settings"
+import { getDefaultReaderProfile } from "@shiro/ui-shared/features/reader/settings/defaults"
+import { compileReaderStyle } from "@shiro/ui-shared/features/reader/settings/style-compiler"
 import {
   collapseUnicodeWhitespace,
   computeActiveTocIndex,
@@ -1255,6 +1260,173 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
     expect(footnotes[0]?.kind).toBe("footnote")
     expect(footnotes[0]?.text).toContain("Footnote body text.")
     expect(footnotes[0]?.html).not.toContain("backlink")
+
+    await instance.destroy()
+  })
+
+  it("detects EPUB surface in default theme, preserves descendant inline backgrounds, syncs iframe color-scheme, and round-trips preset <-> default without losing detected surface", async () => {
+    const baseBridge = createMockReaderBridge()
+    const view = createFakeView()
+
+    const attachFakeFrame = (doc: Document, frame: HTMLIFrameElement) => {
+      Object.defineProperty(doc, "defaultView", {
+        value: {
+          frameElement: frame,
+          getComputedStyle: (el: Element) => getComputedStyle(el),
+          getSelection: () => null,
+        },
+        configurable: true,
+      })
+    }
+
+    const solidDoc = new DOMParser().parseFromString(
+      `<?xml version="1.0" encoding="utf-8"?>
+      <html xmlns="http://www.w3.org/1999/xhtml" style="background: #ffffff !important;">
+        <body style="background-color: #e4decc !important; color: #2b2620;">
+          <p id="callout" style="background-color: rgb(123, 190, 238) !important; margin-top: 6px;">Note</p>
+        </body>
+      </html>`,
+      "application/xhtml+xml"
+    )
+    const solidFrame = document.createElement("iframe")
+    attachFakeFrame(solidDoc, solidFrame)
+
+    const texturedDarkDoc = new DOMParser().parseFromString(
+      `<?xml version="1.0" encoding="utf-8"?>
+      <html xmlns="http://www.w3.org/1999/xhtml">
+        <body style="background-color: #16181d; background-image: url('blob:http://localhost/dark-tex'); color: #e2e8f0;">
+          <p id="dark-p">Dark textured</p>
+        </body>
+      </html>`,
+      "application/xhtml+xml"
+    )
+    const texturedFrame = document.createElement("iframe")
+    attachFakeFrame(texturedDarkDoc, texturedFrame)
+
+    const book = {
+      transformTarget: new EventTarget(),
+      metadata: { title: "Default Surface Book", language: "en" },
+      dir: "ltr" as const,
+      rendition: { layout: "reflowable" as const },
+      toc: [],
+      sections: [
+        { id: "OEBPS/ch0.xhtml", size: 100, cfi: "/6/2!", linear: null },
+        { id: "OEBPS/ch1.xhtml", size: 100, cfi: "/6/4!", linear: null },
+      ],
+      resolveHref: () => ({ index: 0, anchor: () => 0 }),
+      isExternal: () => false,
+      destroy: vi.fn(),
+    }
+
+    const engine = new FoliateEpubEngine({
+      bridge: baseBridge,
+      loadModules: async () => ({
+        View: FakeViewCtor as never,
+        EPUB: class {
+          async init() {
+            return book
+          }
+        } as never,
+      }),
+      createView: () => view as never,
+    })
+
+    const baseProfile = getDefaultReaderProfile(false)
+    const defaultStyle = compileReaderStyle(
+      baseProfile,
+      [],
+      "shiro-font://localhost/font/",
+      false,
+      1024
+    )
+    const sepiaStyle = compileReaderStyle(
+      { ...baseProfile, appearance: { surface: "sepia_warm" } },
+      [],
+      "shiro-font://localhost/font/",
+      false,
+      1024
+    )
+    const nightStyle = compileReaderStyle(
+      { ...baseProfile, appearance: { surface: "night_dark" } },
+      [],
+      "shiro-font://localhost/font/",
+      false,
+      1024
+    )
+
+    const detectedEvents: Array<DetectedDocumentSurface | null> = []
+    const instance = await engine.open({
+      tabId: "tab-default-surface",
+      bookId: "book-default-surface",
+      bookHash: "e".repeat(64),
+      fallbackTitle: "Default Surface Book",
+      preloadedNavigation: null,
+      initialLocator: undefined,
+      initialStyle: defaultStyle,
+      container: document.createElement("div"),
+      events: {
+        onRelocate: () => {},
+        onSelectionChange: () => {},
+        onViewportTap: () => {},
+        onExternalLink: () => {},
+        onKeyCommand: () => {},
+        onDocumentSurfaceChange: (s) => detectedEvents.push(s),
+      },
+    })
+
+    view.renderer.docs = [{ index: 0, doc: solidDoc }]
+    view.dispatchEvent(
+      new CustomEvent("load", { detail: { doc: solidDoc, index: 0 } })
+    )
+
+    expect(detectedEvents.at(-1)).toMatchObject({
+      hasPublisherBackground: true,
+      backgroundColorHex: "#e4decc",
+      backgroundImage: null,
+      isDark: false,
+      foregroundColorHex: "#2b2620",
+    })
+    expect(solidFrame.style.backgroundColor).toBe("rgb(228, 222, 204)")
+    expect(solidFrame.style.colorScheme).toBe("light")
+    expect(solidDoc.documentElement.style.colorScheme).toBe("light")
+    expect(solidDoc.documentElement.style.getPropertyValue("background")).toBe("")
+    expect(solidDoc.body.style.getPropertyValue("background-color")).toBe("")
+    const callout = solidDoc.getElementById("callout") as HTMLElement
+    expect(callout.style.backgroundColor).toBe("rgb(123, 190, 238)")
+
+    // Switch default -> sepia_warm -> default -> night_dark -> default
+    instance.applyStyle(sepiaStyle)
+    expect(solidFrame.style.backgroundColor).toBe("rgb(246, 239, 226)")
+    expect(callout.style.backgroundColor).toBe("")
+
+    instance.applyStyle(defaultStyle)
+    expect(solidFrame.style.backgroundColor).toBe("rgb(228, 222, 204)")
+    expect(callout.style.backgroundColor).toBe("rgb(123, 190, 238)")
+
+    instance.applyStyle(nightStyle)
+    expect(solidFrame.style.backgroundColor).toBe("rgb(28, 29, 33)")
+    expect(solidFrame.style.colorScheme).toBe("dark")
+    expect(callout.style.backgroundColor).toBe("")
+
+    instance.applyStyle(defaultStyle)
+    expect(solidFrame.style.backgroundColor).toBe("rgb(228, 222, 204)")
+    expect(solidFrame.style.colorScheme).toBe("light")
+    expect(callout.style.backgroundColor).toBe("rgb(123, 190, 238)")
+
+    // Textured dark chapter makes iframe transparent with matching dark color-scheme
+    view.renderer.docs = [{ index: 1, doc: texturedDarkDoc }]
+    view.dispatchEvent(
+      new CustomEvent("load", { detail: { doc: texturedDarkDoc, index: 1 } })
+    )
+    expect(detectedEvents.at(-1)).toMatchObject({
+      hasPublisherBackground: true,
+      backgroundColorHex: "#16181d",
+      backgroundImage: 'url("blob:http://localhost/dark-tex")',
+      isDark: true,
+    })
+    expect(texturedFrame.style.backgroundColor).toBe("transparent")
+    expect(texturedFrame.style.colorScheme).toBe("dark")
+    expect(texturedDarkDoc.documentElement.style.colorScheme).toBe("dark")
 
     await instance.destroy()
   })

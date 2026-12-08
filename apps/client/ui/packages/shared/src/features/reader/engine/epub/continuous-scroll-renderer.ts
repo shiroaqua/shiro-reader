@@ -1,6 +1,15 @@
 import { Overlayer } from "foliate-js/overlayer.js"
 import type { EPUB, EpubSection } from "foliate-js/epub.js"
-import type { CompiledReaderStyle } from "../../contracts/settings"
+import type {
+  CompiledReaderStyle,
+  DetectedDocumentSurface,
+} from "../../contracts/settings"
+import {
+  applySurfaceBackgroundToElement,
+  getOrDetectDocumentSurface,
+  snapshotPublisherInlineBackgrounds,
+  syncPublisherInlineBackgrounds,
+} from "./document-surface"
 import { measureTargetVerticalBounds } from "./overlayer-renderer"
 
 export interface ContinuousScrollRelocateDetail {
@@ -48,6 +57,7 @@ interface MountedContinuousSlot {
   readonly controller: AbortController
   readonly resizeObserver: ResizeObserver | null
   readonly isSvgRoot: boolean
+  readonly detectedSurface: DetectedDocumentSurface
   isVerticalWriting: boolean
   verticalMode: "horizontal-tb" | "vertical-rl" | "vertical-lr"
   initializedVerticalScroll: boolean
@@ -402,8 +412,6 @@ export class ContinuousScrollRenderer {
   applyLayout(style: CompiledReaderStyle): void {
     this.currentStyle = style
     for (const slot of this.slots) {
-      slot.iframe.style.backgroundColor = style.surfaceBackgroundHex
-      slot.iframe.style.colorScheme = style.isDarkSurface ? "dark" : "light"
       this.applyDocStyles(slot)
       this.syncSlotHeight(slot)
     }
@@ -626,10 +634,38 @@ export class ContinuousScrollRenderer {
     slot.verticalPaddingPx = verticalPaddingPx
     slot.wrapper.style.paddingBlock = `${verticalPaddingPx}px`
 
+    const isDefaultSurface = this.currentStyle.surface === "default"
+    const surface = slot.detectedSurface
+    const scheme = isDefaultSurface
+      ? surface.isDark
+        ? "dark"
+        : "light"
+      : this.currentStyle.isDarkSurface
+        ? "dark"
+        : "light"
+    const bodyBgColor = isDefaultSurface
+      ? surface.backgroundImage
+        ? "transparent"
+        : surface.backgroundColorHex
+      : this.currentStyle.surfaceBackgroundHex
+
+    applySurfaceBackgroundToElement(
+      slot.wrapper,
+      isDefaultSurface ? surface : null
+    )
+    slot.iframe.style.backgroundColor = bodyBgColor
+    slot.iframe.style.colorScheme = scheme
+
     const maxInline = attrs.maxInlineSize || "760px"
     slot.styleEl.textContent = slot.isSvgRoot
       ? this.currentStyle.chapterCss
       : `${MEDIA_CONTAINMENT_CSS}\n${this.currentStyle.chapterCss}`
+
+    syncPublisherInlineBackgrounds(
+      doc,
+      isDefaultSurface ? "default" : "override",
+      { preserveBodyBackground: true }
+    )
 
     const writingMode = slot.isSvgRoot
       ? "horizontal-tb"
@@ -645,6 +681,7 @@ export class ContinuousScrollRenderer {
       slot.wrapper.style.overflowX = "auto"
       slot.wrapper.style.overflowY = "hidden"
       if (doc.documentElement && hasCssStyle(doc.documentElement)) {
+        doc.documentElement.style.colorScheme = isDefaultSurface ? scheme : ""
         setStylesImportant(doc.documentElement, {
           "box-sizing": "border-box",
           padding: "0",
@@ -659,7 +696,7 @@ export class ContinuousScrollRenderer {
           "max-width": "none",
           height: `${targetHeight}px`,
           margin: "0",
-          "background-color": this.currentStyle.surfaceBackgroundHex,
+          "background-color": bodyBgColor,
           "background-image": "none",
         })
       }
@@ -671,6 +708,7 @@ export class ContinuousScrollRenderer {
     slot.iframe.style.width = "100%"
 
     if (doc.documentElement && hasCssStyle(doc.documentElement)) {
+      doc.documentElement.style.colorScheme = isDefaultSurface ? scheme : ""
       setStylesImportant(doc.documentElement, {
         "box-sizing": "border-box",
         padding: "0",
@@ -684,7 +722,7 @@ export class ContinuousScrollRenderer {
       setStylesImportant(doc.body, {
         "max-width": maxInline,
         margin: "0 auto",
-        "background-color": this.currentStyle.surfaceBackgroundHex,
+        "background-color": bodyBgColor,
         "background-image": "none",
       })
       for (const mediaEl of Array.from(
@@ -875,7 +913,10 @@ export class ContinuousScrollRenderer {
       width: "100%",
       height: "0px",
       overflow: "hidden",
-      backgroundColor: this.currentStyle.surfaceBackgroundHex,
+      backgroundColor:
+        this.currentStyle.surface === "default"
+          ? "transparent"
+          : this.currentStyle.surfaceBackgroundHex,
       colorScheme: this.currentStyle.isDarkSurface ? "dark" : "light",
     })
     wrapper.appendChild(iframe)
@@ -914,6 +955,11 @@ export class ContinuousScrollRenderer {
         section.unload?.()
         return null
       }
+
+      const detectedSurface = getOrDetectDocumentSurface(doc, {
+        isFixedLayout: false,
+      })
+      snapshotPublisherInlineBackgrounds(doc)
 
       const isSvgRoot =
         doc.documentElement?.namespaceURI === "http://www.w3.org/2000/svg"
@@ -964,6 +1010,7 @@ export class ContinuousScrollRenderer {
         controller: slotController,
         resizeObserver: null,
         isSvgRoot,
+        detectedSurface,
         isVerticalWriting: false,
         verticalMode: "horizontal-tb",
         initializedVerticalScroll: false,

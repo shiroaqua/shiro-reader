@@ -33,6 +33,7 @@ import { TOC_FLAG_EXTERNAL_LINK } from "../../contracts/engine"
 import type {
   CompiledFontFace,
   CompiledReaderStyle,
+  DetectedDocumentSurface,
   ReaderFlowMode,
 } from "../../contracts/settings"
 import { loadSharedCustomFontBuffer } from "../../settings/reader-settings-store"
@@ -45,6 +46,12 @@ import {
   ContinuousScrollRenderer,
   type ContinuousScrollRendererOptions,
 } from "./continuous-scroll-renderer"
+import {
+  DEFAULT_DOCUMENT_SURFACE,
+  areDetectedDocumentSurfacesEqual,
+  getOrDetectDocumentSurface,
+  syncPublisherInlineBackgrounds,
+} from "./document-surface"
 import { EpubIpcLoader } from "./epub-ipc-loader"
 import {
   extractFootnotePayload,
@@ -647,58 +654,43 @@ function findFirstLinearIndex(sections: readonly EpubSection[]): number {
   return first >= 0 ? first : 0
 }
 
-const PRESERVED_BACKGROUND_SELECTOR =
-  "img, picture, video, canvas, svg, svg *, hr, pre, code, kbd, samp, mark"
-
-function clearElementInlineBackground(el: Element | null | undefined): void {
-  if (!el) return
-  if (typeof el.removeAttribute === "function") {
-    el.removeAttribute("bgcolor")
-    el.removeAttribute("background")
-  }
-  const styled = el as Element & { style?: CSSStyleDeclaration }
-  const style = styled.style
-  if (!style || typeof style.removeProperty !== "function") return
-  style.removeProperty("background")
-  style.removeProperty("background-color")
-  style.removeProperty("background-image")
-}
-
-function clearPublisherInlineBackgrounds(
-  doc: Document,
-  options?: { readonly preserveBodyBackground?: boolean }
-): void {
-  clearElementInlineBackground(doc.documentElement)
-  if (!options?.preserveBodyBackground) {
-    clearElementInlineBackground(doc.body)
-  }
-  const styledDescendants = doc.body?.querySelectorAll(
-    "[style], [bgcolor], [background]"
-  )
-  if (!styledDescendants) return
-  for (const el of Array.from(styledDescendants)) {
-    if (
-      typeof el.matches === "function" &&
-      el.matches(PRESERVED_BACKGROUND_SELECTOR)
-    ) {
-      continue
-    }
-    clearElementInlineBackground(el)
-  }
-}
-
 function syncDocFrameSurface(
   doc: Document,
-  style: CompiledReaderStyle
+  style: CompiledReaderStyle,
+  detectedSurface: DetectedDocumentSurface | null
 ): void {
   const frameEl = doc.defaultView?.frameElement as
     | (Element & { style?: CSSStyleDeclaration })
     | null
     | undefined
   const frameStyle = frameEl?.style
-  if (!frameStyle || typeof frameStyle.setProperty !== "function") return
-  frameStyle.backgroundColor = style.surfaceBackgroundHex
-  frameStyle.colorScheme = style.isDarkSurface ? "dark" : "light"
+  const rootStyle = (
+    doc.documentElement as (Element & { style?: CSSStyleDeclaration }) | null
+  )?.style
+
+  if (style.surface === "default") {
+    const effective = detectedSurface ?? DEFAULT_DOCUMENT_SURFACE
+    const scheme = effective.isDark ? "dark" : "light"
+    if (frameStyle && typeof frameStyle.setProperty === "function") {
+      frameStyle.backgroundColor = effective.backgroundImage
+        ? "transparent"
+        : effective.backgroundColorHex
+      frameStyle.colorScheme = scheme
+    }
+    if (rootStyle && typeof rootStyle.setProperty === "function") {
+      rootStyle.colorScheme = scheme
+    }
+    return
+  }
+
+  const scheme = style.isDarkSurface ? "dark" : "light"
+  if (frameStyle && typeof frameStyle.setProperty === "function") {
+    frameStyle.backgroundColor = style.surfaceBackgroundHex
+    frameStyle.colorScheme = scheme
+  }
+  if (rootStyle && typeof rootStyle.setProperty === "function") {
+    rootStyle.colorScheme = ""
+  }
 }
 
 function hydrateBackendExternalTocUrls(
@@ -944,6 +936,10 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
       })()
 
       const mountedDocs = new Map<number, Document>()
+      const detectedSurfacesBySection = new Map<
+        number,
+        DetectedDocumentSurface
+      >()
       const docInjectedFonts = new WeakMap<
         Document,
         Map<string, { readonly fontFace: FontFace; readonly rawFamily: string }>
@@ -951,6 +947,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
       const docPendingFonts = new WeakMap<Document, Set<string>>()
       let currentStyle: CompiledReaderStyle = params.initialStyle
       let lastAppliedChapterCss: string | null = null
+      let lastEmittedSurface: DetectedDocumentSurface | null = null
       let lastEmittedRelocation: RelocationSnapshot | null = null
       let lastRendererFraction: {
         readonly index: number
@@ -1276,16 +1273,58 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         return true
       }
 
+      const emitActiveDocumentSurface = (sectionIndex?: number): void => {
+        if (destroyed) return
+        const targetIndex = sectionIndex ?? currentSectionIndex
+        const nextSurface =
+          detectedSurfacesBySection.get(targetIndex) ??
+          (detectedSurfacesBySection.size === 1
+            ? (detectedSurfacesBySection.values().next().value ?? null)
+            : null)
+        if (
+          nextSurface !== null &&
+          !areDetectedDocumentSurfacesEqual(nextSurface, lastEmittedSurface)
+        ) {
+          lastEmittedSurface = nextSurface
+          params.events.onDocumentSurfaceChange?.(nextSurface)
+        }
+      }
+
       const attachMountedSection = (index: number, doc: Document): void => {
         const isSectionFixed =
           isFixedLayout || prePaginatedSectionIndices.has(index)
+        const detected = getOrDetectDocumentSurface(doc, {
+          isFixedLayout: isSectionFixed,
+        })
+        detectedSurfacesBySection.set(index, detected)
         if (!isSectionFixed) {
-          clearPublisherInlineBackgrounds(doc, {
-            preserveBodyBackground: continuousRenderer !== null,
-          })
-          syncDocFrameSurface(doc, currentStyle)
+          syncPublisherInlineBackgrounds(
+            doc,
+            currentStyle.surface === "default" ? "default" : "override",
+            {
+              preserveBodyBackground: continuousRenderer !== null,
+            }
+          )
+          if (continuousRenderer === null) {
+            syncDocFrameSurface(doc, currentStyle, detected)
+          }
         }
         mountedDocs.set(index, doc)
+        if (continuousRenderer === null) {
+          if (!isSectionFixed) {
+            emitActiveDocumentSurface(index)
+          } else if (
+            lastEmittedSurface === null ||
+            index === currentSectionIndex
+          ) {
+            emitActiveDocumentSurface(index)
+          }
+        } else if (
+          index === currentSectionIndex ||
+          lastEmittedSurface === null
+        ) {
+          emitActiveDocumentSurface(index)
+        }
         abortSectionSelectionListener(index)
         if (isFixedLayout) {
           const sectionSelectionController = new AbortController()
@@ -1340,6 +1379,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
 
       const detachMountedSection = (index: number): void => {
         mountedDocs.delete(index)
+        detectedSurfacesBySection.delete(index)
         overlayRegistry.unmountSection(index)
         abortSectionSelectionListener(index)
         observer.detachSection(index)
@@ -1422,6 +1462,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
           observer.handleRelocate()
         }
         lastEmittedRelocation = emittedSnapshot
+        emitActiveDocumentSurface(sectionIndex)
         params.events.onRelocate(emittedSnapshot)
       }
 
@@ -1748,6 +1789,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         if (continuousRenderer) {
           lastAppliedChapterCss = style.chapterCss
           continuousRenderer.applyLayout(style)
+          emitActiveDocumentSurface()
           if (style.customFontFace && style.usesFontFaceFallback) {
             for (const doc of mountedDocs.values()) {
               void ensureDocCustomFont(doc, style.customFontFace)
@@ -1770,9 +1812,19 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         overlayRegistry.redrawFallbackOverlayers()
         for (const [idx, doc] of mountedDocs.entries()) {
           if (!(isFixedLayout || prePaginatedSectionIndices.has(idx))) {
-            syncDocFrameSurface(doc, style)
+            syncPublisherInlineBackgrounds(
+              doc,
+              style.surface === "default" ? "default" : "override",
+              { preserveBodyBackground: false }
+            )
+            syncDocFrameSurface(
+              doc,
+              style,
+              detectedSurfacesBySection.get(idx) ?? null
+            )
           }
         }
+        emitActiveDocumentSurface()
         if (style.customFontFace && style.usesFontFaceFallback) {
           for (const doc of mountedDocs.values()) {
             void ensureDocCustomFont(doc, style.customFontFace)
@@ -2097,6 +2149,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
           observer.dispose()
           bridge.dispose()
           mountedDocs.clear()
+          detectedSurfacesBySection.clear()
           try {
             continuousRenderer?.destroy()
           } catch {

@@ -138,6 +138,11 @@ describe("ReaderSettingsPanel", () => {
     expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
       /^(Theme|阅读主题)$/i
     )
+    const defaultThemeBtn = screen.getByRole("button", {
+      name: /Default|默认/i,
+    })
+    expect(defaultThemeBtn).toBeInTheDocument()
+    expect(defaultThemeBtn).toHaveAttribute("aria-pressed", "true")
     expect(
       screen.getByRole("button", { name: /Paper Light|纯净纸白/i })
     ).toBeInTheDocument()

@@ -11,6 +11,10 @@ import type {
   FootnotePayload,
   ReaderDocumentInstance,
 } from "@shiro/ui-shared/features/reader/contracts/engine"
+import type {
+  DetectedDocumentSurface,
+  ReaderSurfacePreset,
+} from "@shiro/ui-shared/features/reader/contracts/settings"
 import { readerEngineRegistry } from "@shiro/ui-shared/features/reader/engine/engine-registry"
 import { UnsupportedFormatError } from "@shiro/ui-shared/features/reader/engine/unsupported-pdf-engine"
 import { getDefaultReaderProfile } from "@shiro/ui-shared/features/reader/settings/defaults"
@@ -23,9 +27,10 @@ import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
 import { makeCommandErrorPayload } from "../../../support/builders"
 import { createMockReaderBridge } from "../../../support/fake-reader"
 
-function makeCompiledStyle() {
+function makeCompiledStyle(surface: ReaderSurfacePreset = "default") {
+  const base = getDefaultReaderProfile(false)
   return compileReaderStyle(
-    getDefaultReaderProfile(false),
+    { ...base, appearance: { surface } },
     [],
     "shiro-font://localhost/font/",
     false,
@@ -554,5 +559,93 @@ describe("input-commands and ReaderViewport states", () => {
     expect(screen.getByTestId("reader-footnote-popover")).toBeInTheDocument()
     fireEvent.keyDown(document, { key: "Escape" })
     expect(screen.queryByTestId("reader-footnote-popover")).not.toBeInTheDocument()
+  })
+
+  it("unifies detected EPUB surface across ReaderViewport in default mode, respects inheritOuterSurfaceBackground, and ignores detected surface for explicit presets", async () => {
+    let emitSurface: ((surface: DetectedDocumentSurface | null) => void) | undefined
+    vi.spyOn(readerEngineRegistry, "open").mockImplementation(
+      async (_format, params) => {
+        emitSurface = params.events.onDocumentSurfaceChange
+        return makeFakeInstance("Surface Viewport Book")
+      }
+    )
+
+    const onSurfaceChange = vi.fn()
+    const { rerender } = render(
+      <ReaderViewport
+        tabId="vp-surf"
+        bookId="book-surf"
+        bookHash={"a".repeat(64)}
+        format="EPUB"
+        title="Surface Viewport Book"
+        compiledStyle={makeCompiledStyle("default")}
+        onDocumentSurfaceChange={onSurfaceChange}
+      />
+    )
+
+    const root = document.querySelector<HTMLElement>("[data-reader-root]")!
+    expect(root).toHaveAttribute("data-reader-surface", "default")
+    expect(root).toHaveAttribute("data-dark-surface", "false")
+    expect(root.style.backgroundColor).toBe("rgb(255, 255, 255)")
+
+    await waitFor(() => {
+      expect(emitSurface).toBeDefined()
+    })
+
+    const darkTexturedSurface: DetectedDocumentSurface = {
+      hasPublisherBackground: true,
+      backgroundColorHex: "#15171c",
+      backgroundImage: 'url("blob:http://localhost/paper-bg")',
+      backgroundRepeat: "repeat",
+      backgroundPosition: "center top",
+      backgroundSize: "auto",
+      isDark: true,
+      foregroundColorHex: "#e2e8f0",
+    }
+
+    act(() => {
+      emitSurface?.(darkTexturedSurface)
+    })
+
+    expect(onSurfaceChange).toHaveBeenLastCalledWith(darkTexturedSurface)
+    expect(root).toHaveAttribute("data-dark-surface", "true")
+    expect(root.style.colorScheme).toBe("dark")
+    expect(root.style.backgroundColor).toBe("rgb(21, 23, 28)")
+    expect(root.style.backgroundImage).toContain("blob:http://localhost/paper-bg")
+
+    // When inheritOuterSurfaceBackground=true with backgroundImage, viewport goes transparent to avoid tiling seam
+    rerender(
+      <ReaderViewport
+        tabId="vp-surf"
+        bookId="book-surf"
+        bookHash={"a".repeat(64)}
+        format="EPUB"
+        title="Surface Viewport Book"
+        compiledStyle={makeCompiledStyle("default")}
+        inheritOuterSurfaceBackground={true}
+        onDocumentSurfaceChange={onSurfaceChange}
+      />
+    )
+    expect(root.style.backgroundColor).toBe("transparent")
+    expect(root.style.backgroundImage).toBe("")
+
+    // Switching to explicit preset sepia_warm overrides detected EPUB surface completely
+    rerender(
+      <ReaderViewport
+        tabId="vp-surf"
+        bookId="book-surf"
+        bookHash={"a".repeat(64)}
+        format="EPUB"
+        title="Surface Viewport Book"
+        compiledStyle={makeCompiledStyle("sepia_warm")}
+        inheritOuterSurfaceBackground={true}
+        onDocumentSurfaceChange={onSurfaceChange}
+      />
+    )
+    expect(root).toHaveAttribute("data-reader-surface", "sepia_warm")
+    expect(root).toHaveAttribute("data-dark-surface", "false")
+    expect(root.style.colorScheme).toBe("light")
+    expect(root.style.backgroundColor).toBe("rgb(246, 239, 226)")
+    expect(root.style.backgroundImage).toBe("")
   })
 })

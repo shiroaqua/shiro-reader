@@ -19,16 +19,19 @@ import {
   updateGlobalReaderField,
 } from "@shiro/ui-shared/features/reader/settings/reader-settings-store"
 import {
+  SHIRO_READER_STYLE_MARKER,
   compileReaderStyle,
   escapeCssString,
   escapeCssUrl,
+  resolveEffectiveViewportSurface,
 } from "@shiro/ui-shared/features/reader/settings/style-compiler"
 
 describe("StyleCompiler and reader settings store", () => {
-  it("compiles complete CSS variables for all 5 independent presets and defaults to paper_light", () => {
+  it("compiles complete CSS variables for all 6 independent presets and defaults to default", () => {
     const base = getDefaultReaderProfile(false)
-    expect(base.appearance.surface).toBe("paper_light")
+    expect(base.appearance.surface).toBe("default")
     expect(READER_SURFACE_PRESETS).toEqual([
+      "default",
       "paper_light",
       "sepia_warm",
       "eye_green",
@@ -50,9 +53,18 @@ describe("StyleCompiler and reader settings store", () => {
       expect(compiled.viewportCssVars["--reader-border"]).toBeTruthy()
       expect(compiled.viewportCssVars["--reader-selection-bg"]).toBeTruthy()
       expect(compiled.viewportCssVars["--reader-selection-fg"]).toBeTruthy()
-      expect(compiled.chapterCss).toContain(
-        `::selection {\n  background-color: ${compiled.viewportCssVars["--reader-selection-bg"]};\n  color: ${compiled.viewportCssVars["--reader-selection-fg"]};`
-      )
+      if (preset === "default") {
+        expect(compiled.isDarkSurface).toBe(false)
+        expect(compiled.surfaceBackgroundHex).toBe("#ffffff")
+        expect(compiled.chapterCss).toContain(SHIRO_READER_STYLE_MARKER)
+        expect(compiled.chapterCss).toContain("--theme-bg-color: transparent;")
+        expect(compiled.chapterCss).toContain(":where(::selection)")
+        expect(compiled.chapterCss).not.toContain("color-scheme:")
+      } else {
+        expect(compiled.chapterCss).toContain(
+          `::selection {\n  background-color: ${compiled.viewportCssVars["--reader-selection-bg"]};\n  color: ${compiled.viewportCssVars["--reader-selection-fg"]};`
+        )
+      }
       if (preset === "night_dark" || preset === "amoled_black") {
         expect(compiled.isDarkSurface).toBe(true)
         expect(compiled.chapterCss).toContain("color-scheme: dark")
@@ -778,5 +790,120 @@ describe("StyleCompiler and reader settings store", () => {
       styleEl.remove()
       container.remove()
     }
+  })
+
+  it("preserves publisher descendant styles/colors in default theme, yields :where(:root) color to EPUB rules, and resolves effective viewport surface", () => {
+    const base = getDefaultReaderProfile(false)
+    const defaultReflow = compileReaderStyle(
+      { ...base, appearance: { surface: "default" } },
+      [],
+      "shiro-font://localhost/font/",
+      false,
+      1024
+    )
+    expect(defaultReflow.chapterCss).toContain(SHIRO_READER_STYLE_MARKER)
+    expect(defaultReflow.chapterCss).toContain("--theme-bg-color: transparent;")
+    expect(defaultReflow.chapterCss).toContain(":where(:root) {\n  color: #1f1f1d;\n}")
+    expect(defaultReflow.chapterCss).toContain("background-color: transparent !important;")
+    expect(defaultReflow.chapterCss).not.toContain("body *:not(")
+    expect(defaultReflow.chapterCss).not.toContain(":where(pre, code, kbd, samp) {\n  background-color:")
+    expect(defaultReflow.chapterCss).not.toContain(":where(mark) {\n  background-color:")
+    expect(defaultReflow.chapterCss).toContain(":where(::selection)")
+
+    const defaultFxl = compileReaderStyle(
+      { ...base, appearance: { surface: "default" } },
+      [],
+      "shiro-font://localhost/font/",
+      false,
+      1024,
+      { isFixedLayout: true }
+    )
+    expect(defaultFxl.chapterCss).not.toContain("background-color: transparent !important;")
+
+    const publisherStyleEl = document.createElement("style")
+    publisherStyleEl.textContent = `
+      body { color: rgb(58, 47, 35); }
+      .title1 { background: #e4decc !important; }
+      p span { background: rgb(123, 190, 238); }
+      blockquote { background: #f9f0c9; }
+      code { background: #f3f4f6; }
+      mark { background: #fde047; color: #111827; }
+    `
+    const styleEl = document.createElement("style")
+    styleEl.textContent = defaultReflow.chapterCss
+    const container = document.createElement("div")
+    container.innerHTML = `
+      <p class="title1">Title</p>
+      <p><span id="book-span">Note</span></p>
+      <blockquote><p>Quote</p></blockquote>
+      <code>const x = 1</code>
+      <mark>Marked</mark>
+    `
+    document.head.appendChild(publisherStyleEl)
+    document.head.appendChild(styleEl)
+    document.body.appendChild(container)
+    try {
+      expect(getComputedStyle(document.body).color).toBe("rgb(58, 47, 35)")
+      expect(getComputedStyle(container.querySelector(".title1")!).backgroundColor).toBe(
+        "rgb(228, 222, 204)"
+      )
+      expect(getComputedStyle(container.querySelector("#book-span")!).backgroundColor).toBe(
+        "rgb(123, 190, 238)"
+      )
+      expect(getComputedStyle(container.querySelector("blockquote")!).backgroundColor).toBe(
+        "rgb(249, 240, 201)"
+      )
+      expect(getComputedStyle(container.querySelector("code")!).backgroundColor).toBe(
+        "rgb(243, 244, 246)"
+      )
+      expect(getComputedStyle(container.querySelector("mark")!).backgroundColor).toBe(
+        "rgb(253, 224, 71)"
+      )
+    } finally {
+      publisherStyleEl.remove()
+      styleEl.remove()
+      container.remove()
+    }
+
+    // resolveEffectiveViewportSurface adapts in default mode and is overridden by explicit presets
+    expect(resolveEffectiveViewportSurface(defaultReflow, null)).toMatchObject({
+      isDarkSurface: false,
+      backgroundColorHex: "#ffffff",
+      backgroundImage: null,
+    })
+
+    const darkDetected = {
+      hasPublisherBackground: true,
+      backgroundColorHex: "#15171c",
+      backgroundImage: 'url("blob:http://localhost/dark-paper")',
+      backgroundRepeat: "repeat",
+      backgroundPosition: "0% 0%",
+      backgroundSize: "auto",
+      isDark: true,
+      foregroundColorHex: "#e2e8f0",
+    } as const
+    const effectiveDark = resolveEffectiveViewportSurface(
+      defaultReflow,
+      darkDetected
+    )
+    expect(effectiveDark.isDarkSurface).toBe(true)
+    expect(effectiveDark.backgroundColorHex).toBe("#15171c")
+    expect(effectiveDark.backgroundImage).toBe('url("blob:http://localhost/dark-paper")')
+    expect(effectiveDark.viewportCssVars["--reader-bg"]).toBe("#15171c")
+    expect(effectiveDark.viewportCssVars["--reader-fg"]).toBe("#e2e8f0")
+    expect(effectiveDark.viewportCssVars["--reader-muted"]).toBe("#9498a4")
+
+    const sepiaCompiled = compileReaderStyle(
+      { ...base, appearance: { surface: "sepia_warm" } },
+      [],
+      "shiro-font://localhost/font/",
+      false,
+      1024
+    )
+    expect(resolveEffectiveViewportSurface(sepiaCompiled, darkDetected)).toMatchObject({
+      isDarkSurface: false,
+      backgroundColorHex: "#f6efe2",
+      backgroundImage: null,
+    })
   })
 })

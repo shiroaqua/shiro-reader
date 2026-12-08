@@ -5,6 +5,7 @@ import type {
 } from "../contracts/settings"
 
 export const READER_SURFACE_PRESETS: readonly ReaderSurfacePreset[] = [
+  "default",
   "paper_light",
   "sepia_warm",
   "eye_green",
@@ -50,6 +51,18 @@ export interface ReaderSurfacePalette {
 const READER_SURFACE_PALETTES: Readonly<
   Record<ReaderSurfacePreset, ReaderSurfacePalette>
 > = {
+  default: {
+    isDark: false,
+    backgroundHex: "#ffffff",
+    foregroundHex: "#1f1f1d",
+    mutedHex: "#696864",
+    borderHex: "#e6e4de",
+    chromeBgHex: "#f7f7f7",
+    chromeBorderHex: "#e4e4e7",
+    selectionBgHex: "rgba(37, 99, 235, 0.2)",
+    selectionFgHex: "#1f1f1d",
+    linkHex: "#1d4ed8",
+  },
   paper_light: {
     isDark: false,
     backgroundHex: "#fcfcfa",
@@ -115,13 +128,13 @@ const READER_SURFACE_PALETTES: Readonly<
 export function resolveSurfacePalette(
   surface: ReaderSurfacePreset
 ): ReaderSurfacePalette {
-  return READER_SURFACE_PALETTES[surface] ?? READER_SURFACE_PALETTES.paper_light
+  return READER_SURFACE_PALETTES[surface] ?? READER_SURFACE_PALETTES.default
 }
 
 export function getDefaultReaderProfile(isMobile: boolean): ReaderProfile {
   return {
     appearance: {
-      surface: "paper_light",
+      surface: "default",
     },
     typography: {
       font: { kind: "publisher" },

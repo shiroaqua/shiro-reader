@@ -340,4 +340,135 @@ describe("ContinuousScrollRenderer", () => {
 
     renderer.destroy()
   })
+
+  it("unifies default theme across plain, solid, textured, and dark EPUB chapters without color mixing and switches cleanly with sepia_warm", async () => {
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+
+    const plainDoc = new DOMParser().parseFromString(
+      `<?xml version="1.0" encoding="utf-8"?>
+      <html xmlns="http://www.w3.org/1999/xhtml"><body><p>Plain</p></body></html>`,
+      "application/xhtml+xml"
+    )
+    const solidDoc = new DOMParser().parseFromString(
+      `<?xml version="1.0" encoding="utf-8"?>
+      <html xmlns="http://www.w3.org/1999/xhtml">
+        <body style="background-color: #e4decc; color: #2b2620;">
+          <p id="solid-box" style="background-color: rgb(200, 230, 201);">Box</p>
+        </body>
+      </html>`,
+      "application/xhtml+xml"
+    )
+    const texturedDoc = new DOMParser().parseFromString(
+      `<?xml version="1.0" encoding="utf-8"?>
+      <html xmlns="http://www.w3.org/1999/xhtml">
+        <body style="background-color: #ede6d6; background-image: url('blob:http://localhost/tex'); background-repeat: repeat;">
+          <p>Textured</p>
+        </body>
+      </html>`,
+      "application/xhtml+xml"
+    )
+    const darkDoc = new DOMParser().parseFromString(
+      `<?xml version="1.0" encoding="utf-8"?>
+      <html xmlns="http://www.w3.org/1999/xhtml">
+        <body style="background-color: #16181d; color: #e2e8f0;"><p>Dark</p></body>
+      </html>`,
+      "application/xhtml+xml"
+    )
+
+    const docsByIndex = new Map<number, Document>([
+      [0, plainDoc],
+      [1, solidDoc],
+      [2, texturedDoc],
+      [3, darkDoc],
+    ])
+    const sections = [0, 1, 2, 3].map((idx) => ({
+      id: `ch${idx}.xhtml`,
+      size: 100,
+      linear: null,
+    }))
+    const fakeBook = {
+      dir: "ltr",
+      metadata: { language: "en" },
+      sections,
+    }
+
+    const defaultStyle = makeScrolledStyle(true, "default")
+    const sepiaStyle = makeScrolledStyle(true, "sepia_warm")
+
+    const renderer = new ContinuousScrollRenderer({
+      container,
+      book: fakeBook as never,
+      initialStyle: defaultStyle,
+      loadSectionSrc: async (_section, index) => `mock://sec/${index}`,
+      mountIframeDoc: async (_iframe, _src, index) =>
+        docsByIndex.get(index) ?? null,
+      onSectionLoad: vi.fn(),
+      onSectionUnmount: vi.fn(),
+      onRelocate: vi.fn(),
+      onExternalLink: vi.fn(),
+      onInternalLink: vi.fn(),
+      maxMountedSections: 5,
+    })
+
+    await renderer.goTo({ index: 0 })
+    await renderer.goTo({ index: 1 })
+    await renderer.goTo({ index: 2 })
+    await renderer.goTo({ index: 3 })
+
+    // Chapter 0 (plain): pure white #ffffff
+    const wrapper0 = container.querySelector('[data-shiro-section-index="0"]') as HTMLElement
+    const iframe0 = wrapper0.querySelector("iframe") as HTMLIFrameElement
+    expect(wrapper0.style.backgroundColor).toBe("rgb(255, 255, 255)")
+    expect(iframe0.style.backgroundColor).toBe("rgb(255, 255, 255)")
+    expect(plainDoc.body.style.backgroundColor).toBe("rgb(255, 255, 255)")
+
+    // Chapter 1 (solid): wrapper, iframe, and body match #e4decc, descendant box preserved
+    const wrapper1 = container.querySelector('[data-shiro-section-index="1"]') as HTMLElement
+    const iframe1 = wrapper1.querySelector("iframe") as HTMLIFrameElement
+    expect(wrapper1.style.backgroundColor).toBe("rgb(228, 222, 204)")
+    expect(iframe1.style.backgroundColor).toBe("rgb(228, 222, 204)")
+    expect(solidDoc.body.style.backgroundColor).toBe("rgb(228, 222, 204)")
+    expect((solidDoc.getElementById("solid-box") as HTMLElement).style.backgroundColor).toBe(
+      "rgb(200, 230, 201)"
+    )
+
+    // Chapter 2 (textured): background-image hoisted to wrapper; iframe & body transparent with light color-scheme
+    const wrapper2 = container.querySelector('[data-shiro-section-index="2"]') as HTMLElement
+    const iframe2 = wrapper2.querySelector("iframe") as HTMLIFrameElement
+    expect(wrapper2.style.backgroundColor).toBe("rgb(237, 230, 214)")
+    expect(wrapper2.style.backgroundImage).toContain("blob:http://localhost/tex")
+    expect(iframe2.style.backgroundColor).toBe("transparent")
+    expect(iframe2.style.colorScheme).toBe("light")
+    expect(texturedDoc.body.style.backgroundColor).toBe("transparent")
+    expect(texturedDoc.body.style.backgroundImage).toBe("none")
+
+    // Chapter 3 (dark): dark color-scheme & #16181d across wrapper, iframe, and body
+    const wrapper3 = container.querySelector('[data-shiro-section-index="3"]') as HTMLElement
+    const iframe3 = wrapper3.querySelector("iframe") as HTMLIFrameElement
+    expect(wrapper3.style.backgroundColor).toBe("rgb(22, 24, 29)")
+    expect(iframe3.style.backgroundColor).toBe("rgb(22, 24, 29)")
+    expect(iframe3.style.colorScheme).toBe("dark")
+    expect(darkDoc.documentElement.style.colorScheme).toBe("dark")
+    expect(darkDoc.body.style.backgroundColor).toBe("rgb(22, 24, 29)")
+
+    // Switch default -> sepia_warm -> default
+    renderer.applyLayout(sepiaStyle)
+    expect(wrapper2.style.backgroundImage).toBe("")
+    expect(wrapper2.style.backgroundColor).toBe("")
+    expect(iframe2.style.backgroundColor).toBe("rgb(246, 239, 226)")
+    expect(iframe3.style.colorScheme).toBe("light")
+    expect((solidDoc.getElementById("solid-box") as HTMLElement).style.backgroundColor).toBe("")
+
+    renderer.applyLayout(defaultStyle)
+    expect(wrapper2.style.backgroundImage).toContain("blob:http://localhost/tex")
+    expect(iframe2.style.backgroundColor).toBe("transparent")
+    expect(iframe3.style.backgroundColor).toBe("rgb(22, 24, 29)")
+    expect(iframe3.style.colorScheme).toBe("dark")
+    expect((solidDoc.getElementById("solid-box") as HTMLElement).style.backgroundColor).toBe(
+      "rgb(200, 230, 201)"
+    )
+
+    renderer.destroy()
+  })
 })

@@ -39,9 +39,13 @@ import type {
   RelocationSnapshot,
 } from "../contracts/engine"
 import type { SelectionContext } from "../contracts/selection"
-import type { CompiledReaderStyle } from "../contracts/settings"
+import type {
+  CompiledReaderStyle,
+  DetectedDocumentSurface,
+} from "../contracts/settings"
 import { readerEngineRegistry } from "../engine/engine-registry"
 import { UnsupportedFormatError } from "../engine/unsupported-pdf-engine"
+import { resolveEffectiveViewportSurface } from "../settings/style-compiler"
 import {
   SelectionActionRegistry,
   selectionActionRegistry,
@@ -151,10 +155,14 @@ export interface ReaderViewportProps {
   readonly keepBackendSessionOnUnmount?: boolean | undefined
   readonly initialLocator?: NavigationLocator | undefined
   readonly compiledStyle: CompiledReaderStyle
+  readonly inheritOuterSurfaceBackground?: boolean | undefined
   readonly tapZonesEnabled?: boolean | undefined
   readonly safeInsets?: SafeViewportInsets | undefined
   readonly selectionRegistry?: SelectionActionRegistry | undefined
   readonly className?: string | undefined
+  readonly onDocumentSurfaceChange?:
+    | ((surface: DetectedDocumentSurface | null) => void)
+    | undefined
   readonly onInstanceReady?: ((instance: ReaderDocumentInstance | null) => void) | undefined
   readonly onRelocate?: ((snapshot: RelocationSnapshot) => void) | undefined
   readonly onSessionChange?: ((sessionId: string) => void) | undefined
@@ -180,10 +188,12 @@ export function ReaderViewport({
   keepBackendSessionOnUnmount = true,
   initialLocator,
   compiledStyle,
+  inheritOuterSurfaceBackground = false,
   tapZonesEnabled = false,
   safeInsets,
   selectionRegistry,
   className,
+  onDocumentSurfaceChange,
   onInstanceReady,
   onRelocate,
   onSessionChange,
@@ -221,6 +231,15 @@ export function ReaderViewport({
   const [viewportBounds, setViewportBounds] =
     useState<SelectionToolbarViewportBounds | null>(null)
   const [openAttempt, setOpenAttempt] = useState(0)
+  const documentKey = `${tabId}:${bookId}:${bookHash}:${format}:${openAttempt}`
+  const [detectedSurfaceState, setDetectedSurfaceState] = useState<{
+    readonly key: string
+    readonly surface: DetectedDocumentSurface | null
+  } | null>(null)
+  const detectedSurface =
+    detectedSurfaceState?.key === documentKey
+      ? detectedSurfaceState.surface
+      : null
   const highlightTapRelocationRef = useRef<RelocationSnapshot | null>(null)
 
   const clearActiveHighlightTap = useCallback(() => {
@@ -288,6 +307,7 @@ export function ReaderViewport({
   const suppressNextTapRef = useRef(false)
   const selectionRegistryRef = useRef(selectionRegistry)
   const callbacksRef = useRef({
+    onDocumentSurfaceChange,
     onInstanceReady,
     onRelocate,
     onSessionChange,
@@ -310,6 +330,7 @@ export function ReaderViewport({
     activeHighlightTapRef.current = activeHighlightTap
     selectionRegistryRef.current = selectionRegistry
     callbacksRef.current = {
+      onDocumentSurfaceChange,
       onInstanceReady,
       onRelocate,
       onSessionChange,
@@ -463,6 +484,11 @@ export function ReaderViewport({
           onSessionChange: (sid) => {
             if (!disposed) callbacksRef.current.onSessionChange?.(sid)
           },
+          onDocumentSurfaceChange: (surface) => {
+            if (disposed) return
+            setDetectedSurfaceState({ key: documentKey, surface })
+            callbacksRef.current.onDocumentSurfaceChange?.(surface)
+          },
           onViewportTap: (normX, normY) => {
             if (disposed || !activeInstance) return
             if (suppressNextTapRef.current) {
@@ -594,6 +620,7 @@ export function ReaderViewport({
       latestRelocationRef.current = null
       highlightTapRelocationRef.current = null
       suppressNextTapRef.current = false
+      callbacksRef.current.onDocumentSurfaceChange?.(null)
       callbacksRef.current.onInstanceReady?.(null)
       callbacksRef.current.onSelectionChange?.(null)
       if (current) {
@@ -608,6 +635,7 @@ export function ReaderViewport({
     bookId,
     bookHash,
     format,
+    documentKey,
     manageSessionLifecycleInFrontend,
     keepBackendSessionOnUnmount,
     openAttempt,
@@ -655,25 +683,46 @@ export function ReaderViewport({
     relocation,
   ])
 
+  const effectiveSurface = useMemo(
+    () => resolveEffectiveViewportSurface(compiledStyle, detectedSurface),
+    [compiledStyle, detectedSurface]
+  )
+
   const rootStyle = useMemo<CSSProperties>(() => {
     const vars: Record<string, string> = {
-      ...compiledStyle.viewportCssVars,
+      ...effectiveSurface.viewportCssVars,
     }
+    const useOuterImage =
+      inheritOuterSurfaceBackground && effectiveSurface.backgroundImage !== null
     return {
       ...(vars as CSSProperties),
-      colorScheme: compiledStyle.isDarkSurface ? "dark" : "light",
-      backgroundColor: compiledStyle.surfaceBackgroundHex,
-      color: compiledStyle.viewportCssVars["--reader-fg"],
+      colorScheme: effectiveSurface.isDarkSurface ? "dark" : "light",
+      backgroundColor: useOuterImage
+        ? "transparent"
+        : effectiveSurface.backgroundColorHex,
+      ...(useOuterImage || effectiveSurface.backgroundImage === null
+        ? {}
+        : {
+            backgroundImage: effectiveSurface.backgroundImage,
+            backgroundRepeat: effectiveSurface.backgroundRepeat ?? "repeat",
+            backgroundPosition: effectiveSurface.backgroundPosition ?? "0% 0%",
+            backgroundSize: effectiveSurface.backgroundSize ?? "auto",
+          }),
+      color: effectiveSurface.viewportCssVars["--reader-fg"],
       paddingInline: `${compiledStyle.viewportPaddingInlinePx}px`,
     }
-  }, [compiledStyle])
+  }, [
+    compiledStyle.viewportPaddingInlinePx,
+    effectiveSurface,
+    inheritOuterSurfaceBackground,
+  ])
 
   return (
     <div
       ref={rootRef}
       data-reader-root=""
       data-reader-surface={compiledStyle.surface}
-      data-dark-surface={compiledStyle.isDarkSurface ? "true" : "false"}
+      data-dark-surface={effectiveSurface.isDarkSurface ? "true" : "false"}
       style={rootStyle}
       className={cn(
         "relative flex h-full w-full min-h-0 min-w-0 flex-1 overflow-hidden select-none",
@@ -713,7 +762,7 @@ export function ReaderViewport({
         <div
           data-testid="reader-loading-skeleton"
           className="pointer-events-none absolute inset-0 flex flex-col justify-center gap-4 p-8"
-          style={{ backgroundColor: compiledStyle.surfaceBackgroundHex }}
+          style={{ backgroundColor: effectiveSurface.backgroundColorHex }}
         >
           <Skeleton className="h-6 w-2/5 opacity-40" />
           <Skeleton className="h-4 w-full opacity-30" />
@@ -727,7 +776,7 @@ export function ReaderViewport({
         <div
           role="alert"
           className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 p-6 text-center"
-          style={{ backgroundColor: compiledStyle.surfaceBackgroundHex }}
+          style={{ backgroundColor: effectiveSurface.backgroundColorHex }}
         >
           <AlertCircle className="size-8 text-destructive" aria-hidden="true" />
           <p className="max-w-md text-sm font-medium">{errorMessage}</p>
@@ -747,8 +796,8 @@ export function ReaderViewport({
         footnote={activeFootnote}
         viewportBounds={viewportBounds}
         safeInsets={safeInsets}
-        viewportCssVars={compiledStyle.viewportCssVars}
-        isDarkSurface={compiledStyle.isDarkSurface}
+        viewportCssVars={effectiveSurface.viewportCssVars}
+        isDarkSurface={effectiveSurface.isDarkSurface}
         onClose={() => setActiveFootnote(null)}
         onJumpToSource={(footnote) => {
           setActiveFootnote(null)
@@ -798,8 +847,8 @@ export function ReaderViewport({
         registry={selectionRegistry}
         safeInsets={safeInsets}
         viewportBounds={viewportBounds}
-        viewportCssVars={compiledStyle.viewportCssVars}
-        isDarkSurface={compiledStyle.isDarkSurface}
+        viewportCssVars={effectiveSurface.viewportCssVars}
+        isDarkSurface={effectiveSurface.isDarkSurface}
       />
     </div>
   )

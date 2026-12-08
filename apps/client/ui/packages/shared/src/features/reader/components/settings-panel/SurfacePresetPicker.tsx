@@ -10,6 +10,7 @@ import {
 const SURFACE_LABEL_KEYS: Readonly<
   Record<ReaderSurfacePreset, LocalTranslationKey>
 > = {
+  default: "local.reader.settings.surface.default",
   paper_light: "local.reader.settings.surface.paper_light",
   sepia_warm: "local.reader.settings.surface.sepia_warm",
   eye_green: "local.reader.settings.surface.eye_green",

@@ -3,16 +3,31 @@ import type {
   CompiledFontFace,
   CompiledReaderStyle,
   CustomFontMeta,
+  DetectedDocumentSurface,
   ReaderFlowMode,
   ReaderFontChoice,
   ReaderPaginatorAttributes,
   ReaderProfile,
+  ReaderSurfacePreset,
 } from "../contracts/settings"
 import {
   READER_FONT_PRESET_STACKS,
   READER_SETTING_BOUNDS,
   resolveSurfacePalette,
+  type ReaderSurfacePalette,
 } from "./defaults"
+
+export const SHIRO_READER_STYLE_MARKER = "/* shiro-reader-style */"
+
+export interface EffectiveViewportSurface {
+  readonly isDarkSurface: boolean
+  readonly backgroundColorHex: string
+  readonly backgroundImage: string | null
+  readonly backgroundRepeat: string | null
+  readonly backgroundPosition: string | null
+  readonly backgroundSize: string | null
+  readonly viewportCssVars: Readonly<Record<string, string>>
+}
 
 export interface CompileReaderStyleOptions {
   readonly isFixedLayout?: boolean | undefined
@@ -106,6 +121,120 @@ function resolveFontStack(
         },
       }
     }
+  }
+}
+
+function buildViewportCssVars(
+  surface: ReaderSurfacePreset,
+  palette: ReaderSurfacePalette
+): Readonly<Record<string, string>> {
+  const semanticSurfaceVars: Record<string, string> = palette.isDark
+    ? {
+        "--background": palette.chromeBgHex,
+        "--foreground": palette.foregroundHex,
+        "--card": palette.chromeBgHex,
+        "--card-foreground": palette.foregroundHex,
+        "--popover": palette.chromeBgHex,
+        "--popover-foreground": palette.foregroundHex,
+        "--primary": palette.linkHex,
+        "--primary-foreground": "#0b0c0e",
+        "--secondary": surface === "amoled_black" ? "#181a20" : "#2d3039",
+        "--secondary-foreground": palette.foregroundHex,
+        "--muted": surface === "amoled_black" ? "#15171c" : "#2a2d36",
+        "--muted-foreground": palette.mutedHex,
+        "--accent": surface === "amoled_black" ? "#1e2129" : "#343844",
+        "--accent-foreground": palette.foregroundHex,
+        "--border": palette.chromeBorderHex,
+        "--input": palette.chromeBorderHex,
+        "--ring": palette.linkHex,
+        "--destructive": "#f87171",
+        "--sidebar": palette.chromeBgHex,
+        "--sidebar-foreground": palette.foregroundHex,
+        "--sidebar-border": palette.chromeBorderHex,
+        "--sidebar-accent": surface === "amoled_black" ? "#1e2129" : "#343844",
+        "--sidebar-accent-foreground": palette.foregroundHex,
+        "--shadow-color": "rgba(0, 0, 0, 0.5)",
+      }
+    : {
+        "--background": palette.backgroundHex,
+        "--foreground": palette.foregroundHex,
+        "--card": palette.backgroundHex,
+        "--card-foreground": palette.foregroundHex,
+        "--popover": palette.chromeBgHex,
+        "--popover-foreground": palette.foregroundHex,
+        "--primary": palette.linkHex,
+        "--primary-foreground": "#ffffff",
+        "--secondary": palette.chromeBgHex,
+        "--secondary-foreground": palette.foregroundHex,
+        "--muted": palette.borderHex,
+        "--muted-foreground": palette.mutedHex,
+        "--accent": palette.borderHex,
+        "--accent-foreground": palette.foregroundHex,
+        "--border": palette.chromeBorderHex,
+        "--input": palette.chromeBorderHex,
+        "--ring": palette.linkHex,
+        "--sidebar": palette.chromeBgHex,
+        "--sidebar-foreground": palette.foregroundHex,
+        "--sidebar-border": palette.chromeBorderHex,
+        "--sidebar-accent": palette.borderHex,
+        "--sidebar-accent-foreground": palette.foregroundHex,
+        "--shadow-color": "rgba(0, 0, 0, 0.12)",
+      }
+
+  return {
+    ...semanticSurfaceVars,
+    "--reader-bg": palette.backgroundHex,
+    "--reader-fg": palette.foregroundHex,
+    "--reader-muted": palette.mutedHex,
+    "--reader-border": palette.borderHex,
+    "--reader-selection-bg": palette.selectionBgHex,
+    "--reader-selection-fg": palette.selectionFgHex,
+    "--reader-link": palette.linkHex,
+  }
+}
+
+export function resolveEffectiveViewportSurface(
+  compiledStyle: CompiledReaderStyle,
+  detectedSurface: DetectedDocumentSurface | null
+): EffectiveViewportSurface {
+  if (compiledStyle.surface !== "default" || detectedSurface === null) {
+    return {
+      isDarkSurface: compiledStyle.isDarkSurface,
+      backgroundColorHex: compiledStyle.surfaceBackgroundHex,
+      backgroundImage: null,
+      backgroundRepeat: null,
+      backgroundPosition: null,
+      backgroundSize: null,
+      viewportCssVars: compiledStyle.viewportCssVars,
+    }
+  }
+
+  const basePreset: ReaderSurfacePreset = detectedSurface.isDark
+    ? "night_dark"
+    : "default"
+  const basePalette = resolveSurfacePalette(basePreset)
+  const baseVars = buildViewportCssVars(basePreset, basePalette)
+  const viewportCssVars: Readonly<Record<string, string>> = {
+    ...baseVars,
+    ...(!detectedSurface.isDark
+      ? {
+          "--background": detectedSurface.backgroundColorHex,
+          "--card": detectedSurface.backgroundColorHex,
+        }
+      : {}),
+    "--reader-bg": detectedSurface.backgroundColorHex,
+    "--reader-fg":
+      detectedSurface.foregroundColorHex ?? basePalette.foregroundHex,
+  }
+
+  return {
+    isDarkSurface: detectedSurface.isDark,
+    backgroundColorHex: detectedSurface.backgroundColorHex,
+    backgroundImage: detectedSurface.backgroundImage,
+    backgroundRepeat: detectedSurface.backgroundRepeat,
+    backgroundPosition: detectedSurface.backgroundPosition,
+    backgroundSize: detectedSurface.backgroundSize,
+    viewportCssVars,
   }
 }
 
@@ -241,69 +370,8 @@ export function compileReaderStyle(
   }
 
   const surface = profile.appearance.surface
-  const semanticSurfaceVars: Record<string, string> = palette.isDark
-    ? {
-        "--background": palette.chromeBgHex,
-        "--foreground": palette.foregroundHex,
-        "--card": palette.chromeBgHex,
-        "--card-foreground": palette.foregroundHex,
-        "--popover": palette.chromeBgHex,
-        "--popover-foreground": palette.foregroundHex,
-        "--primary": palette.linkHex,
-        "--primary-foreground": "#0b0c0e",
-        "--secondary": surface === "amoled_black" ? "#181a20" : "#2d3039",
-        "--secondary-foreground": palette.foregroundHex,
-        "--muted": surface === "amoled_black" ? "#15171c" : "#2a2d36",
-        "--muted-foreground": palette.mutedHex,
-        "--accent": surface === "amoled_black" ? "#1e2129" : "#343844",
-        "--accent-foreground": palette.foregroundHex,
-        "--border": palette.chromeBorderHex,
-        "--input": palette.chromeBorderHex,
-        "--ring": palette.linkHex,
-        "--destructive": "#f87171",
-        "--sidebar": palette.chromeBgHex,
-        "--sidebar-foreground": palette.foregroundHex,
-        "--sidebar-border": palette.chromeBorderHex,
-        "--sidebar-accent": surface === "amoled_black" ? "#1e2129" : "#343844",
-        "--sidebar-accent-foreground": palette.foregroundHex,
-        "--shadow-color": "rgba(0, 0, 0, 0.5)",
-      }
-    : {
-        "--background": palette.backgroundHex,
-        "--foreground": palette.foregroundHex,
-        "--card": palette.backgroundHex,
-        "--card-foreground": palette.foregroundHex,
-        "--popover": palette.chromeBgHex,
-        "--popover-foreground": palette.foregroundHex,
-        "--primary": palette.linkHex,
-        "--primary-foreground": "#ffffff",
-        "--secondary": palette.chromeBgHex,
-        "--secondary-foreground": palette.foregroundHex,
-        "--muted": palette.borderHex,
-        "--muted-foreground": palette.mutedHex,
-        "--accent": palette.borderHex,
-        "--accent-foreground": palette.foregroundHex,
-        "--border": palette.chromeBorderHex,
-        "--input": palette.chromeBorderHex,
-        "--ring": palette.linkHex,
-        "--sidebar": palette.chromeBgHex,
-        "--sidebar-foreground": palette.foregroundHex,
-        "--sidebar-border": palette.chromeBorderHex,
-        "--sidebar-accent": palette.borderHex,
-        "--sidebar-accent-foreground": palette.foregroundHex,
-        "--shadow-color": "rgba(0, 0, 0, 0.12)",
-      }
-
-  const viewportCssVars: Readonly<Record<string, string>> = {
-    ...semanticSurfaceVars,
-    "--reader-bg": palette.backgroundHex,
-    "--reader-fg": palette.foregroundHex,
-    "--reader-muted": palette.mutedHex,
-    "--reader-border": palette.borderHex,
-    "--reader-selection-bg": palette.selectionBgHex,
-    "--reader-selection-fg": palette.selectionFgHex,
-    "--reader-link": palette.linkHex,
-  }
+  const isPublisherDefaultSurface = surface === "default"
+  const viewportCssVars = buildViewportCssVars(surface, palette)
 
   const { bodyFontCss, customFontFace } = resolveFontStack(
     profile.typography.font,
@@ -311,7 +379,7 @@ export function compileReaderStyle(
     fontUrlBase
   )
 
-  const cssParts: string[] = []
+  const cssParts: string[] = [SHIRO_READER_STYLE_MARKER]
 
   if (customFontFace && !useFontFaceFallback) {
     const escapedFamily = escapeCssString(customFontFace.family)
@@ -328,16 +396,17 @@ export function compileReaderStyle(
   }
 
   const effectiveBodyFont = bodyFontCss ?? "inherit"
+  const rootBodySurfaceVars = isPublisherDefaultSurface
+    ? ""
+    : `\n  --shiro-body-fg: ${palette.foregroundHex};\n  --shiro-body-bg: ${palette.backgroundHex};`
   cssParts.push(`:root {
-  --theme-bg-color: ${palette.backgroundHex};
+  --theme-bg-color: ${isPublisherDefaultSurface ? "transparent" : palette.backgroundHex};
   --shiro-body-font: ${effectiveBodyFont};
   --shiro-body-size: ${fontSizePx}px;
   --shiro-body-weight: ${fontWeight ?? "inherit"};
   --shiro-body-line-height: ${lineHeight};
   --shiro-body-letter-spacing: ${letterSpacingEm}em;
-  --shiro-body-word-spacing: ${wordSpacingEm}em;
-  --shiro-body-fg: ${palette.foregroundHex};
-  --shiro-body-bg: ${palette.backgroundHex};
+  --shiro-body-word-spacing: ${wordSpacingEm}em;${rootBodySurfaceVars}
 }`)
 
   const textAlignRule =
@@ -362,7 +431,18 @@ export function compileReaderStyle(
 }`
       : ""
 
-  cssParts.push(`:root, body {
+  if (isPublisherDefaultSurface) {
+    cssParts.push(`:where(:root) {
+  color: ${palette.foregroundHex};
+}`)
+    cssParts.push(`:root, body {
+  font-size: var(--shiro-body-size);
+  line-height: var(--shiro-body-line-height);
+  letter-spacing: var(--shiro-body-letter-spacing);
+  word-spacing: var(--shiro-body-word-spacing);
+${fontFamilyRule}${fontWeightRule}${textAlignRule}${hyphensRule}}${scrolledBodyMarginRule ? `\n\n${scrolledBodyMarginRule}` : ""}`)
+  } else {
+    cssParts.push(`:root, body {
   color-scheme: ${palette.isDark ? "dark" : "light"};
   background-color: ${palette.backgroundHex};
   color: ${palette.foregroundHex};
@@ -371,13 +451,21 @@ export function compileReaderStyle(
   letter-spacing: var(--shiro-body-letter-spacing);
   word-spacing: var(--shiro-body-word-spacing);
 ${fontFamilyRule}${fontWeightRule}${textAlignRule}${hyphensRule}}${scrolledBodyMarginRule ? `\n\n${scrolledBodyMarginRule}` : ""}`)
+  }
 
   if (!isFixedLayout) {
-    const codeBg = `color-mix(in srgb, ${palette.foregroundHex} 7%, ${palette.backgroundHex})`
-    const markBg = palette.isDark
-      ? "rgba(250, 204, 21, 0.24)"
-      : "rgba(253, 224, 71, 0.45)"
-    cssParts.push(`html:root:not(#__shiro_bg_a):not(#__shiro_bg_b),
+    if (isPublisherDefaultSurface) {
+      cssParts.push(`html:root:not(#__shiro_bg_a):not(#__shiro_bg_b),
+html:root:not(#__shiro_bg_a):not(#__shiro_bg_b) body {
+  background-color: transparent !important;
+  background-image: none !important;
+}`)
+    } else {
+      const codeBg = `color-mix(in srgb, ${palette.foregroundHex} 7%, ${palette.backgroundHex})`
+      const markBg = palette.isDark
+        ? "rgba(250, 204, 21, 0.24)"
+        : "rgba(253, 224, 71, 0.45)"
+      cssParts.push(`html:root:not(#__shiro_bg_a):not(#__shiro_bg_b),
 html:root:not(#__shiro_bg_a):not(#__shiro_bg_b) body {
   background-color: ${palette.backgroundHex} !important;
   background-image: none !important;
@@ -397,6 +485,7 @@ html:root:not(#__shiro_bg_a):not(#__shiro_bg_b) body *:not(img, picture, video, 
   background-color: ${markBg} !important;
   color: ${palette.foregroundHex} !important;
 }`)
+    }
   }
 
   const indentRule =
@@ -459,7 +548,7 @@ ${protectedResetWeight}  text-align: center;
 }`)
   }
 
-  if (palette.isDark) {
+  if (!isPublisherDefaultSurface && palette.isDark) {
     const darkBgRule = isFixedLayout
       ? `:root, body {
   background-color: ${palette.backgroundHex} !important;
@@ -494,7 +583,16 @@ svg:not(:has(image)) :is([fill="#000" i], [fill="#000000" i], [fill="black" i], 
 }`)
   }
 
-  cssParts.push(`::selection {
+  if (isPublisherDefaultSurface) {
+    cssParts.push(`:where(::selection) {
+  background-color: rgba(59, 130, 246, 0.28);
+}
+h1, h2, h3, h4, h5, h6 {
+  break-after: avoid-column;
+  page-break-after: avoid;
+}`)
+  } else {
+    cssParts.push(`::selection {
   background-color: ${palette.selectionBgHex};
   color: ${palette.selectionFgHex};
 }
@@ -502,6 +600,7 @@ h1, h2, h3, h4, h5, h6 {
   break-after: avoid-column;
   page-break-after: avoid;
 }`)
+  }
 
   return {
     surface: profile.appearance.surface,

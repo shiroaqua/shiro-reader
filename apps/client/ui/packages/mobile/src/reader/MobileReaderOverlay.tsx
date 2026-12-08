@@ -30,13 +30,17 @@ import type {
   RelocationSnapshot,
 } from "@shiro/ui-shared/features/reader/contracts/engine"
 import type { SelectionContext } from "@shiro/ui-shared/features/reader/contracts/selection"
+import type { DetectedDocumentSurface } from "@shiro/ui-shared/features/reader/contracts/settings"
 import type { SafeViewportInsets } from "@shiro/ui-shared/features/reader/selection/geometry"
 import { setAndroidSelectionSuppression } from "@shiro/ui-shared/features/reader/selection/selection-observer"
 import {
   shouldUseFontFaceFallback,
   useEffectiveReaderProfile,
 } from "@shiro/ui-shared/features/reader/settings/reader-settings-store"
-import { compileReaderStyle } from "@shiro/ui-shared/features/reader/settings/style-compiler"
+import {
+  compileReaderStyle,
+  resolveEffectiveViewportSurface,
+} from "@shiro/ui-shared/features/reader/settings/style-compiler"
 import type { ReaderTabSession } from "@shiro/ui-shared/features/reader/workspace/tab-session-store"
 import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
 import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
@@ -156,6 +160,14 @@ function MobileReaderOverlayContent({
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [pendingExternalLink, setPendingExternalLink] =
     useState<PendingExternalLink | null>(null)
+  const [detectedSurfaceState, setDetectedSurfaceState] = useState<{
+    readonly tabId: string
+    readonly surface: DetectedDocumentSurface | null
+  } | null>(null)
+  const detectedSurface =
+    detectedSurfaceState?.tabId === activeTab.tabId
+      ? detectedSurfaceState.surface
+      : null
   const [viewportSize, setViewportSize] = useState<{
     readonly width: number
     readonly height: number
@@ -195,17 +207,22 @@ function MobileReaderOverlayContent({
     ]
   )
 
+  const effectiveSurface = useMemo(
+    () => resolveEffectiveViewportSurface(compiledStyle, detectedSurface),
+    [compiledStyle, detectedSurface]
+  )
+
   useEffect(() => {
     syncAndroidReaderSystemUi(
       true,
       !chromeVisible,
-      chromeVisible ? false : compiledStyle.isDarkSurface,
-      compiledStyle.surfaceBackgroundHex
+      chromeVisible ? false : effectiveSurface.isDarkSurface,
+      effectiveSurface.backgroundColorHex
     )
   }, [
     chromeVisible,
-    compiledStyle.isDarkSurface,
-    compiledStyle.surfaceBackgroundHex,
+    effectiveSurface.isDarkSurface,
+    effectiveSurface.backgroundColorHex,
   ])
 
   useEffect(() => {
@@ -305,7 +322,16 @@ function MobileReaderOverlayContent({
     >
       <div
         style={{
-          backgroundColor: compiledStyle.surfaceBackgroundHex,
+          backgroundColor: effectiveSurface.backgroundColorHex,
+          ...(effectiveSurface.backgroundImage !== null
+            ? {
+                backgroundImage: effectiveSurface.backgroundImage,
+                backgroundRepeat: effectiveSurface.backgroundRepeat ?? "repeat",
+                backgroundPosition:
+                  effectiveSurface.backgroundPosition ?? "0% 0%",
+                backgroundSize: effectiveSurface.backgroundSize ?? "auto",
+              }
+            : {}),
           paddingTop: "var(--shiro-safe-top, env(safe-area-inset-top, 0px))",
           paddingBottom:
             "var(--shiro-safe-bottom, env(safe-area-inset-bottom, 0px))",
@@ -328,8 +354,12 @@ function MobileReaderOverlayContent({
           keepBackendSessionOnUnmount={true}
           initialLocator={activeTab.lastRelocation?.locator}
           compiledStyle={compiledStyle}
+          inheritOuterSurfaceBackground={true}
           tapZonesEnabled={effectiveProfile.behavior.tapZonesEnabled}
           safeInsets={safeInsets}
+          onDocumentSurfaceChange={(surface) =>
+            setDetectedSurfaceState({ tabId: activeTab.tabId, surface })
+          }
           onViewportSizeChange={handleViewportSizeChange}
           onInstanceReady={setInstance}
           onSessionChange={(sid) => {

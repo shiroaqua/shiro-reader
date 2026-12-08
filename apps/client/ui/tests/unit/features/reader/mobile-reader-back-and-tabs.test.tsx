@@ -490,13 +490,42 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
         expect(opened).toHaveLength(1)
       })
 
-      // Initial paper_light surface syncs light status bar (#fcfcfa, isDarkSurface=false)
-      expect(setSystemUi).toHaveBeenLastCalledWith(true, true, false, "#fcfcfa")
+      // Initial default surface syncs light white status bar (#ffffff, isDarkSurface=false)
+      expect(setSystemUi).toHaveBeenLastCalledWith(true, true, false, "#ffffff")
       const overlayRoot = document.querySelector<HTMLElement>(
         "[data-mobile-reader-overlay]"
       )!
       expect(overlayRoot).not.toHaveAttribute("data-dark-surface")
       expect(overlayRoot.style.getPropertyValue("--sidebar")).toBe("")
+
+      // In default mode, detected EPUB surface updates safe-area container & Android system UI
+      act(() => {
+        opened[0]!.params.events.onDocumentSurfaceChange?.({
+          hasPublisherBackground: true,
+          backgroundColorHex: "#1b1d22",
+          backgroundImage: 'url("blob:http://localhost/mobile-paper")',
+          backgroundRepeat: "repeat",
+          backgroundPosition: "0% 0%",
+          backgroundSize: "auto",
+          isDark: true,
+          foregroundColorHex: "#e5e7eb",
+        })
+      })
+      await waitFor(() => {
+        expect(setSystemUi).toHaveBeenLastCalledWith(
+          true,
+          true,
+          true,
+          "#1b1d22"
+        )
+      })
+      const safeAreaHost = document.querySelector<HTMLElement>(
+        "[data-reader-root]"
+      )!.parentElement!
+      expect(safeAreaHost.style.backgroundColor).toBe("rgb(27, 29, 34)")
+      expect(safeAreaHost.style.backgroundImage).toContain(
+        "blob:http://localhost/mobile-paper"
+      )
 
       // Selection near top-left clamps using parsed JSON insets (top=44 -> 44+12=56px, left=-4 clamped to 0 -> 0+12=12px)
       act(() => {
@@ -537,6 +566,8 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
       })
       expect(overlayRoot).not.toHaveAttribute("data-dark-surface")
       expect(overlayRoot.style.getPropertyValue("--sidebar")).toBe("")
+      expect(safeAreaHost.style.backgroundColor).toBe("rgb(28, 29, 33)")
+      expect(safeAreaHost.style.backgroundImage).toBe("")
 
       act(() => {
         updateGlobalReaderField("appearance", "surface", "amoled_black")
@@ -563,6 +594,8 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
       })
       expect(overlayRoot).not.toHaveAttribute("data-dark-surface")
       expect(overlayRoot.style.getPropertyValue("--sidebar")).toBe("")
+      expect(safeAreaHost.style.backgroundColor).toBe("rgb(246, 239, 226)")
+      expect(safeAreaHost.style.backgroundImage).toBe("")
 
       unmount()
       expect(setSystemUi).toHaveBeenLastCalledWith(
