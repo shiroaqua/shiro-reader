@@ -459,17 +459,22 @@ export function SelectionToolbar({
           break
         }
         const targetAppearance = normalizeAppearance(q.desiredAppearance)
-        const highlightId = createCommandId()
+        const spanId = createCommandId()
+        const commandId = createCommandId()
         try {
-          const created = await bookAnnotationStore.addHighlight({
-            id: highlightId,
-            bookId: q.selection.bookId,
-            locator,
-            progression: q.selection.progression ?? null,
-            quote: q.selection.text,
-            appearance: targetAppearance,
-          })
-          q.committed = created
+          const created = await bookAnnotationStore.addHighlight(
+            {
+              id: spanId,
+              bookId: q.selection.bookId,
+              locator,
+              progression: q.selection.progression ?? null,
+              quote: q.selection.text,
+              appearance: targetAppearance,
+            },
+            undefined,
+            commandId
+          )
+          q.committed = resolveLiveCommitted(q, created)
           if (isQueueCurrent(q) && q.desiredActive) {
             q.selection.clearNativeSelection?.()
           }
@@ -493,10 +498,13 @@ export function SelectionToolbar({
       if (!q.desiredActive && q.committed !== null) {
         const toDelete = resolveLiveCommitted(q, q.committed)
         q.committed = toDelete
+        const commandId = createCommandId()
         try {
           await bookAnnotationStore.removeHighlight(
             q.selection.bookId,
-            toDelete.id
+            toDelete.id,
+            undefined,
+            commandId
           )
           q.committed = null
           continue
@@ -522,16 +530,22 @@ export function SelectionToolbar({
         const current = resolveLiveCommitted(q, q.committed)
         q.committed = current
         const nextAppearance = normalizeAppearance(q.desiredAppearance)
+        const commandId = createCommandId()
         try {
           const updated = await bookAnnotationStore.restyleHighlight(
             q.selection.bookId,
             current.id,
-            nextAppearance
+            nextAppearance,
+            undefined,
+            commandId
           )
-          const resolved = updated ?? {
-            ...current,
-            appearance: nextAppearance,
-          }
+          const resolved = resolveLiveCommitted(
+            q,
+            updated ?? {
+              ...current,
+              appearance: nextAppearance,
+            }
+          )
           q.committed = resolved
           if (
             updated &&

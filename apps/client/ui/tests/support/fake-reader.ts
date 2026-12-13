@@ -14,6 +14,14 @@ import {
   type TabDropPreviewEvent,
 } from "@shiro/ui-shared/api/reader-bridge"
 import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
+import type {
+  BookEvictionNotice,
+  BookLatestPosition,
+  CrossDeviceProgressPrompt,
+  TelemetryEventInput,
+  UUID,
+} from "@shiro/ui-shared/lib/types"
 import type {
   BookNavigationData,
   BookmarkLocator,
@@ -576,9 +584,34 @@ export interface MockReaderBridgeOptions {
   readonly missingLocalFileBookIds?: Iterable<string> | undefined
 }
 
+export interface RecordedAnnotationCommand {
+  readonly command: string
+  readonly commandId: UUID
+}
+
+export interface MockReaderBridge extends ReaderBridge {
+  readerGetLocalResume(bookId: UUID): Promise<BookLatestPosition | null>
+  readerQueryCrossDeviceProgress(
+    bookId: UUID
+  ): Promise<CrossDeviceProgressPrompt | null>
+  readerRecordTelemetry(input: TelemetryEventInput): Promise<void>
+  readerFlushBookClose(bookId: UUID, tail: TelemetryEventInput): Promise<void>
+  listenBookEviction(
+    handler: (notice: BookEvictionNotice) => void
+  ): Promise<() => void>
+  emitBookEviction(notice: BookEvictionNotice): void
+  setLocalResume(position: BookLatestPosition | null, bookId?: UUID): void
+  setCrossDevicePrompt(
+    prompt: CrossDeviceProgressPrompt | null,
+    bookId?: UUID
+  ): void
+  getRecordedTelemetry(bookId?: UUID): TelemetryEventInput[]
+  getRecordedAnnotationCommands(): RecordedAnnotationCommand[]
+}
+
 export function createMockReaderBridge(
   options?: MockReaderBridgeOptions
-): ReaderBridge {
+): MockReaderBridge {
   const isMobile = options?.isMobile ?? false
   const missingLocalFileBookIds = new Set(
     options?.missingLocalFileBookIds ?? []
@@ -603,6 +636,26 @@ export function createMockReaderBridge(
   const dropPreviewListeners = new Set<
     (preview: TabDropPreviewEvent) => void
   >()
+  const bookEvictionListeners = new Set<
+    (notice: BookEvictionNotice) => void
+  >()
+  const localResumes = new Map<UUID, BookLatestPosition>()
+  const crossDevicePrompts = new Map<UUID, CrossDeviceProgressPrompt>()
+  const recordedTelemetry: TelemetryEventInput[] = []
+  const recordedAnnotationCommands: RecordedAnnotationCommand[] = []
+  const appliedAnnotationCommandIds = new Set<UUID>()
+
+  const beginAnnotationCommand = (
+    command: string,
+    commandId: UUID | undefined
+  ): UUID | null => {
+    const resolvedId = (commandId ?? createCommandId()).trim()
+    if (!resolvedId) {
+      throw createReaderCommandError(9002, "common.internal_server_error")
+    }
+    recordedAnnotationCommands.push({ command, commandId: resolvedId })
+    return appliedAnnotationCommandIds.has(resolvedId) ? null : resolvedId
+  }
 
   interface MockWindowEntry {
     readonly windowId: string
@@ -758,23 +811,12 @@ export function createMockReaderBridge(
       return structuredClone(sample.navigation)
     },
 
-    async bookBookmarkAdd(input) {
+    async bookBookmarkAdd(input, commandId) {
+      const cmdId = beginAnnotationCommand("book_bookmark_add", commandId)
+      if (cmdId === null) return
       const locator = normalizeBookmarkLocator(input.locator)
       const progression = validateProgression(input.progression)
       const label = validateBookmarkLabel(input.label)
-      const locatorKey = stableLocatorKey(locator)
-      if (
-        bookmarks.some(
-          (entry) =>
-            entry.book_id === input.bookId &&
-            stableLocatorKey(entry.locator) === locatorKey
-        )
-      ) {
-        throw createReaderCommandError(
-          BOOKMARK_ERROR_CODES.ALREADY_EXISTS,
-          "library.bookmark.already_exists"
-        )
-      }
       const id = input.id
       if (bookmarks.some((entry) => entry.id === id)) {
         throw createReaderCommandError(
@@ -793,12 +835,18 @@ export function createMockReaderBridge(
         updated_at: now,
       }
       bookmarks.push(created)
+      appliedAnnotationCommandIds.add(cmdId)
       tauriTestHost.invalidateRegions([
         { kind: "book_bookmarks", bookId: input.bookId },
       ])
     },
 
-    async bookBookmarkLabelChange(bookId, bookmarkId, label) {
+    async bookBookmarkLabelChange(bookId, bookmarkId, label, commandId) {
+      const cmdId = beginAnnotationCommand(
+        "book_bookmark_label_change",
+        commandId
+      )
+      if (cmdId === null) return
       const nextLabel = validateBookmarkLabel(label)
       const idx = bookmarks.findIndex(
         (entry) => entry.id === bookmarkId && entry.book_id === bookId
@@ -822,10 +870,16 @@ export function createMockReaderBridge(
         updated_at: nextMockTimestamp(),
       }
       bookmarks[idx] = updated
+      appliedAnnotationCommandIds.add(cmdId)
       tauriTestHost.invalidateRegions([{ kind: "book_bookmarks", bookId }])
     },
 
-    async bookBookmarkLabelClear(bookId, bookmarkId) {
+    async bookBookmarkLabelClear(bookId, bookmarkId, commandId) {
+      const cmdId = beginAnnotationCommand(
+        "book_bookmark_label_clear",
+        commandId
+      )
+      if (cmdId === null) return
       const idx = bookmarks.findIndex(
         (entry) => entry.id === bookmarkId && entry.book_id === bookId
       )
@@ -848,10 +902,13 @@ export function createMockReaderBridge(
         updated_at: nextMockTimestamp(),
       }
       bookmarks[idx] = updated
+      appliedAnnotationCommandIds.add(cmdId)
       tauriTestHost.invalidateRegions([{ kind: "book_bookmarks", bookId }])
     },
 
-    async bookBookmarkRemove(bookId, bookmarkId) {
+    async bookBookmarkRemove(bookId, bookmarkId, commandId) {
+      const cmdId = beginAnnotationCommand("book_bookmark_remove", commandId)
+      if (cmdId === null) return
       const idx = bookmarks.findIndex(
         (entry) => entry.id === bookmarkId && entry.book_id === bookId
       )
@@ -862,10 +919,13 @@ export function createMockReaderBridge(
         )
       }
       bookmarks.splice(idx, 1)
+      appliedAnnotationCommandIds.add(cmdId)
       tauriTestHost.invalidateRegions([{ kind: "book_bookmarks", bookId }])
     },
 
-    async bookHighlightAdd(input) {
+    async bookHighlightAdd(input, commandId) {
+      const cmdId = beginAnnotationCommand("book_highlight_add", commandId)
+      if (cmdId === null) return
       const locator = normalizeHighlightLocator(input.locator)
       const progression = validateProgression(input.progression)
       const quote = validateHighlightQuote(input.quote)
@@ -884,6 +944,12 @@ export function createMockReaderBridge(
         )
       }
       const id = input.id
+      if (highlights.some((entry) => entry.id === id)) {
+        throw createReaderCommandError(
+          HIGHLIGHT_ERROR_CODES.ALREADY_EXISTS,
+          "library.highlight.already_exists"
+        )
+      }
       const now = nextMockTimestamp()
       const created: HighlightItem = {
         id,
@@ -896,12 +962,15 @@ export function createMockReaderBridge(
         updated_at: now,
       }
       highlights.push(created)
+      appliedAnnotationCommandIds.add(cmdId)
       tauriTestHost.invalidateRegions([
         { kind: "book_highlights", bookId: input.bookId },
       ])
     },
 
-    async bookHighlightRestyle(bookId, highlightId, appearance) {
+    async bookHighlightRestyle(bookId, highlightId, appearance, commandId) {
+      const cmdId = beginAnnotationCommand("book_highlight_restyle", commandId)
+      if (cmdId === null) return
       const nextAppearance = normalizeHighlightAppearance(appearance)
       const idx = highlights.findIndex(
         (entry) => entry.id === highlightId && entry.book_id === bookId
@@ -940,10 +1009,13 @@ export function createMockReaderBridge(
           updated_at: nextMockTimestamp(),
         }
       }
+      appliedAnnotationCommandIds.add(cmdId)
       tauriTestHost.invalidateRegions([{ kind: "book_highlights", bookId }])
     },
 
-    async bookHighlightRemove(bookId, highlightId) {
+    async bookHighlightRemove(bookId, highlightId, commandId) {
+      const cmdId = beginAnnotationCommand("book_highlight_remove", commandId)
+      if (cmdId === null) return
       const idx = highlights.findIndex(
         (entry) => entry.id === highlightId && entry.book_id === bookId
       )
@@ -954,7 +1026,76 @@ export function createMockReaderBridge(
         )
       }
       highlights.splice(idx, 1)
+      appliedAnnotationCommandIds.add(cmdId)
       tauriTestHost.invalidateRegions([{ kind: "book_highlights", bookId }])
+    },
+
+    async readerGetLocalResume(bookId) {
+      const pos = localResumes.get(bookId)
+      return pos ? structuredClone(pos) : null
+    },
+
+    async readerQueryCrossDeviceProgress(bookId) {
+      const prompt = crossDevicePrompts.get(bookId)
+      return prompt ? structuredClone(prompt) : null
+    },
+
+    async readerRecordTelemetry(input) {
+      recordedTelemetry.push(structuredClone(input))
+    },
+
+    async readerFlushBookClose(_bookId, tail) {
+      recordedTelemetry.push(structuredClone(tail))
+    },
+
+    async listenBookEviction(handler) {
+      bookEvictionListeners.add(handler)
+      return () => {
+        bookEvictionListeners.delete(handler)
+      }
+    },
+
+    emitBookEviction(notice) {
+      const cloned = structuredClone(notice)
+      for (const listener of [...bookEvictionListeners]) {
+        listener(cloned)
+      }
+    },
+
+    setLocalResume(position, bookId) {
+      if (position === null) {
+        if (bookId !== undefined) {
+          localResumes.delete(bookId)
+        } else {
+          localResumes.clear()
+        }
+        return
+      }
+      localResumes.set(bookId ?? position.bookId, structuredClone(position))
+    },
+
+    setCrossDevicePrompt(prompt, bookId) {
+      if (prompt === null) {
+        if (bookId !== undefined) {
+          crossDevicePrompts.delete(bookId)
+        } else {
+          crossDevicePrompts.clear()
+        }
+        return
+      }
+      crossDevicePrompts.set(bookId ?? prompt.bookId, structuredClone(prompt))
+    },
+
+    getRecordedTelemetry(bookId) {
+      const filtered =
+        bookId !== undefined
+          ? recordedTelemetry.filter((entry) => entry.bookId === bookId)
+          : recordedTelemetry
+      return filtered.map((entry) => structuredClone(entry))
+    },
+
+    getRecordedAnnotationCommands() {
+      return recordedAnnotationCommands.map((entry) => ({ ...entry }))
     },
 
     async readerGetSettings() {

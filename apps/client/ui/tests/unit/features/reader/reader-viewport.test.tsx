@@ -4,8 +4,10 @@ import {
   BOOK_FILE_ERROR_CODES,
   READER_ERROR_CODES,
   setReaderBridgeForTest,
+  type HighlightItem,
 } from "@shiro/ui-shared/api/reader-bridge"
 import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
+import { aggregateOverlappingSpansByStyle } from "@shiro/ui-shared/features/reader/annotations/locators"
 import { ReaderViewport } from "@shiro/ui-shared/features/reader/components/reader-viewport"
 import type {
   FootnotePayload,
@@ -23,9 +25,17 @@ import {
   resolveReaderKeyCommand,
   resolveViewportTapCommand,
 } from "@shiro/ui-shared/features/reader/workspace/input-commands"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
+import { resetRegionStoreForTest } from "@shiro/ui-shared/region"
 import { makeCommandErrorPayload } from "../../../support/builders"
 import { createMockReaderBridge } from "../../../support/fake-reader"
+import { tauriTestHost } from "../../../support/mock-tauri"
+
+const UUID_V7_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const FORBIDDEN_DIFFICULTY_FIELD_REGEX =
+  /difficulty|comprehension|proficiency|fluency|lexile/i
 
 function makeCompiledStyle(surface: ReaderSurfacePreset = "default") {
   const base = getDefaultReaderProfile(false)
@@ -72,6 +82,7 @@ function makeFakeInstance(title: string): ReaderDocumentInstance {
 
 describe("input-commands and ReaderViewport states", () => {
   beforeEach(() => {
+    resetRegionStoreForTest()
     setReaderBridgeForTest(createMockReaderBridge())
   })
 
@@ -647,5 +658,169 @@ describe("input-commands and ReaderViewport states", () => {
     expect(root.style.colorScheme).toBe("light")
     expect(root.style.backgroundColor).toBe("rgb(246, 239, 226)")
     expect(root.style.backgroundImage).toBe("")
+  })
+
+  it("emits debounced ProgressSample and objective InteractionEvent telemetry on relocation without reading-difficulty fields", async () => {
+    const mockBridge = createMockReaderBridge()
+    setReaderBridgeForTest(mockBridge)
+
+    let capturedEvents: Parameters<typeof readerEngineRegistry.open>[1]["events"] | null = null
+    let resolveOpen!: (inst: ReaderDocumentInstance) => void
+    vi.spyOn(readerEngineRegistry, "open").mockImplementation((_format, params) => {
+      capturedEvents = params.events
+      return new Promise<ReaderDocumentInstance>((resolve) => {
+        resolveOpen = resolve
+      })
+    })
+
+    const makeSnap = (fraction: number, unitOffset: number, current: number) => ({
+      locator: { kind: "epub" as const, spine_index: 0, href: "OEBPS/ch1.xhtml", target: { kind: "start" as const } },
+      fraction,
+      unitOffset,
+      sectionIndex: 0,
+      sectionTotal: 8,
+      activeTocIndex: 0,
+      pageStats: { current, total: 10 },
+    })
+
+    vi.useFakeTimers()
+    try {
+      const bookId = "book-telemetry"
+      const { unmount } = render(
+        <ReaderViewport tabId="vp-telemetry" bookId={bookId} bookHash={"d".repeat(64)} format="EPUB" title="Telemetry Book" compiledStyle={makeCompiledStyle()} />
+      )
+
+      await act(async () => {
+        resolveOpen(makeFakeInstance("Telemetry Book"))
+        await Promise.resolve()
+      })
+      expect(mockBridge.getRecordedTelemetry(bookId)).toHaveLength(1)
+      expect(mockBridge.getRecordedTelemetry(bookId)[0]?.payload).toEqual({
+        stream: "interaction_event",
+        data: { kind: { event: "session_open" } },
+      })
+
+      act(() => { capturedEvents?.onRelocate(makeSnap(0.1, 0.15, 1)) })
+      act(() => { vi.advanceTimersByTime(500) })
+      expect(mockBridge.getRecordedTelemetry(bookId).filter((e) => e.payload.stream === "progress_sample")).toHaveLength(0)
+
+      // Second relocation emits page_turn immediately and resets ProgressSample debounce timer
+      act(() => { capturedEvents?.onRelocate(makeSnap(0.12, 0.25, 2)) })
+      const pageTurns = mockBridge
+        .getRecordedTelemetry(bookId)
+        .filter((e) => e.payload.stream === "interaction_event" && e.payload.data.kind.event === "page_turn")
+      expect(pageTurns).toHaveLength(1)
+      expect(pageTurns[0]?.payload).toEqual({
+        stream: "interaction_event",
+        data: { kind: { event: "page_turn", detail: { direction: "forward", page_delta: 1 } } },
+      })
+
+      act(() => { vi.advanceTimersByTime(600) })
+      expect(mockBridge.getRecordedTelemetry(bookId).filter((e) => e.payload.stream === "progress_sample")).toHaveLength(0)
+
+      act(() => { vi.advanceTimersByTime(450) })
+      const samples = mockBridge.getRecordedTelemetry(bookId).filter((e) => e.payload.stream === "progress_sample")
+      expect(samples).toHaveLength(1)
+      expect(samples[0]?.payload).toEqual({
+        stream: "progress_sample",
+        data: {
+          locator: { format: "epub", resource_path: "OEBPS/ch1.xhtml", fragment: null, target: { kind: "unit_offset", value: 0.25 } },
+          chapter_index: 0,
+          progression: 0.12,
+          visible_start_offset: 0.25,
+          visible_end_offset: null,
+          render_mode: "paginated",
+          is_closing_flush: false,
+        },
+      })
+
+      unmount()
+
+      const recorded = mockBridge.getRecordedTelemetry(bookId)
+      expect(recorded).toHaveLength(5)
+      expect(recorded[3]?.payload).toMatchObject({ stream: "progress_sample", data: { progression: 0.12, is_closing_flush: true } })
+      expect(recorded[4]?.payload).toEqual({ stream: "interaction_event", data: { kind: { event: "session_close" } } })
+      expect(new Set(recorded.map((e) => e.sessionId)).size).toBe(1)
+
+      for (let i = 0; i < recorded.length; i += 1) {
+        const entry = recorded[i]!
+        expect(entry.bookId).toBe(bookId)
+        expect(entry.sessionId).toMatch(UUID_V7_REGEX)
+        if (i > 0) expect(entry.monotonicMs).toBeGreaterThanOrEqual(recorded[i - 1]!.monotonicMs)
+        if (entry.payload.stream === "progress_sample") {
+          expect(Object.keys(entry.payload.data).sort()).toEqual([
+            "chapter_index", "is_closing_flush", "locator", "progression", "render_mode", "visible_end_offset", "visible_start_offset",
+          ])
+        }
+        expect(JSON.stringify(entry.payload)).not.toMatch(FORBIDDEN_DIFFICULTY_FIELD_REGEX)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("visually deduplicates overlapping same-locator same-style spans via aggregateOverlappingSpansByStyle and maps 4001..4199 CAS/container errors", async () => {
+    const bookId = "book-overlap-cas"
+    const sharedLocator = { kind: "epub" as const, spine_index: 0, href: "ch1.xhtml", target: { cfi: "epubcfi(/6/2!/4/2,/1:0,/1:18)" } }
+    const makeSpan = (style: HighlightItem["appearance"]["style"], color: string, ts: string): HighlightItem => ({
+      id: createCommandId(), book_id: bookId, locator: sharedLocator, progression: 0.2, quote: "Overlapping quote",
+      appearance: { style, color }, created_at: ts, updated_at: ts,
+    })
+    const spanA = makeSpan("highlight", "#FFE58FFF", "2026-01-01T00:00:01.000Z")
+    const spanB = makeSpan("highlight", "#FFE58FFF", "2026-01-01T00:00:02.000Z")
+    const spanDistinct = makeSpan("underline", "#95DE64FF", "2026-01-01T00:00:03.000Z")
+    expect(aggregateOverlappingSpansByStyle([spanA, spanB, spanDistinct])).toHaveLength(2)
+
+    tauriTestHost.attachReaderAnnotations({
+      projectBookBookmarks: () => [],
+      projectBookHighlights: (id) => (id === bookId ? [spanA, spanB, spanDistinct] : []),
+    })
+    tauriTestHost.invalidateRegions([{ kind: "book_highlights", bookId }])
+
+    let capturedEvents: Parameters<typeof readerEngineRegistry.open>[1]["events"] | null = null
+    const openSpy = vi.spyOn(readerEngineRegistry, "open").mockImplementation(async (_format, params) => {
+      capturedEvents = params.events
+      return makeFakeInstance("Overlap Book")
+    })
+
+    const { rerender } = render(
+      <ReaderViewport tabId="vp-overlap" bookId={bookId} bookHash={"e".repeat(64)} format="EPUB" title="Overlap Book" compiledStyle={makeCompiledStyle()} />
+    )
+
+    const root = document.querySelector<HTMLElement>("[data-reader-root]")!
+    await waitFor(() => {
+      expect(root).toHaveAttribute("data-visible-highlight-count", "2")
+      expect(capturedEvents).not.toBeNull()
+    })
+
+    // Tapping the deduplicated second overlapping span still resolves to the aggregated toolbar session
+    act(() => {
+      capturedEvents?.onHighlightTap?.({
+        highlightId: spanB.id,
+        sectionIndex: 0,
+        anchor: { preferredPlacement: "top", anchorX: 300, topY: 180, bottomY: 204 },
+      })
+    })
+    expect(await screen.findByTestId("selection-toolbar-highlight-panel")).toBeInTheDocument()
+
+    // 4001..4199 CAS / container error code mappings (localized en & zh, never leaking raw dot-keys)
+    const casCases: ReadonlyArray<readonly [number, string, "en" | "zh", string]> = [
+      [4002, "sync.adjudication.asset_not_in_cas", "en", "Book file not found."],
+      [4105, "cas.corrupt_book", "en", "The EPUB archive is corrupted or uses an unsupported compression method."],
+      [4106, "cas.policy_rejected", "zh", "书籍文件不存在。"],
+      [4107, "cas.sandbox_timeout", "en", "Failed to open e-book. Please try again."],
+      [4120, "cas.container.entry_too_large", "zh", "书籍内部条目或目录体积超过安全限制。"],
+      [4188, "sync.cas.unlisted_fault", "en", "The EPUB archive is corrupted or uses an unsupported compression method."],
+    ]
+    for (const [code, key, locale, expected] of casCases) {
+      setAppLocaleOverride(locale)
+      openSpy.mockRejectedValueOnce(new CommandError(makeCommandErrorPayload({ code, key })))
+      rerender(
+        <ReaderViewport tabId={`vp-cas-${code}`} bookId={`book-cas-${code}`} bookHash={"f".repeat(64)} format="EPUB" title={`CAS ${code}`} compiledStyle={makeCompiledStyle()} />
+      )
+      const alert = await screen.findByRole("alert")
+      expect(alert).toHaveTextContent(expected)
+      expect(alert).not.toHaveTextContent(key)
+    }
   })
 })

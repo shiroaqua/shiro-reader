@@ -1,10 +1,14 @@
 import type { LocalTranslationKey } from "@shiro/ui-shared/lib/i18n"
-import type { Tag, TagValueType } from "@shiro/ui-shared/lib/types"
+import {
+  RESERVED_TEMP_NAME_PREFIX,
+  type Tag,
+  type TagValueRule,
+  type TagValueType,
+} from "@shiro/ui-shared/lib/types"
 
 /**
- * Rust owns the mapping between `value_type` and `(allows_value, value_regex)`
- * and provides concrete `value_type` + `value_regex` to TypeScript so input
- * validation stays synchronous without extra IPC calls.
+ * UI preset selection helper enum for constructing and inferring `TagValueRule`
+ * presets so client-side input validation stays synchronous without extra IPC calls.
  */
 export type ValueType = TagValueType
 
@@ -201,8 +205,6 @@ export const LANGUAGE_OPTIONS = [
   { code: "zu", label: "isiZulu" },
 ] as const
 
-type ValueRule = Pick<Tag, "value_type" | "value_regex">
-
 export const LANGUAGE_VALUE_REGEX = `^(?:${LANGUAGE_OPTIONS.map(({ code }) => code).join("|")})$`
 
 export const PRESET_TAG_VALUE_REGEXES: Readonly<
@@ -220,7 +222,10 @@ export const PRESET_TAG_VALUE_REGEXES: Readonly<
   lcc: "^[A-Z]{1,3}[0-9]{0,4}([.][A-Z0-9]+)*$",
 }
 
-export function presetTagValueRegex(valueType: ValueType): string | null {
+export function presetTagValueRegex(
+  valueType?: ValueType | undefined
+): string | null {
+  if (valueType === undefined) return null
   return PRESET_TAG_VALUE_REGEXES[valueType]
 }
 
@@ -236,6 +241,36 @@ export const VALUE_TYPES: readonly ValueType[] = [
   "ddc",
   "lcc",
 ]
+
+export function presetTagValueRule(valueType: TagValueType): TagValueRule {
+  if (valueType === "none") return { kind: "flag_only" }
+  const pattern = PRESET_TAG_VALUE_REGEXES[valueType]
+  if (pattern === null) return { kind: "free_text" }
+  return { kind: "regex_constrained", pattern }
+}
+
+export function inferTagValueType(rule: TagValueRule): TagValueType {
+  if (rule.kind === "flag_only") return "none"
+  if (rule.kind === "free_text") return "text"
+  for (const valueType of VALUE_TYPES) {
+    if (
+      valueType !== "none" &&
+      valueType !== "text" &&
+      PRESET_TAG_VALUE_REGEXES[valueType] === rule.pattern
+    ) {
+      return valueType
+    }
+  }
+  return "text"
+}
+
+export function tagHasValue(tag: Pick<Tag, "value_rule">): boolean {
+  return tag.value_rule.kind !== "flag_only"
+}
+
+export function resolveTagValueRule(tag: Pick<Tag, "value_rule">): TagValueRule {
+  return tag.value_rule
+}
 
 const VALUE_TYPE_LABEL_KEYS: Record<ValueType, LocalTranslationKey> = {
   none: "local.tag.value_type.none",
@@ -253,26 +288,42 @@ export function valueTypeLabelKey(type: ValueType): LocalTranslationKey {
   return VALUE_TYPE_LABEL_KEYS[type]
 }
 
-const TAG_NAME_PATTERN = /^[\p{L}\p{N}.]+$/u
+const TAG_NAME_PATTERN = /^[\p{L}\p{N}.]+(?: \(([1-9][0-9]*)\))?$/u
+const MAX_U64_DIGITS = "18446744073709551615"
 
-/** Matches the server's TagName::parse rule: letters, numbers, and periods only. */
-export function isValidTagName(name: string): boolean {
-  return TAG_NAME_PATTERN.test(name)
+function isWithinU64(digits: string): boolean {
+  if (digits.length < MAX_U64_DIGITS.length) return true
+  if (digits.length > MAX_U64_DIGITS.length) return false
+  return digits <= MAX_U64_DIGITS
 }
 
-/** Real-time client check using the value_type and value_regex provided by Rust. */
-export function isValueValid(rule: ValueRule, value: string): boolean {
-  if (rule.value_type === "none") return value === ""
+/**
+ * Matches the backend `TagName::parse` rule: letters, numbers, and periods
+ * with an optional canonical ` (k)` split suffix (`1..=u64::MAX`, no leading zeros),
+ * and never starting with `RESERVED_TEMP_NAME_PREFIX`.
+ */
+export function isValidTagName(name: string): boolean {
+  if (name.startsWith(RESERVED_TEMP_NAME_PREFIX)) return false
+  const match = TAG_NAME_PATTERN.exec(name)
+  if (match === null) return false
+  const suffix = match[1]
+  return suffix === undefined || isWithinU64(suffix)
+}
+
+/** Real-time client check using `TagValueRule`. */
+export function isValueValid(rule: TagValueRule, value: string): boolean {
+  if (rule.kind === "flag_only") return value === ""
   if (value === "") return false
-  if (rule.value_regex !== null && rule.value_regex !== "") {
+  if (rule.kind === "regex_constrained" && rule.pattern !== "") {
     try {
-      if (!new RegExp(`^(?:${rule.value_regex})$`).test(value)) return false
+      if (!new RegExp(`^(?:${rule.pattern})$`).test(value)) return false
     } catch {
       // Regex features unsupported in JS RegExp fall back to Rust/server validation.
     }
   }
-  if (rule.value_type === "date") return isCalendarDate(value)
-  return rule.value_type !== "issn_isbn" || isValidIssnIsbn(value)
+  const inferredType = inferTagValueType(rule)
+  if (inferredType === "date") return isCalendarDate(value)
+  return inferredType !== "issn_isbn" || isValidIssnIsbn(value)
 }
 
 function isValidIssnIsbn(value: string): boolean {

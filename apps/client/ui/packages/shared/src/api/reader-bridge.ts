@@ -1,7 +1,18 @@
 import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { notifyLocalError } from "@shiro/ui-shared/lib/error-notifications"
-import { CommandError, isCommandErrorPayload } from "./tauri-bridge"
+import type {
+  BookEvictionNotice,
+  BookLatestPosition,
+  CrossDeviceProgressPrompt,
+  TelemetryEventInput,
+  UUID,
+} from "@shiro/ui-shared/lib/types"
+import {
+  CommandError,
+  RUST_BOOK_EVICTION_EVENT,
+  isCommandErrorPayload,
+} from "./tauri-bridge"
 import type {
   AddBookmarkInput,
   AddHighlightInput,
@@ -190,21 +201,44 @@ export interface ReaderBridge {
   epubReadEntry(sessionId: string, path: string): Promise<ArrayBuffer>
   epubClose(sessionId: string): Promise<void>
   bookNavigation(bookId: string): Promise<BookNavigationData>
-  bookBookmarkAdd(input: AddBookmarkInput): Promise<void>
+  bookBookmarkAdd(input: AddBookmarkInput, commandId: UUID): Promise<void>
   bookBookmarkLabelChange(
     bookId: string,
     bookmarkId: string,
-    label: string
+    label: string,
+    commandId: UUID
   ): Promise<void>
-  bookBookmarkLabelClear(bookId: string, bookmarkId: string): Promise<void>
-  bookBookmarkRemove(bookId: string, bookmarkId: string): Promise<void>
-  bookHighlightAdd(input: AddHighlightInput): Promise<void>
+  bookBookmarkLabelClear(
+    bookId: string,
+    bookmarkId: string,
+    commandId: UUID
+  ): Promise<void>
+  bookBookmarkRemove(
+    bookId: string,
+    bookmarkId: string,
+    commandId: UUID
+  ): Promise<void>
+  bookHighlightAdd(input: AddHighlightInput, commandId: UUID): Promise<void>
   bookHighlightRestyle(
     bookId: string,
     highlightId: string,
-    appearance: HighlightAppearance
+    appearance: HighlightAppearance,
+    commandId: UUID
   ): Promise<void>
-  bookHighlightRemove(bookId: string, highlightId: string): Promise<void>
+  bookHighlightRemove(
+    bookId: string,
+    highlightId: string,
+    commandId: UUID
+  ): Promise<void>
+  readerGetLocalResume(bookId: UUID): Promise<BookLatestPosition | null>
+  readerQueryCrossDeviceProgress(
+    bookId: UUID
+  ): Promise<CrossDeviceProgressPrompt | null>
+  readerRecordTelemetry(input: TelemetryEventInput): Promise<void>
+  readerFlushBookClose(bookId: UUID, tail: TelemetryEventInput): Promise<void>
+  listenBookEviction(
+    handler: (notice: BookEvictionNotice) => void
+  ): Promise<UnlistenFn>
   readerGetSettings(): Promise<ReaderSettingsSnapshot>
   readerUpdateGlobalSettings(
     settings: ReaderProfile
@@ -291,29 +325,37 @@ export const tauriReaderBridge: ReaderBridge = {
   epubClose: (sessionId) => invokeReader<void>("epub_close", { sessionId }),
   bookNavigation: (bookId) =>
     invokeReader<BookNavigationData>("book_navigation", { id: bookId }),
-  bookBookmarkAdd: (input) =>
+  bookBookmarkAdd: (input, commandId: UUID) =>
     invokeReader<void>("book_bookmark_add", {
+      commandId,
       id: input.id,
       bookId: input.bookId,
       locator: input.locator,
       progression: input.progression ?? null,
       label: input.label ?? null,
     }),
-  bookBookmarkLabelChange: (bookId, bookmarkId, label) =>
+  bookBookmarkLabelChange: (bookId, bookmarkId, label, commandId: UUID) =>
     invokeReader<void>("book_bookmark_label_change", {
+      commandId,
       bookId,
       bookmarkId,
       label,
     }),
-  bookBookmarkLabelClear: (bookId, bookmarkId) =>
+  bookBookmarkLabelClear: (bookId, bookmarkId, commandId: UUID) =>
     invokeReader<void>("book_bookmark_label_clear", {
+      commandId,
       bookId,
       bookmarkId,
     }),
-  bookBookmarkRemove: (bookId, bookmarkId) =>
-    invokeReader<void>("book_bookmark_remove", { bookId, bookmarkId }),
-  bookHighlightAdd: (input) =>
+  bookBookmarkRemove: (bookId, bookmarkId, commandId: UUID) =>
+    invokeReader<void>("book_bookmark_remove", {
+      commandId,
+      bookId,
+      bookmarkId,
+    }),
+  bookHighlightAdd: (input, commandId: UUID) =>
     invokeReader<void>("book_highlight_add", {
+      commandId,
       id: input.id,
       bookId: input.bookId,
       locator: input.locator,
@@ -321,14 +363,36 @@ export const tauriReaderBridge: ReaderBridge = {
       quote: input.quote,
       appearance: input.appearance,
     }),
-  bookHighlightRestyle: (bookId, highlightId, appearance) =>
+  bookHighlightRestyle: (bookId, highlightId, appearance, commandId: UUID) =>
     invokeReader<void>("book_highlight_restyle", {
+      commandId,
       bookId,
       highlightId,
       appearance,
     }),
-  bookHighlightRemove: (bookId, highlightId) =>
-    invokeReader<void>("book_highlight_remove", { bookId, highlightId }),
+  bookHighlightRemove: (bookId, highlightId, commandId: UUID) =>
+    invokeReader<void>("book_highlight_remove", {
+      commandId,
+      bookId,
+      highlightId,
+    }),
+  readerGetLocalResume: (bookId) =>
+    invokeReader<BookLatestPosition | null>("reader_get_local_resume", {
+      bookId,
+    }),
+  readerQueryCrossDeviceProgress: (bookId) =>
+    invokeReader<CrossDeviceProgressPrompt | null>(
+      "reader_query_cross_device_progress",
+      { bookId }
+    ),
+  readerRecordTelemetry: (input) =>
+    invokeReader<void>("reader_record_telemetry", { input }),
+  readerFlushBookClose: (bookId, tail) =>
+    invokeReader<void>("reader_flush_book_close", { bookId, tail }),
+  listenBookEviction: (handler) =>
+    listen<BookEvictionNotice>(RUST_BOOK_EVICTION_EVENT, (event) => {
+      handler(event.payload)
+    }),
   readerGetSettings: () =>
     invokeReader<ReaderSettingsSnapshot>("reader_get_settings"),
   readerUpdateGlobalSettings: (settings) =>

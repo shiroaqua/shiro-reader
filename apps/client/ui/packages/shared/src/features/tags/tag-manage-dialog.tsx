@@ -1,8 +1,17 @@
 import { useMemo, useState } from "react"
-import { LoaderCircle, Trash2 } from "lucide-react"
+import { GitMerge, LoaderCircle, Trash2 } from "lucide-react"
+import { library } from "@shiro/ui-shared/api/library"
 import { Badge } from "@shiro/ui-shared/components/ui/badge"
 import { Button } from "@shiro/ui-shared/components/ui/button"
-import { Dialog, DialogClose, DialogContent } from "@shiro/ui-shared/components/ui/dialog"
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@shiro/ui-shared/components/ui/dialog"
+import { Label } from "@shiro/ui-shared/components/ui/label"
 import {
   CreateTagDialog,
   TAG_DIALOG_CONTENT_CLASS_NAME,
@@ -19,10 +28,12 @@ import {
 import {
   addPendingCreates,
   applyPendingMoves,
+  areTagValueRulesCompatible,
   collectCascadeDeletedIds,
   collectSelectedRoots,
   commitTagChanges,
   countTagChanges,
+  extractTagSplitSuffix,
   prepareChanges,
   resolveParentAfterPartialCommit,
   TagManageCommitError,
@@ -31,9 +42,15 @@ import {
 } from "@shiro/ui-shared/features/tags/tag-manage-model"
 import { MoveTagDialog } from "@shiro/ui-shared/features/tags/move-tag-dialog"
 import { useTagTreeDrag } from "@shiro/ui-shared/features/tags/use-tag-tree-drag"
-import { formatCountMessage, translateTagName, useTranslation } from "@shiro/ui-shared/lib/i18n"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
+import {
+  formatCountMessage,
+  translateTagName,
+  useTranslation,
+} from "@shiro/ui-shared/lib/i18n"
 import { collectSubtreeIds, findTag } from "@shiro/ui-shared/lib/tag-tree"
 import { filterTagTree } from "@shiro/ui-shared/lib/tag-filter"
+import { resolveTagValueRule } from "@shiro/ui-shared/lib/tag-value-patterns"
 import type {
   TagDefinitionInput,
   TagTreeNode,
@@ -51,6 +68,35 @@ type ActiveDialog =
   | { kind: "delete"; tag: TagTreeNode }
   | { kind: "move"; tag: TagTreeNode }
   | { kind: "batch-delete"; tags: TagTreeNode[]; count: number }
+  | { kind: "merge"; tags: TagTreeNode[] }
+
+type DialogFeedback =
+  | { readonly kind: "error"; readonly message: string }
+  | { readonly kind: "success"; readonly message: string }
+
+function extractErrorMessage(error: unknown): string {
+  if (typeof error === "string" && error.trim() !== "") return error.trim()
+  if (error instanceof Error && error.message.trim() !== "") {
+    return error.message.trim()
+  }
+  if (typeof error === "object" && error !== null) {
+    if (
+      "message" in error &&
+      typeof error.message === "string" &&
+      error.message.trim() !== ""
+    ) {
+      return error.message.trim()
+    }
+    if (
+      "error" in error &&
+      typeof error.error === "string" &&
+      error.error.trim() !== ""
+    ) {
+      return error.error.trim()
+    }
+  }
+  return ""
+}
 
 /** Stages tag definitions, moves, renames and deletions until Done is pressed. */
 export function TagManageDialog({
@@ -94,9 +140,12 @@ function TagManageForm({
 }) {
   const { locale, t } = useTranslation()
   const [isSaving, setIsSaving] = useState(false)
+  const [isMerging, setIsMerging] = useState(false)
+  const [feedback, setFeedback] = useState<DialogFeedback | null>(null)
   const [frozenServerTree, setFrozenServerTree] = useState<
     TagTreeNode[] | null
   >(null)
+  const isBusy = isSaving || isMerging
   const liveServerTree = tagTreeRegion.data ?? EMPTY_TAG_TREE
   const serverTree = frozenServerTree ?? liveServerTree
   const [query, setQueryState] = useState("")
@@ -155,6 +204,28 @@ function TagManageForm({
     () => collectCascadeDeletedIds(tree, pendingDeletes),
     [tree, pendingDeletes]
   )
+  const mergeCandidateTags = useMemo(
+    () =>
+      selectedTags.filter(
+        (tag) =>
+          !tag.id.startsWith("draft:") &&
+          !pendingDeletes.has(tag.id) &&
+          !cascadeDeletedIds.has(tag.id)
+      ),
+    [selectedTags, pendingDeletes, cascadeDeletedIds]
+  )
+  const hasMergeSelection =
+    selectedTags.length >= 2 && mergeCandidateTags.length === selectedTags.length
+  const areMergeRulesCompatible = useMemo(() => {
+    if (!hasMergeSelection) return false
+    const [first, ...rest] = mergeCandidateTags
+    if (!first) return false
+    const baseRule = resolveTagValueRule(first)
+    return rest.every((tag) =>
+      areTagValueRulesCompatible(baseRule, resolveTagValueRule(tag))
+    )
+  }, [hasMergeSelection, mergeCandidateTags])
+  const canMergeSelected = hasMergeSelection && areMergeRulesCompatible
   const preparedChanges = useMemo(
     () =>
       prepareChanges(
@@ -179,6 +250,7 @@ function TagManageForm({
   const pendingCount = countTagChanges(preparedChanges)
 
   const stageCreate = (definition: TagDefinitionInput) => {
+    setFeedback(null)
     if (definition.parent_id) expand(definition.parent_id)
     setPendingCreates((current) => [
       ...current,
@@ -187,6 +259,7 @@ function TagManageForm({
   }
 
   const stageRename = (id: string, name: string) => {
+    setFeedback(null)
     if (pendingCreates.some((create) => create.draftId === id)) {
       setPendingCreates((current) =>
         current.map((create) =>
@@ -205,6 +278,7 @@ function TagManageForm({
   }
 
   const stageRecolor = (id: string, color: string) => {
+    setFeedback(null)
     if (pendingCreates.some((create) => create.draftId === id)) {
       setPendingCreates((current) =>
         current.map((create) =>
@@ -223,6 +297,7 @@ function TagManageForm({
   }
 
   const stageDelete = (id: string, strategy: UndefineTagStrategy) => {
+    setFeedback(null)
     const draft = pendingCreates.find((create) => create.draftId === id)
     if (draft) {
       const draftNode = findTag(tree, id)
@@ -277,14 +352,17 @@ function TagManageForm({
     setPendingDeletes((current) => new Map(current).set(id, { strategy }))
   }
 
-  const restoreDelete = (id: string) =>
+  const restoreDelete = (id: string) => {
+    setFeedback(null)
     setPendingDeletes((current) => {
       const next = new Map(current)
       next.delete(id)
       return next
     })
+  }
 
   const stageMove = (id: string, parentId: string | null) => {
+    setFeedback(null)
     const node = findTag(tree, id)
     if (
       !node ||
@@ -319,7 +397,7 @@ function TagManageForm({
   }
 
   const { isDragging, startDrag } = useTagTreeDrag({
-    isSaving,
+    isSaving: isBusy,
     pendingDeletes,
     cascadeDeletedIds,
     pendingRenames,
@@ -327,8 +405,84 @@ function TagManageForm({
     onMove: stageMove,
   })
 
+  const labelForTag = (tag: TagTreeNode) =>
+    translateTagName(pendingRenames.get(tag.id) ?? tag.name, locale)
+
+  const handleMergeConfirm = async (
+    tags: readonly TagTreeNode[],
+    keepTagId: string
+  ): Promise<string | null> => {
+    if (isBusy) return null
+    const keepTag = tags.find((tag) => tag.id === keepTagId)
+    const mergeTags = tags.filter((tag) => tag.id !== keepTagId)
+    if (!keepTag || mergeTags.length === 0) return null
+
+    const mergeTagIds = mergeTags.map((tag) => tag.id)
+    setIsMerging(true)
+    onSavingChange(true)
+    setFeedback(null)
+    try {
+      await library.tag.merge({ keepTagId, mergeTagIds }, createCommandId())
+      const mergedIdSet = new Set(mergeTagIds)
+      setSelected((current) => {
+        const next = new Set(current)
+        next.delete(keepTagId)
+        for (const id of mergeTagIds) next.delete(id)
+        return next
+      })
+      setPendingRenames(
+        (current) =>
+          new Map([...current].filter(([id]) => !mergedIdSet.has(id)))
+      )
+      setPendingRecolors(
+        (current) =>
+          new Map([...current].filter(([id]) => !mergedIdSet.has(id)))
+      )
+      setPendingMoves(
+        (current) =>
+          new Map(
+            [...current]
+              .filter(([id]) => !mergedIdSet.has(id))
+              .map(([id, parentId]) => [
+                id,
+                parentId && mergedIdSet.has(parentId) ? keepTagId : parentId,
+              ])
+          )
+      )
+      setPendingDeletes(
+        (current) =>
+          new Map([...current].filter(([id]) => !mergedIdSet.has(id)))
+      )
+      setPendingCreates((current) =>
+        current.map((create) =>
+          create.parent_id && mergedIdSet.has(create.parent_id)
+            ? { ...create, parent_id: keepTagId }
+            : create
+        )
+      )
+      const sourceNames = mergeTags.map((tag) => labelForTag(tag)).join(", ")
+      const targetName = labelForTag(keepTag)
+      setFeedback({
+        kind: "success",
+        message: translateTagName("tags.merge.success", locale)
+          .replace("{source}", sourceNames)
+          .replace("{target}", targetName),
+      })
+      setActive(null)
+      return null
+    } catch (error) {
+      const message =
+        extractErrorMessage(error) ||
+        translateTagName("tags.merge.incompatible_rule", locale)
+      return message
+    } finally {
+      setIsMerging(false)
+      onSavingChange(false)
+    }
+  }
+
   const submit = async () => {
-    if (isSaving) return
+    if (isBusy) return
     if (pendingCount === 0) {
       onClose()
       return
@@ -339,6 +493,7 @@ function TagManageForm({
     const snapshotDeletes = pendingDeletes
     const snapshotCreates = pendingCreates
 
+    setFeedback(null)
     setFrozenServerTree(serverTree)
     setIsSaving(true)
     onSavingChange(true)
@@ -348,6 +503,8 @@ function TagManageForm({
     } catch (error) {
       failed = true
       if (error instanceof TagManageCommitError) {
+        const message = extractErrorMessage(error.cause) || error.message
+        setFeedback({ kind: "error", message })
         const createdDraftIds = new Set(error.progress.createdIds.keys())
         const movedIds = new Set(error.progress.movedIds)
         const renamedIds = new Set(error.progress.renamedIds)
@@ -435,6 +592,11 @@ function TagManageForm({
               }
             })
         )
+      } else {
+        const message = extractErrorMessage(error)
+        if (message !== "") {
+          setFeedback({ kind: "error", message })
+        }
       }
     } finally {
       setFrozenServerTree(null)
@@ -477,7 +639,7 @@ function TagManageForm({
       coveredByCascade={
         cascadeDeletedIds.has(node.id) && !pendingDeletes.has(node.id)
       }
-      disabled={isSaving}
+      disabled={isBusy}
       dragging={isDragging}
       onStageRename={stageRename}
       onStageRecolor={stageRecolor}
@@ -498,7 +660,7 @@ function TagManageForm({
         title={t("local.tag.manage")}
         start={
           <DialogClose
-            disabled={isSaving}
+            disabled={isBusy}
             render={<Button variant="ghost" size="sm" />}
           >
             {t("local.common.cancel")}
@@ -507,7 +669,7 @@ function TagManageForm({
         end={
           <Button
             size="sm"
-            disabled={isSaving || tagTreeRegion.status !== "ready"}
+            disabled={isBusy || tagTreeRegion.status !== "ready"}
             aria-busy={isSaving}
             onClick={() => {
               void submit()
@@ -523,10 +685,23 @@ function TagManageForm({
 
       <TagSearchBar
         query={query}
-        disabled={isSaving}
+        disabled={isBusy}
         onQueryChange={setQuery}
         onDefine={() => setActive({ kind: "create", parentId: null })}
       />
+
+      {feedback !== null && (
+        <div
+          role={feedback.kind === "error" ? "alert" : "status"}
+          className={
+            feedback.kind === "error"
+              ? "rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              : "rounded-lg bg-secondary px-3 py-2 text-xs text-secondary-foreground"
+          }
+        >
+          {feedback.message}
+        </div>
+      )}
 
       <TagTreeBox
         tree={tree}
@@ -536,7 +711,13 @@ function TagManageForm({
         renderRow={(node) => renderRow(node, 0)}
       />
 
-      <div className="flex items-center gap-2">
+      {hasMergeSelection && !areMergeRulesCompatible && (
+        <p className="text-xs text-muted-foreground">
+          {translateTagName("tags.merge.incompatible_rule", locale)}
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
         <span className="mr-auto text-xs text-muted-foreground">
           {t("local.tag.selected_count").replace(
             "{count}",
@@ -555,8 +736,27 @@ function TagManageForm({
         </span>
         <Button
           type="button"
+          variant="soft"
+          disabled={!canMergeSelected || isBusy}
+          title={
+            hasMergeSelection && !areMergeRulesCompatible
+              ? translateTagName("tags.merge.incompatible_rule", locale)
+              : undefined
+          }
+          onClick={() =>
+            setActive({
+              kind: "merge",
+              tags: mergeCandidateTags,
+            })
+          }
+        >
+          <GitMerge aria-hidden="true" />
+          {translateTagName("tags.merge.action", locale)}
+        </Button>
+        <Button
+          type="button"
           variant="destructive"
-          disabled={selectedRoots.length === 0 || isSaving}
+          disabled={selectedRoots.length === 0 || isBusy}
           onClick={() =>
             setActive({
               kind: "batch-delete",
@@ -588,9 +788,7 @@ function TagManageForm({
               ...cascadeDeletedIds,
             ])
           }
-          labelFor={(tag) =>
-            translateTagName(pendingRenames.get(tag.id) ?? tag.name, locale)
-          }
+          labelFor={labelForTag}
           onSelect={(parentId) => {
             stageMove(active.tag.id, parentId)
             closeActive()
@@ -601,10 +799,7 @@ function TagManageForm({
       {active?.kind === "delete" && (
         <DeleteTagDialog
           tag={active.tag}
-          displayName={translateTagName(
-            pendingRenames.get(active.tag.id) ?? active.tag.name,
-            locale
-          )}
+          displayName={labelForTag(active.tag)}
           onConfirm={(strategy) => {
             stageDelete(active.tag.id, strategy)
             closeActive()
@@ -615,13 +810,145 @@ function TagManageForm({
       {active?.kind === "batch-delete" && (
         <BatchDeleteTagDialog
           count={active.count}
-          onConfirm={() => {
-            for (const tag of active.tags) stageDelete(tag.id, "CASCADE")
+          hasChildren={active.tags.some((tag) => tag.children.length > 0)}
+          onConfirm={(strategy) => {
+            for (const tag of active.tags) stageDelete(tag.id, strategy)
             closeActive()
           }}
           onClose={closeActive}
         />
       )}
+      {active?.kind === "merge" && (
+        <MergeTagsDialog
+          tags={active.tags}
+          isMerging={isMerging}
+          labelFor={labelForTag}
+          rawNameFor={(tag) => pendingRenames.get(tag.id) ?? tag.name}
+          onConfirm={(keepTagId) => handleMergeConfirm(active.tags, keepTagId)}
+          onClose={() => {
+            if (!isMerging) closeActive()
+          }}
+        />
+      )}
     </>
+  )
+}
+
+function MergeTagsDialog({
+  tags,
+  isMerging,
+  labelFor,
+  rawNameFor,
+  onConfirm,
+  onClose,
+}: {
+  tags: readonly TagTreeNode[]
+  isMerging: boolean
+  labelFor: (tag: TagTreeNode) => string
+  rawNameFor: (tag: TagTreeNode) => string
+  onConfirm: (keepTagId: string) => Promise<string | null>
+  onClose: () => void
+}) {
+  const { locale, t } = useTranslation()
+  const defaultKeepTag =
+    tags.find((tag) => extractTagSplitSuffix(rawNameFor(tag)) === null) ??
+    tags[0]
+  const [keepTagId, setKeepTagId] = useState<string>(defaultKeepTag?.id ?? "")
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+
+  const keepTag = tags.find((tag) => tag.id === keepTagId) ?? tags[0]
+  const sourceTags = tags.filter((tag) => tag.id !== keepTag?.id)
+  const targetName = keepTag ? labelFor(keepTag) : ""
+  const sourceNames = sourceTags.map((tag) => labelFor(tag)).join(", ")
+
+  const submitMerge = async () => {
+    if (!keepTag || isMerging) return
+    setErrorMessage(null)
+    const err = await onConfirm(keepTag.id)
+    if (err !== null) {
+      setErrorMessage(err)
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !isMerging) onClose()
+      }}
+    >
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{translateTagName("tags.merge.title", locale)}</DialogTitle>
+          <p className="text-sm text-muted-foreground">
+            {translateTagName("tags.merge.description", locale).replace(
+              "{source}",
+              sourceNames
+            )}
+          </p>
+        </DialogHeader>
+        <div className="grid gap-2">
+          <span className="text-sm font-medium">
+            {translateTagName("tags.merge.select_target", locale)}
+          </span>
+          <div role="radiogroup" className="grid gap-2">
+            {tags.map((tag) => (
+              <Label
+                key={tag.id}
+                className="cursor-pointer items-center gap-3 rounded-xl bg-muted p-3 text-left font-normal transition-colors select-auto hover:bg-accent/60 has-checked:bg-secondary has-checked:text-secondary-foreground has-checked:ring-2 has-checked:ring-primary/40 has-focus-visible:ring-2 has-focus-visible:ring-ring/50"
+              >
+                <input
+                  type="radio"
+                  name="merge-target-tag"
+                  value={tag.id}
+                  checked={keepTag?.id === tag.id}
+                  disabled={isMerging}
+                  onChange={() => {
+                    setKeepTagId(tag.id)
+                    setErrorMessage(null)
+                  }}
+                  className="accent-primary outline-none"
+                />
+                <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                  {labelFor(tag)}
+                </span>
+              </Label>
+            ))}
+          </div>
+          {errorMessage !== null && (
+            <div
+              role="alert"
+              className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              {errorMessage}
+            </div>
+          )}
+        </div>
+        <DialogFooter>
+          <DialogClose
+            disabled={isMerging}
+            render={<Button variant="soft" />}
+          >
+            {t("local.common.cancel")}
+          </DialogClose>
+          <Button
+            type="button"
+            disabled={!keepTag || sourceTags.length === 0 || isMerging}
+            aria-busy={isMerging}
+            onClick={() => {
+              void submitMerge()
+            }}
+          >
+            {isMerging && (
+              <LoaderCircle aria-hidden="true" className="animate-spin" />
+            )}
+            {translateTagName("tags.merge.confirm", locale).replace(
+              "{target}",
+              targetName
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

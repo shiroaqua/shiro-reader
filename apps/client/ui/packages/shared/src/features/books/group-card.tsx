@@ -3,6 +3,7 @@ import {
   Check,
   FolderInput,
   FolderOutput,
+  GitMerge,
   Pencil,
   Trash2,
 } from "lucide-react"
@@ -23,9 +24,16 @@ import { GroupCover } from "@shiro/ui-shared/features/books/group-cover"
 import { useLongPress } from "@shiro/ui-shared/hooks/use-long-press"
 import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
 import { useIsTouch } from "@shiro/ui-shared/hooks/use-touch"
-import type { GroupSummary } from "@shiro/ui-shared/lib/group-tree"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
+import {
+  validateGroupName,
+  type GroupSummary,
+} from "@shiro/ui-shared/lib/group-tree"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
-import type { GroupTreeNode } from "@shiro/ui-shared/lib/types"
+import {
+  RESERVED_TEMP_NAME_PREFIX,
+  type GroupTreeNode,
+} from "@shiro/ui-shared/lib/types"
 import { cn } from "cn"
 
 export function GroupCard({
@@ -42,6 +50,7 @@ export function GroupCard({
   onRequestMove,
   onRequestDissolve,
   onRequestArchive,
+  onRequestMerge,
   onDragPointerDown,
   consumeDragClick,
 }: {
@@ -58,11 +67,13 @@ export function GroupCard({
   onRequestMove: (group: GroupTreeNode) => void
   onRequestDissolve: (group: GroupTreeNode) => void
   onRequestArchive: (group: GroupTreeNode) => void
+  onRequestMerge?: ((group: GroupTreeNode) => void) | undefined
   onDragPointerDown?: ((event: ReactPointerEvent<HTMLElement>) => void) | undefined
   consumeDragClick?: (() => boolean) | undefined
 }) {
   const { t } = useTranslation()
   const [renaming, setRenaming] = useState(false)
+  const [renameValue, setRenameValue] = useState(group.name)
   const [isRenamingPending, setIsRenamingPending] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
   const isTouch = useIsTouch()
@@ -77,6 +88,21 @@ export function GroupCard({
   }
 
   const isRenaming = renaming && !isSelectionMode
+  const trimmedRename = renameValue.trim()
+  const renameValidationError = validateGroupName(trimmedRename)
+  const isRenameReservedPrefix = renameValidationError === "reserved_prefix"
+  const isRenameInvalidFormat = renameValidationError === "invalid_format"
+  const canSubmitRename =
+    !isRenamingPending &&
+    trimmedRename.length > 0 &&
+    trimmedRename !== group.name &&
+    renameValidationError === null
+
+  const startRename = () => {
+    setRenameValue(group.name)
+    setRenaming(true)
+  }
+
   const longPress = useLongPress(() => {
     setActionsOpen(true)
   }, isTouchMenu && !isSelectionMode && !isRenaming)
@@ -84,15 +110,18 @@ export function GroupCard({
   const willDeselect = selected && selectionPreview === "deselect"
 
   const submitRename = async (value: string) => {
-    const nextName = value.trim()
-    if (nextName === "" || nextName === group.name) {
+    const trimmed = value.trim()
+    if (trimmed === "" || trimmed === group.name) {
       setRenaming(false)
+      return
+    }
+    if (validateGroupName(trimmed) !== null) {
       return
     }
     if (isRenamingPending) return
     setIsRenamingPending(true)
     try {
-      await library.group.rename(group.id, nextName)
+      await library.group.rename(group.id, trimmed, createCommandId())
       setRenaming(false)
     } catch (error) {
       if (
@@ -104,6 +133,15 @@ export function GroupCard({
     } finally {
       setIsRenamingPending(false)
     }
+  }
+
+  const handleRenameSubmit = () => {
+    if (trimmedRename === "" || trimmedRename === group.name) {
+      setRenaming(false)
+      return
+    }
+    if (!canSubmitRename) return
+    void submitRename(renameValue)
   }
 
   const dropTargetProps = enableDropTarget
@@ -249,28 +287,49 @@ export function GroupCard({
             )}
           </div>
           {isRenaming ? (
-            <Input
-              autoFocus
-              defaultValue={group.name}
-              aria-label={t("local.group.name")}
-              disabled={isRenamingPending}
-              enterKeyHint="done"
-              className="mt-1.5 h-7 text-center"
-              onFocus={(event) => event.currentTarget.select()}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing) return
-                if (event.key === "Enter") {
-                  event.preventDefault()
-                  void submitRename(event.currentTarget.value)
-                } else if (event.key === "Escape") {
-                  event.preventDefault()
-                  setRenaming(false)
-                }
+            <form
+              className="mt-1.5 flex flex-col gap-1"
+              onSubmit={(event) => {
+                event.preventDefault()
+                handleRenameSubmit()
               }}
-              onBlur={() => {
-                if (!isRenamingPending) setRenaming(false)
-              }}
-            />
+              onClick={(event) => event.stopPropagation()}
+            >
+              <Input
+                autoFocus
+                value={renameValue}
+                onChange={(event) => setRenameValue(event.currentTarget.value)}
+                aria-label={t("local.group.name")}
+                aria-invalid={isRenameReservedPrefix || isRenameInvalidFormat}
+                disabled={isRenamingPending}
+                enterKeyHint="done"
+                className="h-7 text-center"
+                onFocus={(event) => event.currentTarget.select()}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return
+                  if (event.key === "Enter") {
+                    event.preventDefault()
+                    handleRenameSubmit()
+                  } else if (event.key === "Escape") {
+                    event.preventDefault()
+                    setRenaming(false)
+                  }
+                }}
+                onBlur={() => {
+                  if (!isRenamingPending) setRenaming(false)
+                }}
+              />
+              {(isRenameReservedPrefix || isRenameInvalidFormat) && (
+                <p role="alert" className="text-center text-xs text-destructive">
+                  {isRenameReservedPrefix
+                    ? t("local.common.validation.reserved_prefix").replace(
+                        "{prefix}",
+                        RESERVED_TEMP_NAME_PREFIX
+                      )
+                    : t("local.group.name_invalid")}
+                </p>
+              )}
+            </form>
           ) : (
             <h2
               title={group.name}
@@ -281,7 +340,7 @@ export function GroupCard({
           )}
         </ContextMenuTrigger>
         <ContextMenuContent finalFocus={false}>
-          <ContextMenuItem onClick={() => setRenaming(true)}>
+          <ContextMenuItem onClick={startRename}>
             <Pencil aria-hidden="true" />
             {t("local.group.rename")}
           </ContextMenuItem>
@@ -289,6 +348,12 @@ export function GroupCard({
             <FolderInput aria-hidden="true" />
             {t("local.group.move")}
           </ContextMenuItem>
+          {onRequestMerge && (
+            <ContextMenuItem onClick={() => onRequestMerge(group)}>
+              <GitMerge aria-hidden="true" />
+              {t("local.group.merge.action")}
+            </ContextMenuItem>
+          )}
           <ContextMenuItem onClick={() => onRequestDissolve(group)}>
             <FolderOutput aria-hidden="true" />
             {t("local.group.dissolve")}
@@ -312,7 +377,7 @@ export function GroupCard({
             key: "rename",
             label: t("local.group.rename"),
             icon: <Pencil aria-hidden="true" />,
-            onSelect: () => setRenaming(true),
+            onSelect: startRename,
           },
           {
             key: "move",
@@ -320,6 +385,16 @@ export function GroupCard({
             icon: <FolderInput aria-hidden="true" />,
             onSelect: () => onRequestMove(group),
           },
+          ...(onRequestMerge
+            ? [
+                {
+                  key: "merge",
+                  label: t("local.group.merge.action"),
+                  icon: <GitMerge aria-hidden="true" />,
+                  onSelect: () => onRequestMerge(group),
+                },
+              ]
+            : []),
           {
             key: "dissolve",
             label: t("local.group.dissolve"),

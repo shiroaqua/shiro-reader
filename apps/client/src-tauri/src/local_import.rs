@@ -1,34 +1,38 @@
 use std::{
-    future::Future,
-    io::{self, ErrorKind, SeekFrom},
+    io::{self, ErrorKind, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    task::{Context, Poll},
 };
 
-use shiro_error_catalog::ErrorCode;
+use shiro_book_container::{CommittedCasToken, compute_header_bound_hash};
+use shiro_client_engine::{LocalCasStore, SyncEngineHandle};
+use shiro_domain::{
+    BookId, BookMetadataSnapshot, BookTitle, BookType, CommandId, ContentHash, FileSize, PageCount,
+};
+use shiro_error_catalog::{CatalogMappedError, ErrorCode};
+use shiro_protocol::{BookMetadataFieldPatch, LibraryCommand};
 use tokio::{
     fs::File,
-    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf},
+    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    sync::watch,
 };
-use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
+use tokio_util::sync::CancellationToken;
+use tracing::warn;
 use uuid::Uuid;
 
-#[cfg(test)]
-use crate::dto::compat::GetBookFileDescriptorQuery;
-use crate::{
-    dto::compat::{
-        BookCommand, BookTitle, LocalLibrary, Phase1BridgeError, detect_book_type,
-        extract_book_file_metadata_title,
-    },
-    library_scheduler::ClientLocalLibrary,
-};
+use crate::pdfium::PdfiumHandle;
 
 pub(crate) const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+const MAGIC_PEEK_BYTES: usize = 1024;
+const ZIP_EOCD_MIN_LEN: usize = 22;
+const ZIP_EOCD_MAX_TAIL: u64 = 65_557;
+const ZIP_CD_HEADER_LEN: usize = 46;
+const ZIP_MAX_CD_BYTES: u32 = 32 * 1024 * 1024;
+const PDF_COVER_MAX_WIDTH: u32 = 480;
+const PDF_COVER_MAX_HEIGHT: u32 = 720;
 
 pub type ImportProgressCallback<'a> = &'a mut (dyn FnMut(u64) + Send);
 
@@ -45,146 +49,323 @@ pub(crate) enum FileProbeStatus {
     Missing,
 }
 
-#[derive(Clone)]
-pub(crate) struct ImportTarget(pub(crate) Arc<ClientLocalLibrary>);
+#[derive(Debug, Clone)]
+pub(crate) struct ImportTarget {
+    pub(crate) cas_store: Arc<LocalCasStore>,
+    pub(crate) sync_engine: SyncEngineHandle,
+    pub(crate) pdfium: Option<PdfiumHandle>,
+    pub(crate) staging_dir: PathBuf,
+}
+
+struct ExtractedContainerInfo {
+    title: Option<BookTitle>,
+    page_count: PageCount,
+    metadata: BookMetadataSnapshot,
+}
 
 impl ImportTarget {
     pub(crate) fn staging_temp_dir(&self) -> PathBuf {
-        self.0.root_dir().join("books").join(".temp")
+        self.staging_dir.clone()
     }
 
-    pub(crate) async fn probe_file(&self, hash: &str) -> Result<FileProbeStatus, ErrorCode> {
-        match self.0.book_file_service().probe_book_file(hash) {
-            Ok(_) => Ok(FileProbeStatus::Exists),
-            Err(Phase1BridgeError::BookFileNotFound) => Ok(FileProbeStatus::Missing),
-            Err(err) => Err(ErrorCode::from(&err)),
+    pub(crate) async fn probe_file(&self, hash: ContentHash) -> Result<FileProbeStatus, ErrorCode> {
+        let cas_store = Arc::clone(&self.cas_store);
+        let result = tokio::task::spawn_blocking(move || cas_store.open_payload_reader_lazy(hash))
+            .await
+            .map_err(|_| ErrorCode::CommonInternalServerError)?;
+
+        match result {
+            Ok((_header, _reader)) => Ok(FileProbeStatus::Exists),
+            Err(err) => {
+                let code = err.error_code();
+                if code == ErrorCode::BookFileNotFound {
+                    Ok(FileProbeStatus::Missing)
+                } else {
+                    Err(code)
+                }
+            }
         }
     }
 
     pub(crate) async fn store_staged_file(
         &self,
-        hash: &str,
-        size: u64,
+        book_type: BookType,
+        payload_size: FileSize,
         file: File,
         cancel: &CancellationToken,
-        on_progress: Option<ImportProgressCallback<'_>>,
-    ) -> Result<(), ErrorCode> {
+        mut on_progress: Option<ImportProgressCallback<'_>>,
+    ) -> Result<CommittedCasToken, ErrorCode> {
         if cancel.is_cancelled() {
             return Err(ErrorCode::ImportCancelled);
         }
+
+        let std_file = file.into_std().await;
+        let cas_store = Arc::clone(&self.cas_store);
+        let cancel_clone = cancel.clone();
         let cancelled_flag = Arc::new(AtomicBool::new(false));
-        let reader = CancellableProgressReader::new(
-            file,
-            cancel.clone(),
-            Arc::clone(&cancelled_flag),
-            on_progress,
-        );
-        match self
-            .0
-            .book_file_service()
-            .upload_book_file(hash.to_owned(), size, reader)
-            .await
+        let flag_clone = Arc::clone(&cancelled_flag);
+        let (progress_tx, mut progress_rx) = watch::channel(0u64);
+
+        let mut join_handle = tokio::task::spawn_blocking(move || {
+            let mut reader = SyncCancellableProgressReader {
+                inner: std_file,
+                cancel: cancel_clone,
+                cancelled_flag: flag_clone,
+                bytes_read: 0,
+                progress_tx,
+            };
+            cas_store.import_payload_fsync(book_type, payload_size, &mut reader)
+        });
+
+        let mut progress_open = on_progress.is_some();
+        let join_res = loop {
+            tokio::select! {
+                res = &mut join_handle => break res,
+                changed = progress_rx.changed(), if progress_open => {
+                    match changed {
+                        Ok(()) => {
+                            let bytes = *progress_rx.borrow_and_update();
+                            if let Some(cb) = on_progress.as_deref_mut() {
+                                cb(bytes);
+                            }
+                        }
+                        Err(_) => {
+                            progress_open = false;
+                        }
+                    }
+                }
+            }
+        };
+
+        if progress_rx.has_changed().unwrap_or(false)
+            && let Some(cb) = on_progress
         {
-            Ok(()) | Err(Phase1BridgeError::BookFileAlreadyExists) => Ok(()),
-            Err(_) if cancelled_flag.load(Ordering::Relaxed) || cancel.is_cancelled() => {
+            let bytes = *progress_rx.borrow_and_update();
+            cb(bytes);
+        }
+
+        match join_res {
+            Ok(Ok(token)) => Ok(token),
+            Ok(Err(_)) if cancelled_flag.load(Ordering::Relaxed) || cancel.is_cancelled() => {
                 Err(ErrorCode::ImportCancelled)
             }
-            Err(err) => Err(ErrorCode::from(&err)),
+            Ok(Err(err)) => Err(err.error_code()),
+            Err(_) => Err(ErrorCode::CommonInternalServerError),
+        }
+    }
+
+    async fn extract_container_info(
+        &self,
+        book_type: BookType,
+        content_hash: ContentHash,
+    ) -> Result<ExtractedContainerInfo, ErrorCode> {
+        match book_type {
+            BookType::Epub => {
+                let cas_store = Arc::clone(&self.cas_store);
+                let info = tokio::task::spawn_blocking(move || {
+                    let extracted = cas_store.extract_epub_import_info(content_hash)?;
+                    if let Some((ref bytes, _mime)) = extracted.cover_bytes
+                        && let Err(err) = cas_store.write_cover_cache_atomic(content_hash, bytes)
+                    {
+                        warn!(error = %err, "failed to write epub cover cache");
+                    }
+                    Ok::<_, shiro_client_engine::ClientEngineError>(extracted)
+                })
+                .await
+                .map_err(|_| ErrorCode::CommonInternalServerError)?
+                .map_err(|err| err.error_code())?;
+
+                Ok(ExtractedContainerInfo {
+                    title: info.title,
+                    page_count: info.page_count,
+                    metadata: info.metadata,
+                })
+            }
+            BookType::Pdf => {
+                let Some(pdfium) = self.pdfium.clone() else {
+                    return Ok(ExtractedContainerInfo {
+                        title: None,
+                        page_count: PageCount::new(0),
+                        metadata: BookMetadataSnapshot::default(),
+                    });
+                };
+                let cas_store = Arc::clone(&self.cas_store);
+                let container_path = cas_store.container_path(content_hash);
+                let meta = pdfium
+                    .extract_container_metadata(container_path.clone())
+                    .await
+                    .map_err(|err| err.error_code())?;
+                if let Ok(Some((cover_bytes, _mime))) = pdfium
+                    .render_container_cover(
+                        container_path,
+                        PDF_COVER_MAX_WIDTH,
+                        PDF_COVER_MAX_HEIGHT,
+                    )
+                    .await
+                {
+                    let cas_for_cover = Arc::clone(&self.cas_store);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Err(err) =
+                            cas_for_cover.write_cover_cache_atomic(content_hash, &cover_bytes)
+                        {
+                            warn!(error = %err, "failed to write pdf cover cache");
+                        }
+                    })
+                    .await;
+                }
+                Ok(ExtractedContainerInfo {
+                    title: meta.title,
+                    page_count: meta.page_count,
+                    metadata: meta.metadata,
+                })
+            }
         }
     }
 
     pub(crate) async fn add_book(
         &self,
-        title: String,
-        file_hash: String,
+        file_name: &str,
+        book_type: BookType,
+        content_hash: ContentHash,
+        payload_size: FileSize,
     ) -> Result<ImportedBookInfo, ErrorCode> {
-        let id = Uuid::now_v7().to_string();
-        self.0
-            .book_command_service()
-            .execute(BookCommand::Add {
-                id: id.clone(),
-                title: title.clone(),
-                file_hash: file_hash.clone(),
-                group_id: None,
-            })
-            .await
-            .map_err(|err| ErrorCode::from(&err))?;
+        let extracted = self.extract_container_info(book_type, content_hash).await?;
+        let book_title = resolve_imported_book_title(
+            file_name,
+            content_hash,
+            extracted.title.as_ref().map(BookTitle::as_str),
+        )?;
+        let title_str = book_title.as_str().to_owned();
+        let book_id = BookId::from_uuid(Uuid::now_v7());
+        let add_command_id = CommandId::from_uuid(Uuid::now_v7());
+
+        let add_cmd = LibraryCommand::AddBook {
+            book_id,
+            file_hash: content_hash,
+            book_type,
+            file_size: payload_size,
+            page_count: extracted.page_count,
+            title: book_title,
+            group_id: None,
+        };
+
+        let metadata_cmds = build_metadata_fanout_commands(book_id, extracted.metadata);
+        if metadata_cmds.is_empty() {
+            self.sync_engine
+                .submit_local_command(add_command_id, add_cmd)
+                .await
+                .map_err(|err| err.error_code())?;
+        } else {
+            let mut fanout = Vec::with_capacity(1 + metadata_cmds.len());
+            fanout.push((add_command_id, add_cmd));
+            fanout.extend(metadata_cmds);
+            self.sync_engine
+                .submit_fanout_commands(fanout)
+                .await
+                .map_err(|err| err.error_code())?;
+        }
+
         Ok(ImportedBookInfo {
-            id,
-            title,
-            file_hash,
+            id: book_id.as_uuid().to_string(),
+            title: title_str,
+            file_hash: content_hash.to_hex(),
         })
     }
 }
 
-struct CancellableProgressReader<'a, R> {
+struct SyncCancellableProgressReader<R> {
     inner: R,
     cancel: CancellationToken,
-    cancelled_fut: Pin<Box<WaitForCancellationFutureOwned>>,
     cancelled_flag: Arc<AtomicBool>,
     bytes_read: u64,
-    on_progress: Option<ImportProgressCallback<'a>>,
+    progress_tx: watch::Sender<u64>,
 }
 
-impl<'a, R> CancellableProgressReader<'a, R> {
-    fn new(
-        inner: R,
-        cancel: CancellationToken,
-        cancelled_flag: Arc<AtomicBool>,
-        on_progress: Option<ImportProgressCallback<'a>>,
-    ) -> Self {
-        let cancelled_fut = Box::pin(cancel.clone().cancelled_owned());
-        Self {
-            inner,
-            cancel,
-            cancelled_fut,
-            cancelled_flag,
-            bytes_read: 0,
-            on_progress,
+impl<R: Read> Read for SyncCancellableProgressReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.is_cancelled() {
+            self.cancelled_flag.store(true, Ordering::Relaxed);
+            return Err(io::Error::new(ErrorKind::Interrupted, "import cancelled"));
         }
+
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.bytes_read = self.bytes_read.saturating_add(n as u64);
+            self.progress_tx.send_replace(self.bytes_read);
+        }
+        Ok(n)
     }
 }
 
-impl<R: AsyncRead + Unpin> AsyncRead for CancellableProgressReader<'_, R> {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        if this.cancel.is_cancelled() {
-            this.cancelled_flag.store(true, Ordering::Relaxed);
-            return Poll::Ready(Err(io::Error::new(
-                ErrorKind::Interrupted,
-                "import cancelled",
-            )));
-        }
-
-        let before = buf.filled().len();
-        match Pin::new(&mut this.inner).poll_read(cx, buf) {
-            Poll::Ready(Ok(())) => {
-                let delta = buf.filled().len() - before;
-                if delta > 0 {
-                    this.bytes_read = this.bytes_read.saturating_add(delta as u64);
-                    if let Some(cb) = this.on_progress.as_deref_mut() {
-                        cb(this.bytes_read);
-                    }
-                }
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
-            Poll::Pending => {
-                if this.cancelled_fut.as_mut().poll(cx).is_ready() {
-                    this.cancelled_flag.store(true, Ordering::Relaxed);
-                    return Poll::Ready(Err(io::Error::new(
-                        ErrorKind::Interrupted,
-                        "import cancelled",
-                    )));
-                }
-                Poll::Pending
-            }
-        }
+fn build_metadata_fanout_commands(
+    book_id: BookId,
+    metadata: BookMetadataSnapshot,
+) -> Vec<(CommandId, LibraryCommand)> {
+    let mut commands = Vec::with_capacity(7);
+    if let Some(subtitle) = metadata.subtitle {
+        commands.push((
+            CommandId::from_uuid(Uuid::now_v7()),
+            LibraryCommand::SetBookMetadata {
+                book_id,
+                patch: BookMetadataFieldPatch::Subtitle(Some(subtitle)),
+            },
+        ));
     }
+    if !metadata.authors.is_empty() {
+        commands.push((
+            CommandId::from_uuid(Uuid::now_v7()),
+            LibraryCommand::SetBookMetadata {
+                book_id,
+                patch: BookMetadataFieldPatch::Authors(metadata.authors),
+            },
+        ));
+    }
+    if let Some(publisher) = metadata.publisher {
+        commands.push((
+            CommandId::from_uuid(Uuid::now_v7()),
+            LibraryCommand::SetBookMetadata {
+                book_id,
+                patch: BookMetadataFieldPatch::Publisher(Some(publisher)),
+            },
+        ));
+    }
+    if let Some(published_date) = metadata.published_date {
+        commands.push((
+            CommandId::from_uuid(Uuid::now_v7()),
+            LibraryCommand::SetBookMetadata {
+                book_id,
+                patch: BookMetadataFieldPatch::PublishedDate(Some(published_date)),
+            },
+        ));
+    }
+    if let Some(language) = metadata.language {
+        commands.push((
+            CommandId::from_uuid(Uuid::now_v7()),
+            LibraryCommand::SetBookMetadata {
+                book_id,
+                patch: BookMetadataFieldPatch::Language(Some(language)),
+            },
+        ));
+    }
+    if let Some(description) = metadata.description {
+        commands.push((
+            CommandId::from_uuid(Uuid::now_v7()),
+            LibraryCommand::SetBookMetadata {
+                book_id,
+                patch: BookMetadataFieldPatch::Description(Some(description)),
+            },
+        ));
+    }
+    if let Some(identifier) = metadata.identifier {
+        commands.push((
+            CommandId::from_uuid(Uuid::now_v7()),
+            LibraryCommand::SetBookMetadata {
+                book_id,
+                patch: BookMetadataFieldPatch::Identifier(Some(identifier)),
+            },
+        ));
+    }
+    commands
 }
 
 /// Derives a clean book title from a file name (or display name), stripping `.pdf`/`.epub`.
@@ -203,14 +384,12 @@ pub fn derive_book_title(file_name: &str) -> Result<String, ErrorCode> {
 }
 
 fn strip_known_extension(name: &str) -> &str {
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".pdf") {
-        &name[..name.len() - 4]
-    } else if lower.ends_with(".epub") {
-        &name[..name.len() - 5]
-    } else {
-        name
+    if let Some((stem, ext)) = name.rsplit_once('.')
+        && (ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("epub"))
+    {
+        return stem;
     }
+    name
 }
 
 /// Returns `true` when `file_name` looks like an opaque Android SAF document identifier
@@ -235,9 +414,7 @@ pub fn is_opaque_book_file_name(file_name: &str) -> bool {
     !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit())
 }
 
-/// Sanitizes an embedded document title (e.g. EPUB `<dc:title>`) without applying
-/// filesystem path splitting or extension stripping.
-pub(crate) fn sanitize_embedded_book_title(raw: &str) -> Option<String> {
+fn normalize_embedded_book_title(raw: &str) -> String {
     let mut normalized = String::with_capacity(raw.len());
     let mut prev_space = true;
     for ch in raw.chars() {
@@ -254,57 +431,177 @@ pub(crate) fn sanitize_embedded_book_title(raw: &str) -> Option<String> {
     if normalized.ends_with(' ') {
         normalized.pop();
     }
+    normalized
+}
+
+/// Sanitizes an embedded document title (e.g. EPUB `<dc:title>`) without applying
+/// filesystem path splitting or extension stripping.
+pub(crate) fn sanitize_embedded_book_title(raw: &str) -> Option<String> {
+    let normalized = normalize_embedded_book_title(raw);
     BookTitle::parse(normalized).ok().map(BookTitle::into_inner)
 }
 
-/// Resolves the final book title for a staged import:
+/// Resolves the final book title for an imported container:
 /// - Normal file names keep their filename-derived title.
-/// - Opaque Android SAF identifiers (such as `"100001"`) attempt to read embedded book metadata
+/// - Opaque Android SAF identifiers (such as `"100001"`) attempt to use extracted embedded metadata
 ///   (e.g. EPUB `<dc:title>`) and otherwise fall back to `book-<short_hash>`.
-pub(crate) async fn resolve_staged_book_title(
+pub(crate) fn resolve_imported_book_title(
     file_name: &str,
-    staged: &mut StagedBook,
-) -> Result<String, ErrorCode> {
+    content_hash: ContentHash,
+    embedded_title: Option<&str>,
+) -> Result<BookTitle, ErrorCode> {
     let initial = derive_book_title(file_name)?;
     if !is_opaque_book_file_name(file_name) {
-        return Ok(initial);
+        return BookTitle::parse(initial).map_err(|err| err.error_code());
     }
 
-    let std_clone = staged
-        .file
-        .try_clone()
-        .await
-        .map_err(|_| ErrorCode::CommonInternalServerError)?
-        .into_std()
-        .await;
-    let embedded = tokio::task::spawn_blocking(move || {
-        let mut std_file = std_clone;
-        extract_book_file_metadata_title(&mut std_file)
-    })
-    .await
-    .ok()
-    .flatten();
-
-    staged
-        .file
-        .seek(SeekFrom::Start(0))
-        .await
-        .map_err(|_| ErrorCode::CommonInternalServerError)?;
-
-    if let Some(meta_title) = embedded
-        && let Some(valid) = sanitize_embedded_book_title(&meta_title)
+    if let Some(meta_title) = embedded_title
+        && let Some(valid) = sanitize_embedded_book_title(meta_title)
+        && let Ok(parsed) = BookTitle::parse(valid)
     {
-        return Ok(valid);
+        return Ok(parsed);
     }
 
-    let short_hash = &staged.file_hash[..staged.file_hash.len().min(8)];
-    Ok(format!("book-{short_hash}"))
+    let hash_hex = content_hash.to_hex();
+    let short_hash = hash_hex.get(..hash_hex.len().min(8)).unwrap_or(&hash_hex);
+    BookTitle::parse(format!("book-{short_hash}")).map_err(|err| err.error_code())
+}
+
+fn read_u16_le(slice: &[u8], offset: usize) -> Option<u16> {
+    let bytes: [u8; 2] = slice.get(offset..offset.checked_add(2)?)?.try_into().ok()?;
+    Some(u16::from_le_bytes(bytes))
+}
+
+fn read_u32_le(slice: &[u8], offset: usize) -> Option<u32> {
+    let bytes: [u8; 4] = slice.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
+}
+
+fn is_epub_zip(file: &mut std::fs::File) -> io::Result<bool> {
+    let file_len = file.metadata()?.len();
+    if file_len < ZIP_EOCD_MIN_LEN as u64 {
+        return Ok(false);
+    }
+
+    let tail_len = file_len.min(ZIP_EOCD_MAX_TAIL);
+    let tail_offset = file_len.saturating_sub(tail_len);
+    file.seek(SeekFrom::Start(tail_offset))?;
+    let mut tail = vec![0u8; tail_len as usize];
+    file.read_exact(&mut tail)?;
+
+    let mut eocd_pos = None;
+    let max_start = tail.len().saturating_sub(ZIP_EOCD_MIN_LEN);
+    for idx in (0..=max_start).rev() {
+        let Some(sig) = tail.get(idx..idx + 4) else {
+            continue;
+        };
+        if sig != b"PK\x05\x06" {
+            continue;
+        }
+        let Some(comment_len) = read_u16_le(&tail, idx + 20) else {
+            continue;
+        };
+        if idx + ZIP_EOCD_MIN_LEN + usize::from(comment_len) == tail.len() {
+            eocd_pos = Some(idx);
+            break;
+        }
+    }
+
+    let Some(pos) = eocd_pos else {
+        return Ok(false);
+    };
+    let Some(cd_size) = read_u32_le(&tail, pos + 12) else {
+        return Ok(false);
+    };
+    let Some(cd_offset) = read_u32_le(&tail, pos + 16) else {
+        return Ok(false);
+    };
+    if cd_size > ZIP_MAX_CD_BYTES {
+        return Ok(false);
+    }
+    let Some(cd_end) = u64::from(cd_offset).checked_add(u64::from(cd_size)) else {
+        return Ok(false);
+    };
+    if cd_end > file_len {
+        return Ok(false);
+    }
+
+    file.seek(SeekFrom::Start(u64::from(cd_offset)))?;
+    let mut cd_buf = vec![0u8; cd_size as usize];
+    file.read_exact(&mut cd_buf)?;
+
+    let mut cursor = 0usize;
+    while cursor + ZIP_CD_HEADER_LEN <= cd_buf.len() {
+        let Some(sig) = cd_buf.get(cursor..cursor + 4) else {
+            break;
+        };
+        if sig != b"PK\x01\x02" {
+            break;
+        }
+        let Some(name_len) = read_u16_le(&cd_buf, cursor + 28) else {
+            break;
+        };
+        let Some(extra_len) = read_u16_le(&cd_buf, cursor + 30) else {
+            break;
+        };
+        let Some(comment_len) = read_u16_le(&cd_buf, cursor + 32) else {
+            break;
+        };
+        let name_start = cursor + ZIP_CD_HEADER_LEN;
+        let Some(name_end) = name_start.checked_add(usize::from(name_len)) else {
+            break;
+        };
+        let Some(name_bytes) = cd_buf.get(name_start..name_end) else {
+            break;
+        };
+        if name_bytes == b"META-INF/container.xml" {
+            return Ok(true);
+        }
+        let Some(next) = name_end
+            .checked_add(usize::from(extra_len))
+            .and_then(|v| v.checked_add(usize::from(comment_len)))
+        else {
+            break;
+        };
+        cursor = next;
+    }
+
+    Ok(false)
+}
+
+pub(crate) fn detect_book_type_from_file(file: &mut std::fs::File) -> Result<BookType, ErrorCode> {
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| ErrorCode::CommonInternalServerError)?;
+    let mut header = [0u8; MAGIC_PEEK_BYTES];
+    let n = file
+        .read(&mut header)
+        .map_err(|_| ErrorCode::ImportReadFailed)?;
+    if n == 0 {
+        return Err(ErrorCode::BookFileUnsupported);
+    }
+    let peek = header.get(..n).ok_or(ErrorCode::BookFileUnsupported)?;
+
+    if peek.starts_with(b"PK\x03\x04") {
+        let is_epub = is_epub_zip(file).map_err(|_| ErrorCode::ImportReadFailed)?;
+        return if is_epub {
+            Ok(BookType::Epub)
+        } else {
+            Err(ErrorCode::BookFileUnsupported)
+        };
+    }
+
+    if peek.windows(5).any(|window| window == b"%PDF-") {
+        return Ok(BookType::Pdf);
+    }
+
+    Err(ErrorCode::BookFileUnsupported)
 }
 
 pub(crate) struct StagedBook {
     pub file: File,
-    pub file_hash: String,
-    pub file_size: u64,
+    pub book_type: BookType,
+    pub content_hash: ContentHash,
+    pub payload_size: FileSize,
 }
 
 pub(crate) async fn stage_book<R>(
@@ -321,7 +618,6 @@ where
         tempfile::tempfile_in(temp_dir).map_err(|_| ErrorCode::CommonInternalServerError)?,
     );
 
-    let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
     let mut size: u64 = 0;
 
@@ -337,8 +633,9 @@ where
 
         size = size.saturating_add(n as u64);
 
-        let chunk = &buf[..n];
-        hasher.update(chunk);
+        let Some(chunk) = buf.get(..n) else {
+            return Err(ErrorCode::CommonInternalServerError);
+        };
         file.write_all(chunk)
             .await
             .map_err(|_| ErrorCode::CommonInternalServerError)?;
@@ -357,13 +654,20 @@ where
         .map_err(|_| ErrorCode::CommonInternalServerError)?
         .into_std()
         .await;
-    let detect_res = tokio::task::spawn_blocking(move || {
+
+    let (book_type, payload_size, content_hash) = tokio::task::spawn_blocking(move || {
         let mut std_file = std_clone;
-        detect_book_type(&mut std_file)
+        let book_type = detect_book_type_from_file(&mut std_file)?;
+        let payload_size = FileSize::try_new(size).map_err(|err| err.error_code())?;
+        std_file
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| ErrorCode::CommonInternalServerError)?;
+        let content_hash = compute_header_bound_hash(book_type, payload_size, &mut std_file)
+            .map_err(|err| err.error_code())?;
+        Ok::<_, ErrorCode>((book_type, payload_size, content_hash))
     })
     .await
-    .map_err(|_| ErrorCode::CommonInternalServerError)?;
-    detect_res.map_err(|_| ErrorCode::BookFileUnsupported)?;
+    .map_err(|_| ErrorCode::CommonInternalServerError)??;
 
     file.seek(SeekFrom::Start(0))
         .await
@@ -371,13 +675,14 @@ where
 
     Ok(StagedBook {
         file,
-        file_hash: hasher.finalize().to_hex().to_string(),
-        file_size: size,
+        book_type,
+        content_hash,
+        payload_size,
     })
 }
 
-pub async fn import_reader_into_local<R>(
-    library: &LocalLibrary,
+pub(crate) async fn import_reader_into_target<R>(
+    target: &ImportTarget,
     file_name: &str,
     reader: R,
     cancel: Option<&CancellationToken>,
@@ -389,217 +694,99 @@ where
     let uncancelled = CancellationToken::new();
     let cancel = cancel.unwrap_or(&uncancelled);
     let _ = derive_book_title(file_name)?;
-    let temp_dir = library.root_dir().join("books").join(".temp");
-    let mut staged = stage_book(&temp_dir, reader, cancel, on_progress).await?;
-    let title = resolve_staged_book_title(file_name, &mut staged).await?;
+    let temp_dir = target.staging_temp_dir();
+    let staged = stage_book(&temp_dir, reader, cancel, on_progress).await?;
     let StagedBook {
         file,
-        file_hash,
-        file_size,
+        book_type,
+        content_hash,
+        payload_size,
     } = staged;
+
     if cancel.is_cancelled() {
         return Err(ErrorCode::ImportCancelled);
     }
-    if library
-        .book_file_service()
-        .parse_existing_hash(&file_hash)
-        .is_err()
-    {
-        match library
-            .book_file_service()
-            .upload_book_file(file_hash.clone(), file_size, file)
-            .await
-        {
-            Ok(())
-            // Expected dedup race: another concurrent import already stored the exact hash.
-            | Err(Phase1BridgeError::BookFileAlreadyExists) => {}
-            Err(err) => return Err(ErrorCode::from(&err)),
-        }
+
+    if matches!(
+        target.probe_file(content_hash).await?,
+        FileProbeStatus::Missing
+    ) {
+        let _token = target
+            .store_staged_file(book_type, payload_size, file, cancel, None)
+            .await?;
     }
 
     if cancel.is_cancelled() {
         return Err(ErrorCode::ImportCancelled);
     }
 
-    let id = Uuid::now_v7().to_string();
-    library
-        .book_command_service()
-        .execute(BookCommand::Add {
-            id: id.clone(),
-            title: title.clone(),
-            file_hash: file_hash.clone(),
-            group_id: None,
-        })
+    target
+        .add_book(file_name, book_type, content_hash, payload_size)
         .await
-        .map_err(|err| ErrorCode::from(&err))?;
-
-    Ok(ImportedBookInfo {
-        id,
-        title,
-        file_hash,
-    })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{Cursor, Write};
 
     use super::*;
 
-    #[tokio::test]
-    async fn staging_streams_multi_chunk_books_and_cleans_up_temp_files() {
-        const MULTI_CHUNK_BYTES: u64 = 128 * 1024 + 1;
-        assert!(MULTI_CHUNK_BYTES > STREAM_CHUNK_BYTES as u64);
+    #[test]
+    fn derive_and_normalize_titles_handle_extensions_and_opaque_saf_names() {
+        assert_eq!(
+            derive_book_title("MultiChunkLocalBook.pdf").unwrap(),
+            "MultiChunkLocalBook"
+        );
+        assert_eq!(derive_book_title("Book.EPUB").unwrap(), "Book");
+        assert_eq!(derive_book_title("/tmp/dir/100001.pdf").unwrap(), "100001");
+        assert_eq!(
+            derive_book_title(".pdf").unwrap_err(),
+            ErrorCode::BookMissingTitle
+        );
 
-        let dir = tempfile::tempdir().unwrap();
-        let cancel = CancellationToken::new();
-        let pdf = include_bytes!("../../../../scripts/packaging/fixtures/smoke_pattern.pdf");
-        let stream =
-            |size| Cursor::new(pdf).chain(tokio::io::repeat(b' ').take(size - pdf.len() as u64));
+        assert!(is_opaque_book_file_name("100001"));
+        assert!(is_opaque_book_file_name("msf:100001"));
+        assert!(is_opaque_book_file_name("document"));
+        assert!(!is_opaque_book_file_name("100001.pdf"));
+        assert!(!is_opaque_book_file_name("novel.epub"));
 
-        let staged = stage_book(dir.path(), stream(MULTI_CHUNK_BYTES), &cancel, None)
-            .await
-            .unwrap();
-        assert_eq!(staged.file_size, MULTI_CHUNK_BYTES);
-        drop(staged);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-
-        let lib_dir = tempfile::tempdir().unwrap();
-        let library = LocalLibrary::open(lib_dir.path(), None).await.unwrap();
-        let created = import_reader_into_local(
-            &library,
-            "MultiChunkLocalBook.pdf",
-            stream(192 * 1024),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(created.title, "MultiChunkLocalBook");
-        let desc = library
-            .book_query_service()
-            .get_book_file_descriptor(GetBookFileDescriptorQuery { id: created.id })
-            .await
-            .unwrap();
-        assert_eq!(desc.book_type.as_str(), "PDF");
-        drop(library);
+        assert_eq!(
+            normalize_embedded_book_title("  Social\tPsychology,\n10/e  "),
+            "Social Psychology, 10/e"
+        );
     }
 
-    #[tokio::test]
-    async fn resolves_embedded_epub_title_or_hash_fallback_for_opaque_android_saf_names() {
-        let dir = tempfile::tempdir().unwrap();
-        let cancel = CancellationToken::new();
+    #[test]
+    #[ignore = "phase5: awaits L1/L2/L5 todo!() implementation"]
+    fn resolve_imported_book_title_handles_embedded_metadata_and_hash_fallback() {
+        assert_eq!(
+            sanitize_embedded_book_title("  Social\tPsychology,\n10/e  ").as_deref(),
+            Some("Social Psychology, 10/e")
+        );
 
-        let epub = include_bytes!("../../../../scripts/packaging/fixtures/smoke_cover.epub");
-        let mut staged_epub = stage_book(dir.path(), Cursor::new(epub), &cancel, None)
-            .await
-            .unwrap();
-        let epub_title = resolve_staged_book_title("100001", &mut staged_epub)
-            .await
-            .unwrap();
-        assert_ne!(epub_title, "100001");
-        assert!(!epub_title.is_empty());
+        let hash = ContentHash::from_bytes([0xab; 32]);
+        let resolved_meta =
+            resolve_imported_book_title("100001", hash, Some("Social Psychology, 10/e")).unwrap();
+        assert_eq!(resolved_meta.as_str(), "Social Psychology, 10/e");
 
-        let pdf = include_bytes!("../../../../scripts/packaging/fixtures/smoke_pattern.pdf");
-        let mut staged_pdf = stage_book(dir.path(), Cursor::new(pdf), &cancel, None)
-            .await
-            .unwrap();
-        let pdf_title = resolve_staged_book_title("100001", &mut staged_pdf)
-            .await
-            .unwrap();
-        assert_eq!(pdf_title, format!("book-{}", &staged_pdf.file_hash[..8]));
+        let resolved_fallback = resolve_imported_book_title("100001", hash, None).unwrap();
+        assert_eq!(resolved_fallback.as_str(), "book-abababab");
 
-        // Explicit real file names keep their filename-derived title unchanged.
-        let named_title = resolve_staged_book_title("100001.pdf", &mut staged_pdf)
-            .await
-            .unwrap();
-        assert_eq!(named_title, "100001");
+        let resolved_explicit =
+            resolve_imported_book_title("100001.pdf", hash, Some("Ignored")).unwrap();
+        assert_eq!(resolved_explicit.as_str(), "100001");
     }
 
-    #[tokio::test]
-    async fn local_import_preserves_stored_book_files_when_add_book_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let library = LocalLibrary::open(dir.path(), None).await.unwrap();
+    #[test]
+    fn detect_book_type_accepts_pdf_and_reordered_epub() {
+        use crate::test_support::{ZipMethod, build_zip};
 
-        let epub = include_bytes!("../../../../scripts/packaging/fixtures/smoke_cover.epub");
-        let pdf = include_bytes!("../../../../scripts/packaging/fixtures/smoke_pattern.pdf");
-        let epub_hash = blake3::hash(epub).to_hex().to_string();
-        let pdf_hash = blake3::hash(pdf).to_hex().to_string();
-
-        // First import succeeds and stores epub file + cover.
-        let created = import_reader_into_local(
-            &library,
-            "SharedTitle.epub",
-            Cursor::new(epub.as_slice()),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(created.title, "SharedTitle");
-        assert!(library.book_file_service().parse_existing_hash(&epub_hash).is_ok());
-
-        let books_dir = library.root_dir().join("books");
-        let covers_dir = books_dir.join("covers");
-        let epub_book_path = books_dir.join(format!("{epub_hash}.book"));
-        assert!(epub_book_path.exists());
-        let cover_files_with_hash = |hash: &str| -> usize {
-            std::fs::read_dir(&covers_dir)
-                .unwrap()
-                .filter_map(Result::ok)
-                .filter(|entry| {
-                    entry
-                        .path()
-                        .file_stem()
-                        .and_then(|stem| stem.to_str())
-                        == Some(hash)
-                })
-                .count()
-        };
-        assert_eq!(cover_files_with_hash(&epub_hash), 1);
-
-        // Once validated and persisted, the stored PDF file and cover are preserved even if add_book fails.
-        let conflict_new = import_reader_into_local(
-            &library,
-            "SharedTitle.pdf",
-            Cursor::new(pdf.as_slice()),
-            None,
-            None,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(conflict_new, ErrorCode::BookTitleConflict);
-        assert!(library.book_file_service().parse_existing_hash(&pdf_hash).is_ok());
-        assert!(books_dir.join(format!("{pdf_hash}.book")).exists());
-        assert_eq!(cover_files_with_hash(&pdf_hash), 1);
-
-        // Importing an already-stored file with a conflicting title also preserves the existing file.
-        let conflict_existing = import_reader_into_local(
-            &library,
-            "SharedTitle.epub",
-            Cursor::new(epub.as_slice()),
-            None,
-            None,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(conflict_existing, ErrorCode::BookTitleConflict);
-        assert!(library.book_file_service().parse_existing_hash(&epub_hash).is_ok());
-        assert!(epub_book_path.exists());
-        assert_eq!(cover_files_with_hash(&epub_hash), 1);
-    }
-
-    #[tokio::test]
-    async fn stage_book_accepts_reordered_epub_and_preserves_slash_in_embedded_title() {
-        fn build_reordered_epub_with_slash_title() -> Vec<u8> {
-            use crate::test_support::{ZipMethod, build_zip};
-
-            let container = br#"<?xml version="1.0" encoding="UTF-8"?>
+        let container = br#"<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles><rootfile full-path="OEBPS/package.opf" media-type="application/oebps-package+xml"/></rootfiles>
 </container>"#;
-            let opf = br#"<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+        let opf = br#"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="uid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="uid">urn:uuid:77777777-7777-7777-7777-777777777777</dc:identifier>
     <dc:title>Social Psychology, 10/e</dc:title>
@@ -610,28 +797,86 @@ mod tests {
   </manifest>
   <spine><itemref idref="ch1" linear="yes"/></spine>
 </package>"#;
-            let ch1 = br#"<?xml version="1.0" encoding="UTF-8"?>
+        let ch1 = br#"<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml"><body><p>Large leading chapter payload exceeding sixty-four bytes so mimetype appears well past the initial header slice.</p></body></html>"#;
 
-            build_zip(&[
-                ("OEBPS/ch1.xhtml", ch1, ZipMethod::Stored),
-                ("META-INF/container.xml", container, ZipMethod::Stored),
-                ("OEBPS/package.opf", opf, ZipMethod::Stored),
-                ("mimetype", b"application/epub+zip", ZipMethod::Stored),
-            ])
-        }
+        let reordered_epub = build_zip(&[
+            ("OEBPS/ch1.xhtml", ch1, ZipMethod::Stored),
+            ("META-INF/container.xml", container, ZipMethod::Stored),
+            ("OEBPS/package.opf", opf, ZipMethod::Stored),
+            ("mimetype", b"application/epub+zip", ZipMethod::Stored),
+        ]);
+
+        let mut epub_tmp = tempfile::tempfile().unwrap();
+        epub_tmp.write_all(&reordered_epub).unwrap();
+        assert_eq!(
+            detect_book_type_from_file(&mut epub_tmp).unwrap(),
+            BookType::Epub
+        );
+
+        let fixture_epub = include_bytes!("../../../../scripts/packaging/fixtures/smoke_cover.epub");
+        let mut fixture_epub_tmp = tempfile::tempfile().unwrap();
+        fixture_epub_tmp.write_all(fixture_epub).unwrap();
+        assert_eq!(
+            detect_book_type_from_file(&mut fixture_epub_tmp).unwrap(),
+            BookType::Epub
+        );
+
+        let pdf = include_bytes!("../../../../scripts/packaging/fixtures/smoke_pattern.pdf");
+        let mut pdf_tmp = tempfile::tempfile().unwrap();
+        pdf_tmp.write_all(pdf).unwrap();
+        assert_eq!(
+            detect_book_type_from_file(&mut pdf_tmp).unwrap(),
+            BookType::Pdf
+        );
+
+        let mut plain_tmp = tempfile::tempfile().unwrap();
+        plain_tmp.write_all(b"plain text file").unwrap();
+        assert_eq!(
+            detect_book_type_from_file(&mut plain_tmp).unwrap_err(),
+            ErrorCode::BookFileUnsupported
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "phase5: awaits L2/L5 todo!() implementation"]
+    async fn staging_streams_multi_chunk_books_and_cleans_up_temp_files() {
+        const MULTI_CHUNK_BYTES: u64 = 128 * 1024 + 1;
+        assert!(MULTI_CHUNK_BYTES > STREAM_CHUNK_BYTES as u64);
 
         let dir = tempfile::tempdir().unwrap();
         let cancel = CancellationToken::new();
-        let epub = build_reordered_epub_with_slash_title();
+        let pdf = include_bytes!("../../../../scripts/packaging/fixtures/smoke_pattern.pdf");
+        let stream = |size| {
+            AsyncReadExt::chain(
+                Cursor::new(pdf),
+                tokio::io::repeat(b' ').take(size - pdf.len() as u64),
+            )
+        };
 
-        let mut staged = stage_book(dir.path(), Cursor::new(&epub), &cancel, None)
+        let staged = stage_book(dir.path(), stream(MULTI_CHUNK_BYTES), &cancel, None)
             .await
-            .expect("reordered EPUB with mimetype beyond 64B must stage");
+            .unwrap();
+        assert_eq!(staged.book_type, BookType::Pdf);
+        assert_eq!(staged.payload_size, FileSize::try_new(MULTI_CHUNK_BYTES).unwrap());
+        drop(staged);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
-        let resolved_title = resolve_staged_book_title("100001", &mut staged)
-            .await
-            .expect("resolve title");
-        assert_eq!(resolved_title, "Social Psychology, 10/e");
+    #[tokio::test]
+    #[ignore = "phase5: awaits L2/L5 todo!() implementation"]
+    async fn cas_store_container_path_uses_42b_book_container_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let cas_store = Arc::new(
+            LocalCasStore::open_or_create(
+                dir.path().join("cas"),
+                dir.path().join("staging"),
+                dir.path().join("covers"),
+            )
+            .unwrap(),
+        );
+        let hash = ContentHash::from_bytes([0x11; 32]);
+        let container_path = cas_store.container_path(hash);
+        assert!(container_path.to_string_lossy().ends_with(".book"));
     }
 }

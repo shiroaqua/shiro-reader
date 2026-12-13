@@ -1,5 +1,5 @@
 import { createElement, useState } from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
 import { SelectionToolbar } from "@shiro/ui-shared/features/reader/components/selection-toolbar"
@@ -14,8 +14,13 @@ import {
   copyActionPlugin,
   writeTextToClipboard,
 } from "@shiro/ui-shared/features/reader/selection/plugins/copy-action"
+import { highlightActionPlugin } from "@shiro/ui-shared/features/reader/selection/plugins/highlight-actions"
 import { SelectionObserver } from "@shiro/ui-shared/features/reader/selection/selection-observer"
+import { resetRegionStoreForTest } from "@shiro/ui-shared/region"
 import { createMockReaderBridge } from "../../../support/fake-reader"
+
+const UUID_V7_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 const BASE_CAPS: EngineCapabilities = {
   supportsReflowTypography: true,
@@ -99,6 +104,7 @@ function createSelectionTestDoc(text: string): {
 
 describe("SelectionObserver, SelectionToolbar, and copyActionPlugin", () => {
   beforeEach(() => {
+    resetRegionStoreForTest()
     setReaderBridgeForTest(createMockReaderBridge())
   })
 
@@ -576,5 +582,114 @@ describe("SelectionObserver, SelectionToolbar, and copyActionPlugin", () => {
 
     bridge.dispose()
     observer.dispose()
+  })
+
+  it("passes distinct UUIDv7 commandIds independent of spanId for highlight add, color/style restyle, and remove with void return convergence", async () => {
+    const mockBridge = createMockReaderBridge()
+    setReaderBridgeForTest(mockBridge)
+
+    const addSpy = vi.spyOn(mockBridge, "bookHighlightAdd")
+    const restyleSpy = vi.spyOn(mockBridge, "bookHighlightRestyle")
+    const removeSpy = vi.spyOn(mockBridge, "bookHighlightRemove")
+    const clearNativeSelection = vi.fn()
+
+    const registry = new SelectionActionRegistry([copyActionPlugin, highlightActionPlugin])
+    const selection: SelectionContext = {
+      tabId: "tab-hl-idempotent",
+      bookId: "book-hl-idempotent",
+      bookHash: "h".repeat(64),
+      format: "EPUB",
+      sectionIndex: 0,
+      progression: 0.35,
+      text: "Idempotent highlight passage",
+      locator: { kind: "epub", spine_index: 0, href: "ch1.xhtml", target: { cfi: "epubcfi(/6/2!/4/2,/1:0,/1:28)" } },
+      anchor: { preferredPlacement: "top", anchorX: 320, topY: 220, bottomY: 244 },
+      clearSelection: vi.fn(),
+      clearNativeSelection,
+    }
+
+    render(<SelectionToolbar selection={selection} capabilities={BASE_CAPS} registry={registry} />)
+
+    const getHighlightToggle = () => {
+      const btn = within(screen.getByTestId("selection-toolbar-actions"))
+        .getAllByRole("button")
+        .find((el) => el.hasAttribute("aria-pressed"))
+      expect(btn).toBeDefined()
+      return btn!
+    }
+    const assertValidCommandId = (commandId: string | undefined, spanId: string) => {
+      expect(commandId).toMatch(UUID_V7_REGEX)
+      expect(commandId).not.toBe(spanId)
+    }
+
+    // 1. Add highlight -> independent UUIDv7 commandId !== spanId, void return
+    expect(getHighlightToggle()).toHaveAttribute("aria-pressed", "false")
+    fireEvent.click(getHighlightToggle())
+    await waitFor(() => {
+      expect(addSpy).toHaveBeenCalledTimes(1)
+      expect(clearNativeSelection).toHaveBeenCalledTimes(1)
+    })
+    const [addInput, addCommandId] = addSpy.mock.calls[0]!
+    expect(addInput.id).toMatch(UUID_V7_REGEX)
+    assertValidCommandId(addCommandId, addInput.id)
+    expect(await addSpy.mock.results[0]!.value).toBeUndefined()
+    expect(getHighlightToggle()).toHaveAttribute("aria-pressed", "true")
+
+    // 2. Restyle color -> new UUIDv7 commandId !== spanId, void return
+    const altColorBtn = within(await screen.findByTestId("selection-toolbar-color-row"))
+      .getAllByRole("button")
+      .find((btn) => btn.getAttribute("aria-pressed") !== "true")!
+    fireEvent.click(altColorBtn)
+    await waitFor(() => { expect(restyleSpy).toHaveBeenCalledTimes(1) })
+    const [colorBookId, colorSpanId, colorAppearance, colorCommandId] = restyleSpy.mock.calls[0]!
+    expect([colorBookId, colorSpanId, colorAppearance.style]).toEqual([selection.bookId, addInput.id, "highlight"])
+    assertValidCommandId(colorCommandId, addInput.id)
+    expect(await restyleSpy.mock.results[0]!.value).toBeUndefined()
+    expect(altColorBtn).toHaveAttribute("aria-pressed", "true")
+
+    // 3. Restyle style -> new UUIDv7 commandId !== spanId, void return
+    const altStyleBtn = within(screen.getByTestId("selection-toolbar-style-row"))
+      .getAllByRole("button")
+      .find((btn) => btn.getAttribute("aria-pressed") !== "true")!
+    fireEvent.click(altStyleBtn)
+    await waitFor(() => { expect(restyleSpy).toHaveBeenCalledTimes(2) })
+    const [styleBookId, styleSpanId, styleAppearance, styleCommandId] = restyleSpy.mock.calls[1]!
+    expect([styleBookId, styleSpanId]).toEqual([selection.bookId, addInput.id])
+    expect(styleAppearance.style).not.toBe("highlight")
+    assertValidCommandId(styleCommandId, addInput.id)
+    expect(await restyleSpy.mock.results[1]!.value).toBeUndefined()
+    expect(altStyleBtn).toHaveAttribute("aria-pressed", "true")
+
+    // 4. Remove highlight -> new UUIDv7 commandId !== spanId, void return & UI reset
+    fireEvent.click(getHighlightToggle())
+    await waitFor(() => { expect(removeSpy).toHaveBeenCalledTimes(1) })
+    const [removeBookId, removeSpanId, removeCommandId] = removeSpy.mock.calls[0]!
+    expect([removeBookId, removeSpanId]).toEqual([selection.bookId, addInput.id])
+    assertValidCommandId(removeCommandId, addInput.id)
+    expect(await removeSpy.mock.results[0]!.value).toBeUndefined()
+    await waitFor(() => {
+      expect(screen.queryByTestId("selection-toolbar-highlight-panel")).not.toBeInTheDocument()
+      expect(getHighlightToggle()).toHaveAttribute("aria-pressed", "false")
+    })
+
+    // 5. Direct highlightActionPlugin.execute also emits distinct UUIDv7 commandId !== spanId
+    expect(await highlightActionPlugin.execute(selection)).toEqual({ outcome: "open_subpanel" })
+    const [pluginInput, pluginCommandId] = addSpy.mock.calls[1]!
+    expect(pluginInput.id).toMatch(UUID_V7_REGEX)
+    assertValidCommandId(pluginCommandId, pluginInput.id)
+    expect(await addSpy.mock.results[1]!.value).toBeUndefined()
+
+    expect(
+      new Set([
+        addInput.id, addCommandId, colorCommandId, styleCommandId, removeCommandId, pluginInput.id, pluginCommandId,
+      ]).size
+    ).toBe(7)
+    expect(mockBridge.getRecordedAnnotationCommands()).toEqual([
+      { command: "book_highlight_add", commandId: addCommandId },
+      { command: "book_highlight_restyle", commandId: colorCommandId },
+      { command: "book_highlight_restyle", commandId: styleCommandId },
+      { command: "book_highlight_remove", commandId: removeCommandId },
+      { command: "book_highlight_add", commandId: pluginCommandId },
+    ])
   })
 })

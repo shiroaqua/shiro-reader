@@ -1,18 +1,17 @@
 use std::sync::Arc;
 
-use blake3::Hash;
 use bytes::Bytes;
-use shiro_error_catalog::ErrorCode;
+use shiro_client_engine::LocalCasStore;
+use shiro_domain::{ContentHash, FileSize};
+use shiro_error_catalog::{CatalogMappedError, ErrorCode};
 
-use crate::dto::compat::SqliteBookFileService;
-
-/// Immutable random-access byte source backed by local book file storage.
+/// Immutable random-access byte source backed by bounded `[42..42+size)` CAS container reads.
 #[derive(Clone)]
 pub(crate) enum BookByteSource {
-    Local {
-        book_files: Arc<SqliteBookFileService>,
-        hash: Hash,
-        total_size: u64,
+    Cas {
+        cas_store: Arc<LocalCasStore>,
+        hash: ContentHash,
+        payload_size: FileSize,
     },
     #[cfg(test)]
     Memory(Bytes),
@@ -21,7 +20,7 @@ pub(crate) enum BookByteSource {
 impl BookByteSource {
     pub fn total_size(&self) -> u64 {
         match self {
-            Self::Local { total_size, .. } => *total_size,
+            Self::Cas { payload_size, .. } => payload_size.as_u64(),
             #[cfg(test)]
             Self::Memory(bytes) => bytes.len() as u64,
         }
@@ -45,14 +44,30 @@ impl BookByteSource {
         }
 
         match self {
-            Self::Local {
-                book_files,
+            Self::Cas {
+                cas_store,
                 hash,
-                ..
-            } => book_files
-                .read_book_file_exact_at(hash, offset, len)
+                payload_size,
+            } => {
+                let cas_store = Arc::clone(cas_store);
+                let hash = *hash;
+                let expected_size = *payload_size;
+                tokio::task::spawn_blocking(move || {
+                    let (header, mut reader) = cas_store
+                        .open_payload_reader_lazy(hash)
+                        .map_err(|err| err.error_code())?;
+                    if header.payload_size() != expected_size {
+                        return Err(ErrorCode::ReaderCorruptedEpub);
+                    }
+                    let mut buf = vec![0u8; len];
+                    reader
+                        .read_exact_at(offset, &mut buf)
+                        .map_err(|err| err.error_code())?;
+                    Ok(Bytes::from(buf))
+                })
                 .await
-                .map_err(|err| ErrorCode::from(&err)),
+                .map_err(|_| ErrorCode::RuntimeNotReady)?
+            }
             #[cfg(test)]
             Self::Memory(bytes) => Ok(bytes.slice(offset as usize..end as usize)),
         }

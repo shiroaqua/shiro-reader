@@ -1,8 +1,11 @@
+#![cfg(test)]
+
 mod support;
 
 use std::{collections::BTreeMap, fs, io::Cursor, sync::Arc};
 
 use futures_util::future::join_all;
+use shiro_domain::{BookId, BookType, CommandId, ContentHash, FileSize};
 use shiro_error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{
     config::PlatformCapabilities,
@@ -12,8 +15,9 @@ use shiro_reader_client_lib::{
 };
 use support::{
     RecordingSink, ZipMethod, build_zip, epub_container_xml, epub_package_opf, smoke_cover_epub,
-    smoke_pattern_pdf, xhtml_chapter,
+    smoke_pattern_pdf, snapshot_bookshelf, xhtml_chapter,
 };
+use uuid::Uuid;
 
 /// Builds a valid multi-chunk EPUB (> 320 KiB) with stored `mimetype` + deflated container/OPF/chapters.
 fn build_multi_chunk_epub() -> (Vec<u8>, BTreeMap<String, Vec<u8>>) {
@@ -191,15 +195,44 @@ async fn local_epub_reader_reads_entries_blocks_pdf_evicts_deleted_and_enforces_
     assert_eq!(miss_err.code, ErrorCode::ReaderEntryNotFound.code());
     assert_eq!(sink.error_count(), 0);
 
-    // 4. Archiving epub_book evicts active session; file-backed open remains available until purge.
-    rt.archive_books(vec![epub_book.id.clone()]).await.unwrap();
+    // 4. Rule G-9(3): archiving epub_book triggers BookEvictionHandler to evict the active
+    //    session and hides it from the default bookshelf, while underlying metadata writes
+    //    and file-backed open remain allowed until hard deletion (purge).
+    let epub_book_id =
+        BookId::from_uuid(Uuid::parse_str(&epub_book.id).expect("epub_book uuid"));
+    rt.archive_books_with_cmd(
+        CommandId::from_uuid(Uuid::now_v7()),
+        vec![epub_book_id],
+        true,
+    )
+    .await
+    .unwrap();
     let evicted_err = rt
         .read_epub_entry(opened.session_id, "mimetype")
         .await
         .unwrap_err();
     assert_eq!(evicted_err.code, ErrorCode::ReaderSessionNotFound.code());
+    assert!(
+        !snapshot_bookshelf(&rt)
+            .await
+            .iter()
+            .any(|book| book.id == epub_book.id)
+    );
+    assert!(
+        rt.resolve_reader_book_open_info(epub_book_id)
+            .await
+            .unwrap()
+            .is_archived
+    );
+    rt.rename_book_with_cmd(
+        CommandId::from_uuid(Uuid::now_v7()),
+        epub_book_id,
+        "Archived Smoke".to_owned(),
+    )
+    .await
+    .unwrap();
     let reopened_archived = rt.open_epub(epub_book.id.clone()).await.unwrap();
-    rt.purge_archived_books(vec![epub_book.id.clone()])
+    rt.purge_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub_book_id])
         .await
         .unwrap();
     assert_eq!(
@@ -212,14 +245,24 @@ async fn local_epub_reader_reads_entries_blocks_pdf_evicts_deleted_and_enforces_
     let reopen_purged_err = rt.open_epub(epub_book.id.clone()).await.unwrap_err();
     assert_eq!(reopen_purged_err.code, ErrorCode::BookNotFound.code());
 
-    // Also verify purge_archived_books evicts any remaining active session after archive/restore check.
+    // Also verify purge_books_with_cmd evicts any remaining active session after archive/restore check.
     let epub_again = rt
         .import_stream("op-4", "SmokePerm.epub", Cursor::new(epub_bytes), None, None)
         .await
         .unwrap();
+    let epub_again_id =
+        BookId::from_uuid(Uuid::parse_str(&epub_again.id).expect("epub_again uuid"));
     let perm_opened = rt.open_epub(epub_again.id.clone()).await.unwrap();
-    rt.archive_books(vec![epub_again.id.clone()]).await.unwrap();
-    rt.purge_archived_books(vec![epub_again.id]).await.unwrap();
+    rt.archive_books_with_cmd(
+        CommandId::from_uuid(Uuid::now_v7()),
+        vec![epub_again_id],
+        true,
+    )
+    .await
+    .unwrap();
+    rt.purge_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub_again_id])
+        .await
+        .unwrap();
     assert_eq!(
         rt.read_epub_entry(perm_opened.session_id, "mimetype")
             .await
@@ -429,10 +472,19 @@ async fn missing_local_book_file_returns_2105_not_found() {
         .unwrap();
     let book_id = imported.id;
     let epub_hash = imported.file_hash;
+    let epub_content_hash = ContentHash::parse_hex(&epub_hash).unwrap();
+    let container_path = rt
+        .cas_store()
+        .expect("cas store")
+        .container_path(epub_content_hash);
     rt.shutdown().await;
 
-    // Delete the physical .book file from disk before re-opening the library.
-    fs::remove_file(lib_dir.join("books").join(format!("{epub_hash}.book"))).unwrap();
+    // Delete the physical 42B header-bound .book container from disk before re-opening the library.
+    assert_eq!(
+        fs::metadata(&container_path).unwrap().len(),
+        42 + epub_bytes.len() as u64
+    );
+    fs::remove_file(&container_path).unwrap();
 
     let rt = ClientRuntime::initialize(
         &config_dir,
@@ -454,19 +506,46 @@ async fn missing_local_book_file_returns_2105_not_found() {
         assert_eq!(err.code, 2105);
         assert_eq!(err.code, ErrorCode::BookFileNotFound.code());
     }
-    rt.archive_books(vec![book_id.clone()]).await.unwrap();
-    rt.restore_books(vec![book_id.clone()]).await.unwrap();
+    let parsed_book_id = BookId::from_uuid(Uuid::parse_str(&book_id).expect("book uuid"));
+    rt.archive_books_with_cmd(
+        CommandId::from_uuid(Uuid::now_v7()),
+        vec![parsed_book_id],
+        true,
+    )
+    .await
+    .unwrap();
+    rt.archive_books_with_cmd(
+        CommandId::from_uuid(Uuid::now_v7()),
+        vec![parsed_book_id],
+        false,
+    )
+    .await
+    .unwrap();
 
-    // 2. Re-uploading the physical .book file allows open_epub to succeed again.
-    let lib = rt.debug_ready_library().expect("ready library");
-    lib.book_file_service()
-        .upload_book_file(
-            epub_hash,
-            epub_bytes.len() as u64,
-            Cursor::new(epub_bytes),
-        )
-        .await
-        .unwrap();
+    // 2. Re-importing the physical 42B header-bound .book container restores bounded
+    //    [42..42+size) ContainerPayloadReader access and allows open_epub to succeed again.
+    let cas = rt.cas_store().expect("cas store");
+    cas.import_payload_fsync(
+        BookType::Epub,
+        FileSize::try_new(epub_bytes.len() as u64).unwrap(),
+        &mut Cursor::new(epub_bytes.clone()),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::metadata(&container_path).unwrap().len(),
+        42 + epub_bytes.len() as u64
+    );
+    let (header, mut payload_reader) = cas.open_payload_reader_lazy(epub_content_hash).unwrap();
+    assert_eq!(header.book_type(), BookType::Epub);
+    assert_eq!(header.content_hash(), epub_content_hash);
+    assert_eq!(header.payload_size().as_u64(), epub_bytes.len() as u64);
+    assert_eq!(
+        payload_reader.payload_size().as_u64(),
+        epub_bytes.len() as u64
+    );
+    let mut zip_magic = [0u8; 4];
+    payload_reader.read_exact_at(0, &mut zip_magic).unwrap();
+    assert_eq!(&zip_magic, b"PK\x03\x04");
     let opened = rt.open_epub(book_id).await.unwrap();
     assert_eq!(
         rt.read_epub_entry(opened.session_id, "mimetype")
@@ -476,6 +555,6 @@ async fn missing_local_book_file_returns_2105_not_found() {
         b"application/epub+zip"
     );
     rt.close_epub(opened.session_id).await.unwrap();
-    drop(lib);
+    drop(cas);
     rt.shutdown().await;
 }

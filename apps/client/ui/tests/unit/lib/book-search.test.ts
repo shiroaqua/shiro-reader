@@ -21,22 +21,24 @@ function createSampleLibrary() {
     id: "tag-author",
     name: "Author",
     color: "#75a9cc",
-    value_type: "text",
+    value_rule: { kind: "free_text" },
   })
   const sciFiTag = makeTagNode({
     id: "tag-scifi",
     name: "SciFi",
     color: "#79b78f",
+    value_rule: { kind: "flag_only" },
   })
   const spaceOperaTag = makeTagNode({
     id: "tag-space",
     name: "SpaceOpera",
     parent_id: "tag-scifi",
+    value_rule: { kind: "flag_only" },
   })
   const isbnTag = makeTagNode({
     id: "tag-isbn",
     name: "ISBN",
-    value_type: "text",
+    value_rule: { kind: "free_text" },
   })
   sciFiTag.children.push(spaceOperaTag)
 
@@ -161,6 +163,41 @@ describe("book-search", () => {
         isEmpty: true,
       })
     })
+
+    it("formats and parses conflict-split tag names with canonical space suffixes", () => {
+      expect(formatTagToken("SciFi (1)")).toBe('#"SciFi (1)"')
+      expect(formatTagToken("SciFi (1)", "Dune")).toBe('#"SciFi (1)":"Dune"')
+      expect(formatBookTagSearchQuery({ name: "SciFi (1)" }, null, "en")).toBe(
+        '#"SciFi (1)"'
+      )
+      expect(
+        formatBookTagSearchQuery({ name: "Series (2)" }, "Dune", "en")
+      ).toBe('#"Series (2)":"Dune"')
+
+      expect(
+        parseBookSearch('dune #"SciFi (1)" #"Series (2)":"Dune"')
+      ).toEqual({
+        terms: ["dune"],
+        tagFilters: [
+          { name: "SciFi (1)", value: null },
+          { name: "Series (2)", value: "Dune" },
+        ],
+        isEmpty: false,
+      })
+
+      const unclosedSegments = tokenizeBookSearch('#"SciFi (1)')
+      expect(unclosedSegments).toHaveLength(1)
+      expect(unclosedSegments[0]).toMatchObject({
+        kind: "tag",
+        name: "SciFi (1)",
+        complete: false,
+      })
+      expect(parseBookSearch('#"SciFi (1)')).toEqual({
+        terms: [],
+        tagFilters: [],
+        isEmpty: true,
+      })
+    })
   })
 
   describe("buildBookTagIndex and matchesBookSearch", () => {
@@ -230,6 +267,97 @@ describe("book-search", () => {
       expect(
         matchesBookSearch(foundation, parseBookSearch("#SciFi"), index)
       ).toBe(false)
+    })
+
+    it("indexes, matches, suggests, and partitions conflict-split tag names distinctly", () => {
+      const baseTag = makeTagNode({
+        id: "tag-scifi-base",
+        name: "SciFi",
+        value_rule: { kind: "flag_only" },
+      })
+      const splitTag = makeTagNode({
+        id: "tag-scifi-split",
+        name: "SciFi (1)",
+        value_rule: { kind: "flag_only" },
+      })
+      const splitSeriesTag = makeTagNode({
+        id: "tag-series-split",
+        name: "Series (1)",
+        value_rule: { kind: "free_text" },
+      })
+      const bookA = makeBook({ id: "b-a", title: "Dune" })
+      const bookB = makeBook({ id: "b-b", title: "Hyperion" })
+      const splitIndex = buildBookTagIndex(
+        [baseTag, splitTag, splitSeriesTag],
+        new Map([
+          [bookA.id, [makeBookTag(baseTag.id)]],
+          [
+            bookB.id,
+            [
+              makeBookTag(splitTag.id),
+              makeBookTag(splitSeriesTag.id, "Cantos"),
+            ],
+          ],
+        ]),
+        "en"
+      )
+
+      const splitQuery = formatBookTagSearchQuery(splitTag, null, "en")
+      const splitValueQuery = formatBookTagSearchQuery(
+        splitSeriesTag,
+        "Cantos",
+        "en"
+      )
+      expect(splitQuery).toBe('#"SciFi (1)"')
+      expect(splitValueQuery).toBe('#"Series (1)":"Cantos"')
+
+      expect(
+        matchesBookSearch(bookB, parseBookSearch(splitQuery), splitIndex)
+      ).toBe(true)
+      expect(
+        matchesBookSearch(bookA, parseBookSearch(splitQuery), splitIndex)
+      ).toBe(false)
+      expect(
+        matchesBookSearch(bookB, parseBookSearch(splitValueQuery), splitIndex)
+      ).toBe(true)
+      expect(
+        matchesBookSearch(
+          bookB,
+          parseBookSearch('#"Series (1)":"Other"'),
+          splitIndex
+        )
+      ).toBe(false)
+
+      const chips = partitionSearchChips(
+        `${splitQuery} ${splitValueQuery} hyperion`,
+        splitIndex,
+        false,
+        null
+      )
+      expect(chips.chips.map((chip) => chip.raw)).toEqual([
+        '#"SciFi (1)"',
+        '#"Series (1)":"Cantos"',
+      ])
+      expect(chips.draft).toBe("hyperion")
+
+      const seriesContext = getSearchContext('#"Series', 8)
+      const [seriesGroup] = buildSuggestions(
+        '#"Series',
+        seriesContext,
+        splitIndex,
+        [bookA, bookB]
+      )
+      expect(
+        applySuggestion(
+          '#"Series',
+          seriesContext,
+          seriesGroup!.items[0]!,
+          splitIndex
+        )
+      ).toEqual({
+        query: '#"Series (1)":""',
+        caret: '#"Series (1)":"'.length,
+      })
     })
   })
 

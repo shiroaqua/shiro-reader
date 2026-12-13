@@ -1,5 +1,12 @@
 import { StrictMode } from "react"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   renderDesktopEntrypoint,
@@ -14,7 +21,11 @@ import {
   type ReaderWindowSnapshot,
   type TabDropPreviewEvent,
 } from "@shiro/ui-shared/api/reader-bridge"
-import type { RelocationSnapshot } from "@shiro/ui-shared/features/reader/contracts/engine"
+import type {
+  NavigationLocator,
+  ReaderDocumentInstance,
+  RelocationSnapshot,
+} from "@shiro/ui-shared/features/reader/contracts/engine"
 import type { CompiledReaderStyle } from "@shiro/ui-shared/features/reader/contracts/settings"
 import {
   resetReaderSettingsStoreForTest,
@@ -22,7 +33,13 @@ import {
 } from "@shiro/ui-shared/features/reader/settings/reader-settings-store"
 import { resetErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
-import { readyLocalState } from "../../../support/builders"
+import { resetClientNotificationStoresForTest } from "@shiro/ui-shared/region"
+import {
+  makeBookLatestPosition,
+  makeCrossDeviceProgressPrompt,
+  makeDeviceBookProgress,
+  readyLocalState,
+} from "../../../support/builders"
 import { createMockReaderBridge } from "../../../support/fake-reader"
 import { tauriTestHost } from "../../../support/mock-tauri"
 import { renderWithProviders } from "../../../support/render"
@@ -30,7 +47,11 @@ import { renderWithProviders } from "../../../support/render"
 let latestViewportProps: {
   readonly title: string
   readonly reattachSessionId?: string | null | undefined
+  readonly initialLocator?: NavigationLocator | undefined
   readonly compiledStyle?: CompiledReaderStyle | undefined
+  readonly onInstanceReady?:
+    | ((instance: ReaderDocumentInstance | null) => void)
+    | undefined
   readonly onRelocate?: ((reloc: RelocationSnapshot) => void) | undefined
   readonly onExternalLink?: ((url: string) => void) | undefined
 } | null = null
@@ -39,7 +60,11 @@ vi.mock("@shiro/ui-shared/features/reader/components/reader-viewport", () => ({
   ReaderViewport: (props: {
     readonly title: string
     readonly reattachSessionId?: string | null | undefined
+    readonly initialLocator?: NavigationLocator | undefined
     readonly compiledStyle?: CompiledReaderStyle | undefined
+    readonly onInstanceReady?:
+      | ((instance: ReaderDocumentInstance | null) => void)
+      | undefined
     readonly onRelocate?: ((reloc: RelocationSnapshot) => void) | undefined
     readonly onExternalLink?: ((url: string) => void) | undefined
   }) => {
@@ -57,11 +82,48 @@ vi.mock("@shiro/ui-shared/features/reader/components/reader-viewport", () => ({
   },
 }))
 
+function createMockDocumentInstance(title: string): ReaderDocumentInstance {
+  return {
+    format: "EPUB",
+    capabilities: {
+      supportsReflowTypography: true,
+      supportsPublisherStyleOverride: true,
+      supportsFlowSwitch: true,
+      supportsColumnSwitch: true,
+      supportsTextSelection: true,
+      supportsToc: true,
+      supportsFixedZoom: false,
+    },
+    metadata: {
+      title,
+      author: null,
+      language: "en",
+      direction: "ltr",
+      isFixedLayout: false,
+    },
+    navigation: {
+      toc: [],
+      linear_units: [],
+      total_weight: 100,
+    },
+    applyStyle: vi.fn(),
+    goLeft: vi.fn().mockResolvedValue(undefined),
+    goRight: vi.fn().mockResolvedValue(undefined),
+    goPrev: vi.fn().mockResolvedValue(undefined),
+    goNext: vi.fn().mockResolvedValue(undefined),
+    goToLocator: vi.fn().mockResolvedValue(undefined),
+    goToFraction: vi.fn().mockResolvedValue(undefined),
+    clearSelection: vi.fn(),
+    destroy: vi.fn().mockResolvedValue(undefined),
+  }
+}
+
 describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
   beforeEach(() => {
     latestViewportProps = null
     resetErrorNotifications()
     resetReaderSettingsStoreForTest()
+    resetClientNotificationStoresForTest()
   })
 
   it("auto-hides Zen top bar after tab context menu closes while cursor is outside and closes Tauri window on X close", async () => {
@@ -705,5 +767,265 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
     expect(root).not.toHaveAttribute("data-dark-surface")
     expect(root.style.getPropertyValue("--sidebar")).toBe("")
     expect(root.style.backgroundColor).toBe("")
+  })
+
+  it("restores local reading position immediately on open and handles jump and dismiss on non-blocking cross-device progress banner", async () => {
+    const bridge = createMockReaderBridge()
+    const localResumeSpy = vi.spyOn(bridge, "readerGetLocalResume")
+    const crossDeviceSpy = vi.spyOn(bridge, "readerQueryCrossDeviceProgress")
+    setReaderBridgeForTest(bridge)
+
+    const localLocator: NavigationLocator = {
+      kind: "epub",
+      spine_index: 0,
+      href: "OEBPS/ch1.xhtml",
+      target: { kind: "cfi", cfi: "epubcfi(/6/2[ch1]!/4/2/1:4)" },
+    }
+    const remoteJumpLocator: NavigationLocator = {
+      kind: "epub",
+      spine_index: 1,
+      href: "OEBPS/ch2.xhtml",
+      target: { kind: "cfi", cfi: "epubcfi(/6/4[ch2]!/4/2/1:10)" },
+    }
+    const remoteDismissLocator: NavigationLocator = {
+      kind: "epub",
+      spine_index: 1,
+      href: "OEBPS/ch2.xhtml",
+      target: { kind: "cfi", cfi: "epubcfi(/6/4[ch2]!/4/4/1:0)" },
+    }
+
+    bridge.setLocalResume(
+      makeBookLatestPosition({
+        bookId: "b-resume-jump",
+        locator: localLocator,
+        progression: 0.28,
+      })
+    )
+    bridge.setCrossDevicePrompt(
+      makeCrossDeviceProgressPrompt({
+        bookId: "b-resume-jump",
+        newerRemoteDevices: [
+          makeDeviceBookProgress({
+            deviceId: "dev-tablet",
+            deviceAlias: "Pixel Tablet",
+            locator: remoteJumpLocator,
+            progression: 0.72,
+          }),
+        ],
+      })
+    )
+    bridge.setCrossDevicePrompt(
+      makeCrossDeviceProgressPrompt({
+        bookId: "b-resume-dismiss",
+        newerRemoteDevices: [
+          makeDeviceBookProgress({
+            deviceId: "dev-work",
+            deviceAlias: "Work Desktop",
+            locator: remoteDismissLocator,
+            progression: 0.64,
+          }),
+        ],
+      })
+    )
+
+    const win = await bridge.readerOpenBook({
+      bookId: "b-resume-jump",
+      bookHash: "1".repeat(64),
+      title: "Resume Jump Book",
+      format: "EPUB",
+      newWindow: true,
+    })
+
+    render(<DesktopReaderChrome windowId={win.windowId} />)
+
+    await screen.findByTestId("mock-desktop-viewport")
+    await waitFor(() => {
+      expect(localResumeSpy).toHaveBeenCalledWith("b-resume-jump")
+      expect(crossDeviceSpy).toHaveBeenCalledWith("b-resume-jump")
+      expect(latestViewportProps?.initialLocator).toEqual(localLocator)
+    })
+
+    const firstInstance = createMockDocumentInstance("Resume Jump Book")
+    act(() => {
+      latestViewportProps?.onInstanceReady?.(firstInstance)
+    })
+    await waitFor(() => {
+      expect(firstInstance.goToLocator).toHaveBeenCalledWith(localLocator)
+    })
+
+    // Non-blocking cross-device progress banner: clicking Jump navigates and dismisses banner
+    const jumpBanner = await screen.findByRole("status")
+    expect(jumpBanner.textContent).toContain("72%")
+    expect(jumpBanner.textContent).toContain("Pixel Tablet")
+
+    const jumpButtons = within(jumpBanner).getAllByRole("button")
+    expect(jumpButtons).toHaveLength(2)
+    fireEvent.click(jumpButtons[0]!)
+
+    await waitFor(() => {
+      expect(firstInstance.goToLocator).toHaveBeenCalledWith(remoteJumpLocator)
+      expect(screen.queryByRole("status")).not.toBeInTheDocument()
+    })
+
+    // Second book verifies Dismiss hides banner without jumping
+    await bridge.readerOpenBook({
+      bookId: "b-resume-dismiss",
+      bookHash: "2".repeat(64),
+      title: "Resume Dismiss Book",
+      format: "EPUB",
+      newWindow: false,
+    })
+    await screen.findByRole("tab", { name: /Resume Dismiss Book/i })
+
+    const secondInstance = createMockDocumentInstance("Resume Dismiss Book")
+    act(() => {
+      latestViewportProps?.onInstanceReady?.(secondInstance)
+    })
+
+    const dismissBanner = await screen.findByRole("status")
+    expect(dismissBanner.textContent).toContain("64%")
+    expect(dismissBanner.textContent).toContain("Work Desktop")
+
+    const dismissButtons = within(dismissBanner).getAllByRole("button")
+    fireEvent.click(dismissButtons[1]!)
+
+    await waitFor(() => {
+      expect(screen.queryByRole("status")).not.toBeInTheDocument()
+    })
+    expect(secondInstance.goToLocator).not.toHaveBeenCalledWith(
+      remoteDismissLocator
+    )
+  })
+
+  it("flushes closing telemetry via readerFlushBookClose on tab close and evicts matching tabs on emitBookEviction", async () => {
+    const bridge = createMockReaderBridge()
+    const flushCloseSpy = vi.spyOn(bridge, "readerFlushBookClose")
+    const closeTabSpy = vi.spyOn(bridge, "readerCloseTab")
+    setReaderBridgeForTest(bridge)
+
+    const tab1Locator: NavigationLocator = {
+      kind: "epub",
+      spine_index: 1,
+      href: "OEBPS/ch2.xhtml",
+      target: { kind: "cfi", cfi: "epubcfi(/6/4[ch2]!/4/2/1:2)" },
+    }
+    const tab2Locator: NavigationLocator = {
+      kind: "epub",
+      spine_index: 0,
+      href: "OEBPS/ch1.xhtml",
+      target: { kind: "cfi", cfi: "epubcfi(/6/2[ch1]!/4/2/1:8)" },
+    }
+    bridge.setLocalResume(
+      makeBookLatestPosition({
+        bookId: "b-evict-target",
+        locator: tab2Locator,
+        progression: 0.31,
+      })
+    )
+
+    const win = await bridge.readerOpenBook({
+      bookId: "b-flush-close",
+      bookHash: "3".repeat(64),
+      title: "Flush Close Book",
+      format: "EPUB",
+      newWindow: true,
+    })
+
+    render(<DesktopReaderChrome windowId={win.windowId} />)
+    await screen.findByTestId("mock-desktop-viewport")
+
+    // Record live relocation for Tab 1 so tab close flushes exact closing tail frame
+    act(() => {
+      latestViewportProps?.onRelocate?.({
+        locator: tab1Locator,
+        fraction: 0.44,
+        unitOffset: 0.35,
+        sectionIndex: 1,
+        sectionTotal: 2,
+        activeTocIndex: 1,
+        pageStats: null,
+      })
+    })
+
+    const withEvictBook = await bridge.readerOpenBook({
+      bookId: "b-evict-target",
+      bookHash: "4".repeat(64),
+      title: "Evict Target Book",
+      format: "EPUB",
+      newWindow: false,
+    })
+    const evictTabId = withEvictBook.tabs.find(
+      (tab) => tab.bookId === "b-evict-target"
+    )!.tabId
+    await screen.findByRole("tab", { name: /Evict Target Book/i })
+    await waitFor(() => {
+      expect(latestViewportProps?.initialLocator).toEqual(tab2Locator)
+    })
+
+    await bridge.readerOpenBook({
+      bookId: "b-stay-open",
+      bookHash: "5".repeat(64),
+      title: "Keep Open Book",
+      format: "EPUB",
+      newWindow: false,
+    })
+
+    await screen.findByRole("tab", { name: /Keep Open Book/i })
+
+    // 1. Closing Tab 1 flushes closing telemetry sample before closing tab
+    const closeTab1Btn = screen.getByRole("button", {
+      name: /Close tab: Flush Close Book|关闭标签页.*Flush Close Book/i,
+    })
+    fireEvent.click(closeTab1Btn)
+
+    await waitFor(() => {
+      expect(flushCloseSpy).toHaveBeenCalledWith(
+        "b-flush-close",
+        expect.objectContaining({
+          bookId: "b-flush-close",
+          payload: expect.objectContaining({
+            stream: "progress_sample",
+            data: expect.objectContaining({
+              progression: 0.44,
+              is_closing_flush: true,
+            }),
+          }),
+        })
+      )
+      expect(
+        screen.queryByRole("tab", { name: /Flush Close Book/i })
+      ).not.toBeInTheDocument()
+    })
+    expect(bridge.getRecordedTelemetry("b-flush-close")).toHaveLength(1)
+
+    // 2. emitBookEviction flushes & closes only matching tab while leaving unaffected tabs open
+    act(() => {
+      bridge.emitBookEviction({
+        book_ids: ["b-evict-target"],
+        reason: "effectively_archived",
+      })
+    })
+
+    await waitFor(() => {
+      expect(closeTabSpy).toHaveBeenCalledWith(win.windowId, evictTabId)
+      expect(
+        screen.queryByRole("tab", { name: /Evict Target Book/i })
+      ).not.toBeInTheDocument()
+    })
+    expect(flushCloseSpy).toHaveBeenCalledWith(
+      "b-evict-target",
+      expect.objectContaining({
+        bookId: "b-evict-target",
+        payload: expect.objectContaining({
+          stream: "progress_sample",
+          data: expect.objectContaining({
+            is_closing_flush: true,
+          }),
+        }),
+      })
+    )
+    expect(
+      screen.getByRole("tab", { name: /Keep Open Book/i })
+    ).toBeInTheDocument()
   })
 })

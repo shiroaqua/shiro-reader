@@ -3,9 +3,17 @@ import {
   formatCountMessage,
   type LocalTranslationKey,
 } from "@shiro/ui-shared/lib/i18n"
-import type { Book, GroupTreeNode, UUID } from "@shiro/ui-shared/lib/types"
+import {
+  RESERVED_TEMP_NAME_PREFIX,
+  type Book,
+  type GroupTreeNode,
+  type UUID,
+} from "@shiro/ui-shared/lib/types"
 
-export type GroupNameValidationError = "empty" | "invalid_format"
+export type GroupNameValidationError =
+  | "empty"
+  | "invalid_format"
+  | "reserved_prefix"
 
 const PREVIEW_BOOK_LIMIT = 4
 
@@ -24,10 +32,12 @@ function hasControlChar(value: string): boolean {
 
 /**
  * Validates a group name using the same character rules as backend `GroupName::parse`:
- * non-empty, no leading/trailing whitespace, no control characters, and no `/` or `\`.
+ * non-empty, no leading/trailing whitespace, no control characters, no `/` or `\`,
+ * and must not start with `RESERVED_TEMP_NAME_PREFIX`.
  */
 export function validateGroupName(raw: string): GroupNameValidationError | null {
   if (raw.length === 0) return "empty"
+  if (raw.startsWith(RESERVED_TEMP_NAME_PREFIX)) return "reserved_prefix"
   if (
     raw.trim() !== raw ||
     hasControlChar(raw) ||

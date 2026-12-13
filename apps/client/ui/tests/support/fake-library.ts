@@ -1,10 +1,18 @@
 import {
   CommandError,
   isCommandErrorPayload,
+  type BootstrapState,
+  type ClientNotificationEvent,
   type CommandErrorPayload,
   type GroupCreateInput,
   type ImportPanelSnapshot,
+  type ManualMergeBooksInput,
+  type ManualMergeGroupsInput,
+  type ManualMergeTagsInput,
+  type SyncLoginInput,
+  type WorkspaceSwitchTarget,
 } from "@shiro/ui-shared/api/tauri-bridge"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { validateGroupName } from "@shiro/ui-shared/lib/group-tree"
 import type {
   BookmarkItem,
@@ -12,24 +20,34 @@ import type {
 } from "@shiro/ui-shared/features/reader/contracts/annotations"
 import type { RustErrorEvent } from "@shiro/ui-shared/lib/error-notifications"
 import type { Locale } from "@shiro/ui-shared/lib/i18n"
-import { isValueValid } from "@shiro/ui-shared/lib/tag-value-patterns"
-import type {
-  ArchivedBook,
-  ArchivedGroupItem,
-  ArchivedItem,
-  Book,
-  BookDetail,
-  BookGroup,
-  BookMetadata,
-  BookTag,
-  BookTagIndexEntry,
-  EditableBookMetadata,
-  GroupTreeNode,
-  Tag,
-  TagDefinitionInput,
-  TagTreeNode,
-  TagValueType,
-  UndefineTagStrategy,
+import {
+  isValidTagName,
+  isValueValid,
+  tagHasValue,
+} from "@shiro/ui-shared/lib/tag-value-patterns"
+import {
+  RESERVED_TEMP_NAME_PREFIX,
+  type ArchivedBook,
+  type ArchivedGroupItem,
+  type ArchivedItem,
+  type Book,
+  type BookDetail,
+  type BookGroup,
+  type BookMetadata,
+  type BookTag,
+  type BookTagIndexEntry,
+  type ConflictInboxItem,
+  type DirtyBookMetadataPatch,
+  type GroupTreeNode,
+  type ServerDiscoveryInfo,
+  type SyncStatusSnapshot,
+  type Tag,
+  type TagDefinitionInput,
+  type TagTreeNode,
+  type TagValueRule,
+  type UndefineTagStrategy,
+  type UUID,
+  type WorkspaceBindingInfo,
 } from "@shiro/ui-shared/lib/types"
 import type {
   LibraryRegion,
@@ -37,11 +55,12 @@ import type {
 } from "@shiro/ui-shared/region/types"
 import {
   makeBook,
+  makeBootstrapState,
   makeCommandErrorPayload,
   makeImportSnapshot,
   makeRustErrorEvent,
+  makeSyncStatus,
   nextId,
-  presetTagValueRegex,
 } from "./builders"
 import type {
   ChannelSink,
@@ -52,11 +71,38 @@ import type {
 
 type ImportListener = (snapshot: ImportPanelSnapshot) => void
 type RustErrorListener = (event: RustErrorEvent) => void
+type SyncStateListener = (status: SyncStatusSnapshot) => void
+type ClientNotificationListener = (event: ClientNotificationEvent) => void
+
+export type FakeSyncLoginInput = Omit<SyncLoginInput, "upgradeLocalWorkspace"> & {
+  readonly upgradeLocalWorkspace?: boolean | undefined
+}
 
 export type BookFormat = "EPUB" | "PDF"
 
 function normalizeBookFormat(bookType: string): BookFormat {
   return bookType.toUpperCase() === "PDF" ? "PDF" : "EPUB"
+}
+
+function mergeOptionalMetadataField(
+  current: string | null,
+  next: string | null | undefined
+): string | null {
+  if (next === undefined) return current
+  if (next === null) return null
+  return next.trim().length === 0 ? null : next
+}
+
+function normalizeTagFields(tag: Tag): Tag {
+  return {
+    id: tag.id,
+    name: tag.name,
+    parent_id: tag.parent_id,
+    color: tag.color,
+    value_rule: tag.value_rule ?? { kind: "flag_only" },
+    created_at: tag.created_at,
+    updated_at: tag.updated_at,
+  }
 }
 
 export class FakeLibrary implements LibraryRegionProvider {
@@ -76,7 +122,16 @@ export class FakeLibrary implements LibraryRegionProvider {
   private regionHost: RegionHostController | null = null
   private importListeners = new Set<ImportListener>()
   private errorListeners = new Set<RustErrorListener>()
+  private syncListeners = new Set<SyncStateListener>()
+  private notificationListeners = new Set<ClientNotificationListener>()
   private emittedErrorIds = new Set<string>()
+  private appliedCommandIds = new Set<UUID>()
+  private recordedCommands: { readonly command: string; readonly commandId: UUID }[] =
+    []
+  private conflictInbox: ConflictInboxItem[] = []
+  private workspaceBinding: WorkspaceBindingInfo = { mode: "unbound_local" }
+  private syncStatus: SyncStatusSnapshot = makeSyncStatus()
+  private serverRegistry = new Map<string, ServerDiscoveryInfo>()
   private locale: Locale = "en"
   private importSnapshot: ImportPanelSnapshot = makeImportSnapshot({
     revision: 0,
@@ -127,7 +182,6 @@ export class FakeLibrary implements LibraryRegionProvider {
           identifier: null,
           book_type: bookType,
           file_size: normalized.file_size,
-          page_count: bookType === "PDF" ? 10 : null,
           created_at: normalized.created_at,
           updated_at: normalized.updated_at,
         })
@@ -193,7 +247,10 @@ export class FakeLibrary implements LibraryRegionProvider {
     const insert = (items: readonly TagTreeNode[], parentId: string | null) => {
       for (const node of items) {
         const { children, ...tag } = node
-        this.tags.set(tag.id, { ...tag, parent_id: parentId })
+        this.tags.set(
+          tag.id,
+          normalizeTagFields({ ...tag, parent_id: parentId })
+        )
         insert(children, tag.id)
       }
     }
@@ -258,7 +315,6 @@ export class FakeLibrary implements LibraryRegionProvider {
       identifier: null,
       book_type: normalized.book_type,
       file_size: normalized.file_size,
-      page_count: normalized.book_type === "PDF" ? 10 : null,
       created_at: normalized.created_at,
       updated_at: normalized.updated_at,
       ...metadataOverrides,
@@ -319,12 +375,125 @@ export class FakeLibrary implements LibraryRegionProvider {
   subscribeHostEvents(handlers: {
     onImportState: ImportListener
     onRustError: RustErrorListener
+    onSyncState?: SyncStateListener | undefined
+    onClientNotification?: ClientNotificationListener | undefined
   }): () => void {
     this.importListeners.add(handlers.onImportState)
     this.errorListeners.add(handlers.onRustError)
+    if (handlers.onSyncState) {
+      this.syncListeners.add(handlers.onSyncState)
+    }
+    if (handlers.onClientNotification) {
+      this.notificationListeners.add(handlers.onClientNotification)
+    }
     return () => {
       this.importListeners.delete(handlers.onImportState)
       this.errorListeners.delete(handlers.onRustError)
+      if (handlers.onSyncState) {
+        this.syncListeners.delete(handlers.onSyncState)
+      }
+      if (handlers.onClientNotification) {
+        this.notificationListeners.delete(handlers.onClientNotification)
+      }
+    }
+  }
+
+  getRecordedCommandIds(command?: string): UUID[] {
+    if (!command) {
+      return this.recordedCommands.map((entry) => entry.commandId)
+    }
+    return this.recordedCommands
+      .filter((entry) => entry.command === command)
+      .map((entry) => entry.commandId)
+  }
+
+  hasAppliedCommandId(commandId: UUID): boolean {
+    return this.appliedCommandIds.has(commandId)
+  }
+
+  seedConflictInbox(items: readonly ConflictInboxItem[]): this {
+    this.conflictInbox = items.map((item) => ({ ...item }))
+    this.emitClientNotification({
+      event: "conflict_inbox_updated",
+      payload: this.getConflictInbox(),
+    })
+    return this
+  }
+
+  getConflictInbox(): ConflictInboxItem[] {
+    return this.conflictInbox.map((item) => ({ ...item }))
+  }
+
+  getWorkspaceBinding(): WorkspaceBindingInfo {
+    return structuredClone(this.workspaceBinding)
+  }
+
+  setWorkspaceBinding(binding: WorkspaceBindingInfo): this {
+    this.workspaceBinding = structuredClone(binding)
+    return this
+  }
+
+  getSyncStatus(): SyncStatusSnapshot {
+    return structuredClone(this.syncStatus)
+  }
+
+  setSyncStatus(status: SyncStatusSnapshot): this {
+    this.syncStatus = structuredClone(status)
+    return this
+  }
+
+  emitSyncStatus(status: SyncStatusSnapshot): this {
+    this.syncStatus = structuredClone(status)
+    for (const listener of [...this.syncListeners]) {
+      listener(structuredClone(this.syncStatus))
+    }
+    this.emitClientNotification({
+      event: "sync_status_updated",
+      payload: structuredClone(this.syncStatus),
+    })
+    return this
+  }
+
+  emitClientNotification(event: ClientNotificationEvent): this {
+    for (const listener of [...this.notificationListeners]) {
+      listener(structuredClone(event))
+    }
+    return this
+  }
+
+  setServerDiscovery(serverUrl: string, info: ServerDiscoveryInfo): this {
+    this.serverRegistry.set(serverUrl.trim(), structuredClone(info))
+    return this
+  }
+
+  buildBootstrapState(
+    overrides: Partial<BootstrapState> = {}
+  ): BootstrapState {
+    return makeBootstrapState({
+      locale: this.locale,
+      coverUrlBase: this.coverBaseUrl,
+      workspaceBinding: this.getWorkspaceBinding(),
+      syncStatus: this.getSyncStatus(),
+      conflictInboxCount: this.conflictInbox.length,
+      ...overrides,
+    })
+  }
+
+  listenSyncState = async (
+    handler: SyncStateListener
+  ): Promise<() => void> => {
+    this.syncListeners.add(handler)
+    return () => {
+      this.syncListeners.delete(handler)
+    }
+  }
+
+  listenClientNotifications = async (
+    handler: ClientNotificationListener
+  ): Promise<() => void> => {
+    this.notificationListeners.add(handler)
+    return () => {
+      this.notificationListeners.delete(handler)
     }
   }
 
@@ -463,12 +632,24 @@ export class FakeLibrary implements LibraryRegionProvider {
     this.regionHost?.unsubscribeRegion(region)
   }
 
-  bookRename = async (id: string, title: string): Promise<void> => {
+  bookRename = async (
+    id: string,
+    title: string,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("book_rename", commandId)
+    if (cmdId === null) return
     const current = this.requireBook(id)
     const trimmed = title.trim()
     if (!trimmed) {
       throw this.dispatchCommandError({
         key: "library.book.missing_title",
+        itemId: id,
+      })
+    }
+    if (trimmed.startsWith(RESERVED_TEMP_NAME_PREFIX)) {
+      throw this.dispatchCommandError({
+        key: "library.book.invalid_title_format",
         itemId: id,
       })
     }
@@ -494,6 +675,7 @@ export class FakeLibrary implements LibraryRegionProvider {
     if (meta) {
       this.metadata.set(id, { ...meta, updated_at: updatedAt })
     }
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([
       { kind: "bookshelf" },
       { kind: "archived_items" },
@@ -503,25 +685,46 @@ export class FakeLibrary implements LibraryRegionProvider {
 
   bookMetadataEdit = async (
     id: string,
-    metadata: EditableBookMetadata
+    patch: DirtyBookMetadataPatch,
+    commandId: UUID = createCommandId()
   ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("book_metadata_edit", commandId)
+    if (cmdId === null) return
     const book = this.requireBook(id)
     const current = this.ensureMetadataForBook(book)
     this.metadata.set(id, {
       ...current,
-      subtitle: metadata.subtitle || null,
-      authors: [...metadata.authors],
-      publisher: metadata.publisher || null,
-      published_date: metadata.published_date || null,
-      language: metadata.language || null,
-      description: metadata.description || null,
-      identifier: metadata.identifier || null,
+      subtitle: mergeOptionalMetadataField(current.subtitle, patch.subtitle),
+      authors:
+        patch.authors !== undefined
+          ? [...patch.authors]
+          : [...current.authors],
+      publisher: mergeOptionalMetadataField(current.publisher, patch.publisher),
+      published_date: mergeOptionalMetadataField(
+        current.published_date,
+        patch.published_date
+      ),
+      language: mergeOptionalMetadataField(current.language, patch.language),
+      description: mergeOptionalMetadataField(
+        current.description,
+        patch.description
+      ),
+      identifier: mergeOptionalMetadataField(
+        current.identifier,
+        patch.identifier
+      ),
       updated_at: new Date().toISOString(),
     })
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([{ kind: "book_detail", bookId: id }])
   }
 
-  booksArchive = async (ids: string[]): Promise<void> => {
+  booksArchive = async (
+    ids: readonly string[],
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("books_archive", commandId)
+    if (cmdId === null) return
     const selected = ids.map((id) => this.requireBook(id))
     const archivedAt = new Date().toISOString()
     const affectedRegions: LibraryRegion[] = [
@@ -538,10 +741,19 @@ export class FakeLibrary implements LibraryRegionProvider {
         { kind: "book_highlights", bookId: book.id }
       )
     }
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation(affectedRegions)
   }
 
-  archivedBooksRestore = async (ids: string[]): Promise<void> => {
+  archivedBooksRestore = async (
+    ids: readonly string[],
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand(
+      "archived_books_restore",
+      commandId
+    )
+    if (cmdId === null) return
     const operationId = nextId("op")
     for (const id of ids) {
       const archived = this.archive.get(id)
@@ -591,9 +803,15 @@ export class FakeLibrary implements LibraryRegionProvider {
         { kind: "book_highlights", bookId: id },
       ])
     }
+    this.appliedCommandIds.add(cmdId)
   }
 
-  archivedBooksPurge = async (ids: string[]): Promise<void> => {
+  archivedBooksPurge = async (
+    ids: readonly string[],
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("archived_books_purge", commandId)
+    if (cmdId === null) return
     for (const id of ids) {
       this.requireArchived(id)
     }
@@ -604,17 +822,23 @@ export class FakeLibrary implements LibraryRegionProvider {
       this.bookmarks.delete(id)
       this.highlights.delete(id)
     }
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([{ kind: "archived_items" }])
   }
 
-  groupCreate = async (input: GroupCreateInput): Promise<void> => {
+  groupCreate = async (
+    input: GroupCreateInput,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("group_create", commandId)
+    if (cmdId === null) return
     const nameError = validateGroupName(input.name)
     if (nameError === "empty") {
       throw this.dispatchCommandError({
         key: "library.group.missing_name",
       })
     }
-    if (nameError === "invalid_format") {
+    if (nameError === "invalid_format" || nameError === "reserved_prefix") {
       throw this.dispatchCommandError({
         key: "library.group.invalid_name_format",
       })
@@ -635,10 +859,17 @@ export class FakeLibrary implements LibraryRegionProvider {
       updated_at: now,
     }
     this.groups.set(created.id, created)
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([{ kind: "group_tree" }])
   }
 
-  groupRename = async (id: string, name: string): Promise<void> => {
+  groupRename = async (
+    id: string,
+    name: string,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("group_rename", commandId)
+    if (cmdId === null) return
     const current = this.requireActiveGroup(id)
     const nameError = validateGroupName(name)
     if (nameError === "empty") {
@@ -647,7 +878,7 @@ export class FakeLibrary implements LibraryRegionProvider {
         itemId: id,
       })
     }
-    if (nameError === "invalid_format") {
+    if (nameError === "invalid_format" || nameError === "reserved_prefix") {
       throw this.dispatchCommandError({
         key: "library.group.invalid_name_format",
         itemId: id,
@@ -665,10 +896,17 @@ export class FakeLibrary implements LibraryRegionProvider {
       name,
       updated_at: new Date().toISOString(),
     })
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([{ kind: "group_tree" }])
   }
 
-  groupMove = async (id: string, parentId: string | null): Promise<void> => {
+  groupMove = async (
+    id: string,
+    parentId: string | null,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("group_move", commandId)
+    if (cmdId === null) return
     const current = this.requireActiveGroup(id)
     if (parentId === id) {
       throw this.dispatchCommandError({
@@ -704,10 +942,16 @@ export class FakeLibrary implements LibraryRegionProvider {
       parent_id: parentId,
       updated_at: new Date().toISOString(),
     })
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([{ kind: "group_tree" }])
   }
 
-  groupDissolve = async (id: string): Promise<void> => {
+  groupDissolve = async (
+    id: string,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("group_dissolve", commandId)
+    if (cmdId === null) return
     const current = this.requireActiveGroup(id)
     const childGroups = [...this.groups.values()].filter(
       (group) => group.parent_id === id
@@ -776,10 +1020,16 @@ export class FakeLibrary implements LibraryRegionProvider {
     if (updatedArchived) {
       affected.push({ kind: "archived_items" })
     }
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation(affected)
   }
 
-  groupArchive = async (id: string): Promise<void> => {
+  groupArchive = async (
+    id: string,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("group_archive", commandId)
+    if (cmdId === null) return
     const rootGroup = this.requireActiveGroup(id)
     const subtreeGroupIds = this.collectActiveGroupSubtreeIds(id)
     const subtreeSet = new Set(subtreeGroupIds)
@@ -839,10 +1089,19 @@ export class FakeLibrary implements LibraryRegionProvider {
         )
       }
     }
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation(affected)
   }
 
-  archivedGroupsRestore = async (ids: string[]): Promise<void> => {
+  archivedGroupsRestore = async (
+    ids: readonly string[],
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand(
+      "archived_groups_restore",
+      commandId
+    )
+    if (cmdId === null) return
     const operationId = nextId("op")
     for (const id of ids) {
       const archived = this.archivedGroups.get(id)
@@ -894,6 +1153,7 @@ export class FakeLibrary implements LibraryRegionProvider {
           file_hash: archivedBook.file_hash,
           book_type: archivedBook.book_type,
           file_size: archivedBook.file_size,
+          page_count: archivedBook.page_count,
           group_id: archivedBook.group_id,
           created_at: archivedBook.created_at,
           updated_at: now,
@@ -916,9 +1176,18 @@ export class FakeLibrary implements LibraryRegionProvider {
       }
       this.notifyInvalidation(affected)
     }
+    this.appliedCommandIds.add(cmdId)
   }
 
-  archivedGroupsPurge = async (ids: string[]): Promise<void> => {
+  archivedGroupsPurge = async (
+    ids: readonly string[],
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand(
+      "archived_groups_purge",
+      commandId
+    )
+    if (cmdId === null) return
     for (const id of ids) {
       if (!this.archivedGroups.has(id)) {
         const key = this.groups.has(id)
@@ -967,13 +1236,17 @@ export class FakeLibrary implements LibraryRegionProvider {
       this.archivedGroups.delete(id)
       this.archivedGroupSubtrees.delete(id)
     }
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([{ kind: "archived_items" }])
   }
 
   booksMoveToGroup = async (
-    bookIds: string[],
-    groupId: string | null
+    bookIds: readonly string[],
+    groupId: string | null,
+    commandId: UUID = createCommandId()
   ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("books_move_to_group", commandId)
+    if (cmdId === null) return
     if (groupId !== null && !this.groups.has(groupId)) {
       const key =
         this.archivedGroups.has(groupId) ||
@@ -987,7 +1260,10 @@ export class FakeLibrary implements LibraryRegionProvider {
     }
     const targetBooks = bookIds.map((id) => this.requireBook(id))
     const movingBooks = targetBooks.filter((book) => book.group_id !== groupId)
-    if (movingBooks.length === 0) return
+    if (movingBooks.length === 0) {
+      this.appliedCommandIds.add(cmdId)
+      return
+    }
 
     const occupiedTitles = new Set(
       [...this.books.values()]
@@ -1012,6 +1288,7 @@ export class FakeLibrary implements LibraryRegionProvider {
         updated_at: now,
       })
     }
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([
       { kind: "bookshelf" },
       ...movingBooks.map((book) => ({
@@ -1021,7 +1298,34 @@ export class FakeLibrary implements LibraryRegionProvider {
     ])
   }
 
-  tagDefine = async (definition: TagDefinitionInput): Promise<void> => {
+  tagDefine = async (
+    definition: TagDefinitionInput,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("tag_define", commandId)
+    if (cmdId === null) return
+    if (definition.name.trim().length === 0) {
+      throw this.dispatchCommandError({
+        key: "library.tag.missing_name",
+        itemId: definition.id,
+      })
+    }
+    if (
+      definition.name.startsWith(RESERVED_TEMP_NAME_PREFIX) ||
+      !isValidTagName(definition.name)
+    ) {
+      throw this.dispatchCommandError({
+        key: "library.tag.invalid_name_format",
+        itemId: definition.id,
+      })
+    }
+    if (this.tags.has(definition.id)) {
+      throw this.dispatchCommandError({
+        key: "library.tag.sibling_name_conflict",
+        itemId: definition.id,
+        message: "Tag already exists and its TagValueRule is immutable.",
+      })
+    }
     if (definition.parent_id && !this.tags.has(definition.parent_id)) {
       throw this.dispatchCommandError({
         key: "library.tag.parent_not_found",
@@ -1029,47 +1333,82 @@ export class FakeLibrary implements LibraryRegionProvider {
       })
     }
     this.ensureNoSiblingConflict(definition.parent_id, definition.name, null)
+    const valueRule: TagValueRule = definition.value_rule ?? {
+      kind: "flag_only",
+    }
     const now = new Date().toISOString()
     const created: Tag = {
       id: definition.id,
       name: definition.name,
       parent_id: definition.parent_id,
       color: definition.color,
-      value_type: definition.value_type,
-      value_regex: presetTagValueRegex(definition.value_type),
+      value_rule: valueRule,
       created_at: now,
       updated_at: now,
     }
     this.tags.set(created.id, created)
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([{ kind: "tag_tree" }])
   }
 
-  tagRename = async (id: string, name: string): Promise<void> => {
+  tagRename = async (
+    id: string,
+    name: string,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("tag_rename", commandId)
+    if (cmdId === null) return
     const current = this.requireTag(id)
+    if (name.trim().length === 0) {
+      throw this.dispatchCommandError({
+        key: "library.tag.missing_name",
+        itemId: id,
+      })
+    }
+    if (name.startsWith(RESERVED_TEMP_NAME_PREFIX) || !isValidTagName(name)) {
+      throw this.dispatchCommandError({
+        key: "library.tag.invalid_name_format",
+        itemId: id,
+      })
+    }
     this.ensureNoSiblingConflict(current.parent_id, name, id)
     this.tags.set(id, {
       ...current,
       name,
       updated_at: new Date().toISOString(),
     })
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([{ kind: "tag_tree" }], {
       includeAllActiveBookDetails: true,
     })
   }
 
-  tagRecolor = async (id: string, color: string): Promise<void> => {
+  tagRecolor = async (
+    id: string,
+    color: string,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("tag_recolor", commandId)
+    if (cmdId === null) return
     const current = this.requireTag(id)
     this.tags.set(id, {
       ...current,
       color,
       updated_at: new Date().toISOString(),
     })
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([{ kind: "tag_tree" }], {
       includeAllActiveBookDetails: true,
     })
   }
 
-  tagMove = async (id: string, parentId: string | null): Promise<void> => {
+  tagMove = async (
+    id: string,
+    parentId: string | null,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("tag_move", commandId)
+    if (cmdId === null) return
     const current = this.requireTag(id)
     let ancestor = parentId
     while (ancestor) {
@@ -1088,6 +1427,7 @@ export class FakeLibrary implements LibraryRegionProvider {
       parent_id: parentId,
       updated_at: new Date().toISOString(),
     })
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([{ kind: "tag_tree" }], {
       includeAllActiveBookDetails: true,
     })
@@ -1095,19 +1435,31 @@ export class FakeLibrary implements LibraryRegionProvider {
 
   tagUndefine = async (
     id: string,
-    strategy: UndefineTagStrategy
+    strategy: UndefineTagStrategy,
+    commandId: UUID = createCommandId()
   ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("tag_undefine", commandId)
+    if (cmdId === null) return
     this.removeTag(id, strategy === "CASCADE")
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation(
       [{ kind: "tag_tree" }, { kind: "bookshelf_tag_index" }],
       { includeAllActiveBookDetails: true }
     )
   }
 
-  bookTagBind = async (bookId: string, binding: BookTag): Promise<void> => {
+  bookTagBind = async (
+    bookId: string,
+    binding: BookTag,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("book_tag_bind", commandId)
+    if (cmdId === null) return
     this.requireBook(bookId)
     const tag = this.requireTag(binding.tag_id)
-    if (tag.value_type === "none") {
+    const rule: TagValueRule = tag.value_rule ?? { kind: "flag_only" }
+    const expectsValue = tagHasValue({ value_rule: rule })
+    if (!expectsValue) {
       if (binding.value !== null && binding.value !== "") {
         throw this.dispatchCommandError({
           key: "library.tag.value_not_allowed",
@@ -1119,7 +1471,7 @@ export class FakeLibrary implements LibraryRegionProvider {
         key: "library.tag.value_required",
         itemId: tag.id,
       })
-    } else if (!isValueValid(tag, binding.value)) {
+    } else if (!isValueValid(rule, binding.value)) {
       throw this.dispatchCommandError({
         key: "library.tag.value_regex_mismatch",
         itemId: tag.id,
@@ -1128,23 +1480,419 @@ export class FakeLibrary implements LibraryRegionProvider {
     const map = this.bindings.get(bookId) ?? new Map<string, BookTag>()
     map.set(binding.tag_id, {
       tag_id: binding.tag_id,
-      value: tag.value_type === "none" ? null : binding.value,
+      value: expectsValue ? binding.value : null,
     })
     this.bindings.set(bookId, map)
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([
       { kind: "bookshelf_tag_index" },
       { kind: "book_detail", bookId },
     ])
   }
 
-  bookTagUnbind = async (bookId: string, tagId: string): Promise<void> => {
+  bookTagUnbind = async (
+    bookId: string,
+    tagId: string,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("book_tag_unbind", commandId)
+    if (cmdId === null) return
     this.requireBook(bookId)
     this.bindings.get(bookId)?.delete(tagId)
+    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([
       { kind: "bookshelf_tag_index" },
       { kind: "book_detail", bookId },
     ])
   }
+
+  mergeBook = async (
+    sourceBookId: UUID,
+    targetBookId: UUID,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("merge_books", commandId)
+    if (cmdId === null) return
+    if (sourceBookId === targetBookId) {
+      throw this.dispatchCommandError({
+        key: "library.book.invalid_id",
+        itemId: sourceBookId,
+      })
+    }
+    this.requireBook(sourceBookId)
+    this.requireBook(targetBookId)
+    const sourceBindings = this.bindings.get(sourceBookId)
+    if (sourceBindings) {
+      const targetBindings =
+        this.bindings.get(targetBookId) ?? new Map<string, BookTag>()
+      for (const [tagId, binding] of sourceBindings.entries()) {
+        if (!targetBindings.has(tagId)) {
+          targetBindings.set(tagId, { ...binding })
+        }
+      }
+      this.bindings.set(targetBookId, targetBindings)
+    }
+    const sourceBookmarks = this.bookmarks.get(sourceBookId) ?? []
+    if (sourceBookmarks.length > 0) {
+      const targetBookmarks = this.bookmarks.get(targetBookId) ?? []
+      this.bookmarks.set(targetBookId, [
+        ...targetBookmarks,
+        ...sourceBookmarks.map((item) => ({
+          ...structuredClone(item),
+          book_id: targetBookId,
+        })),
+      ])
+    }
+    const sourceHighlights = this.highlights.get(sourceBookId) ?? []
+    if (sourceHighlights.length > 0) {
+      const targetHighlights = this.highlights.get(targetBookId) ?? []
+      this.highlights.set(targetBookId, [
+        ...targetHighlights,
+        ...sourceHighlights.map((item) => ({
+          ...structuredClone(item),
+          book_id: targetBookId,
+        })),
+      ])
+    }
+    this.books.delete(sourceBookId)
+    this.metadata.delete(sourceBookId)
+    this.bindings.delete(sourceBookId)
+    this.bookmarks.delete(sourceBookId)
+    this.highlights.delete(sourceBookId)
+    this.appliedCommandIds.add(cmdId)
+    this.notifyInvalidation([
+      { kind: "bookshelf" },
+      { kind: "bookshelf_tag_index" },
+      { kind: "book_detail", bookId: sourceBookId },
+      { kind: "book_detail", bookId: targetBookId },
+      { kind: "book_bookmarks", bookId: sourceBookId },
+      { kind: "book_bookmarks", bookId: targetBookId },
+      { kind: "book_highlights", bookId: sourceBookId },
+      { kind: "book_highlights", bookId: targetBookId },
+    ])
+  }
+
+  mergeBooks = async (
+    input: ManualMergeBooksInput,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    for (const [index, sourceBookId] of input.mergeBookIds.entries()) {
+      await this.mergeBook(
+        sourceBookId,
+        input.keepBookId,
+        index === 0 ? commandId : createCommandId()
+      )
+    }
+  }
+
+  mergeGroup = async (
+    sourceGroupId: UUID,
+    targetGroupId: UUID,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("merge_groups", commandId)
+    if (cmdId === null) return
+    if (sourceGroupId === targetGroupId) {
+      throw this.dispatchCommandError({
+        key: "library.group.invalid_move",
+        itemId: sourceGroupId,
+      })
+    }
+    this.requireActiveGroup(sourceGroupId)
+    this.requireActiveGroup(targetGroupId)
+    let ancestor: string | null = targetGroupId
+    while (ancestor !== null) {
+      if (ancestor === sourceGroupId) {
+        throw this.dispatchCommandError({
+          key: "library.group.invalid_move",
+          itemId: sourceGroupId,
+        })
+      }
+      ancestor = this.groups.get(ancestor)?.parent_id ?? null
+    }
+    const now = new Date().toISOString()
+    const affected: LibraryRegion[] = [{ kind: "group_tree" }]
+    for (const child of [...this.groups.values()]) {
+      if (child.parent_id !== sourceGroupId) continue
+      this.ensureNoGroupSiblingConflict(targetGroupId, child.name, child.id)
+      this.groups.set(child.id, {
+        ...child,
+        parent_id: targetGroupId,
+        updated_at: now,
+      })
+    }
+    const movedBooks: Book[] = []
+    for (const book of [...this.books.values()]) {
+      if (book.group_id !== sourceGroupId) continue
+      this.books.set(book.id, {
+        ...book,
+        group_id: targetGroupId,
+        updated_at: now,
+      })
+      movedBooks.push(book)
+    }
+    let updatedArchived = false
+    for (const [bookId, archived] of this.archive.entries()) {
+      if (archived.group_id === sourceGroupId) {
+        this.archive.set(bookId, { ...archived, group_id: targetGroupId })
+        updatedArchived = true
+      }
+    }
+    for (const [groupId, archived] of this.archivedGroups.entries()) {
+      if (archived.parent_id === sourceGroupId) {
+        this.archivedGroups.set(groupId, {
+          ...archived,
+          parent_id: targetGroupId,
+        })
+        updatedArchived = true
+      }
+    }
+    this.groups.delete(sourceGroupId)
+    if (movedBooks.length > 0) {
+      affected.push(
+        { kind: "bookshelf" },
+        ...movedBooks.map((book) => ({
+          kind: "book_detail" as const,
+          bookId: book.id,
+        }))
+      )
+    }
+    if (updatedArchived) {
+      affected.push({ kind: "archived_items" })
+    }
+    this.appliedCommandIds.add(cmdId)
+    this.notifyInvalidation(affected)
+  }
+
+  mergeGroups = async (
+    input: ManualMergeGroupsInput,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    for (const [index, sourceGroupId] of input.mergeGroupIds.entries()) {
+      await this.mergeGroup(
+        sourceGroupId,
+        input.keepGroupId,
+        index === 0 ? commandId : createCommandId()
+      )
+    }
+  }
+
+  mergeTag = async (
+    sourceTagId: UUID,
+    targetTagId: UUID,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand("merge_tags", commandId)
+    if (cmdId === null) return
+    if (sourceTagId === targetTagId) {
+      throw this.dispatchCommandError({
+        key: "library.tag.invalid_move",
+        itemId: sourceTagId,
+      })
+    }
+    this.requireTag(sourceTagId)
+    const targetTag = this.requireTag(targetTagId)
+    let ancestor: string | null = targetTagId
+    while (ancestor !== null) {
+      if (ancestor === sourceTagId) {
+        throw this.dispatchCommandError({
+          key: "library.tag.invalid_move",
+          itemId: sourceTagId,
+        })
+      }
+      ancestor = this.tags.get(ancestor)?.parent_id ?? null
+    }
+    const targetRule: TagValueRule = targetTag.value_rule ?? {
+      kind: "flag_only",
+    }
+    const targetHasValue = tagHasValue({ value_rule: targetRule })
+    for (const map of this.bindings.values()) {
+      const sourceBinding = map.get(sourceTagId)
+      if (!sourceBinding) continue
+      map.delete(sourceTagId)
+      if (!map.has(targetTagId)) {
+        const adaptedValue = targetHasValue ? sourceBinding.value : null
+        if (
+          !targetHasValue ||
+          (adaptedValue !== null && isValueValid(targetRule, adaptedValue))
+        ) {
+          map.set(targetTagId, { tag_id: targetTagId, value: adaptedValue })
+        }
+      }
+    }
+    const now = new Date().toISOString()
+    for (const child of [...this.tags.values()]) {
+      if (child.parent_id !== sourceTagId) continue
+      this.ensureNoSiblingConflict(targetTagId, child.name, child.id)
+      this.tags.set(child.id, {
+        ...child,
+        parent_id: targetTagId,
+        updated_at: now,
+      })
+    }
+    this.tags.delete(sourceTagId)
+    this.appliedCommandIds.add(cmdId)
+    this.notifyInvalidation(
+      [{ kind: "tag_tree" }, { kind: "bookshelf_tag_index" }],
+      { includeAllActiveBookDetails: true }
+    )
+  }
+
+  mergeTags = async (
+    input: ManualMergeTagsInput,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    for (const [index, sourceTagId] of input.mergeTagIds.entries()) {
+      await this.mergeTag(
+        sourceTagId,
+        input.keepTagId,
+        index === 0 ? commandId : createCommandId()
+      )
+    }
+  }
+
+  conflictInboxList = async (): Promise<ConflictInboxItem[]> =>
+    this.getConflictInbox()
+
+  conflictInboxDismiss = async (
+    targetCommandId: UUID,
+    commandId: UUID = createCommandId()
+  ): Promise<void> => {
+    const cmdId = this.beginIdempotentCommand(
+      "conflict_inbox_dismiss",
+      commandId
+    )
+    if (cmdId === null) return
+    this.conflictInbox = this.conflictInbox.filter(
+      (item) => item.command_id !== targetCommandId
+    )
+    this.appliedCommandIds.add(cmdId)
+    this.emitClientNotification({
+      event: "conflict_inbox_updated",
+      payload: this.getConflictInbox(),
+    })
+  }
+
+  syncDiscoverServer = async (
+    serverUrl: string
+  ): Promise<ServerDiscoveryInfo> => {
+    const normalized = serverUrl.trim()
+    if (!normalized) {
+      throw this.dispatchCommandError({ key: "client.config.invalid" })
+    }
+    const cached = this.serverRegistry.get(normalized)
+    if (cached) {
+      return structuredClone(cached)
+    }
+    const created: ServerDiscoveryInfo = {
+      serverUrl: normalized,
+      systemInfo: {
+        server_id: nextId("server"),
+        protocol_version: 1,
+      },
+    }
+    this.serverRegistry.set(normalized, created)
+    return structuredClone(created)
+  }
+
+  syncLogin = async (
+    input: FakeSyncLoginInput,
+    commandId: UUID = createCommandId()
+  ): Promise<BootstrapState> => {
+    const cmdId = this.beginIdempotentCommand("sync_login", commandId)
+    if (cmdId === null) return this.buildBootstrapState()
+    if (!input.serverUrl.trim() || !input.username.trim()) {
+      throw this.dispatchCommandError({ key: "client.config.invalid" })
+    }
+    const discovered = await this.syncDiscoverServer(input.serverUrl)
+    this.workspaceBinding = {
+      mode: "bound_remote",
+      server_id: discovered.systemInfo.server_id,
+      user_id: `user-${input.username.trim()}`,
+      server_url: discovered.serverUrl,
+    }
+    this.emitSyncStatus({
+      connection: {
+        state: "online_full_duplex",
+        active_reading: false,
+        clock_drift_paused: false,
+      },
+    })
+    this.appliedCommandIds.add(cmdId)
+    return this.buildBootstrapState()
+  }
+
+  syncLogout = async (
+    commandId: UUID = createCommandId()
+  ): Promise<BootstrapState> => {
+    const cmdId = this.beginIdempotentCommand("sync_logout", commandId)
+    if (cmdId === null) return this.buildBootstrapState()
+    this.workspaceBinding = { mode: "unbound_local" }
+    this.emitSyncStatus({ connection: { state: "offline_local_only" } })
+    this.appliedCommandIds.add(cmdId)
+    return this.buildBootstrapState()
+  }
+
+  syncSwitchWorkspace = async (
+    target: WorkspaceSwitchTarget,
+    commandId: UUID = createCommandId()
+  ): Promise<BootstrapState> => {
+    const cmdId = this.beginIdempotentCommand(
+      "sync_switch_workspace",
+      commandId
+    )
+    if (cmdId === null) return this.buildBootstrapState()
+    if (target.mode === "unbound_local") {
+      this.workspaceBinding = { mode: "unbound_local" }
+      this.emitSyncStatus({ connection: { state: "offline_local_only" } })
+    } else {
+      const registered = [...this.serverRegistry.values()].find(
+        (entry) => entry.systemInfo.server_id === target.server_id
+      )
+      const serverUrl =
+        "server_url" in target && target.server_url
+          ? target.server_url
+          : (registered?.serverUrl ?? "https://sync.shiro.local")
+      this.workspaceBinding = {
+        mode: "bound_remote",
+        server_id: target.server_id,
+        user_id: target.user_id,
+        server_url: serverUrl,
+      }
+      this.emitSyncStatus({
+        connection: {
+          state: "online_full_duplex",
+          active_reading: false,
+          clock_drift_paused: false,
+        },
+      })
+    }
+    this.appliedCommandIds.add(cmdId)
+    this.notifyInvalidation([
+      { kind: "bookshelf" },
+      { kind: "archived_items" },
+      { kind: "group_tree" },
+      { kind: "tag_tree" },
+      { kind: "bookshelf_tag_index" },
+    ])
+    return this.buildBootstrapState()
+  }
+
+  syncTriggerNow = async (): Promise<void> => {
+    if (this.workspaceBinding.mode === "bound_remote") {
+      this.emitSyncStatus({
+        connection: {
+          state: "online_full_duplex",
+          active_reading: false,
+          clock_drift_paused: false,
+        },
+      })
+    } else {
+      this.emitSyncStatus({ connection: { state: "offline_local_only" } })
+    }
+  }
+
+  syncGetStatus = async (): Promise<SyncStatusSnapshot> => this.getSyncStatus()
 
   listenImportState = async (
     handler: (snapshot: ImportPanelSnapshot) => void
@@ -1310,6 +2058,16 @@ export class FakeLibrary implements LibraryRegionProvider {
         }
       }
 
+    const requireWireCommandId = (command: string, raw: unknown): UUID => {
+      if (typeof raw !== "string" || raw.trim().length === 0) {
+        throw this.dispatchCommandError({
+          key: "common.internal_server_error",
+          message: `Missing required commandId in IPC payload for ${command}`,
+        })
+      }
+      return raw.trim()
+    }
+
     return {
       library_session_connect: wrap((args) =>
         this.librarySessionConnect(
@@ -1323,89 +2081,235 @@ export class FakeLibrary implements LibraryRegionProvider {
         this.libraryUnsubscribe(args?.region as LibraryRegion)
       ),
       book_rename: wrap((args) =>
-        this.bookRename(String(args?.id), String(args?.title))
+        this.bookRename(
+          String(args?.id),
+          String(args?.title),
+          requireWireCommandId("book_rename", args?.commandId)
+        )
       ),
       book_metadata_edit: wrap((args) =>
         this.bookMetadataEdit(
           String(args?.id),
-          args?.metadata as EditableBookMetadata
+          (args?.patch ?? {}) as DirtyBookMetadataPatch,
+          requireWireCommandId("book_metadata_edit", args?.commandId)
         )
       ),
       books_archive: wrap((args) =>
-        this.booksArchive((args?.ids as string[] | undefined) ?? [])
+        this.booksArchive(
+          (args?.ids as string[] | undefined) ?? [],
+          requireWireCommandId("books_archive", args?.commandId)
+        )
       ),
       books_move_to_group: wrap((args) =>
         this.booksMoveToGroup(
           (args?.bookIds as string[] | undefined) ?? [],
-          (args?.groupId as string | null | undefined) ?? null
+          (args?.groupId as string | null | undefined) ?? null,
+          requireWireCommandId("books_move_to_group", args?.commandId)
         )
       ),
       archived_books_restore: wrap((args) =>
-        this.archivedBooksRestore((args?.ids as string[] | undefined) ?? [])
+        this.archivedBooksRestore(
+          (args?.ids as string[] | undefined) ?? [],
+          requireWireCommandId("archived_books_restore", args?.commandId)
+        )
       ),
       archived_books_purge: wrap((args) =>
-        this.archivedBooksPurge((args?.ids as string[] | undefined) ?? [])
+        this.archivedBooksPurge(
+          (args?.ids as string[] | undefined) ?? [],
+          requireWireCommandId("archived_books_purge", args?.commandId)
+        )
       ),
       group_create: wrap((args) =>
-        this.groupCreate({
-          id: String(args?.id ?? ""),
-          name: String(args?.name ?? ""),
-          parent_id: (args?.parentId as string | null | undefined) ?? null,
-        })
+        this.groupCreate(
+          {
+            id: String(args?.id ?? ""),
+            name: String(args?.name ?? ""),
+            parent_id: (args?.parentId as string | null | undefined) ?? null,
+          },
+          requireWireCommandId("group_create", args?.commandId)
+        )
       ),
       group_rename: wrap((args) =>
-        this.groupRename(String(args?.id), String(args?.name ?? ""))
+        this.groupRename(
+          String(args?.id),
+          String(args?.name ?? ""),
+          requireWireCommandId("group_rename", args?.commandId)
+        )
       ),
       group_move: wrap((args) =>
         this.groupMove(
           String(args?.id),
-          (args?.parentId as string | null | undefined) ?? null
+          (args?.parentId as string | null | undefined) ?? null,
+          requireWireCommandId("group_move", args?.commandId)
         )
       ),
-      group_dissolve: wrap((args) => this.groupDissolve(String(args?.id))),
-      group_archive: wrap((args) => this.groupArchive(String(args?.id))),
+      group_dissolve: wrap((args) =>
+        this.groupDissolve(
+          String(args?.id),
+          requireWireCommandId("group_dissolve", args?.commandId)
+        )
+      ),
+      group_archive: wrap((args) =>
+        this.groupArchive(
+          String(args?.id),
+          requireWireCommandId("group_archive", args?.commandId)
+        )
+      ),
       archived_groups_restore: wrap((args) =>
-        this.archivedGroupsRestore((args?.ids as string[] | undefined) ?? [])
+        this.archivedGroupsRestore(
+          (args?.ids as string[] | undefined) ?? [],
+          requireWireCommandId("archived_groups_restore", args?.commandId)
+        )
       ),
       archived_groups_purge: wrap((args) =>
-        this.archivedGroupsPurge((args?.ids as string[] | undefined) ?? [])
+        this.archivedGroupsPurge(
+          (args?.ids as string[] | undefined) ?? [],
+          requireWireCommandId("archived_groups_purge", args?.commandId)
+        )
       ),
-      tag_define: wrap((args) =>
-        this.tagDefine({
-          id: String(args?.id ?? ""),
-          name: String(args?.name),
-          parent_id: (args?.parentId as string | null | undefined) ?? null,
-          color: String(args?.color),
-          value_type: (args?.valueType as TagValueType | undefined) ?? "none",
-        })
-      ),
+      tag_define: wrap((args) => {
+        const valueRule: TagValueRule = (args?.valueRule as
+          | TagValueRule
+          | undefined) ?? { kind: "flag_only" }
+        return this.tagDefine(
+          {
+            id: String(args?.id ?? ""),
+            name: String(args?.name),
+            parent_id: (args?.parentId as string | null | undefined) ?? null,
+            color: String(args?.color),
+            value_rule: valueRule,
+          },
+          requireWireCommandId("tag_define", args?.commandId)
+        )
+      }),
       tag_rename: wrap((args) =>
-        this.tagRename(String(args?.id), String(args?.name))
+        this.tagRename(
+          String(args?.id),
+          String(args?.name),
+          requireWireCommandId("tag_rename", args?.commandId)
+        )
       ),
       tag_recolor: wrap((args) =>
-        this.tagRecolor(String(args?.id), String(args?.color))
+        this.tagRecolor(
+          String(args?.id),
+          String(args?.color),
+          requireWireCommandId("tag_recolor", args?.commandId)
+        )
       ),
       tag_move: wrap((args) =>
         this.tagMove(
           String(args?.id),
-          (args?.parentId as string | null | undefined) ?? null
+          (args?.parentId as string | null | undefined) ?? null,
+          requireWireCommandId("tag_move", args?.commandId)
         )
       ),
       tag_undefine: wrap((args) =>
         this.tagUndefine(
           String(args?.id),
-          args?.strategy as UndefineTagStrategy
+          args?.strategy as UndefineTagStrategy,
+          requireWireCommandId("tag_undefine", args?.commandId)
         )
       ),
       book_tag_bind: wrap((args) =>
-        this.bookTagBind(String(args?.bookId), {
-          tag_id: String(args?.tagId),
-          value: (args?.value as string | null | undefined) ?? null,
-        })
+        this.bookTagBind(
+          String(args?.bookId),
+          {
+            tag_id: String(args?.tagId),
+            value: (args?.value as string | null | undefined) ?? null,
+          },
+          requireWireCommandId("book_tag_bind", args?.commandId)
+        )
       ),
       book_tag_unbind: wrap((args) =>
-        this.bookTagUnbind(String(args?.bookId), String(args?.tagId))
+        this.bookTagUnbind(
+          String(args?.bookId),
+          String(args?.tagId),
+          requireWireCommandId("book_tag_unbind", args?.commandId)
+        )
       ),
+      merge_books: wrap((args) => {
+        const input = (args?.input ?? {}) as {
+          readonly commandId?: unknown
+          readonly sourceBookId?: unknown
+          readonly targetBookId?: unknown
+        }
+        return this.mergeBook(
+          String(input.sourceBookId ?? ""),
+          String(input.targetBookId ?? ""),
+          requireWireCommandId("merge_books", input.commandId ?? args?.commandId)
+        )
+      }),
+      merge_groups: wrap((args) => {
+        const input = (args?.input ?? {}) as {
+          readonly commandId?: unknown
+          readonly sourceGroupId?: unknown
+          readonly targetGroupId?: unknown
+        }
+        return this.mergeGroup(
+          String(input.sourceGroupId ?? ""),
+          String(input.targetGroupId ?? ""),
+          requireWireCommandId(
+            "merge_groups",
+            input.commandId ?? args?.commandId
+          )
+        )
+      }),
+      merge_tags: wrap((args) => {
+        const input = (args?.input ?? {}) as {
+          readonly commandId?: unknown
+          readonly sourceTagId?: unknown
+          readonly targetTagId?: unknown
+        }
+        return this.mergeTag(
+          String(input.sourceTagId ?? ""),
+          String(input.targetTagId ?? ""),
+          requireWireCommandId("merge_tags", input.commandId ?? args?.commandId)
+        )
+      }),
+      conflict_inbox_list: wrap(() => this.conflictInboxList()),
+      conflict_inbox_dismiss: wrap((args) =>
+        this.conflictInboxDismiss(
+          String(args?.targetCmdId ?? args?.targetCommandId ?? ""),
+          requireWireCommandId("conflict_inbox_dismiss", args?.commandId)
+        )
+      ),
+      sync_discover_server: wrap((args) =>
+        this.syncDiscoverServer(String(args?.serverUrl ?? ""))
+      ),
+      sync_login: wrap((args) => {
+        const input = (args?.input ?? {}) as {
+          readonly serverUrl?: unknown
+          readonly username?: unknown
+          readonly password?: unknown
+          readonly deviceModel?: unknown
+          readonly deviceAlias?: unknown
+        }
+        return this.syncLogin(
+          {
+            serverUrl: String(input.serverUrl ?? ""),
+            username: String(input.username ?? ""),
+            password: String(input.password ?? ""),
+            deviceModel:
+              typeof input.deviceModel === "string"
+                ? input.deviceModel
+                : undefined,
+            deviceAlias:
+              typeof input.deviceAlias === "string" ? input.deviceAlias : null,
+          },
+          requireWireCommandId("sync_login", args?.commandId)
+        )
+      }),
+      sync_logout: wrap((args) =>
+        this.syncLogout(requireWireCommandId("sync_logout", args?.commandId))
+      ),
+      sync_switch_workspace: wrap((args) =>
+        this.syncSwitchWorkspace(
+          args?.target as WorkspaceSwitchTarget,
+          requireWireCommandId("sync_switch_workspace", args?.commandId)
+        )
+      ),
+      sync_trigger_now: wrap(() => this.syncTriggerNow()),
+      sync_get_status: wrap(() => this.syncGetStatus()),
       import_get_state: wrap(() => this.importGetState()),
       import_pick_and_enqueue: wrap(() => this.importPickAndEnqueue()),
       import_enqueue_paths: wrap((args) =>
@@ -1427,6 +2331,18 @@ export class FakeLibrary implements LibraryRegionProvider {
         this.importSetConcurrency(Number(args?.concurrency))
       ),
     }
+  }
+
+  private beginIdempotentCommand(command: string, commandId: UUID): UUID | null {
+    const normalizedId = commandId.trim()
+    if (!normalizedId) {
+      throw this.dispatchCommandError({
+        key: "common.internal_server_error",
+        message: `Missing required commandId for ${command}`,
+      })
+    }
+    this.recordedCommands.push({ command, commandId: normalizedId })
+    return this.appliedCommandIds.has(normalizedId) ? null : normalizedId
   }
 
   private notifyInvalidation(
@@ -1453,7 +2369,6 @@ export class FakeLibrary implements LibraryRegionProvider {
       identifier: null,
       book_type: bookType,
       file_size: book.file_size,
-      page_count: bookType === "PDF" ? 10 : null,
       created_at: book.created_at,
       updated_at: book.updated_at,
     }

@@ -1,32 +1,37 @@
-//! Integration coverage that exercises the client runtime with a real, staged PDFium library.
+//! Integration coverage that exercises [`PdfiumHandle`] with a real, staged PDFium library
+//! directly against 42B-header-bound `.book` CAS containers (`ContainerPayloadReader::open`).
 //!
-//! Every other client test runs with `pdfium: None`, which silently falls back to blank covers and
-//! empty PDF metadata/navigation. These tests load the bundled PDFium from the staging directory
-//! (prepared by CI / packaging scripts) and assert on real rendering, metadata, and outline output.
 //! When no staging directory exists the tests print a skip notice and return early.
-
-mod support;
+#![cfg(test)]
 
 use std::{
     io::{Cursor, Read},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
 };
 
 use pdfium_render::prelude::Pdfium;
-use shiro_error_catalog::AppLocale;
-use shiro_reader_client_lib::dto::compat::{BookAnchorDto, PdfDestDto};
-use shiro_reader_client_lib::{
-    config::PlatformCapabilities, cover::handle_cover_request, error_sink::NoopErrorSink,
-    local_import::ImportedBookInfo, runtime::ClientRuntime,
+use shiro_book_container::{CasDir, CasLayout, StagedCasFile};
+use shiro_domain::{
+    BookPublishedDate, BookType, FileSize, NavigationLocator, PageCount, PdfDestination,
 };
-use support::{snapshot_book_detail, workspace_root};
+use shiro_reader_client_lib::pdfium::PdfiumHandle;
 
 const STAGING_ENV: &str = "SHIRO_PDFIUM_STAGING_DIR";
 const FALLBACK_STAGING_DIR: &str =
     "/workspace/shiro-reader/apps/client/src-tauri/staging/linux-x64";
 /// Dimensions of the blank placeholder cover produced when PDF rendering is unavailable.
 const BLANK_COVER_DIMENSIONS: (u32, u32) = (1000, 1600);
+/// Default cover bounding box matching client cover rendering limits.
+const COVER_MAX_WIDTH: u32 = 2000;
+const COVER_MAX_HEIGHT: u32 = 2000;
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(3)
+        .expect("workspace root")
+        .to_path_buf()
+}
 
 /// Returns the first staging directory containing `native/<platform pdfium library>`.
 fn locate_staging_dir() -> Option<PathBuf> {
@@ -44,8 +49,9 @@ fn locate_staging_dir() -> Option<PathBuf> {
         .find(|dir| Pdfium::pdfium_platform_library_name_at_path(&dir.join("native")).is_file())
 }
 
-/// Loads staged PDFium, or returns `None` (with a skip notice) when no staging exists.
-fn load_staged_pdfium(test_name: &str) -> Option<Arc<Mutex<Pdfium>>> {
+/// Spawns the dedicated staged PDFium worker, or returns `None` (with a skip notice) when no
+/// staging directory exists.
+fn load_staged_pdfium(test_name: &str) -> Option<PdfiumHandle> {
     let Some(staging_dir) = locate_staging_dir() else {
         eprintln!(
             "pdfium: SKIPPING {test_name}: no staged PDFium found (set {STAGING_ENV} or stage \
@@ -53,67 +59,57 @@ fn load_staged_pdfium(test_name: &str) -> Option<Arc<Mutex<Pdfium>>> {
         );
         return None;
     };
-    let pdfium = shiro_reader_client_lib::pdfium::load_bundled_pdfium(Some(&staging_dir));
+    let pdfium = PdfiumHandle::spawn_bundled(Some(&staging_dir));
     assert!(
         pdfium.is_some(),
-        "load_bundled_pdfium must succeed for staged dir {}",
+        "PdfiumHandle::spawn_bundled must succeed for staged dir {}",
         staging_dir.display()
     );
     eprintln!(
-        "pdfium: loaded from {}",
+        "pdfium: spawned worker from {}",
         staging_dir.join("native").display()
     );
     pdfium
 }
 
-struct Harness {
+struct ContainerFixture {
     _tmp: tempfile::TempDir,
-    runtime: Arc<ClientRuntime>,
+    container_path: PathBuf,
+    payload_size: FileSize,
 }
 
-async fn start_runtime(pdfium: Arc<Mutex<Pdfium>>) -> Harness {
+fn build_pdf_container_fixture(relative: &str) -> ContainerFixture {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let config_dir = tmp.path().join("config");
-    let lib_root = tmp.path().join("library");
-    let runtime = ClientRuntime::initialize(
-        &config_dir,
-        PlatformCapabilities::current_host(lib_root),
-        AppLocale::En,
-        Some(pdfium),
-        Arc::new(NoopErrorSink),
-    )
-    .await;
-    Harness { _tmp: tmp, runtime }
-}
-
-async fn import_fixture(
-    runtime: &ClientRuntime,
-    relative: &str,
-    file_name: &str,
-) -> (ImportedBookInfo, u64) {
+    let staging_dir = tmp.path().join("staging");
+    std::fs::create_dir_all(&staging_dir).expect("create staging dir");
+    let cas_dir = CasDir::open_or_create(tmp.path().join("cas"), CasLayout::Flat)
+        .expect("create cas dir");
     let bytes = std::fs::read(workspace_root().join(relative))
         .unwrap_or_else(|err| panic!("read fixture {relative}: {err}"));
-    let size = bytes.len() as u64;
-    let book = runtime
-        .import_stream(
-            &format!("op-pdfium-{file_name}"),
-            file_name,
-            Cursor::new(bytes),
-            None,
-            None,
-        )
-        .await
-        .unwrap_or_else(|err| panic!("import {file_name}: {err:?}"));
-    let desc = runtime
-        .get_book_file_descriptor(&book.id)
-        .await
-        .expect("file descriptor");
-    assert_eq!(
-        desc.book_type.as_str(),
-        "PDF",
-        "imported book type for {file_name}"
+    let payload_size = FileSize::try_new(bytes.len() as u64).expect("non-empty pdf fixture");
+    let mut reader = Cursor::new(&bytes);
+    let staged = StagedCasFile::stage_from_payload(
+        &staging_dir,
+        BookType::Pdf,
+        payload_size,
+        &mut reader,
+    )
+    .expect("stage 42B container");
+    let synced = staged.fsync_data().expect("fsync staged container");
+    let token = synced
+        .promote_noreplace_and_sync_dir(&cas_dir)
+        .expect("promote staged container");
+    let container_path = cas_dir.container_path(token.content_hash());
+    assert!(
+        container_path.is_file(),
+        "promoted 42B container must exist at {}",
+        container_path.display()
     );
-    (book, size)
+    ContainerFixture {
+        _tmp: tmp,
+        container_path,
+        payload_size,
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -241,21 +237,19 @@ fn decode_png(bytes: &[u8]) -> DecodedPng {
     }
 }
 
-/// Fetches and decodes the cover through the real `shiro-cover` protocol handler.
-async fn fetch_cover(runtime: &ClientRuntime, book_id: &str) -> DecodedPng {
-    let response = handle_cover_request(runtime, &format!("/book/{book_id}")).await;
-    assert_eq!(response.status(), 200, "cover status for {book_id}");
-    let content_type = response
-        .headers()
-        .get("Content-Type")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
-    assert_eq!(
-        content_type, "image/png",
-        "cover content type for {book_id}"
-    );
-    let png = decode_png(response.body());
+/// Renders and decodes page 0 of a 42B `.book` container directly via [`PdfiumHandle`].
+async fn render_cover(pdfium: &PdfiumHandle, container_path: &Path, label: &str) -> DecodedPng {
+    let (bytes, content_type) = pdfium
+        .render_container_cover(
+            container_path.to_path_buf(),
+            COVER_MAX_WIDTH,
+            COVER_MAX_HEIGHT,
+        )
+        .await
+        .unwrap_or_else(|err| panic!("render_container_cover failed for {label}: {err}"))
+        .unwrap_or_else(|| panic!("render_container_cover returned None for {label}"));
+    assert_eq!(content_type, "image/png", "cover content type for {label}");
+    let png = decode_png(&bytes);
     assert_ne!(
         (png.width, png.height),
         BLANK_COVER_DIMENSIONS,
@@ -280,7 +274,7 @@ async fn fetch_cover(runtime: &ClientRuntime, book_id: &str) -> DecodedPng {
     );
     assert!(non_white > 0, "cover must not be entirely white");
     eprintln!(
-        "pdfium: cover {book_id}: {}x{} png, {} distinct sampled colors, {non_white} non-white samples",
+        "pdfium: cover {label}: {}x{} png, {} distinct sampled colors, {non_white} non-white samples",
         png.width,
         png.height,
         distinct_colors.len()
@@ -301,19 +295,11 @@ async fn smoke_pattern_pdf_renders_real_cover_with_metadata_and_flat_navigation(
     let Some(pdfium) = load_staged_pdfium("smoke_pattern") else {
         return;
     };
-    let harness = start_runtime(pdfium).await;
-    let runtime = &harness.runtime;
-    let (book, size) = import_fixture(
-        runtime,
-        "scripts/packaging/fixtures/smoke_pattern.pdf",
-        "smoke_pattern.pdf",
-    )
-    .await;
-    assert_eq!(book.title, "smoke_pattern");
-    let id = book.id;
+    let fixture = build_pdf_container_fixture("scripts/packaging/fixtures/smoke_pattern.pdf");
+    assert!(fixture.payload_size.as_u64() > 0);
 
     // Cover: 300x500pt page rendered at target width 2000 capped to max height 2000.
-    let png = fetch_cover(runtime, &id).await;
+    let png = render_cover(&pdfium, &fixture.container_path, "smoke_pattern").await;
     assert_eq!(
         (png.width, png.height),
         (1200, 2000),
@@ -342,39 +328,36 @@ async fn smoke_pattern_pdf_renders_real_cover_with_metadata_and_flat_navigation(
     );
 
     // Metadata: the fixture has no Info dictionary, only a single page.
-    let detail = snapshot_book_detail(runtime, id.clone())
+    let extracted = pdfium
+        .extract_container_metadata(fixture.container_path.clone())
         .await
-        .expect("book detail snapshot");
-    let meta = detail.metadata;
-    eprintln!("pdfium: smoke_pattern metadata: {meta:?}");
-    assert_eq!(meta.book_id, id);
-    assert_eq!(meta.book_type, "PDF");
-    assert_eq!(meta.file_size, size);
-    assert_eq!(meta.page_count, Some(1));
+        .expect("smoke_pattern metadata");
+    eprintln!("pdfium: smoke_pattern metadata: {extracted:?}");
+    assert_eq!(extracted.title, None);
+    assert_eq!(extracted.page_count, PageCount::new(1));
     assert!(
-        meta.authors.is_empty(),
+        extracted.metadata.authors.is_empty(),
         "no authors expected: {:?}",
-        meta.authors
+        extracted.metadata.authors
     );
-    assert_eq!(meta.description, None);
+    assert_eq!(extracted.metadata.description, None);
 
-    // Navigation: no outlines, one linear unit per page.
-    let nav = runtime
-        .get_book_navigation(id.clone())
+    // Navigation: no outlines, single page.
+    let nav = pdfium
+        .extract_container_navigation(fixture.container_path.clone())
         .await
-        .expect("navigation");
+        .expect("smoke_pattern navigation");
     eprintln!(
-        "pdfium: smoke_pattern navigation: {} toc nodes, {} units",
+        "pdfium: smoke_pattern navigation: {} toc nodes, page_count={:?}",
         nav.toc.len(),
-        nav.linear_units.len()
+        nav.page_count
     );
     assert!(
         nav.toc.is_empty(),
         "smoke_pattern has no outline: {:?}",
         nav.toc
     );
-    assert_eq!(nav.linear_units.len(), 1);
-    assert_eq!(nav.total_weight, 1);
+    assert_eq!(nav.page_count, PageCount::new(1));
 }
 
 #[tokio::test]
@@ -382,57 +365,60 @@ async fn sample_document_pdf_exposes_real_metadata_cover_and_outline() {
     let Some(pdfium) = load_staged_pdfium("sample_document") else {
         return;
     };
-    let harness = start_runtime(pdfium).await;
-    let runtime = &harness.runtime;
-    let (book, size) = import_fixture(
-        runtime,
-        "apps/client/src-tauri/tests/samples/sample_document.pdf",
-        "sample_document.pdf",
-    )
-    .await;
-    assert_eq!(book.title, "sample_document");
-    let id = book.id;
+    let fixture =
+        build_pdf_container_fixture("apps/client/src-tauri/tests/samples/sample_document.pdf");
+    assert!(fixture.payload_size.as_u64() > 0);
 
-    fetch_cover(runtime, &id).await;
+    render_cover(&pdfium, &fixture.container_path, "sample_document").await;
 
     // Metadata from the PDF Info dictionary (/Author, /Subject, /CreationDate) plus page count.
-    let detail = snapshot_book_detail(runtime, id.clone())
+    let extracted = pdfium
+        .extract_container_metadata(fixture.container_path.clone())
         .await
-        .expect("book detail snapshot");
-    let meta = detail.metadata;
-    eprintln!("pdfium: sample_document metadata: {meta:?}");
-    assert_eq!(meta.book_id, id);
-    assert_eq!(meta.book_type, "PDF");
-    assert_eq!(meta.file_size, size);
-    assert_eq!(meta.page_count, Some(8));
-    assert_eq!(meta.authors, vec!["sample".to_owned()]);
-    assert_eq!(meta.description.as_deref(), Some("sample"));
-    assert_eq!(meta.published_date.as_deref(), Some("2026-05-30"));
+        .expect("sample_document metadata");
+    eprintln!("pdfium: sample_document metadata: {extracted:?}");
+    assert_eq!(extracted.page_count, PageCount::new(8));
+    let authors: Vec<&str> = extracted
+        .metadata
+        .authors
+        .iter()
+        .map(|a| a.as_str())
+        .collect();
+    assert_eq!(authors, vec!["sample"]);
+    assert_eq!(
+        extracted.metadata.description.as_ref().map(|d| d.as_str()),
+        Some("sample")
+    );
+    assert_eq!(
+        extracted.metadata.published_date,
+        Some(BookPublishedDate::parse("2026-05-30").expect("published date"))
+    );
 
     // Navigation: six flat outline entries pointing at pages 3..=8 with /Fit destinations.
-    let nav = runtime
-        .get_book_navigation(id.clone())
+    let nav = pdfium
+        .extract_container_navigation(fixture.container_path.clone())
         .await
-        .expect("navigation");
+        .expect("sample_document navigation");
     eprintln!(
-        "pdfium: sample_document navigation: {} toc nodes, {} units",
+        "pdfium: sample_document navigation: {} toc nodes, page_count={:?}",
         nav.toc.len(),
-        nav.linear_units.len()
+        nav.page_count
     );
-    assert_eq!(nav.linear_units.len(), 8);
-    assert_eq!(nav.total_weight, 8);
-    assert!(nav.linear_units.iter().all(|unit| unit.is_linear));
+    assert_eq!(nav.page_count, PageCount::new(8));
     assert_eq!(nav.toc.len(), 6, "outline entries: {:?}", nav.toc);
     for (i, node) in nav.toc.iter().enumerate() {
         let expected_page = i as u32 + 2;
         assert_eq!(node.title, "sample");
-        assert_eq!(node.depth, 0);
-        assert_eq!(node.parent, None);
-        assert_eq!(node.unit_index, Some(expected_page), "toc[{i}] unit index");
+        assert!(node.children.is_empty(), "toc[{i}] expected flat outline");
         match &node.locator {
-            Some(BookAnchorDto::Pdf { page_index, target }) => {
-                assert_eq!(*page_index, expected_page, "toc[{i}] page index");
-                assert_eq!(*target, PdfDestDto::FitPage, "toc[{i}] destination");
+            Some(NavigationLocator::Pdf { destination }) => {
+                assert_eq!(
+                    *destination,
+                    PdfDestination::FitPage {
+                        page_index: expected_page
+                    },
+                    "toc[{i}] destination"
+                );
             }
             other => panic!("toc[{i}] expected PDF locator, got {other:?}"),
         }

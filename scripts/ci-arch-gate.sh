@@ -6,13 +6,16 @@ cd "$ROOT_DIR"
 
 export PYTHONDONTWRITEBYTECODE=1
 
-echo "[gate 1/7] Running automated architecture & Rust philosophy redlines..."
-python3 scripts/check-arch-redlines.py "$@"
+echo "[gate 1/9] Running automated architecture & Rust philosophy redlines (strict client)..."
+python3 scripts/check-arch-redlines.py --strict-client "$@"
 
-echo "[gate 2/7] Running redline checker self-tests..."
+echo "[gate 2/9] Verifying L0-L6 Rust & shared TS public signature freeze baseline..."
+python3 scripts/check-signature-freeze.py --verify
+
+echo "[gate 3/9] Running architecture & signature-freeze checker self-tests..."
 python3 -m unittest discover -s scripts/tests
 
-echo "[gate 3/7] Verifying 11-member workspace topology and L5/L6 compile-time isolation..."
+echo "[gate 4/9] Verifying 11-member topology, L5/L6 boundaries, client manifest & Phase 1 stub removal..."
 for m in \
   crates/error-catalog \
   crates/shiro-domain \
@@ -28,7 +31,7 @@ for m in \
   test -f "$m/Cargo.toml"
 done
 python3 - <<'PY'
-import pathlib, re
+import pathlib, re, tomllib
 code = pathlib.Path("crates/shiro-client-engine/src/lib.rs").read_text(encoding="utf-8")
 while True:
     nxt = re.sub(r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/", " ", code)
@@ -66,11 +69,31 @@ bad_db = sorted({t for t in re.findall(r"\bDb[A-Z][A-Za-z0-9_]*\b", code) if t !
 assert not bad_db, f"forbidden Db* symbols in lib.rs: {bad_db}"
 banned = re.findall(r"\b(?:base|work|proj|client_meta|server_proj_meta|server_identity)_models\b|\b(?:ShiroSqliteDriver|ShiroSqliteConnection|ServerLsmStore|ServerLsmSnapshot|MAX_COLS_PER_MODEL|SyncWriteTx|BaseWriteView|begin_sync_write_tx|toasty)\b", code)
 assert not banned, f"forbidden ORM/internal symbols in lib.rs: {sorted(set(banned))}"
+
+client_manifest = tomllib.loads(pathlib.Path("apps/client/src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+assert client_manifest.get("lints", {}).get("workspace") is True, "apps/client/src-tauri/Cargo.toml must inherit [lints] workspace = true"
+forbidden_client_deps = {"anyhow", "shiro-sqlite-models", "shiro-telemetry"}
+dep_tables = [
+    client_manifest.get("dependencies", {}),
+    client_manifest.get("dev-dependencies", {}),
+    client_manifest.get("build-dependencies", {}),
+]
+for target_cfg in client_manifest.get("target", {}).values():
+    if isinstance(target_cfg, dict):
+        dep_tables.extend([
+            target_cfg.get("dependencies", {}),
+            target_cfg.get("dev-dependencies", {}),
+            target_cfg.get("build-dependencies", {}),
+        ])
+found_forbidden = sorted({dep for tbl in dep_tables if isinstance(tbl, dict) for dep in tbl if dep in forbidden_client_deps})
+assert not found_forbidden, f"forbidden dependencies in apps/client/src-tauri/Cargo.toml: {found_forbidden}"
 PY
 ! grep -n 'pub fn new' crates/shiro-client-engine/src/db/views.rs
 grep -n 'pub(crate) struct SyncWriteTx' crates/shiro-client-engine/src/db/write_db.rs >/dev/null
 grep -n 'pub(crate) async fn begin_sync_write_tx' crates/shiro-client-engine/src/db/write_db.rs >/dev/null
 ! grep -nE 'shiro-client-engine|\bfjall\b' apps/server/Cargo.toml
+! grep -nE '^\s*(anyhow|shiro-sqlite-models|shiro-telemetry)\s*=' apps/client/src-tauri/Cargo.toml
+! grep -rnE 'pub mod compat\b|mod stub_dtos\b|mod stub_domain_cmds\b|mod stub_engine\b|Phase1BridgeError|TagValueRuleStub|CoverByteStream' apps/client/src-tauri/src
 grep -Fq 'version = "0.0.1"' Cargo.toml
 for k in \
   'allow-unwrap-in-tests = true' \
@@ -84,7 +107,7 @@ python3 - <<'PY'
 import pathlib, re
 pat = re.compile(r"#!?\s*\[[^\]]*\b(?:allow|expect)\s*\([^\]]*\bclippy\s*::\s*large_enum_variant\b", re.S)
 hits = []
-for root in ("crates", "apps/server"):
+for root in ("crates", "apps/server", "apps/client/src-tauri/src"):
     for p in sorted(pathlib.Path(root).rglob("*.rs")):
         code = p.read_text(encoding="utf-8")
         while True:
@@ -98,16 +121,21 @@ for root in ("crates", "apps/server"):
 assert not hits, f"forbidden allow(clippy::large_enum_variant) in: {hits}"
 PY
 
-echo "[gate 4/7] Checking all 11 workspace members and all targets..."
+echo "[gate 5/9] Checking all 11 workspace members and all targets..."
 cargo check -q --workspace --all-targets --message-format=short
 
-echo "[gate 5/7] Clippy strict check on L0-L5 & apps/server production targets..."
-cargo clippy -q --workspace --exclude shiro-reader-client --lib --bins --message-format=short -- -D warnings
+echo "[gate 6/9] Clippy strict check on all 11 workspace production targets..."
+cargo clippy -q --workspace --lib --bins --message-format=short -- -D warnings
 
-echo "[gate 6/7] Clippy full-target check on L0-L5 & apps/server..."
-cargo clippy -q --workspace --exclude shiro-reader-client --all-targets --message-format=short -- -D warnings
+echo "[gate 7/9] Clippy full-target check on all 11 workspace members..."
+cargo clippy -q --workspace --all-targets --message-format=short -- -D warnings
 
-echo "[gate 7/7] Running L0 error-catalog contract tests..."
+echo "[gate 8/9] Running frontend UI typecheck, lint & tests..."
+pnpm --dir apps/client/ui typecheck
+pnpm --dir apps/client/ui lint
+pnpm --dir apps/client/ui test
+
+echo "[gate 9/9] Running L0 error-catalog contract tests..."
 cargo test -q -p shiro-error-catalog -- --nocapture | tail -n 30
 
-echo "ALL PHASE 2 FULL-WORKSPACE ARCH & CLIPPY GATES PASSED."
+echo "ALL PHASE 3 FULL-WORKSPACE DUAL-END ARCH, FREEZE & CLIPPY GATES PASSED."

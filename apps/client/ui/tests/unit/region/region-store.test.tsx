@@ -10,19 +10,30 @@ import {
   listenRustErrors,
   tauriBridge,
 } from "@shiro/ui-shared/api/tauri-bridge"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import type {
   ArchivedItem,
   Book,
   BookDetail,
+  ConflictInboxItem,
+  CrossDeviceProgressPrompt,
   GroupTreeNode,
+  SyncStatusSnapshot,
 } from "@shiro/ui-shared/lib/types"
 import {
   REGION_UNSUBSCRIBE_GRACE_MS,
+  dismissCrossDeviceProgress,
   getRegionSnapshot,
   getRegionState,
+  handleWorkspaceSwitchReset,
+  resetClientNotificationStoresForTest,
   resetRegionStore,
   subscribeRegion,
+  useCasTransferProgress,
+  useConflictInbox,
+  useCrossDeviceProgress,
   useLibraryRegion,
+  useSyncStatus,
   type LibraryRegion,
   type LibraryRegionFrame,
 } from "@shiro/ui-shared/region"
@@ -361,7 +372,7 @@ describe("RegionStore and useLibraryRegion", () => {
     const rootTag = buildTagNode({
       id: "t-root",
       name: "Topic",
-      value_type: "none",
+      value_rule: { kind: "flag_only" },
     })
 
     const fakeLibrary = new FakeLibrary()
@@ -433,29 +444,32 @@ describe("RegionStore and useLibraryRegion", () => {
     expect(bookshelfSnap?.[0]).toBe(originalLocalBookRef)
 
     // Archiving b-second moves it to archived_items; restoring returns it to bookshelf
-    await tauriBridge.booksArchive(["b-second"])
+    await tauriBridge.booksArchive(["b-second"], createCommandId())
     expect(bookshelfSnap?.map((b) => b.id)).toEqual(["b-local"])
     expect(archiveSnap?.find((b) => b.id === "b-second")).toMatchObject({
       kind: "book",
       id: "b-second",
     })
-    await tauriBridge.archivedBooksRestore(["b-second"])
+    await tauriBridge.archivedBooksRestore(["b-second"], createCommandId())
     expect(bookshelfSnap?.map((b) => b.id)).toEqual(["b-local", "b-second"])
     expect(archiveSnap?.some((b) => b.id === "b-second")).toBe(false)
 
     // Unbinding last tag on b-local removes b-local from bookshelf_tag_index and refreshes book_detail
-    await tauriBridge.bookTagUnbind("b-local", "t-root")
+    await tauriBridge.bookTagUnbind("b-local", "t-root", createCommandId())
     expect(tagIndexSnap).toEqual([])
     expect(detailSnap?.tags).toEqual([])
 
     // Archiving b-local pushes null to book_detail("b-local") and moves book to archived_items
-    await tauriBridge.booksArchive(["b-local"])
+    await tauriBridge.booksArchive(["b-local"], createCommandId())
     expect(detailSnap).toBeNull()
     expect(bookshelfSnap?.map((b) => b.id)).toEqual(["b-second"])
     expect(archiveSnap?.map((b) => b.id)).toEqual(["b-arch", "b-local"])
 
     // Restore batch: restores valid item and emits shiro://error for missing item without aborting
-    await tauriBridge.archivedBooksRestore(["missing-id", "b-arch"])
+    await tauriBridge.archivedBooksRestore(
+      ["missing-id", "b-arch"],
+      createCommandId()
+    )
     expect(bookshelfSnap?.map((b) => b.id)).toEqual(["b-second", "b-arch"])
     expect(rustErrors).toContain(2006)
 
@@ -467,7 +481,7 @@ describe("RegionStore and useLibraryRegion", () => {
       framesSincePurge.push(frame)
       originalOnMessage(frame)
     }
-    await tauriBridge.archivedBooksPurge(["b-local"])
+    await tauriBridge.archivedBooksPurge(["b-local"], createCommandId())
     channel.onmessage = originalOnMessage
     expect(archiveSnap).toEqual([])
     const purgeFrame = framesSincePurge.find(
@@ -482,13 +496,16 @@ describe("RegionStore and useLibraryRegion", () => {
     })
 
     // Define tag with caller-supplied UUID updates tag_tree snapshot
-    await tauriBridge.tagDefine({
-      id: "t-child",
-      name: "Subtopic",
-      parent_id: "t-root",
-      color: "#123456",
-      value_type: "none",
-    })
+    await tauriBridge.tagDefine(
+      {
+        id: "t-child",
+        name: "Subtopic",
+        parent_id: "t-root",
+        color: "#123456",
+        value_rule: { kind: "flag_only" },
+      },
+      createCommandId()
+    )
     expect(tagTreeSnap?.[0]?.children.map((c) => c.id)).toEqual(["t-child"])
 
     unlistenErr()
@@ -513,13 +530,16 @@ describe("RegionStore and useLibraryRegion", () => {
       target: { cfi: "epubcfi(/6/2!/4/2,/1:0,/1:5)" },
     }
 
-    await bridge.bookBookmarkAdd({
-      id: "bm-seed",
-      bookId: "reader-book-1",
-      locator: epubBmLocator,
-      progression: 0.1,
-      label: "Initial",
-    })
+    await bridge.bookBookmarkAdd(
+      {
+        id: "bm-seed",
+        bookId: "reader-book-1",
+        locator: epubBmLocator,
+        progression: 0.1,
+        label: "Initial",
+      },
+      createCommandId()
+    )
 
     const { result: bmRegion } = renderHook(() =>
       useLibraryRegion({ kind: "book_bookmarks", bookId: "reader-book-1" })
@@ -537,28 +557,39 @@ describe("RegionStore and useLibraryRegion", () => {
 
     // Update bookmark label -> pushes keyed_diff
     await act(async () => {
-      await bridge.bookBookmarkLabelChange("reader-book-1", "bm-seed", "Edited")
+      await bridge.bookBookmarkLabelChange(
+        "reader-book-1",
+        "bm-seed",
+        "Edited",
+        createCommandId()
+      )
     })
     expect(bmRegion.current.data?.[0]?.label).toBe("Edited")
 
     // Add two highlights at same locator with different appearances
     await act(async () => {
-      await bridge.bookHighlightAdd({
-        id: "hl-yellow",
-        bookId: "reader-book-1",
-        locator: epubHlLocator,
-        progression: 0.2,
-        quote: "Tea",
-        appearance: { style: "highlight", color: "#F6C445FF" },
-      })
-      await bridge.bookHighlightAdd({
-        id: "hl-underline",
-        bookId: "reader-book-1",
-        locator: epubHlLocator,
-        progression: 0.2,
-        quote: "Tea",
-        appearance: { style: "underline", color: "#E06C75FF" },
-      })
+      await bridge.bookHighlightAdd(
+        {
+          id: "hl-yellow",
+          bookId: "reader-book-1",
+          locator: epubHlLocator,
+          progression: 0.2,
+          quote: "Tea",
+          appearance: { style: "highlight", color: "#F6C445FF" },
+        },
+        createCommandId()
+      )
+      await bridge.bookHighlightAdd(
+        {
+          id: "hl-underline",
+          bookId: "reader-book-1",
+          locator: epubHlLocator,
+          progression: 0.2,
+          quote: "Tea",
+          appearance: { style: "underline", color: "#E06C75FF" },
+        },
+        createCommandId()
+      )
     })
     expect(hlRegion.current.data?.map((h) => h.id)).toEqual([
       "hl-yellow",
@@ -569,14 +600,17 @@ describe("RegionStore and useLibraryRegion", () => {
     let duplicateErr: unknown
     await act(async () => {
       try {
-        await bridge.bookHighlightAdd({
-          id: "hl-ignored",
-          bookId: "reader-book-1",
-          locator: epubHlLocator,
-          progression: 0.2,
-          quote: "Tea",
-          appearance: { style: "highlight", color: "#F6C445FF" },
-        })
+        await bridge.bookHighlightAdd(
+          {
+            id: "hl-ignored",
+            bookId: "reader-book-1",
+            locator: epubHlLocator,
+            progression: 0.2,
+            quote: "Tea",
+            appearance: { style: "highlight", color: "#F6C445FF" },
+          },
+          createCommandId()
+        )
       } catch (err) {
         duplicateErr = err
       }
@@ -592,10 +626,15 @@ describe("RegionStore and useLibraryRegion", () => {
 
     // Restyle hl-underline to match hl-yellow's appearance -> deletes hl-yellow and RETAINS hl-underline!
     await act(async () => {
-      await bridge.bookHighlightRestyle("reader-book-1", "hl-underline", {
-        style: "highlight",
-        color: "#F6C445FF",
-      })
+      await bridge.bookHighlightRestyle(
+        "reader-book-1",
+        "hl-underline",
+        {
+          style: "highlight",
+          color: "#F6C445FF",
+        },
+        createCommandId()
+      )
     })
     expect(hlRegion.current.data).toHaveLength(1)
     expect(hlRegion.current.data?.[0]?.id).toBe("hl-underline")
@@ -706,5 +745,192 @@ describe("RegionStore and useLibraryRegion", () => {
 
     unsub1()
     unsub2()
+  })
+
+  it("streams side-channel hooks and resets region and side-channel caches on handleWorkspaceSwitchReset()", async () => {
+    resetClientNotificationStoresForTest()
+
+    let syncHydration: SyncStatusSnapshot = {
+      connection: { state: "connecting" },
+    }
+    let conflictHydration: ConflictInboxItem[] = []
+    let releaseSecondHydration: (() => void) | null = null
+    let hydrateCount = 0
+
+    tauriTestHost.onInvoke("library_session_connect", (args) => {
+      const channel = (args as { channel?: { onmessage: (f: unknown) => void } })
+        ?.channel
+      if (channel) {
+        tauriTestHost.setActiveChannel(channel as never)
+      }
+    })
+    tauriTestHost.onInvoke("library_subscribe", () => undefined)
+    tauriTestHost.onInvoke("sync_get_status", () => {
+      hydrateCount += 1
+      if (hydrateCount >= 2) {
+        return new Promise<SyncStatusSnapshot>((resolve) => {
+          releaseSecondHydration = () => resolve(syncHydration)
+        })
+      }
+      return syncHydration
+    })
+    tauriTestHost.onInvoke("conflict_inbox_list", () => conflictHydration)
+
+    const { result, unmount } = renderHook(() => ({
+      bookshelf: useLibraryRegion({ kind: "bookshelf" }),
+      syncStatus: useSyncStatus(),
+      conflicts: useConflictInbox(),
+      crossDevice: useCrossDeviceProgress("book-1"),
+      casProgress: useCasTransferProgress(),
+    }))
+
+    try {
+      await waitFor(() => {
+        expect(tauriTestHost.invokeCalls("library_subscribe")).toHaveLength(1)
+        expect(result.current.syncStatus).toEqual({
+          connection: { state: "connecting" },
+        })
+      })
+
+      act(() => {
+        tauriTestHost.pushRegionFrame({
+          frame: "snapshot",
+          region: { kind: "bookshelf" },
+          rev: 1,
+          data: [buildBook({ id: "ws1-book", title: "Workspace 1" })],
+        })
+      })
+      expect(result.current.bookshelf.data?.map((b) => b.id)).toEqual([
+        "ws1-book",
+      ])
+
+      const prompt: CrossDeviceProgressPrompt = {
+        bookId: "book-1",
+        newerRemoteDevices: [
+          {
+            deviceId: "dev-2",
+            deviceModel: "Tablet",
+            deviceAlias: null,
+            platform: "android",
+            updatedAt: "2026-04-12T10:00:00Z",
+            locator: {
+              kind: "epub",
+              spine_index: 1,
+              href: "OEBPS/ch2.xhtml",
+              target: { kind: "start" },
+            },
+            progression: 0.55,
+          },
+        ],
+      }
+      const ws1Conflict: ConflictInboxItem = {
+        command_id: "cmd-ws1",
+        error_code: "sync.conflict.book_deleted",
+        detected_at: 1710000001,
+      }
+
+      act(() => {
+        tauriTestHost.emitSyncState({
+          connection: {
+            state: "online_full_duplex",
+            active_reading: true,
+            clock_drift_paused: false,
+          },
+        })
+        tauriTestHost.emitClientNotification({
+          event: "conflict_inbox_updated",
+          payload: [ws1Conflict],
+        })
+        tauriTestHost.emitClientNotification({
+          event: "cross_device_progress",
+          payload: prompt,
+        })
+        tauriTestHost.emitClientNotification({
+          event: "cas_transfer_progress",
+          payload: { totalPending: 5, completed: 2 },
+        })
+      })
+
+      expect(result.current.syncStatus).toEqual({
+        connection: {
+          state: "online_full_duplex",
+          active_reading: true,
+          clock_drift_paused: false,
+        },
+      })
+      expect(result.current.conflicts).toEqual([ws1Conflict])
+      expect(result.current.crossDevice).toEqual(prompt)
+      expect(result.current.casProgress).toEqual({
+        totalPending: 5,
+        completed: 2,
+      })
+
+      // Switch workspace: immediately clears region cache and side-channel stores, then resubscribes and rehydrates
+      syncHydration = {
+        connection: { state: "catching_up", target_seq: 12 },
+      }
+      conflictHydration = [
+        {
+          command_id: "cmd-ws2",
+          error_code: "sync.conflict.group_cycle",
+          detected_at: 1710000099,
+        },
+      ]
+
+      act(() => {
+        handleWorkspaceSwitchReset()
+      })
+
+      expect(getRegionSnapshot({ kind: "bookshelf" })).toBeUndefined()
+      expect(result.current.bookshelf.isReady).toBe(false)
+      expect(result.current.syncStatus).toEqual({
+        connection: { state: "offline_local_only" },
+      })
+      expect(result.current.crossDevice).toBeNull()
+      expect(result.current.casProgress).toEqual({
+        totalPending: 0,
+        completed: 0,
+      })
+
+      await waitFor(() => {
+        expect(
+          tauriTestHost.invokeCalls("library_session_connect")
+        ).toHaveLength(2)
+        expect(tauriTestHost.invokeCalls("library_subscribe")).toHaveLength(2)
+        expect(result.current.conflicts).toEqual(conflictHydration)
+      })
+
+      act(() => {
+        releaseSecondHydration?.()
+        tauriTestHost.pushRegionFrame({
+          frame: "snapshot",
+          region: { kind: "bookshelf" },
+          rev: 1,
+          data: [buildBook({ id: "ws2-book", title: "Workspace 2" })],
+        })
+      })
+
+      await waitFor(() => {
+        expect(result.current.syncStatus).toEqual(syncHydration)
+        expect(result.current.bookshelf.data?.map((b) => b.id)).toEqual([
+          "ws2-book",
+        ])
+      })
+
+      act(() => {
+        tauriTestHost.emitClientNotification({
+          event: "cross_device_progress",
+          payload: prompt,
+        })
+      })
+      expect(result.current.crossDevice).toEqual(prompt)
+      act(() => {
+        dismissCrossDeviceProgress("book-1")
+      })
+      expect(result.current.crossDevice).toBeNull()
+    } finally {
+      unmount()
+      resetClientNotificationStoresForTest()
+    }
   })
 })

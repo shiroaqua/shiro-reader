@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import {
+  AlertTriangle,
+  Check,
   CheckCheck,
   FolderInput,
   FolderPlus,
+  GitMerge,
   LibraryBig,
   LoaderCircle,
   SearchX,
@@ -12,6 +15,7 @@ import {
   X,
 } from "lucide-react"
 import { library } from "@shiro/ui-shared/api/library"
+import type { ManualMergeBooksInput } from "@shiro/ui-shared/api/tauri-bridge"
 import { EmptyState } from "@shiro/ui-shared/components/empty-state"
 import { PageSection, PageToolbar } from "@shiro/ui-shared/components/page-layout"
 import { SortMenu } from "@shiro/ui-shared/components/sort-menu"
@@ -27,6 +31,7 @@ import {
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
 import { BookCard } from "@shiro/ui-shared/features/books/book-card"
+import { BookCover } from "@shiro/ui-shared/features/books/book-cover"
 import { ActiveSearchFilters } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfDragOverlay } from "@shiro/ui-shared/features/books/bookshelf-drag-overlay"
 import { GroupCard } from "@shiro/ui-shared/features/books/group-card"
@@ -74,9 +79,21 @@ import {
   sortGroups,
   type GroupSummary,
 } from "@shiro/ui-shared/lib/group-tree"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { formatCountMessage, useTranslation } from "@shiro/ui-shared/lib/i18n"
-import type { Book, GroupTreeNode } from "@shiro/ui-shared/lib/types"
-import { useLibraryRegion } from "@shiro/ui-shared/region"
+import type {
+  Book,
+  ConflictInboxItem,
+  GroupTreeNode,
+  SyncStatusSnapshot,
+  UUID,
+} from "@shiro/ui-shared/lib/types"
+import {
+  useConflictInbox,
+  useLibraryRegion,
+  useSyncStatus,
+} from "@shiro/ui-shared/region"
+import { cn } from "cn"
 
 type BookshelfSelectionKey = `group:${string}` | `book:${string}`
 
@@ -102,6 +119,10 @@ type MoveItemsTarget = {
   readonly groups: readonly GroupTreeNode[]
   readonly clearSelectionOnSuccess: boolean
 }
+
+type MergeBooksTarget =
+  | { readonly mode: "batch"; readonly books: readonly Book[]; readonly initialKeepBookId?: UUID }
+  | { readonly mode: "single"; readonly sourceBook: Book }
 
 const EMPTY_BOOKS: readonly Book[] = []
 const EMPTY_GROUPS: GroupTreeNode[] = []
@@ -143,6 +164,8 @@ export function BookshelfBooks({
   const bookshelfRegion = useLibraryRegion({ kind: "bookshelf" })
   const groupTreeRegion = useLibraryRegion({ kind: "group_tree" })
   useLibraryRegion({ kind: "tag_tree" })
+  const syncStatus = useSyncStatus()
+  const conflictInbox = useConflictInbox()
 
   const [internalGroupId, setInternalGroupId] = useState<string | null>(null)
   const rawGroupId =
@@ -282,6 +305,8 @@ export function BookshelfBooks({
     useState<GroupTreeNode | null>(null)
   const [moveItemsTarget, setMoveItemsTarget] =
     useState<MoveItemsTarget | null>(null)
+  const [mergeBooksTarget, setMergeBooksTarget] =
+    useState<MergeBooksTarget | null>(null)
 
   const validSelectionKeys = useMemo(
     () => new Set(visibleSelectableItems.map((item) => item.key)),
@@ -504,7 +529,7 @@ export function BookshelfBooks({
     if (ids.length === 0 || isBatchDeleting) return
     setIsBatchDeleting(true)
     try {
-      await library.bookshelf.book.archiveBatch(ids)
+      await library.bookshelf.book.archiveBatch(ids, createCommandId())
       clearSelection()
       setBatchDeleteOpen(false)
       onBooksArchived?.(ids)
@@ -529,7 +554,10 @@ export function BookshelfBooks({
 
       if (selectedBookIds.length > 0) {
         try {
-          await library.bookshelf.book.archiveBatch(selectedBookIds)
+          await library.bookshelf.book.archiveBatch(
+            selectedBookIds,
+            createCommandId()
+          )
           for (const id of selectedBookIds) {
             removedKeys.add(`book:${id}`)
             archivedBookIds.push(id)
@@ -547,7 +575,7 @@ export function BookshelfBooks({
           )
           .map((book) => book.id)
         try {
-          await library.group.archive(group.id)
+          await library.group.archive(group.id, createCommandId())
           removedKeys.add(`group:${group.id}`)
           archivedBookIds.push(...groupBookIds)
         } catch {
@@ -784,6 +812,19 @@ export function BookshelfBooks({
         )
       : null
 
+  const canMergeSelectedBooks = !hasSelectedGroups && selectedBooks.length >= 2
+
+  const openMergeForBook = useCallback(
+    (book: Book) => {
+      if (canMergeSelectedBooks && selectedKeys.has(`book:${book.id}`)) {
+        setMergeBooksTarget({ mode: "batch", books: selectedBooks, initialKeepBookId: book.id })
+        return
+      }
+      setMergeBooksTarget({ mode: "single", sourceBook: book })
+    },
+    [canMergeSelectedBooks, selectedBooks, selectedKeys]
+  )
+
   return (
     <PageSection aria-label={t("local.dashboard.bookshelf")}>
       {showSelectionBar &&
@@ -792,11 +833,17 @@ export function BookshelfBooks({
           <BookshelfSelectionBar
             selectedCount={selectedCount}
             hasSelectedGroups={hasSelectedGroups}
+            canMergeBooks={canMergeSelectedBooks}
             isAllSelected={isAllSelected}
             disabled={isBatchDeleting}
             onClear={clearSelection}
             onToggleSelectAll={toggleSelectAll}
             onTag={() => setBatchTagOpen(true)}
+            onMergeBooks={() => {
+              if (canMergeSelectedBooks) {
+                setMergeBooksTarget({ mode: "batch", books: selectedBooks })
+              }
+            }}
             onMoveToGroup={() =>
               setMoveItemsTarget({
                 books: selectedBooks,
@@ -845,6 +892,10 @@ export function BookshelfBooks({
             <ImportBookButton iconOnly />
           </>
         }
+      />
+      <BookshelfStatusBanner
+        syncStatus={syncStatus}
+        conflictInbox={conflictInbox}
       />
       {isPending ? (
         <div
@@ -1018,6 +1069,9 @@ export function BookshelfBooks({
                     clearSelectionOnSuccess: false,
                   })
                 }
+                onRequestMerge={
+                  sortedBooks.length >= 2 ? openMergeForBook : undefined
+                }
                 onNavigateGroup={(groupId) => setActiveGroupId(groupId)}
                 consumeDragClick={isDragEnabled ? consumeDragClick : undefined}
                 onDragPointerDown={
@@ -1162,28 +1216,264 @@ export function BookshelfBooks({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <ManualMergeBooksDialog
+        target={mergeBooksTarget}
+        allBooks={sortedBooks}
+        onClose={() => setMergeBooksTarget(null)}
+        onMerged={(mergedBookIds) => {
+          if (mergeBooksTarget?.mode === "batch") clearSelection()
+          else {
+            removeFromSelection(
+              new Set<BookshelfSelectionKey>(
+                mergedBookIds.map((id) => `book:${id}` as const)
+              )
+            )
+          }
+          setMergeBooksTarget(null)
+        }}
+      />
     </PageSection>
+  )
+}
+
+function ManualMergeBooksDialog({
+  target,
+  allBooks,
+  onClose,
+  onMerged,
+}: {
+  target: MergeBooksTarget | null
+  allBooks: readonly Book[]
+  onClose: () => void
+  onMerged: (mergedBookIds: readonly UUID[]) => void
+}) {
+  const { t } = useTranslation()
+  const [selectionDraft, setSelectionDraft] = useState<{
+    target: MergeBooksTarget
+    keepBookId: UUID
+  } | null>(null)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+
+  const candidates = useMemo<readonly Book[]>(() => {
+    if (!target) return EMPTY_BOOKS
+    if (target.mode === "batch") {
+      const liveIds = new Set(allBooks.map((book) => book.id))
+      return target.books.filter((book) => liveIds.has(book.id))
+    }
+    const { sourceBook } = target
+    return [
+      ...allBooks.filter((b) => b.id !== sourceBook.id && b.group_id === sourceBook.group_id),
+      ...allBooks.filter((b) => b.id !== sourceBook.id && b.group_id !== sourceBook.group_id),
+    ]
+  }, [target, allBooks])
+
+  const defaultKeepBookId =
+    target?.mode === "batch" &&
+    target.initialKeepBookId &&
+    candidates.some((b) => b.id === target.initialKeepBookId)
+      ? target.initialKeepBookId
+      : (candidates[0]?.id ?? null)
+
+  const keepBookId: UUID | null =
+    target &&
+    selectionDraft?.target === target &&
+    candidates.some((b) => b.id === selectionDraft.keepBookId)
+      ? selectionDraft.keepBookId
+      : defaultKeepBookId
+
+  const keepBook = keepBookId ? (candidates.find((b) => b.id === keepBookId) ?? null) : null
+  const mergeBookIds: readonly UUID[] =
+    !target || !keepBookId
+      ? EMPTY_STRING_LIST
+      : target.mode === "batch"
+        ? candidates.filter((b) => b.id !== keepBookId).map((b) => b.id)
+        : keepBookId !== target.sourceBook.id
+          ? [target.sourceBook.id]
+          : EMPTY_STRING_LIST
+
+  const handleConfirm = async () => {
+    if (!target || isSubmitting || !keepBookId || mergeBookIds.length === 0) return
+    if (mergeBookIds.includes(keepBookId)) return
+    const payload: ManualMergeBooksInput = { keepBookId, mergeBookIds }
+    setIsSubmitting(true)
+    try {
+      await library.bookshelf.book.merge(payload, createCommandId())
+      onMerged(mergeBookIds)
+    } catch {
+      // Error notification handled by global shiro://error stream.
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  return (
+    <AlertDialog
+      open={target !== null}
+      onOpenChange={(open) => {
+        if (!open && !isSubmitting) onClose()
+      }}
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("local.bookshelf.merge.title")}</AlertDialogTitle>
+          <AlertDialogDescription>{t("local.bookshelf.merge.description")}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <div className="flex flex-col gap-2">
+          <p className="text-xs font-medium text-muted-foreground">
+            {t("local.bookshelf.merge.select_target")}
+          </p>
+          <div
+            role="radiogroup"
+            aria-label={t("local.bookshelf.merge.select_target")}
+            className="flex max-h-64 flex-col gap-1.5 overflow-y-auto pr-1"
+          >
+            {candidates.map((candidate) => {
+              const isSelected = candidate.id === keepBookId
+              return (
+                <Button
+                  key={candidate.id}
+                  type="button"
+                  variant="ghost"
+                  role="radio"
+                  aria-checked={isSelected}
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    if (target) setSelectionDraft({ target, keepBookId: candidate.id })
+                  }}
+                  className={cn(
+                    "h-auto w-full justify-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                    isSelected
+                      ? "border-primary bg-accent text-foreground"
+                      : "border-border/60 bg-card text-foreground hover:bg-accent/50"
+                  )}
+                >
+                  <BookCover
+                    bookId={candidate.id}
+                    className="h-10 w-7.5 shrink-0 rounded-sm"
+                    iconClassName="size-3.5"
+                  />
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                    {candidate.title}
+                  </span>
+                  {isSelected && (
+                    <Check aria-hidden="true" className="size-4 shrink-0 text-accent-foreground" />
+                  )}
+                </Button>
+              )
+            })}
+          </div>
+        </div>
+        <AlertDialogFooter>
+          <AlertDialogClose disabled={isSubmitting} render={<Button variant="soft" />}>
+            {t("local.common.cancel")}
+          </AlertDialogClose>
+          <Button
+            type="button"
+            disabled={isSubmitting || keepBook === null || mergeBookIds.length === 0}
+            aria-busy={isSubmitting}
+            onClick={() => void handleConfirm()}
+          >
+            {isSubmitting ? (
+              <LoaderCircle aria-hidden="true" className="animate-spin" />
+            ) : (
+              <GitMerge aria-hidden="true" />
+            )}
+            <span className="max-w-52 truncate">
+              {keepBook
+                ? t("local.bookshelf.merge.confirm").replace("{target}", keepBook.title)
+                : t("local.bookshelf.merge.action")}
+            </span>
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+function BookshelfStatusBanner({
+  syncStatus,
+  conflictInbox,
+}: {
+  syncStatus: SyncStatusSnapshot
+  conflictInbox: readonly ConflictInboxItem[]
+}) {
+  const { t } = useTranslation()
+  const { connection } = syncStatus
+  const isClockDriftPaused =
+    connection.state === "online_full_duplex" && connection.clock_drift_paused
+  const syncReplayLabel =
+    connection.state === "catching_up"
+      ? t("local.sync.status.catching_up")
+      : connection.state === "local_rebasing"
+        ? t("local.sync.status.local_rebasing")
+        : null
+  const warnings: { key: string; title: string; detail: string }[] = []
+  if (isClockDriftPaused) {
+    warnings.push({
+      key: "clock-drift",
+      title: t("local.sync.clock_drift_paused"),
+      detail: t("local.sync.clock_drift_hint"),
+    })
+  }
+  if (conflictInbox.length > 0) {
+    warnings.push({
+      key: "conflict-inbox",
+      title: t("local.conflict_inbox.count").replace("{count}", String(conflictInbox.length)),
+      detail: t("local.conflict_inbox.description"),
+    })
+  }
+  if (warnings.length === 0 && syncReplayLabel === null) return null
+
+  return (
+    <div role="status" aria-live="polite" className="flex flex-col gap-2">
+      {!isClockDriftPaused && syncReplayLabel !== null && (
+        <div className="flex items-center gap-2 rounded-xl border border-border/60 bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+          <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+          <span>{syncReplayLabel}</span>
+        </div>
+      )}
+      {warnings.map((warning) => (
+        <div
+          key={warning.key}
+          className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-foreground"
+        >
+          <AlertTriangle
+            aria-hidden="true"
+            className="mt-0.5 size-3.5 shrink-0 text-warning"
+          />
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="font-medium">{warning.title}</p>
+            <p className="text-muted-foreground">{warning.detail}</p>
+          </div>
+        </div>
+      ))}
+    </div>
   )
 }
 
 function BookshelfSelectionBar({
   selectedCount,
   hasSelectedGroups,
+  canMergeBooks,
   isAllSelected,
   disabled,
   onClear,
   onToggleSelectAll,
   onTag,
+  onMergeBooks,
   onMoveToGroup,
   onDelete,
 }: {
   selectedCount: number
   hasSelectedGroups: boolean
+  canMergeBooks: boolean
   isAllSelected: boolean
   disabled: boolean
   onClear: () => void
   onToggleSelectAll: () => void
   onTag: () => void
+  onMergeBooks: () => void
   onMoveToGroup: () => void
   onDelete: () => void
 }) {
@@ -1244,6 +1534,22 @@ function BookshelfSelectionBar({
           >
             <Tag aria-hidden="true" />
             <span className="hidden sm:inline">{t("local.book.tags")}</span>
+          </Button>
+        )}
+        {canMergeBooks && (
+          <Button
+            type="button"
+            variant="soft"
+            size="sm"
+            disabled={disabled}
+            aria-label={t("local.bookshelf.merge.action")}
+            title={t("local.bookshelf.merge.action")}
+            onClick={onMergeBooks}
+          >
+            <GitMerge aria-hidden="true" />
+            <span className="hidden sm:inline">
+              {t("local.bookshelf.merge.action")}
+            </span>
           </Button>
         )}
         <Button

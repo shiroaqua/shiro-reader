@@ -1,12 +1,15 @@
 import type { ReactNode } from "react"
 import { useCallback, useState } from "react"
 import {
+  AlertTriangle,
   ChartNoAxesCombined,
   ChevronsUpDown,
   Clock,
+  Cloud,
   HardDrive,
   LibraryBig,
   NotebookPen,
+  RefreshCw,
   Settings,
   Trash,
 } from "lucide-react"
@@ -19,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from "@shiro/ui-shared/components/ui/dropdown-menu"
 import { StatusDot } from "@shiro/ui-shared/components/ui/badge"
+import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Separator } from "@shiro/ui-shared/components/ui/separator"
 import {
   Sidebar,
@@ -41,13 +45,75 @@ import { DesktopDropImportOverlay } from "../components/desktop-drop-import-over
 import { WindowControls } from "../components/window-controls"
 import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-list"
 import { assertBookSupportedInReader } from "@shiro/ui-shared/features/reader/workspace/book-launch"
-import { SettingsDialog } from "@shiro/ui-shared/features/settings/settings-dialog"
+import {
+  SettingsDialog,
+  type SettingsSection,
+} from "@shiro/ui-shared/features/settings/settings-dialog"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
-import type { Book } from "@shiro/ui-shared/lib/types"
+import type {
+  Book,
+  SyncConnectionState,
+  WorkspaceBindingInfo,
+} from "@shiro/ui-shared/lib/types"
+import { useConflictInbox, useSyncStatus } from "@shiro/ui-shared/region"
+
+function formatWorkspaceLabel(
+  binding: WorkspaceBindingInfo,
+  localOnlyLabel: string
+): string {
+  if (binding.mode === "unbound_local") return localOnlyLabel
+  try {
+    return new URL(binding.server_url).host || binding.server_url
+  } catch {
+    return binding.server_url
+  }
+}
+
+function describeSyncConnection(connection: SyncConnectionState) {
+  switch (connection.state) {
+    case "offline_local_only":
+      return {
+        kind: "offline" as const,
+        labelKey: "local.sync.status.offline_local_only" as const,
+        dotClass: "bg-muted-foreground/60",
+      }
+    case "connecting":
+    case "authenticating":
+    case "catching_up":
+    case "local_rebasing":
+      return {
+        kind: "replaying" as const,
+        labelKey: `local.sync.status.${connection.state}` as const,
+        dotClass:
+          connection.state === "catching_up"
+            ? "bg-info animate-pulse"
+            : "bg-warning animate-pulse",
+      }
+    case "online_full_duplex":
+      return connection.clock_drift_paused
+        ? {
+            kind: "clock_drift_paused" as const,
+            labelKey: "local.sync.clock_drift_paused" as const,
+            dotClass: "bg-destructive",
+          }
+        : {
+            kind: "online" as const,
+            labelKey: "local.sync.status.online_full_duplex" as const,
+            dotClass: "bg-success",
+          }
+  }
+}
 
 export function DesktopDashboardScreen() {
   const { t } = useTranslation()
-  const { bootstrap } = useAppRuntime()
+  const {
+    bootstrap,
+    workspaceBinding,
+    syncStatus: runtimeSyncStatus,
+    conflictInboxCount,
+  } = useAppRuntime()
+  const liveSyncStatus = useSyncStatus()
+  const liveConflicts = useConflictInbox()
   const [activeMenu, setActiveMenu] = useState<string>("bookshelf")
   const [headerOverlay, setHeaderOverlay] = useState<HTMLDivElement | null>(
     null
@@ -55,6 +121,34 @@ export function DesktopDashboardScreen() {
   const [bookSearch, setBookSearch] = useState("")
   const [currentGroupId, setCurrentGroupId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsSection, setSettingsSection] =
+    useState<SettingsSection>("general")
+
+  const openSettings = useCallback((section: SettingsSection = "general") => {
+    setSettingsSection(section)
+    setSettingsOpen(true)
+  }, [])
+
+  const syncMeta = describeSyncConnection(
+    liveSyncStatus.connection.state !== "offline_local_only"
+      ? liveSyncStatus.connection
+      : runtimeSyncStatus.connection
+  )
+  const syncStatusLabel = t(syncMeta.labelKey)
+  const effectiveConflictCount =
+    liveConflicts.length > 0 ? liveConflicts.length : conflictInboxCount
+  const workspaceLabel = formatWorkspaceLabel(
+    workspaceBinding,
+    t("local.sync.workspace.local_only")
+  )
+  const workspaceTitle = t("local.sync.workspace.current").replace(
+    "{workspace}",
+    workspaceLabel
+  )
+  const conflictLabel = t("local.conflict_inbox.count").replace(
+    "{count}",
+    String(effectiveConflictCount)
+  )
 
   const openDesktopBook = useCallback(
     async (book: Book, newWindow: boolean) => {
@@ -142,9 +236,11 @@ export function DesktopDashboardScreen() {
 
         <SidebarFooter className="pb-2">
           <UserProfileMenu
-            title={t("local.dashboard.local_library")}
+            title={workspaceLabel}
+            isBoundRemote={workspaceBinding.mode === "bound_remote"}
+            conflictCount={effectiveConflictCount}
             pendingRestart={bootstrap?.pendingRestart}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={openSettings}
           />
         </SidebarFooter>
       </Sidebar>
@@ -185,6 +281,59 @@ export function DesktopDashboardScreen() {
           {activeMenu !== "bookshelf" && (
             <div className="flex-1 group-has-data-[slot=selection-bar]/header:hidden" />
           )}
+          <div className="flex shrink-0 items-center gap-1.5 group-has-data-[slot=selection-bar]/header:hidden">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-sync-state={syncMeta.kind}
+              title={syncStatusLabel}
+              aria-label={`${t("local.sync.status.label")}: ${syncStatusLabel}`}
+              onClick={() => openSettings("sync")}
+              className="h-8 gap-1.5 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+            >
+              <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${syncMeta.dotClass}`} />
+              {syncMeta.kind === "replaying" && (
+                <RefreshCw aria-hidden="true" className="size-3 shrink-0 animate-spin" />
+              )}
+              {syncMeta.kind === "clock_drift_paused" && (
+                <AlertTriangle aria-hidden="true" className="size-3 shrink-0 text-destructive" />
+              )}
+              <span className="hidden max-w-36 truncate lg:inline">{syncStatusLabel}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              title={workspaceTitle}
+              aria-label={workspaceTitle}
+              onClick={() => openSettings("sync")}
+              className="h-8 gap-1.5 px-2.5 text-xs font-normal"
+            >
+              {workspaceBinding.mode === "bound_remote" ? (
+                <Cloud aria-hidden="true" className="size-3.5 shrink-0" />
+              ) : (
+                <HardDrive aria-hidden="true" className="size-3.5 shrink-0" />
+              )}
+              <span className="max-w-28 truncate">{workspaceLabel}</span>
+            </Button>
+            {effectiveConflictCount > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                title={conflictLabel}
+                aria-label={conflictLabel}
+                onClick={() => openSettings("conflicts")}
+                className="h-8 gap-1.5 border border-destructive/40 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+              >
+                <AlertTriangle aria-hidden="true" className="size-3.5 shrink-0" />
+                <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-destructive/15 px-1 text-2xs font-semibold text-destructive">
+                  {effectiveConflictCount}
+                </span>
+              </Button>
+            )}
+          </div>
           <Separator
             orientation="vertical"
             className="data-vertical:h-4 data-vertical:self-center"
@@ -211,7 +360,11 @@ export function DesktopDashboardScreen() {
           {activeMenu === "archive" && <ArchivedBookList />}
         </div>
       </main>
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <SettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        initialSection={settingsSection}
+      />
       <DesktopDropImportOverlay
         enabled={
           bootstrap?.canImportBooks === true && activeMenu === "bookshelf"
@@ -261,12 +414,16 @@ function DashboardMenuItem({ item }: { item: DashboardMenu }) {
 
 function UserProfileMenu({
   title,
+  isBoundRemote,
+  conflictCount,
   pendingRestart,
   onOpenSettings,
 }: {
   title: string
+  isBoundRemote: boolean
+  conflictCount: number
   pendingRestart?: boolean | undefined
-  onOpenSettings: () => void
+  onOpenSettings: (section?: SettingsSection) => void
 }) {
   const { t } = useTranslation()
 
@@ -283,7 +440,7 @@ function UserProfileMenu({
             }
           >
             <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-secondary-foreground">
-              <HardDrive className="size-4" />
+              {isBoundRemote ? <Cloud className="size-4" /> : <HardDrive className="size-4" />}
             </div>
             <div className="grid flex-1 text-left text-sm leading-tight">
               <span className="truncate font-medium">{title}</span>
@@ -303,7 +460,20 @@ function UserProfileMenu({
             sideOffset={8}
           >
             <DropdownMenuGroup>
-              <DropdownMenuItem onClick={onOpenSettings}>
+              <DropdownMenuItem onClick={() => onOpenSettings("sync")}>
+                <Cloud />
+                <span>{t("local.sync.workspace.title")}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => onOpenSettings("conflicts")}>
+                <AlertTriangle />
+                <span className="flex-1">{t("local.conflict_inbox.title")}</span>
+                {conflictCount > 0 && (
+                  <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-destructive/15 px-1 text-2xs font-semibold text-destructive">
+                    {conflictCount}
+                  </span>
+                )}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => onOpenSettings("general")}>
                 <Settings />
                 <span>{t("local.dashboard.settings")}</span>
               </DropdownMenuItem>

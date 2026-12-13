@@ -11,10 +11,16 @@ export interface DesktopReaderAppProps {
 function isReaderDomainRustError(event: RustErrorEvent): boolean {
   return (
     event.key.startsWith("client.reader.") ||
+    event.key.startsWith("reader.") ||
+    event.key.startsWith("font.") ||
+    event.key.startsWith("cover.") ||
+    event.key.startsWith("cas.") ||
+    event.key.startsWith("sync.adjudication.") ||
     event.key.startsWith("library.bookmark.") ||
     event.key.startsWith("library.highlight.") ||
-    (event.code >= 3100 && event.code < 3200) ||
-    (event.code >= 2300 && event.code < 2500)
+    (event.code >= 2300 && event.code < 2500) ||
+    (event.code >= 3000 && event.code < 4000) ||
+    (event.code >= 4000 && event.code < 4200)
   )
 }
 

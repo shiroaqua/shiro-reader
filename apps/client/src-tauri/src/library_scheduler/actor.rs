@@ -1,12 +1,22 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
+    num::NonZeroUsize,
     ops::ControlFlow,
-    path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
-use pdfium_render::prelude::Pdfium;
+use shiro_client_engine::db::{
+    BookTagBindingView, BookshelfCardView, ClientReadPool, GroupTreeNodeView, TagTreeNodeView,
+    query_archived_books, query_book_bookmarks, query_book_detail, query_book_spans,
+    query_book_tag_index, query_bookshelf_cards, query_group_tree, query_tag_tree,
+};
+use shiro_client_engine::{
+    BookEvictionHandler as EngineBookEvictionHandler, BookEvictionNotice, BookEvictionReceiver,
+    RegionKind,
+};
+use shiro_domain::BookId;
+use shiro_protocol::ValidatedRuntimeConfig;
 use tokio::{
     sync::{mpsc, oneshot},
     time::Instant,
@@ -14,14 +24,14 @@ use tokio::{
 
 use crate::{
     dto::{
-        TagTreeNodeDto,
-        compat::{BookId, LibraryInvalidation, Phase1BridgeError},
+        ArchivedBookDto, ArchivedItemDto, BookDetailDto, BookSpanItemDto, BookSummaryDto,
+        BookTagIndexEntryDto, BookTagOutput, BookmarkItemDto, GroupTreeNodeDto, TagTreeNodeDto,
     },
     library_scheduler::{
         cache::{KeyedCollectionCache, KeyedItem, RegionCacheStore, SnapshotRegionCache},
         protocol::{
-            LibraryRegion, SchedulerDiagnostics, SharedWireFrame, WireDiffUpserts,
-            WireLibraryRegion, WireLibraryRegionFrame, WireSnapshotData,
+            LibraryRegion, SchedulerDiagnostics, SharedWireFrame, WireClientNotificationEvent,
+            WireDiffUpserts, WireLibraryRegion, WireLibraryRegionFrame, WireSnapshotData,
         },
     },
 };
@@ -29,74 +39,46 @@ use crate::{
 /// Default micro-batch coalescing window for dirty region invalidations (`15ms`).
 pub const DEFAULT_COALESCE_WINDOW: Duration = Duration::from_millis(15);
 
-const INVALIDATION_CHANNEL_CAPACITY: usize = 256;
+const SCHEDULER_CMD_CHANNEL_CAPACITY: usize = 256;
+const SCHEDULER_FRAME_CHANNEL_CAPACITY: usize = 256;
+const NOTIFICATION_CHANNEL_CAPACITY: usize = 256;
+const BOOK_EVICTION_CHANNEL_CAPACITY: usize = 64;
+const BOOK_EVICTION_CHANNEL_CAPACITY_NZ: NonZeroUsize =
+    match NonZeroUsize::new(BOOK_EVICTION_CHANNEL_CAPACITY) {
+        Some(capacity) => capacity,
+        None => NonZeroUsize::MIN,
+    };
 
-/// Cloneable bounded sender forwarding post-commit notifications
-/// to the client-side [`LibrarySchedulerActor`].
-#[derive(Debug, Clone)]
-pub struct LibraryInvalidationSender {
-    tx: mpsc::Sender<LibraryInvalidation>,
+/// Zero-hydration `L5: shiro-client-engine` read pool and bounded invalidation/eviction handles
+/// attached to [`LibrarySchedulerActor`].
+pub struct AttachedEnginePool {
+    pub read_pool: ClientReadPool,
+    pub cfg: ValidatedRuntimeConfig,
+    pub dirty_regions_rx: mpsc::Receiver<Vec<RegionKind>>,
+    pub eviction: EngineBookEvictionHandler,
 }
 
-impl LibraryInvalidationSender {
-    pub fn channel() -> (Self, mpsc::Receiver<LibraryInvalidation>) {
-        let (tx, rx) = mpsc::channel(INVALIDATION_CHANNEL_CAPACITY);
-        (Self { tx }, rx)
-    }
-
-    #[inline]
-    pub fn send_invalidation(&self, invalidation: LibraryInvalidation) {
-        let _ = self.tx.try_send(invalidation);
-    }
+struct EnginePoolState {
+    read_pool: ClientReadPool,
+    cfg: ValidatedRuntimeConfig,
+    dirty_regions_rx: Option<mpsc::Receiver<Vec<RegionKind>>>,
+    eviction: EngineBookEvictionHandler,
 }
 
-/// Read-side query services and invalidation stream attached to [`LibrarySchedulerActor`].
-pub struct AttachedLibrary {
-    book_queries: stub_engine::StubBookQueryService,
-    group_queries: stub_engine::StubGroupQueryService,
-    tag_queries: stub_engine::StubTagQueryService,
-    invalidation_rx: Option<mpsc::Receiver<LibraryInvalidation>>,
-}
-
-impl AttachedLibrary {
-    pub fn new(
-        book_queries: stub_engine::StubBookQueryService,
-        group_queries: stub_engine::StubGroupQueryService,
-        tag_queries: stub_engine::StubTagQueryService,
-        invalidation_rx: mpsc::Receiver<LibraryInvalidation>,
-    ) -> Self {
+impl From<AttachedEnginePool> for EnginePoolState {
+    fn from(pool: AttachedEnginePool) -> Self {
         Self {
-            book_queries,
-            group_queries,
-            tag_queries,
-            invalidation_rx: Some(invalidation_rx),
+            read_pool: pool.read_pool,
+            cfg: pool.cfg,
+            dirty_regions_rx: Some(pool.dirty_regions_rx),
+            eviction: pool.eviction,
         }
     }
 }
 
-pub type ClientLocalLibrary = stub_engine::StubLocalLibrary;
-
-/// Opens a local library wired with a fresh [`LibraryInvalidationSender`] and returns the
-/// matching [`AttachedLibrary`] bundle for [`LibrarySchedulerHandle`].
-pub async fn open_client_local_library(
-    root_dir: impl Into<PathBuf>,
-    pdfium: Option<Arc<Mutex<Pdfium>>>,
-) -> Result<(ClientLocalLibrary, AttachedLibrary), Phase1BridgeError> {
-    let (_invalidation_tx, invalidation_rx) = LibraryInvalidationSender::channel();
-    let library =
-        stub_engine::StubLocalLibrary::open_with_invalidation_sender(root_dir, pdfium).await?;
-    let attached = AttachedLibrary::new(
-        library.book_query_service(),
-        library.group_query_service(),
-        library.tag_query_service(),
-        invalidation_rx,
-    );
-    Ok((library, attached))
-}
-
 enum FrameSink {
     Tauri(tauri::ipc::Channel<SharedWireFrame>),
-    Memory(mpsc::UnboundedSender<SharedWireFrame>),
+    Memory(mpsc::Sender<SharedWireFrame>),
 }
 
 impl FrameSink {
@@ -110,7 +92,10 @@ impl FrameSink {
     fn send(&self, frame: SharedWireFrame) -> bool {
         match self {
             Self::Tauri(channel) => channel.send(frame).is_ok(),
-            Self::Memory(tx) => tx.send(frame).is_ok(),
+            Self::Memory(tx) => match tx.try_send(frame) {
+                Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            },
         }
     }
 }
@@ -119,8 +104,6 @@ struct WindowSession {
     sink: FrameSink,
     subscriptions: HashSet<LibraryRegion>,
 }
-
-type BookEvictionHandler = Box<dyn Fn(&[String]) + Send + Sync>;
 
 enum SchedulerCommand {
     Connect {
@@ -142,18 +125,34 @@ enum SchedulerCommand {
         window_label: String,
         ack: Option<oneshot::Sender<()>>,
     },
-    AddBookEvictionHandler {
-        handler: BookEvictionHandler,
-        ack: oneshot::Sender<()>,
-    },
     SyncPendingInvalidations {
         ack: oneshot::Sender<()>,
     },
-    AttachLibrary {
-        library: AttachedLibrary,
+    AttachEnginePool {
+        pool: AttachedEnginePool,
         ack: oneshot::Sender<()>,
     },
-    DetachLibrary {
+    DetachEnginePool {
+        ack: oneshot::Sender<()>,
+    },
+    InvalidateRegions {
+        regions: Vec<RegionKind>,
+        ack: oneshot::Sender<()>,
+    },
+    NotifyBookEviction {
+        notice: BookEvictionNotice,
+        ack: oneshot::Sender<()>,
+    },
+    SubscribeBookEvictions {
+        tx: mpsc::Sender<BookEvictionNotice>,
+        ack: oneshot::Sender<()>,
+    },
+    PublishNotification {
+        event: WireClientNotificationEvent,
+        ack: oneshot::Sender<()>,
+    },
+    SubscribeNotifications {
+        tx: mpsc::Sender<WireClientNotificationEvent>,
         ack: oneshot::Sender<()>,
     },
     Diagnostics {
@@ -167,31 +166,38 @@ enum SchedulerCommand {
 /// Cloneable handle to the single-owner [`LibrarySchedulerActor`].
 #[derive(Clone, Debug)]
 pub struct LibrarySchedulerHandle {
-    cmd_tx: mpsc::UnboundedSender<SchedulerCommand>,
+    cmd_tx: mpsc::Sender<SchedulerCommand>,
+    eviction_handler: EngineBookEvictionHandler,
 }
 
 impl LibrarySchedulerHandle {
-    pub fn new(initial_library: Option<AttachedLibrary>) -> Self {
-        Self::with_coalesce_window(initial_library, DEFAULT_COALESCE_WINDOW)
+    pub fn new(initial_engine: Option<AttachedEnginePool>) -> Self {
+        Self::with_coalesce_window(initial_engine, DEFAULT_COALESCE_WINDOW)
     }
 
     pub fn with_coalesce_window(
-        initial_library: Option<AttachedLibrary>,
+        initial_engine: Option<AttachedEnginePool>,
         coalesce_window: Duration,
     ) -> Self {
-        Self::spawn_generic(initial_library, coalesce_window)
+        Self::spawn_generic(initial_engine, coalesce_window)
     }
 }
 
 impl LibrarySchedulerHandle {
     pub fn spawn_generic(
-        initial_library: Option<AttachedLibrary>,
+        initial_engine: Option<AttachedEnginePool>,
         coalesce_window: Duration,
     ) -> Self {
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let actor = LibrarySchedulerActor::new(cmd_rx, initial_library, coalesce_window);
+        let (cmd_tx, cmd_rx) = mpsc::channel(SCHEDULER_CMD_CHANNEL_CAPACITY);
+        let (eviction_handler, eviction_rx) =
+            EngineBookEvictionHandler::bounded_channel(BOOK_EVICTION_CHANNEL_CAPACITY_NZ);
+        let actor =
+            LibrarySchedulerActor::new(cmd_rx, eviction_rx, initial_engine, coalesce_window);
         tokio::spawn(actor.run());
-        Self { cmd_tx }
+        Self {
+            cmd_tx,
+            eviction_handler,
+        }
     }
 
     /// Registers or replaces the outbound frame channel for `window_label`.
@@ -207,12 +213,12 @@ impl LibrarySchedulerHandle {
             .await;
     }
 
-    /// Connects an in-memory frame receiver for headless integration and unit tests.
+    /// Connects a bounded in-memory frame receiver for headless integration and unit tests.
     pub async fn connect_memory_channel(
         &self,
         window_label: impl Into<String>,
-    ) -> mpsc::UnboundedReceiver<SharedWireFrame> {
-        let (tx, rx) = mpsc::unbounded_channel();
+    ) -> mpsc::Receiver<SharedWireFrame> {
+        let (tx, rx) = mpsc::channel(SCHEDULER_FRAME_CHANNEL_CAPACITY);
         self.connect_sink(window_label.into(), FrameSink::Memory(tx))
             .await;
         rx
@@ -227,6 +233,7 @@ impl LibrarySchedulerHandle {
                 sink,
                 ack: ack_tx,
             })
+            .await
             .is_ok()
         {
             let _ = ack_rx.await;
@@ -243,6 +250,7 @@ impl LibrarySchedulerHandle {
                 region,
                 ack: ack_tx,
             })
+            .await
             .is_ok()
         {
             let _ = ack_rx.await;
@@ -259,6 +267,7 @@ impl LibrarySchedulerHandle {
                 region,
                 ack: ack_tx,
             })
+            .await
             .is_ok()
         {
             let _ = ack_rx.await;
@@ -267,7 +276,7 @@ impl LibrarySchedulerHandle {
 
     /// Non-blocking window cleanup invoked from `WindowEvent::Destroyed`.
     pub fn remove_window(&self, window_label: impl Into<String>) {
-        let _ = self.cmd_tx.send(SchedulerCommand::RemoveWindow {
+        let _ = self.cmd_tx.try_send(SchedulerCommand::RemoveWindow {
             window_label: window_label.into(),
             ack: None,
         });
@@ -282,66 +291,133 @@ impl LibrarySchedulerHandle {
                 window_label: window_label.into(),
                 ack: Some(ack_tx),
             })
+            .await
             .is_ok()
         {
             let _ = ack_rx.await;
         }
     }
 
-    /// Attaches a ready library's query services and replays initial snapshots for all active
-    /// window subscriptions.
-    pub async fn attach_library(&self, library: AttachedLibrary) {
+    /// Attaches an `L5: shiro-client-engine` [`ClientReadPool`] with its validated runtime config,
+    /// bounded dirty-region stream, and eviction channel, immediately replaying initial snapshots
+    /// for all active subscriptions.
+    pub async fn attach_engine_pool(&self, pool: AttachedEnginePool) {
         let (ack_tx, ack_rx) = oneshot::channel();
         if self
             .cmd_tx
-            .send(SchedulerCommand::AttachLibrary {
-                library,
+            .send(SchedulerCommand::AttachEnginePool { pool, ack: ack_tx })
+            .await
+            .is_ok()
+        {
+            let _ = ack_rx.await;
+        }
+    }
+
+    /// Detaches the `L5: shiro-client-engine` read pool and clears cached region state while
+    /// preserving window sessions and subscriptions for subsequent reattachment.
+    pub async fn detach_engine_pool(&self) {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(SchedulerCommand::DetachEnginePool { ack: ack_tx })
+            .await
+            .is_ok()
+        {
+            let _ = ack_rx.await;
+        }
+    }
+
+    /// Marks the specified [`RegionKind`] regions dirty so active subscribers receive coalesced
+    /// updates after `cfg.ui_diff_coalesce_window()`.
+    pub async fn invalidate_regions(&self, regions: Vec<RegionKind>) {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(SchedulerCommand::InvalidateRegions {
+                regions,
                 ack: ack_tx,
             })
+            .await
             .is_ok()
         {
             let _ = ack_rx.await;
         }
     }
 
-    /// Releases the attached library's query services, invalidation stream, and region caches
-    /// while keeping window channels and pending subscriptions intact for reattachment.
-    pub async fn detach_library(&self) {
+    /// Forwards an engine [`BookEvictionNotice`] to the attached engine eviction channel and any
+    /// active bounded eviction subscribers.
+    pub async fn notify_book_eviction(&self, notice: BookEvictionNotice) {
         let (ack_tx, ack_rx) = oneshot::channel();
         if self
             .cmd_tx
-            .send(SchedulerCommand::DetachLibrary { ack: ack_tx })
-            .is_ok()
-        {
-            let _ = ack_rx.await;
-        }
-    }
-
-    /// Registers a synchronous eviction callback invoked whenever books are archived or purged.
-    pub async fn add_book_eviction_handler(
-        &self,
-        handler: impl Fn(&[String]) + Send + Sync + 'static,
-    ) {
-        let (ack_tx, ack_rx) = oneshot::channel();
-        if self
-            .cmd_tx
-            .send(SchedulerCommand::AddBookEvictionHandler {
-                handler: Box::new(handler),
+            .send(SchedulerCommand::NotifyBookEviction {
+                notice,
                 ack: ack_tx,
             })
+            .await
             .is_ok()
         {
             let _ = ack_rx.await;
         }
     }
 
-    /// Drains already-enqueued library invalidations (running immediate book eviction handlers)
-    /// without bypassing the region coalescing window.
+    /// Broadcasts a side-channel [`WireClientNotificationEvent`] to all active notification
+    /// subscribers over bounded channels.
+    pub async fn publish_notification(&self, event: WireClientNotificationEvent) {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(SchedulerCommand::PublishNotification { event, ack: ack_tx })
+            .await
+            .is_ok()
+        {
+            let _ = ack_rx.await;
+        }
+    }
+
+    /// Registers a bounded side-channel receiver for [`WireClientNotificationEvent`] broadcasts.
+    pub async fn subscribe_notifications(&self) -> mpsc::Receiver<WireClientNotificationEvent> {
+        let (tx, rx) = mpsc::channel(NOTIFICATION_CHANNEL_CAPACITY);
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(SchedulerCommand::SubscribeNotifications { tx, ack: ack_tx })
+            .await
+            .is_ok()
+        {
+            let _ = ack_rx.await;
+        }
+        rx
+    }
+
+    /// Returns a cloneable bounded [`EngineBookEvictionHandler`] (`capacity = 64`).
+    pub fn eviction_handler(&self) -> EngineBookEvictionHandler {
+        self.eviction_handler.clone()
+    }
+
+    /// Registers a bounded receiver (`capacity = 64`) for [`BookEvictionNotice`] broadcasts.
+    pub async fn subscribe_book_evictions(&self) -> mpsc::Receiver<BookEvictionNotice> {
+        let (tx, rx) = mpsc::channel(BOOK_EVICTION_CHANNEL_CAPACITY);
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(SchedulerCommand::SubscribeBookEvictions { tx, ack: ack_tx })
+            .await
+            .is_ok()
+        {
+            let _ = ack_rx.await;
+        }
+        rx
+    }
+
+    /// Drains already-enqueued engine dirty-region invalidations without bypassing the region
+    /// coalescing window.
     pub async fn sync_pending_invalidations(&self) {
         let (ack_tx, ack_rx) = oneshot::channel();
         if self
             .cmd_tx
             .send(SchedulerCommand::SyncPendingInvalidations { ack: ack_tx })
+            .await
             .is_ok()
         {
             let _ = ack_rx.await;
@@ -355,6 +431,7 @@ impl LibrarySchedulerHandle {
         if self
             .cmd_tx
             .send(SchedulerCommand::Diagnostics { reply: reply_tx })
+            .await
             .is_ok()
         {
             reply_rx.await.ok()
@@ -369,6 +446,7 @@ impl LibrarySchedulerHandle {
         if self
             .cmd_tx
             .send(SchedulerCommand::Shutdown { ack: ack_tx })
+            .await
             .is_ok()
         {
             let _ = ack_rx.await;
@@ -381,8 +459,9 @@ impl LibrarySchedulerHandle {
 /// Exclusively owns window sessions, monomorphized region caches, dirty-region coalescing
 /// state, and attached read-side query services by value via `&mut self` without any locks.
 struct LibrarySchedulerActor {
-    cmd_rx: mpsc::UnboundedReceiver<SchedulerCommand>,
-    attached: Option<AttachedLibrary>,
+    cmd_rx: mpsc::Receiver<SchedulerCommand>,
+    _eviction_rx: BookEvictionReceiver,
+    attached_engine: Option<EnginePoolState>,
     sessions: HashMap<String, WindowSession>,
     region_subscribers: HashMap<LibraryRegion, HashSet<String>>,
     caches: RegionCacheStore,
@@ -390,18 +469,21 @@ struct LibrarySchedulerActor {
     flush_deadline: Option<Instant>,
     coalesce_window: Duration,
     projection_queries: u64,
-    book_eviction_handlers: Vec<BookEvictionHandler>,
+    book_eviction_subscribers: Vec<mpsc::Sender<BookEvictionNotice>>,
+    notification_subscribers: Vec<mpsc::Sender<WireClientNotificationEvent>>,
 }
 
 impl LibrarySchedulerActor {
     fn new(
-        cmd_rx: mpsc::UnboundedReceiver<SchedulerCommand>,
-        initial_library: Option<AttachedLibrary>,
+        cmd_rx: mpsc::Receiver<SchedulerCommand>,
+        eviction_rx: BookEvictionReceiver,
+        initial_engine: Option<AttachedEnginePool>,
         coalesce_window: Duration,
     ) -> Self {
         Self {
             cmd_rx,
-            attached: initial_library,
+            _eviction_rx: eviction_rx,
+            attached_engine: initial_engine.map(EnginePoolState::from),
             sessions: HashMap::new(),
             region_subscribers: HashMap::new(),
             caches: RegionCacheStore::default(),
@@ -409,13 +491,26 @@ impl LibrarySchedulerActor {
             flush_deadline: None,
             coalesce_window,
             projection_queries: 0,
-            book_eviction_handlers: Vec::new(),
+            book_eviction_subscribers: Vec::new(),
+            notification_subscribers: Vec::new(),
         }
+    }
+
+    fn has_attached_source(&self) -> bool {
+        self.attached_engine.is_some()
+    }
+
+    fn effective_coalesce_window(&self) -> Duration {
+        self.attached_engine
+            .as_ref()
+            .map_or(self.coalesce_window, |engine| {
+                engine.cfg.ui_diff_coalesce_window()
+            })
     }
 
     async fn run(mut self) {
         loop {
-            let maybe_deadline = if self.attached.is_some() {
+            let maybe_deadline = if self.has_attached_source() {
                 self.flush_deadline
             } else {
                 None
@@ -433,9 +528,9 @@ impl LibrarySchedulerActor {
                         None => break,
                     }
                 }
-                invalidation = recv_invalidation(&mut self.attached) => {
+                regions = recv_dirty_regions(&mut self.attached_engine) => {
                     self.prune_closed_sessions();
-                    self.handle_invalidation(invalidation);
+                    self.handle_engine_dirty_regions(regions);
                 }
                 () = async {
                     match maybe_deadline {
@@ -493,23 +588,47 @@ impl LibrarySchedulerActor {
                     let _ = ack.send(());
                 }
             }
-            SchedulerCommand::AddBookEvictionHandler { handler, ack } => {
-                self.book_eviction_handlers.push(handler);
-                let _ = ack.send(());
-            }
             SchedulerCommand::SyncPendingInvalidations { ack } => {
                 self.drain_pending_invalidations();
                 let _ = ack.send(());
             }
-            SchedulerCommand::AttachLibrary { library, ack } => {
-                self.handle_attach_library(library).await;
+            SchedulerCommand::AttachEnginePool { pool, ack } => {
+                self.handle_attach_engine_pool(pool).await;
                 let _ = ack.send(());
             }
-            SchedulerCommand::DetachLibrary { ack } => {
-                self.attached = None;
+            SchedulerCommand::DetachEnginePool { ack } => {
+                self.attached_engine = None;
                 self.caches.clear();
                 self.dirty_regions.clear();
                 self.flush_deadline = None;
+                let _ = ack.send(());
+            }
+            SchedulerCommand::InvalidateRegions { regions, ack } => {
+                self.prune_closed_sessions();
+                self.handle_engine_dirty_regions(regions);
+                let _ = ack.send(());
+            }
+            SchedulerCommand::NotifyBookEviction { notice, ack } => {
+                self.handle_book_eviction(notice);
+                let _ = ack.send(());
+            }
+            SchedulerCommand::SubscribeBookEvictions { tx, ack } => {
+                self.book_eviction_subscribers
+                    .retain(|sub| !sub.is_closed());
+                if !tx.is_closed() {
+                    self.book_eviction_subscribers.push(tx);
+                }
+                let _ = ack.send(());
+            }
+            SchedulerCommand::PublishNotification { event, ack } => {
+                self.broadcast_notification(event);
+                let _ = ack.send(());
+            }
+            SchedulerCommand::SubscribeNotifications { tx, ack } => {
+                self.notification_subscribers.retain(|sub| !sub.is_closed());
+                if !tx.is_closed() {
+                    self.notification_subscribers.push(tx);
+                }
                 let _ = ack.send(());
             }
             SchedulerCommand::Diagnostics { reply } => {
@@ -524,13 +643,14 @@ impl LibrarySchedulerActor {
                 });
             }
             SchedulerCommand::Shutdown { ack } => {
-                self.attached = None;
+                self.attached_engine = None;
                 self.caches.clear();
                 self.dirty_regions.clear();
                 self.flush_deadline = None;
                 self.sessions.clear();
                 self.region_subscribers.clear();
-                self.book_eviction_handlers.clear();
+                self.book_eviction_subscribers.clear();
+                self.notification_subscribers.clear();
                 let _ = ack.send(());
                 return ControlFlow::Break(());
             }
@@ -539,37 +659,38 @@ impl LibrarySchedulerActor {
     }
 
     fn drain_pending_invalidations(&mut self) {
-        let mut drained = Vec::new();
-        if let Some(lib) = self.attached.as_mut()
-            && let Some(rx) = lib.invalidation_rx.as_mut()
+        let mut drained_regions = Vec::new();
+        if let Some(engine) = self.attached_engine.as_mut()
+            && let Some(rx) = engine.dirty_regions_rx.as_mut()
         {
             loop {
                 match rx.try_recv() {
-                    Ok(inv) => drained.push(inv),
+                    Ok(regions) => drained_regions.extend(regions),
                     Err(mpsc::error::TryRecvError::Empty) => break,
                     Err(mpsc::error::TryRecvError::Disconnected) => {
-                        lib.invalidation_rx = None;
+                        engine.dirty_regions_rx = None;
                         break;
                     }
                 }
             }
         }
-        if !drained.is_empty() {
+        if !drained_regions.is_empty() {
             self.prune_closed_sessions();
-            for inv in drained {
-                self.handle_invalidation(inv);
-            }
+            self.handle_engine_dirty_regions(drained_regions);
         }
     }
 
-    async fn handle_attach_library(&mut self, library: AttachedLibrary) {
+    async fn handle_attach_engine_pool(&mut self, pool: AttachedEnginePool) {
         self.prune_closed_sessions();
-        self.attached = None;
+        self.attached_engine = None;
         self.caches.clear();
         self.dirty_regions.clear();
         self.flush_deadline = None;
-        self.attached = Some(library);
+        self.attached_engine = Some(EnginePoolState::from(pool));
+        self.replay_subscribed_regions().await;
+    }
 
+    async fn replay_subscribed_regions(&mut self) {
         let mut regions: Vec<LibraryRegion> = self
             .region_subscribers
             .iter()
@@ -583,6 +704,47 @@ impl LibrarySchedulerActor {
                 self.broadcast_to_region(&region, snapshot_frame, None);
             }
         }
+    }
+
+    fn handle_engine_dirty_regions(&mut self, regions: Vec<RegionKind>) {
+        for kind in regions {
+            self.mark_region_dirty(map_region_kind(kind));
+        }
+        if !self.dirty_regions.is_empty() && self.flush_deadline.is_none() {
+            self.flush_deadline = Some(Instant::now() + self.effective_coalesce_window());
+        }
+    }
+
+    fn handle_book_eviction(&mut self, notice: BookEvictionNotice) {
+        self.broadcast_book_eviction(&notice);
+        if let Some(engine) = self.attached_engine.as_ref()
+            && let Err(err) = engine.eviction.try_notify(notice)
+        {
+            tracing::warn!(error = %err, "failed to enqueue engine book eviction notice");
+        }
+    }
+
+    fn broadcast_book_eviction(&mut self, notice: &BookEvictionNotice) {
+        self.book_eviction_subscribers
+            .retain(|tx| match tx.try_send(notice.clone()) {
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    tracing::warn!(
+                        reason = ?notice.reason,
+                        "bounded book eviction subscriber channel full; dropping notice"
+                    );
+                    true
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            });
+    }
+
+    fn broadcast_notification(&mut self, event: WireClientNotificationEvent) {
+        self.notification_subscribers
+            .retain(|tx| match tx.try_send(event.clone()) {
+                Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            });
     }
 
     async fn handle_subscribe(&mut self, window_label: &str, region: LibraryRegion) {
@@ -600,7 +762,7 @@ impl LibrarySchedulerActor {
             .or_default()
             .insert(window_label.to_owned());
 
-        if self.attached.is_none() {
+        if !self.has_attached_source() {
             return;
         }
 
@@ -632,154 +794,6 @@ impl LibrarySchedulerActor {
         }
     }
 
-    fn handle_invalidation(&mut self, invalidation: LibraryInvalidation) {
-        match invalidation {
-            LibraryInvalidation::BookAdded { book_id, has_tags } => {
-                self.mark_region_dirty(LibraryRegion::Bookshelf);
-                if has_tags {
-                    self.mark_region_dirty(LibraryRegion::BookshelfTagIndex);
-                }
-                self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
-            }
-            LibraryInvalidation::BookRenamed { book_id } => {
-                self.mark_region_dirty(LibraryRegion::Bookshelf);
-                self.mark_region_dirty(LibraryRegion::ArchivedItems);
-                self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
-            }
-            LibraryInvalidation::BookMetadataEdited { book_id } => {
-                self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
-            }
-            LibraryInvalidation::BooksArchived { book_ids } => {
-                self.notify_books_evicted(&book_ids);
-                self.mark_region_dirty(LibraryRegion::Bookshelf);
-                self.mark_region_dirty(LibraryRegion::ArchivedItems);
-                self.mark_region_dirty(LibraryRegion::BookshelfTagIndex);
-                for book_id in book_ids {
-                    self.mark_region_dirty(LibraryRegion::BookDetail {
-                        book_id: book_id.clone(),
-                    });
-                    self.mark_region_dirty(LibraryRegion::BookBookmarks {
-                        book_id: book_id.clone(),
-                    });
-                    self.mark_region_dirty(LibraryRegion::BookHighlights { book_id });
-                }
-            }
-            LibraryInvalidation::BookRestored { book_id } => {
-                self.mark_region_dirty(LibraryRegion::Bookshelf);
-                self.mark_region_dirty(LibraryRegion::ArchivedItems);
-                self.mark_region_dirty(LibraryRegion::BookshelfTagIndex);
-                self.mark_region_dirty(LibraryRegion::BookDetail {
-                    book_id: book_id.clone(),
-                });
-                self.mark_region_dirty(LibraryRegion::BookBookmarks {
-                    book_id: book_id.clone(),
-                });
-                self.mark_region_dirty(LibraryRegion::BookHighlights { book_id });
-            }
-            LibraryInvalidation::ArchivedBooksPurged { book_ids } => {
-                self.notify_books_evicted(&book_ids);
-                self.mark_region_dirty(LibraryRegion::ArchivedItems);
-            }
-            LibraryInvalidation::BooksGroupChanged { book_ids } => {
-                if !book_ids.is_empty() {
-                    self.mark_region_dirty(LibraryRegion::Bookshelf);
-                    for book_id in book_ids {
-                        self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
-                    }
-                }
-            }
-            LibraryInvalidation::BookBookmarksChanged { book_id } => {
-                self.mark_region_dirty(LibraryRegion::BookBookmarks { book_id });
-            }
-            LibraryInvalidation::BookHighlightsChanged { book_id } => {
-                self.mark_region_dirty(LibraryRegion::BookHighlights { book_id });
-            }
-            LibraryInvalidation::GroupTreeChanged => {
-                self.mark_region_dirty(LibraryRegion::GroupTree);
-            }
-            LibraryInvalidation::GroupDissolved {
-                moved_book_ids,
-                archived_items_affected,
-            } => {
-                self.mark_region_dirty(LibraryRegion::GroupTree);
-                if !moved_book_ids.is_empty() {
-                    self.mark_region_dirty(LibraryRegion::Bookshelf);
-                    for book_id in moved_book_ids {
-                        self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
-                    }
-                }
-                if archived_items_affected {
-                    self.mark_region_dirty(LibraryRegion::ArchivedItems);
-                }
-            }
-            LibraryInvalidation::GroupArchived { book_ids } => {
-                self.notify_books_evicted(&book_ids);
-                self.mark_region_dirty(LibraryRegion::GroupTree);
-                self.mark_region_dirty(LibraryRegion::ArchivedItems);
-                if !book_ids.is_empty() {
-                    self.mark_region_dirty(LibraryRegion::Bookshelf);
-                    self.mark_region_dirty(LibraryRegion::BookshelfTagIndex);
-                    for book_id in book_ids {
-                        self.mark_region_dirty(LibraryRegion::BookDetail {
-                            book_id: book_id.clone(),
-                        });
-                        self.mark_region_dirty(LibraryRegion::BookBookmarks {
-                            book_id: book_id.clone(),
-                        });
-                        self.mark_region_dirty(LibraryRegion::BookHighlights { book_id });
-                    }
-                }
-            }
-            LibraryInvalidation::GroupRestored { book_ids } => {
-                self.mark_region_dirty(LibraryRegion::GroupTree);
-                self.mark_region_dirty(LibraryRegion::ArchivedItems);
-                if !book_ids.is_empty() {
-                    self.mark_region_dirty(LibraryRegion::Bookshelf);
-                    self.mark_region_dirty(LibraryRegion::BookshelfTagIndex);
-                    for book_id in book_ids {
-                        self.mark_region_dirty(LibraryRegion::BookDetail {
-                            book_id: book_id.clone(),
-                        });
-                        self.mark_region_dirty(LibraryRegion::BookBookmarks {
-                            book_id: book_id.clone(),
-                        });
-                        self.mark_region_dirty(LibraryRegion::BookHighlights { book_id });
-                    }
-                }
-            }
-            LibraryInvalidation::ArchivedGroupsPurged { book_ids, .. } => {
-                self.notify_books_evicted(&book_ids);
-                self.mark_region_dirty(LibraryRegion::ArchivedItems);
-            }
-            LibraryInvalidation::TagTreeChanged => {
-                self.mark_region_dirty(LibraryRegion::TagTree);
-            }
-            LibraryInvalidation::TagUndefined => {
-                self.mark_region_dirty(LibraryRegion::TagTree);
-                self.mark_region_dirty(LibraryRegion::BookshelfTagIndex);
-                self.mark_all_subscribed_book_details_dirty();
-            }
-            LibraryInvalidation::BookTagBindingsChanged { book_id } => {
-                self.mark_region_dirty(LibraryRegion::BookshelfTagIndex);
-                self.mark_region_dirty(LibraryRegion::BookDetail { book_id });
-            }
-        }
-
-        if !self.dirty_regions.is_empty() && self.flush_deadline.is_none() {
-            self.flush_deadline = Some(Instant::now() + self.coalesce_window);
-        }
-    }
-
-    fn notify_books_evicted(&self, book_ids: &[BookId]) {
-        if book_ids.is_empty() || self.book_eviction_handlers.is_empty() {
-            return;
-        }
-        let ids: Vec<String> = book_ids.iter().map(ToString::to_string).collect();
-        for handler in &self.book_eviction_handlers {
-            handler(&ids);
-        }
-    }
-
     fn has_active_subscribers(&self, region: &LibraryRegion) -> bool {
         self.region_subscribers
             .get(region)
@@ -792,18 +806,92 @@ impl LibrarySchedulerActor {
         }
     }
 
-    fn mark_all_subscribed_book_details_dirty(&mut self) {
-        let detail_regions: Vec<LibraryRegion> = self
-            .region_subscribers
-            .iter()
-            .filter(|(region, subs)| {
-                !subs.is_empty() && matches!(region, LibraryRegion::BookDetail { .. })
-            })
-            .map(|(region, _)| region.clone())
-            .collect();
-        for region in detail_regions {
-            self.dirty_regions.insert(region);
-        }
+    async fn fetch_bookshelf(&self) -> Option<Result<Vec<BookSummaryDto>, String>> {
+        let engine = self.attached_engine.as_ref()?;
+        Some(
+            query_bookshelf_cards(&engine.read_pool)
+                .await
+                .map(project_bookshelf_cards)
+                .map_err(|err| err.to_string()),
+        )
+    }
+
+    async fn fetch_archived_items(&self) -> Option<Result<Vec<ArchivedItemDto>, String>> {
+        let engine = self.attached_engine.as_ref()?;
+        Some(
+            query_archived_books(&engine.read_pool)
+                .await
+                .map(project_archived_items)
+                .map_err(|err| err.to_string()),
+        )
+    }
+
+    async fn fetch_group_tree(&self) -> Option<Result<Vec<GroupTreeNodeDto>, String>> {
+        let engine = self.attached_engine.as_ref()?;
+        Some(
+            query_group_tree(&engine.read_pool)
+                .await
+                .map(|nodes| build_group_tree_dtos(&nodes))
+                .map_err(|err| err.to_string()),
+        )
+    }
+
+    async fn fetch_tag_tree(&self) -> Option<Result<Vec<TagTreeNodeDto>, String>> {
+        let engine = self.attached_engine.as_ref()?;
+        Some(
+            query_tag_tree(&engine.read_pool)
+                .await
+                .map(|nodes| build_tag_tree_dtos(&nodes))
+                .map_err(|err| err.to_string()),
+        )
+    }
+
+    async fn fetch_bookshelf_tag_index(
+        &self,
+    ) -> Option<Result<Vec<BookTagIndexEntryDto>, String>> {
+        let engine = self.attached_engine.as_ref()?;
+        Some(
+            query_book_tag_index(&engine.read_pool)
+                .await
+                .map(|bindings| build_book_tag_index_dtos(&bindings))
+                .map_err(|err| err.to_string()),
+        )
+    }
+
+    async fn fetch_book_detail(&self, book_id: BookId) -> Option<Result<Option<BookDetailDto>, String>> {
+        let engine = self.attached_engine.as_ref()?;
+        Some(
+            query_book_detail(&engine.read_pool, book_id)
+                .await
+                .map(|detail| detail.as_ref().map(BookDetailDto::from))
+                .map_err(|err| err.to_string()),
+        )
+    }
+
+    async fn fetch_book_bookmarks(
+        &self,
+        book_id: BookId,
+    ) -> Option<Result<Vec<BookmarkItemDto>, String>> {
+        let engine = self.attached_engine.as_ref()?;
+        Some(
+            query_book_bookmarks(&engine.read_pool, book_id)
+                .await
+                .map(|items| items.iter().map(BookmarkItemDto::from).collect())
+                .map_err(|err| err.to_string()),
+        )
+    }
+
+    async fn fetch_book_highlights(
+        &self,
+        book_id: BookId,
+    ) -> Option<Result<Vec<BookSpanItemDto>, String>> {
+        let engine = self.attached_engine.as_ref()?;
+        Some(
+            query_book_spans(&engine.read_pool, book_id)
+                .await
+                .map(|items| items.iter().map(BookSpanItemDto::from).collect())
+                .map_err(|err| err.to_string()),
+        )
     }
 
     async fn initialize_region_cache(&mut self, region: &LibraryRegion) -> Option<SharedWireFrame> {
@@ -811,150 +899,104 @@ impl LibrarySchedulerActor {
         self.projection_queries += 1;
 
         match region {
-            LibraryRegion::Bookshelf => {
-                let res = self.attached.as_ref()?.book_queries.project_bookshelf().await;
-                match res {
-                    Ok(items) => {
-                        let cache = KeyedCollectionCache::new(items);
-                        let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
-                            region: wire_region,
-                            rev: cache.rev(),
-                            data: WireSnapshotData::Bookshelf(cache.snapshot_items()),
-                        }));
-                        self.caches.bookshelf = Some(cache);
-                        Some(frame)
-                    }
-                    Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to project bookshelf snapshot");
-                        None
-                    }
+            LibraryRegion::Bookshelf => match self.fetch_bookshelf().await? {
+                Ok(items) => {
+                    let cache = KeyedCollectionCache::new(items);
+                    let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                        region: wire_region,
+                        rev: cache.rev(),
+                        data: WireSnapshotData::Bookshelf(cache.snapshot_items()),
+                    }));
+                    self.caches.bookshelf = Some(cache);
+                    Some(frame)
                 }
-            }
-            LibraryRegion::ArchivedItems => {
-                let res = self
-                    .attached
-                    .as_ref()?
-                    .book_queries
-                    .project_archived_items()
-                    .await;
-                match res {
-                    Ok(items) => {
-                        let cache = KeyedCollectionCache::new(items);
-                        let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
-                            region: wire_region,
-                            rev: cache.rev(),
-                            data: WireSnapshotData::ArchivedItems(cache.snapshot_items()),
-                        }));
-                        self.caches.archived_items = Some(cache);
-                        Some(frame)
-                    }
-                    Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to project archived items snapshot");
-                        None
-                    }
+                Err(err) => {
+                    tracing::error!(?region, error = %err, "failed to project bookshelf snapshot");
+                    None
                 }
-            }
-            LibraryRegion::GroupTree => {
-                let res = self
-                    .attached
-                    .as_ref()?
-                    .group_queries
-                    .project_group_tree()
-                    .await;
-                match res {
-                    Ok(nodes) => {
-                        let cache = SnapshotRegionCache::new(nodes);
-                        let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
-                            region: wire_region,
-                            rev: cache.rev(),
-                            data: WireSnapshotData::GroupTree(cache.snapshot_value()),
-                        }));
-                        self.caches.group_tree = Some(cache);
-                        Some(frame)
-                    }
-                    Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to project group tree snapshot");
-                        None
-                    }
+            },
+            LibraryRegion::ArchivedItems => match self.fetch_archived_items().await? {
+                Ok(items) => {
+                    let cache = KeyedCollectionCache::new(items);
+                    let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                        region: wire_region,
+                        rev: cache.rev(),
+                        data: WireSnapshotData::ArchivedItems(cache.snapshot_items()),
+                    }));
+                    self.caches.archived_items = Some(cache);
+                    Some(frame)
                 }
-            }
-            LibraryRegion::TagTree => {
-                let res = self.attached.as_ref()?.tag_queries.project_tag_tree().await;
-                match res {
-                    Ok(nodes) => {
-                        let dtos: Vec<TagTreeNodeDto> =
-                            nodes.into_iter().map(TagTreeNodeDto::from).collect();
-                        let cache = SnapshotRegionCache::new(dtos);
-                        let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
-                            region: wire_region,
-                            rev: cache.rev(),
-                            data: WireSnapshotData::TagTree(cache.snapshot_value()),
-                        }));
-                        self.caches.tag_tree = Some(cache);
-                        Some(frame)
-                    }
-                    Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to project tag tree snapshot");
-                        None
-                    }
+                Err(err) => {
+                    tracing::error!(?region, error = %err, "failed to project archived items snapshot");
+                    None
                 }
-            }
-            LibraryRegion::BookshelfTagIndex => {
-                let res = self
-                    .attached
-                    .as_ref()?
-                    .tag_queries
-                    .project_bookshelf_tag_index()
-                    .await;
-                match res {
-                    Ok(entries) => {
-                        let cache = KeyedCollectionCache::new(entries);
-                        let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
-                            region: wire_region,
-                            rev: cache.rev(),
-                            data: WireSnapshotData::BookshelfTagIndex(cache.snapshot_items()),
-                        }));
-                        self.caches.bookshelf_tag_index = Some(cache);
-                        Some(frame)
-                    }
-                    Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to project bookshelf tag index snapshot");
-                        None
-                    }
+            },
+            LibraryRegion::GroupTree => match self.fetch_group_tree().await? {
+                Ok(nodes) => {
+                    let cache = SnapshotRegionCache::new(nodes);
+                    let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                        region: wire_region,
+                        rev: cache.rev(),
+                        data: WireSnapshotData::GroupTree(cache.snapshot_value()),
+                    }));
+                    self.caches.group_tree = Some(cache);
+                    Some(frame)
                 }
-            }
-            LibraryRegion::BookDetail { book_id } => {
-                let res = self
-                    .attached
-                    .as_ref()?
-                    .book_queries
-                    .project_book_detail(book_id.clone())
-                    .await;
-                match res {
-                    Ok(detail) => {
-                        let cache = SnapshotRegionCache::new(detail.map(Box::new));
-                        let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
-                            region: wire_region,
-                            rev: cache.rev(),
-                            data: WireSnapshotData::BookDetail(cache.snapshot_value()),
-                        }));
-                        self.caches.book_details.insert(book_id.clone(), cache);
-                        Some(frame)
-                    }
-                    Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to project book detail snapshot");
-                        None
-                    }
+                Err(err) => {
+                    tracing::error!(?region, error = %err, "failed to project group tree snapshot");
+                    None
                 }
-            }
+            },
+            LibraryRegion::TagTree => match self.fetch_tag_tree().await? {
+                Ok(dtos) => {
+                    let cache = SnapshotRegionCache::new(dtos);
+                    let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                        region: wire_region,
+                        rev: cache.rev(),
+                        data: WireSnapshotData::TagTree(cache.snapshot_value()),
+                    }));
+                    self.caches.tag_tree = Some(cache);
+                    Some(frame)
+                }
+                Err(err) => {
+                    tracing::error!(?region, error = %err, "failed to project tag tree snapshot");
+                    None
+                }
+            },
+            LibraryRegion::BookshelfTagIndex => match self.fetch_bookshelf_tag_index().await? {
+                Ok(entries) => {
+                    let cache = KeyedCollectionCache::new(entries);
+                    let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                        region: wire_region,
+                        rev: cache.rev(),
+                        data: WireSnapshotData::BookshelfTagIndex(cache.snapshot_items()),
+                    }));
+                    self.caches.bookshelf_tag_index = Some(cache);
+                    Some(frame)
+                }
+                Err(err) => {
+                    tracing::error!(?region, error = %err, "failed to project bookshelf tag index snapshot");
+                    None
+                }
+            },
+            LibraryRegion::BookDetail { book_id } => match self.fetch_book_detail(*book_id).await? {
+                Ok(detail) => {
+                    let cache = SnapshotRegionCache::new(detail.map(Box::new));
+                    let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
+                        region: wire_region,
+                        rev: cache.rev(),
+                        data: WireSnapshotData::BookDetail(cache.snapshot_value()),
+                    }));
+                    self.caches.book_details.insert(*book_id, cache);
+                    Some(frame)
+                }
+                Err(err) => {
+                    tracing::error!(?region, error = %err, "failed to project book detail snapshot");
+                    None
+                }
+            },
             LibraryRegion::BookBookmarks { book_id } => {
-                let res = self
-                    .attached
-                    .as_ref()?
-                    .book_queries
-                    .project_book_bookmarks(book_id.clone())
-                    .await;
-                match res {
+                match self.fetch_book_bookmarks(*book_id).await? {
                     Ok(items) => {
                         let cache = KeyedCollectionCache::new(items);
                         let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
@@ -962,7 +1004,7 @@ impl LibrarySchedulerActor {
                             rev: cache.rev(),
                             data: WireSnapshotData::BookBookmarks(cache.snapshot_items()),
                         }));
-                        self.caches.book_bookmarks.insert(book_id.clone(), cache);
+                        self.caches.book_bookmarks.insert(*book_id, cache);
                         Some(frame)
                     }
                     Err(err) => {
@@ -972,13 +1014,7 @@ impl LibrarySchedulerActor {
                 }
             }
             LibraryRegion::BookHighlights { book_id } => {
-                let res = self
-                    .attached
-                    .as_ref()?
-                    .book_queries
-                    .project_book_highlights(book_id.clone())
-                    .await;
-                match res {
+                match self.fetch_book_highlights(*book_id).await? {
                     Ok(items) => {
                         let cache = KeyedCollectionCache::new(items);
                         let frame = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
@@ -986,7 +1022,7 @@ impl LibrarySchedulerActor {
                             rev: cache.rev(),
                             data: WireSnapshotData::BookHighlights(cache.snapshot_items()),
                         }));
-                        self.caches.book_highlights.insert(book_id.clone(), cache);
+                        self.caches.book_highlights.insert(*book_id, cache);
                         Some(frame)
                     }
                     Err(err) => {
@@ -1000,7 +1036,7 @@ impl LibrarySchedulerActor {
 
     async fn flush_all_dirty(&mut self) {
         self.prune_closed_sessions();
-        if self.dirty_regions.is_empty() || self.attached.is_none() {
+        if self.dirty_regions.is_empty() || !self.has_attached_source() {
             return;
         }
 
@@ -1027,7 +1063,7 @@ impl LibrarySchedulerActor {
         }
     }
 
-    /// Early-flushes a region waiting in the `15ms` dirty window when a `Subscribe` arrives,
+    /// Early-flushes a region waiting in the dirty coalescing window when a `Subscribe` arrives,
     /// preventing any `baseRev` discontinuity between existing and new subscribers.
     async fn flush_region_for_subscribe(&mut self, requester: &str, region: &LibraryRegion) {
         if let Some((maybe_update, maybe_snapshot)) = self.refresh_cached_region(region, true).await
@@ -1049,157 +1085,113 @@ impl LibrarySchedulerActor {
         self.projection_queries += 1;
 
         match region {
-            LibraryRegion::Bookshelf => {
-                match self.attached.as_ref()?.book_queries.project_bookshelf().await {
-                    Ok(items) => {
-                        let cache = self.caches.bookshelf.as_mut()?;
-                        Some(build_keyed_flush_frames(
-                            cache,
-                            items,
-                            region,
-                            need_requester_snapshot,
-                            WireSnapshotData::Bookshelf,
-                            WireDiffUpserts::Bookshelf,
-                        ))
-                    }
-                    Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to flush bookshelf region");
-                        self.caches.evict(region);
-                        None
-                    }
+            LibraryRegion::Bookshelf => match self.fetch_bookshelf().await? {
+                Ok(items) => {
+                    let cache = self.caches.bookshelf.as_mut()?;
+                    Some(build_keyed_flush_frames(
+                        cache,
+                        items,
+                        region,
+                        need_requester_snapshot,
+                        WireSnapshotData::Bookshelf,
+                        WireDiffUpserts::Bookshelf,
+                    ))
                 }
-            }
-            LibraryRegion::ArchivedItems => {
-                match self
-                    .attached
-                    .as_ref()?
-                    .book_queries
-                    .project_archived_items()
-                    .await
-                {
-                    Ok(items) => {
-                        let cache = self.caches.archived_items.as_mut()?;
-                        Some(build_keyed_flush_frames(
-                            cache,
-                            items,
-                            region,
-                            need_requester_snapshot,
-                            WireSnapshotData::ArchivedItems,
-                            WireDiffUpserts::ArchivedItems,
-                        ))
-                    }
-                    Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to flush archived items region");
-                        self.caches.evict(region);
-                        None
-                    }
+                Err(err) => {
+                    tracing::error!(?region, error = %err, "failed to flush bookshelf region");
+                    self.caches.evict(region);
+                    None
                 }
-            }
-            LibraryRegion::GroupTree => {
-                match self
-                    .attached
-                    .as_ref()?
-                    .group_queries
-                    .project_group_tree()
-                    .await
-                {
-                    Ok(nodes) => {
-                        let cache = self.caches.group_tree.as_mut()?;
-                        Some(build_snapshot_flush_frames(
-                            cache,
-                            nodes,
-                            region,
-                            need_requester_snapshot,
-                            WireSnapshotData::GroupTree,
-                        ))
-                    }
-                    Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to flush group tree region");
-                        self.caches.evict(region);
-                        None
-                    }
+            },
+            LibraryRegion::ArchivedItems => match self.fetch_archived_items().await? {
+                Ok(items) => {
+                    let cache = self.caches.archived_items.as_mut()?;
+                    Some(build_keyed_flush_frames(
+                        cache,
+                        items,
+                        region,
+                        need_requester_snapshot,
+                        WireSnapshotData::ArchivedItems,
+                        WireDiffUpserts::ArchivedItems,
+                    ))
                 }
-            }
-            LibraryRegion::TagTree => {
-                match self.attached.as_ref()?.tag_queries.project_tag_tree().await {
-                    Ok(nodes) => {
-                        let dtos: Vec<TagTreeNodeDto> =
-                            nodes.into_iter().map(TagTreeNodeDto::from).collect();
-                        let cache = self.caches.tag_tree.as_mut()?;
-                        Some(build_snapshot_flush_frames(
-                            cache,
-                            dtos,
-                            region,
-                            need_requester_snapshot,
-                            WireSnapshotData::TagTree,
-                        ))
-                    }
-                    Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to flush tag tree region");
-                        self.caches.evict(region);
-                        None
-                    }
+                Err(err) => {
+                    tracing::error!(?region, error = %err, "failed to flush archived items region");
+                    self.caches.evict(region);
+                    None
                 }
-            }
-            LibraryRegion::BookshelfTagIndex => {
-                match self
-                    .attached
-                    .as_ref()?
-                    .tag_queries
-                    .project_bookshelf_tag_index()
-                    .await
-                {
-                    Ok(entries) => {
-                        let cache = self.caches.bookshelf_tag_index.as_mut()?;
-                        Some(build_keyed_flush_frames(
-                            cache,
-                            entries,
-                            region,
-                            need_requester_snapshot,
-                            WireSnapshotData::BookshelfTagIndex,
-                            WireDiffUpserts::BookshelfTagIndex,
-                        ))
-                    }
-                    Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to flush bookshelf tag index region");
-                        self.caches.evict(region);
-                        None
-                    }
+            },
+            LibraryRegion::GroupTree => match self.fetch_group_tree().await? {
+                Ok(nodes) => {
+                    let cache = self.caches.group_tree.as_mut()?;
+                    Some(build_snapshot_flush_frames(
+                        cache,
+                        nodes,
+                        region,
+                        need_requester_snapshot,
+                        WireSnapshotData::GroupTree,
+                    ))
                 }
-            }
-            LibraryRegion::BookDetail { book_id } => {
-                match self
-                    .attached
-                    .as_ref()?
-                    .book_queries
-                    .project_book_detail(book_id.clone())
-                    .await
-                {
-                    Ok(detail) => {
-                        let cache = self.caches.book_details.get_mut(book_id)?;
-                        Some(build_snapshot_flush_frames(
-                            cache,
-                            detail.map(Box::new),
-                            region,
-                            need_requester_snapshot,
-                            WireSnapshotData::BookDetail,
-                        ))
-                    }
-                    Err(err) => {
-                        tracing::error!(?region, error = %err, "failed to flush book detail region");
-                        self.caches.evict(region);
-                        None
-                    }
+                Err(err) => {
+                    tracing::error!(?region, error = %err, "failed to flush group tree region");
+                    self.caches.evict(region);
+                    None
                 }
-            }
+            },
+            LibraryRegion::TagTree => match self.fetch_tag_tree().await? {
+                Ok(dtos) => {
+                    let cache = self.caches.tag_tree.as_mut()?;
+                    Some(build_snapshot_flush_frames(
+                        cache,
+                        dtos,
+                        region,
+                        need_requester_snapshot,
+                        WireSnapshotData::TagTree,
+                    ))
+                }
+                Err(err) => {
+                    tracing::error!(?region, error = %err, "failed to flush tag tree region");
+                    self.caches.evict(region);
+                    None
+                }
+            },
+            LibraryRegion::BookshelfTagIndex => match self.fetch_bookshelf_tag_index().await? {
+                Ok(entries) => {
+                    let cache = self.caches.bookshelf_tag_index.as_mut()?;
+                    Some(build_keyed_flush_frames(
+                        cache,
+                        entries,
+                        region,
+                        need_requester_snapshot,
+                        WireSnapshotData::BookshelfTagIndex,
+                        WireDiffUpserts::BookshelfTagIndex,
+                    ))
+                }
+                Err(err) => {
+                    tracing::error!(?region, error = %err, "failed to flush bookshelf tag index region");
+                    self.caches.evict(region);
+                    None
+                }
+            },
+            LibraryRegion::BookDetail { book_id } => match self.fetch_book_detail(*book_id).await? {
+                Ok(detail) => {
+                    let cache = self.caches.book_details.get_mut(book_id)?;
+                    Some(build_snapshot_flush_frames(
+                        cache,
+                        detail.map(Box::new),
+                        region,
+                        need_requester_snapshot,
+                        WireSnapshotData::BookDetail,
+                    ))
+                }
+                Err(err) => {
+                    tracing::error!(?region, error = %err, "failed to flush book detail region");
+                    self.caches.evict(region);
+                    None
+                }
+            },
             LibraryRegion::BookBookmarks { book_id } => {
-                match self
-                    .attached
-                    .as_ref()?
-                    .book_queries
-                    .project_book_bookmarks(book_id.clone())
-                    .await
-                {
+                match self.fetch_book_bookmarks(*book_id).await? {
                     Ok(items) => {
                         let cache = self.caches.book_bookmarks.get_mut(book_id)?;
                         Some(build_keyed_flush_frames(
@@ -1219,13 +1211,7 @@ impl LibrarySchedulerActor {
                 }
             }
             LibraryRegion::BookHighlights { book_id } => {
-                match self
-                    .attached
-                    .as_ref()?
-                    .book_queries
-                    .project_book_highlights(book_id.clone())
-                    .await
-                {
+                match self.fetch_book_highlights(*book_id).await? {
                     Ok(items) => {
                         let cache = self.caches.book_highlights.get_mut(book_id)?;
                         Some(build_keyed_flush_frames(
@@ -1390,264 +1376,236 @@ fn build_snapshot_flush_frames<T: Clone + PartialEq>(
     (update, requester)
 }
 
-async fn recv_invalidation(attached: &mut Option<AttachedLibrary>) -> LibraryInvalidation {
-    let Some(lib) = attached.as_mut() else {
+fn map_region_kind(kind: RegionKind) -> LibraryRegion {
+    match kind {
+        RegionKind::Bookshelf => LibraryRegion::Bookshelf,
+        RegionKind::ArchivedBooks => LibraryRegion::ArchivedItems,
+        RegionKind::BookTagIndex => LibraryRegion::BookshelfTagIndex,
+        RegionKind::Bookmarks(book_id) => LibraryRegion::BookBookmarks { book_id },
+        RegionKind::BookSpans(book_id) => LibraryRegion::BookHighlights { book_id },
+        RegionKind::GroupTree => LibraryRegion::GroupTree,
+        RegionKind::TagTree => LibraryRegion::TagTree,
+        RegionKind::BookDetail(book_id) => LibraryRegion::BookDetail { book_id },
+    }
+}
+
+fn project_bookshelf_cards(cards: Vec<BookshelfCardView>) -> Vec<BookSummaryDto> {
+    cards
+        .into_iter()
+        .filter(|card| !card.effective_archived)
+        .map(BookSummaryDto::from)
+        .collect()
+}
+
+fn project_archived_items(cards: Vec<BookshelfCardView>) -> Vec<ArchivedItemDto> {
+    cards
+        .iter()
+        .filter(|card| card.effective_archived)
+        .map(|card| ArchivedItemDto::Book(ArchivedBookDto::from(card)))
+        .collect()
+}
+
+fn build_tree_dtos<T, Id, Dto>(
+    nodes: &[T],
+    include: impl Fn(&T) -> bool,
+    id_of: impl Fn(&T) -> Id,
+    parent_of: impl Fn(&T) -> Option<Id>,
+    to_dto: impl Fn(&T, Vec<Dto>) -> Dto,
+) -> Vec<Dto>
+where
+    Id: Copy + Eq + std::hash::Hash,
+{
+    let active: Vec<&T> = nodes.iter().filter(|node| include(node)).collect();
+    let active_ids: HashSet<Id> = active.iter().map(|node| id_of(node)).collect();
+    let mut children_by_parent: HashMap<Option<Id>, Vec<&T>> = HashMap::new();
+    for node in active {
+        let effective_parent = parent_of(node).filter(|pid| active_ids.contains(pid));
+        children_by_parent
+            .entry(effective_parent)
+            .or_default()
+            .push(node);
+    }
+
+    fn assemble<T, Id: Copy + Eq + std::hash::Hash, Dto>(
+        parent_id: Option<Id>,
+        children_by_parent: &HashMap<Option<Id>, Vec<&T>>,
+        visited: &mut HashSet<Id>,
+        id_of: &impl Fn(&T) -> Id,
+        to_dto: &impl Fn(&T, Vec<Dto>) -> Dto,
+    ) -> Vec<Dto> {
+        let Some(nodes) = children_by_parent.get(&parent_id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            let id = id_of(node);
+            if !visited.insert(id) {
+                continue;
+            }
+            let children = assemble(Some(id), children_by_parent, visited, id_of, to_dto);
+            out.push(to_dto(node, children));
+        }
+        out
+    }
+
+    let mut visited = HashSet::new();
+    assemble(None, &children_by_parent, &mut visited, &id_of, &to_dto)
+}
+
+fn build_group_tree_dtos(nodes: &[GroupTreeNodeView]) -> Vec<GroupTreeNodeDto> {
+    build_tree_dtos(
+        nodes,
+        |node| !node.effective_archived,
+        |node| node.id,
+        |node| node.parent_id,
+        |node, children| {
+            let mut dto = GroupTreeNodeDto::from(node);
+            dto.children = children;
+            dto
+        },
+    )
+}
+
+fn build_tag_tree_dtos(nodes: &[TagTreeNodeView]) -> Vec<TagTreeNodeDto> {
+    build_tree_dtos(
+        nodes,
+        |_| true,
+        |node| node.id,
+        |node| node.parent_id,
+        |node, children| {
+            let mut dto = TagTreeNodeDto::from(node);
+            dto.children = children;
+            dto
+        },
+    )
+}
+
+fn build_book_tag_index_dtos(bindings: &[BookTagBindingView]) -> Vec<BookTagIndexEntryDto> {
+    let mut by_book: BTreeMap<String, Vec<BookTagOutput>> = BTreeMap::new();
+    for binding in bindings {
+        by_book
+            .entry(binding.book_id.as_uuid().to_string())
+            .or_default()
+            .push(BookTagOutput::from(binding));
+    }
+    by_book
+        .into_iter()
+        .map(|(book_id, tags)| BookTagIndexEntryDto { book_id, tags })
+        .collect()
+}
+
+async fn recv_dirty_regions(attached_engine: &mut Option<EnginePoolState>) -> Vec<RegionKind> {
+    let Some(engine) = attached_engine.as_mut() else {
         return std::future::pending().await;
     };
-    let Some(rx) = lib.invalidation_rx.as_mut() else {
+    let Some(rx) = engine.dirty_regions_rx.as_mut() else {
         return std::future::pending().await;
     };
     match rx.recv().await {
-        Some(invalidation) => invalidation,
+        Some(regions) => regions,
         None => {
-            lib.invalidation_rx = None;
+            engine.dirty_regions_rx = None;
             std::future::pending().await
         }
     }
 }
 
-#[allow(dead_code)]
-pub(crate) mod stub_engine {
-    use std::{
-        path::{Path, PathBuf},
-        sync::{Arc, Mutex},
-    };
+#[cfg(test)]
+mod tests {
+    use shiro_client_engine::BookEvictionReason;
+    use shiro_domain::NonEmptyVec;
 
-    use bytes::Bytes;
-    use pdfium_render::prelude::Pdfium;
-    use tokio::io::AsyncRead;
+    use super::*;
 
-    use crate::dto::{
-        stub_domain_cmds::{
-            BookCommand, BookFileDescriptor, BookId, BookType, CoverByteStream, GetBookCoverQuery,
-            GetBookFileDescriptorQuery, GetBookNavigationQuery, GroupCommand, Phase1BridgeError,
-            TagCommand,
-        },
-        stub_dtos::{
-            ArchivedItemDto, BookDetailDto, BookNavigationOutput, BookSummaryDto,
-            BookTagIndexEntryDto, BookmarkOutput, GroupTreeNodeOutput, HighlightOutput,
-            TagTreeNodeOutput,
-        },
-    };
-
-    #[derive(Debug, Default)]
-    pub struct StubBookFileService;
-
-    impl StubBookFileService {
-        pub fn probe_book_file(&self, _hash: &str) -> Result<blake3::Hash, Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-
-        pub fn parse_existing_hash(&self, _hash: &str) -> Result<blake3::Hash, Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-
-        pub fn has_book_file(&self, _hash: &blake3::Hash) -> bool {
-            false
-        }
-
-        pub async fn upload_book_file<R>(
-            &self,
-            _hash: String,
-            _declared_size: u64,
-            _reader: R,
-        ) -> Result<(), Phase1BridgeError>
-        where
-            R: AsyncRead + Unpin + Send,
-        {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-
-        pub async fn read_book_file_exact_at(
-            &self,
-            _hash: &blake3::Hash,
-            _offset: u64,
-            _len: usize,
-        ) -> Result<Bytes, Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
+    #[test]
+    fn map_region_kind_maps_static_regions() {
+        assert_eq!(
+            map_region_kind(RegionKind::Bookshelf),
+            LibraryRegion::Bookshelf
+        );
+        assert_eq!(
+            map_region_kind(RegionKind::ArchivedBooks),
+            LibraryRegion::ArchivedItems
+        );
+        assert_eq!(
+            map_region_kind(RegionKind::BookTagIndex),
+            LibraryRegion::BookshelfTagIndex
+        );
+        assert_eq!(
+            map_region_kind(RegionKind::GroupTree),
+            LibraryRegion::GroupTree
+        );
+        assert_eq!(map_region_kind(RegionKind::TagTree), LibraryRegion::TagTree);
     }
 
-    #[derive(Debug, Clone, Copy, Default)]
-    pub struct StubBookCommandService;
+    #[tokio::test]
+    async fn notification_side_channel_delivers_and_prunes_closed_subscribers() {
+        let handle = LibrarySchedulerHandle::new(None);
+        let mut rx_a = handle.subscribe_notifications().await;
+        let rx_b = handle.subscribe_notifications().await;
+        drop(rx_b);
 
-    impl StubBookCommandService {
-        pub async fn execute(&self, _cmd: BookCommand) -> Result<(), Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
+        let event = WireClientNotificationEvent::CasTransferProgress {
+            total_pending: 4,
+            completed: 2,
+        };
+        handle.publish_notification(event.clone()).await;
+
+        let received = rx_a.recv().await;
+        assert_eq!(received, Some(event));
+
+        handle.shutdown().await;
+        assert_eq!(rx_a.recv().await, None);
     }
 
-    #[derive(Debug, Clone, Copy, Default)]
-    pub struct StubGroupCommandService;
+    #[tokio::test]
+    async fn bounded_channels_handle_subscriptions_and_region_invalidation() {
+        let handle = LibrarySchedulerHandle::new(None);
+        let _frame_rx = handle.connect_memory_channel("main").await;
+        handle.subscribe("main", LibraryRegion::Bookshelf).await;
+        handle
+            .invalidate_regions(vec![RegionKind::Bookshelf, RegionKind::GroupTree])
+            .await;
 
-    impl StubGroupCommandService {
-        pub async fn execute(&self, _cmd: GroupCommand) -> Result<(), Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
+        let diag = handle.diagnostics().await;
+        assert!(diag.is_some());
+        if let Some(stats) = diag {
+            assert_eq!(stats.active_sessions, 1);
+            assert_eq!(stats.subscribed_regions, 1);
+            assert_eq!(stats.dirty_regions, 1);
+            assert_eq!(stats.projection_queries, 0);
         }
+
+        handle.detach_engine_pool().await;
+        let diag_after = handle.diagnostics().await;
+        if let Some(stats) = diag_after {
+            assert_eq!(stats.dirty_regions, 0);
+            assert_eq!(stats.subscribed_regions, 1);
+        }
+
+        handle.remove_window("main");
+        handle.shutdown().await;
     }
 
-    #[derive(Debug, Clone, Copy, Default)]
-    pub struct StubTagCommandService;
+    #[tokio::test]
+    async fn book_eviction_channel_delivers_and_prunes_closed_subscribers() {
+        let handle = LibrarySchedulerHandle::new(None);
+        let _engine_handler = handle.eviction_handler();
+        let mut rx_a = handle.subscribe_book_evictions().await;
+        let rx_b = handle.subscribe_book_evictions().await;
+        drop(rx_b);
 
-    impl StubTagCommandService {
-        pub async fn execute(&self, _cmd: TagCommand) -> Result<(), Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-    }
+        let book_id = BookId::from_uuid(uuid::Uuid::new_v4());
+        let notice = BookEvictionNotice {
+            book_ids: NonEmptyVec::new(book_id, Vec::new()),
+            reason: BookEvictionReason::EffectivelyArchived,
+        };
+        handle.notify_book_eviction(notice.clone()).await;
 
-    #[derive(Debug, Clone, Copy, Default)]
-    pub struct StubBookQueryService;
+        let received = rx_a.recv().await;
+        assert_eq!(received, Some(notice));
 
-    impl StubBookQueryService {
-        pub async fn project_bookshelf(&self) -> Result<Vec<BookSummaryDto>, Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-
-        pub async fn project_archived_items(
-            &self,
-        ) -> Result<Vec<ArchivedItemDto>, Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-
-        pub async fn project_book_detail(
-            &self,
-            _id: BookId,
-        ) -> Result<Option<BookDetailDto>, Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-
-        pub async fn project_book_bookmarks(
-            &self,
-            _id: BookId,
-        ) -> Result<Vec<BookmarkOutput>, Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-
-        pub async fn project_book_highlights(
-            &self,
-            _id: BookId,
-        ) -> Result<Vec<HighlightOutput>, Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-
-        pub async fn get_book_navigation(
-            &self,
-            _q: GetBookNavigationQuery,
-        ) -> Result<BookNavigationOutput, Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-
-        pub async fn get_book_file_descriptor(
-            &self,
-            _q: GetBookFileDescriptorQuery,
-        ) -> Result<BookFileDescriptor, Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-
-        pub async fn get_cover(
-            &self,
-            _q: GetBookCoverQuery,
-        ) -> Result<(CoverByteStream, String), Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-    }
-
-    #[derive(Debug, Clone, Copy, Default)]
-    pub struct StubGroupQueryService;
-
-    impl StubGroupQueryService {
-        pub async fn project_group_tree(
-            &self,
-        ) -> Result<Vec<GroupTreeNodeOutput>, Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-    }
-
-    #[derive(Debug, Clone, Copy, Default)]
-    pub struct StubTagQueryService;
-
-    impl StubTagQueryService {
-        pub async fn project_tag_tree(&self) -> Result<Vec<TagTreeNodeOutput>, Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-
-        pub async fn project_bookshelf_tag_index(
-            &self,
-        ) -> Result<Vec<BookTagIndexEntryDto>, Phase1BridgeError> {
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-    }
-
-    #[derive(Debug)]
-    pub struct StubLocalLibrary {
-        root_dir: PathBuf,
-        db_path: PathBuf,
-        book_files: Arc<StubBookFileService>,
-    }
-
-    impl StubLocalLibrary {
-        pub async fn open(
-            root_dir: impl Into<PathBuf>,
-            _pdfium: Option<Arc<Mutex<Pdfium>>>,
-        ) -> Result<Self, Phase1BridgeError> {
-            let _ = root_dir.into();
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-
-        pub async fn open_with_invalidation_sender(
-            root_dir: impl Into<PathBuf>,
-            _pdfium: Option<Arc<Mutex<Pdfium>>>,
-        ) -> Result<Self, Phase1BridgeError> {
-            let _ = root_dir.into();
-            Err(Phase1BridgeError::RuntimeNotReady)
-        }
-
-        pub fn root_dir(&self) -> &Path {
-            &self.root_dir
-        }
-
-        pub fn db_path(&self) -> &Path {
-            &self.db_path
-        }
-
-        pub fn book_file_service(&self) -> &Arc<StubBookFileService> {
-            &self.book_files
-        }
-
-        pub fn book_command_service(&self) -> StubBookCommandService {
-            StubBookCommandService
-        }
-
-        pub fn group_command_service(&self) -> StubGroupCommandService {
-            StubGroupCommandService
-        }
-
-        pub fn tag_command_service(&self) -> StubTagCommandService {
-            StubTagCommandService
-        }
-
-        pub fn book_query_service(&self) -> StubBookQueryService {
-            StubBookQueryService
-        }
-
-        pub fn group_query_service(&self) -> StubGroupQueryService {
-            StubGroupQueryService
-        }
-
-        pub fn tag_query_service(&self) -> StubTagQueryService {
-            StubTagQueryService
-        }
-    }
-
-    pub async fn stub_checkpoint_library_wal(_db_path: &Path) -> Result<(), Phase1BridgeError> {
-        Ok(())
-    }
-
-    pub fn stub_detect_book_type(_file: &mut std::fs::File) -> Result<BookType, Phase1BridgeError> {
-        Err(Phase1BridgeError::UnsupportedBookFile)
-    }
-
-    pub fn stub_extract_book_file_metadata_title(_file: &mut std::fs::File) -> Option<String> {
-        None
+        handle.shutdown().await;
+        assert_eq!(rx_a.recv().await, None);
     }
 }

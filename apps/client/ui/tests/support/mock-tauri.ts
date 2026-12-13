@@ -1,6 +1,7 @@
 import type { Platform } from "@tauri-apps/plugin-os"
 import type {
   BootstrapState,
+  ClientNotificationEvent,
   CommandErrorPayload,
   ImportPanelSnapshot,
 } from "@shiro/ui-shared/api/tauri-bridge"
@@ -13,9 +14,15 @@ import type {
   ArchivedItem,
   Book,
   BookDetail,
+  BookEvictionNotice,
   BookTagIndexEntry,
+  ConflictInboxItem,
   GroupTreeNode,
+  ServerDiscoveryInfo,
+  SyncStatusSnapshot,
   TagTreeNode,
+  UUID,
+  WorkspaceBindingInfo,
 } from "@shiro/ui-shared/lib/types"
 import { getRegionItemKey } from "@shiro/ui-shared/region/keyed-diff"
 import {
@@ -131,9 +138,63 @@ function extractCommandErrorPayload(
   return null
 }
 
-const RUST_ERROR_EVENT = "shiro://error"
-const RUST_RUNTIME_STATE_EVENT = "shiro://runtime-state"
-const RUST_IMPORT_STATE_EVENT = "shiro://import-state"
+export const RUST_ERROR_EVENT = "shiro://error"
+export const RUST_RUNTIME_STATE_EVENT = "shiro://runtime-state"
+export const RUST_IMPORT_STATE_EVENT = "shiro://import-state"
+export const RUST_SYNC_STATE_EVENT = "shiro://sync-state"
+export const RUST_CLIENT_NOTIFICATION_EVENT = "shiro://client-notification"
+export const RUST_BOOK_EVICTION_EVENT = "shiro://book-eviction"
+
+export function createDefaultBootstrapState(
+  overrides: Partial<BootstrapState> = {}
+): BootstrapState {
+  return {
+    phase: "ready",
+    pendingRestart: false,
+    locale: "en",
+    theme: "default",
+    configuredLibraryRoot: "/tmp/shiro-library",
+    defaultLibraryRoot: "/tmp/shiro-library",
+    canPickLibraryDir: true,
+    canImportBooks: true,
+    coverUrlBase: "shiro-cover://localhost/book/",
+    startupError: null,
+    bufferedErrors: [],
+    workspaceBinding: { mode: "unbound_local" },
+    syncStatus: { connection: { state: "offline_local_only" } },
+    conflictInboxCount: 0,
+    ...overrides,
+  }
+}
+
+export function extractInvokeCommandId(
+  args?: Record<string, unknown>
+): UUID | null {
+  if (!args) return null
+  const direct = args.commandId
+  if (typeof direct === "string" && direct.trim().length > 0) {
+    return direct.trim()
+  }
+  const input = args.input
+  if (typeof input === "object" && input !== null && "commandId" in input) {
+    const nested = (input as { readonly commandId?: unknown }).commandId
+    if (typeof nested === "string" && nested.trim().length > 0) {
+      return nested.trim()
+    }
+  }
+  return null
+}
+
+function requireDefaultCommandId(
+  command: string,
+  args?: Record<string, unknown>
+): UUID {
+  const commandId = extractInvokeCommandId(args)
+  if (!commandId) {
+    throw new Error(`Missing required commandId in test invoke: ${command}`)
+  }
+  return commandId
+}
 
 export type DragDropPayload =
   | { type: "enter"; paths: string[]; position: { x: number; y: number } }
@@ -242,6 +303,8 @@ class TauriTestHost implements RegionHostController {
     const unsubscribe = fakeLibrary.subscribeHostEvents({
       onImportState: (snapshot) => this.emitImportState(snapshot),
       onRustError: (event) => this.emitRustError(event),
+      onSyncState: (status) => this.emitSyncState(status),
+      onClientNotification: (event) => this.emitClientNotification(event),
     })
     this.libraryUnlisteners.push(unsubscribe)
     this.libraryUnlisteners.push(() => {
@@ -526,9 +589,107 @@ class TauriTestHost implements RegionHostController {
     }
   }
 
+  private resolveDefaultCommandHandler(command: string): InvokeHandler | null {
+    switch (command) {
+      case "get_bootstrap_state":
+        return () => createDefaultBootstrapState()
+      case "sync_get_status":
+        return (): SyncStatusSnapshot => ({
+          connection: { state: "offline_local_only" },
+        })
+      case "sync_trigger_now":
+        return () => undefined
+      case "sync_discover_server":
+        return (args): ServerDiscoveryInfo => ({
+          serverUrl: String(args?.serverUrl ?? "https://sync.shiro.local"),
+          systemInfo: { server_id: "default-server", protocol_version: 1 },
+        })
+      case "sync_login":
+        return (args): BootstrapState => {
+          requireDefaultCommandId(command, args)
+          const input = (args?.input ?? {}) as {
+            readonly serverUrl?: unknown
+            readonly username?: unknown
+          }
+          const binding: WorkspaceBindingInfo = {
+            mode: "bound_remote",
+            server_id: "default-server",
+            user_id: `user-${String(input.username ?? "tester")}`,
+            server_url: String(input.serverUrl ?? "https://sync.shiro.local"),
+          }
+          return createDefaultBootstrapState({
+            workspaceBinding: binding,
+            syncStatus: {
+              connection: {
+                state: "online_full_duplex",
+                active_reading: false,
+                clock_drift_paused: false,
+              },
+            },
+          })
+        }
+      case "sync_logout":
+        return (args): BootstrapState => {
+          requireDefaultCommandId(command, args)
+          return createDefaultBootstrapState()
+        }
+      case "sync_switch_workspace":
+        return (args): BootstrapState => {
+          requireDefaultCommandId(command, args)
+          const target = args?.target as
+            | {
+                readonly mode?: unknown
+                readonly server_id?: unknown
+                readonly user_id?: unknown
+                readonly server_url?: unknown
+              }
+            | undefined
+          if (target?.mode === "bound_remote") {
+            return createDefaultBootstrapState({
+              workspaceBinding: {
+                mode: "bound_remote",
+                server_id: String(target.server_id ?? "default-server"),
+                user_id: String(target.user_id ?? "user-default"),
+                server_url: String(
+                  target.server_url ?? "https://sync.shiro.local"
+                ),
+              },
+              syncStatus: {
+                connection: {
+                  state: "online_full_duplex",
+                  active_reading: false,
+                  clock_drift_paused: false,
+                },
+              },
+            })
+          }
+          return createDefaultBootstrapState()
+        }
+      case "conflict_inbox_list":
+        return (): ConflictInboxItem[] => []
+      case "conflict_inbox_dismiss":
+      case "merge_books":
+      case "merge_groups":
+      case "merge_tags":
+        return (args) => {
+          requireDefaultCommandId(command, args)
+          return undefined
+        }
+      case "reader_get_local_resume":
+      case "reader_query_cross_device_progress":
+        return () => null
+      case "reader_record_telemetry":
+      case "reader_flush_book_close":
+        return () => undefined
+      default:
+        return null
+    }
+  }
+
   async invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
     this.recordedCalls.push({ command, args })
-    const handler = this.handlers.get(command)
+    const handler =
+      this.handlers.get(command) ?? this.resolveDefaultCommandHandler(command)
     if (!handler) {
       throw new Error(`Unhandled Tauri invoke command in test: ${command}`)
     }
@@ -554,6 +715,12 @@ class TauriTestHost implements RegionHostController {
   invokeCalls(command?: string): InvokeCall[] {
     if (!command) return [...this.recordedCalls]
     return this.recordedCalls.filter((call) => call.command === command)
+  }
+
+  invokeCommandIds(command?: string): UUID[] {
+    return this.invokeCalls(command)
+      .map((call) => extractInvokeCommandId(call.args))
+      .filter((id): id is UUID => id !== null)
   }
 
   clearInvokeCalls() {
@@ -588,6 +755,18 @@ class TauriTestHost implements RegionHostController {
 
   emitImportState(snapshot: ImportPanelSnapshot) {
     this.emitEvent(RUST_IMPORT_STATE_EVENT, snapshot)
+  }
+
+  emitSyncState(status: SyncStatusSnapshot) {
+    this.emitEvent(RUST_SYNC_STATE_EVENT, status)
+  }
+
+  emitClientNotification(event: ClientNotificationEvent) {
+    this.emitEvent(RUST_CLIENT_NOTIFICATION_EVENT, event)
+  }
+
+  emitBookEviction(notice: BookEvictionNotice) {
+    this.emitEvent(RUST_BOOK_EVICTION_EVENT, notice)
   }
 
   setDeferBackRegistration(deferred: boolean) {

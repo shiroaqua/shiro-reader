@@ -35,20 +35,26 @@ export const highlightActionPlugin: SelectionActionPlugin = {
   isAvailable: isAnnotationEligible,
   execute: async (ctx) => {
     if (!ctx.locator) return { outcome: "keep_open" }
-    await bookAnnotationStore.addHighlight({
-      id: createCommandId(),
-      bookId: ctx.bookId,
-      locator: ctx.locator,
-      progression: ctx.progression ?? null,
-      quote: ctx.text,
-      appearance: {
-        style: DEFAULT_HIGHLIGHT_APPEARANCE.style,
-        color: highlightColorMemory.resolveColor(
-          ctx.tabId,
-          DEFAULT_HIGHLIGHT_APPEARANCE.style
-        ),
+    const spanId = createCommandId()
+    const commandId = createCommandId()
+    await bookAnnotationStore.addHighlight(
+      {
+        id: spanId,
+        bookId: ctx.bookId,
+        locator: ctx.locator,
+        progression: ctx.progression ?? null,
+        quote: ctx.text,
+        appearance: {
+          style: DEFAULT_HIGHLIGHT_APPEARANCE.style,
+          color: highlightColorMemory.resolveColor(
+            ctx.tabId,
+            DEFAULT_HIGHLIGHT_APPEARANCE.style
+          ),
+        },
       },
-    })
+      undefined,
+      commandId
+    )
     return { outcome: "open_subpanel" }
   },
 }

@@ -27,14 +27,36 @@ import {
   dispatchBack,
   registerBackHandler,
 } from "@shiro/ui-shared/lib/back-navigation"
+import type { TelemetryEventInput } from "@shiro/ui-shared/lib/types"
+import { resetClientNotificationStoresForTest } from "@shiro/ui-shared/region"
 import {
   makeBook,
+  makeCrossDeviceProgressPrompt,
+  makeDeviceBookProgress,
   readyLocalState,
   startupFailedState,
 } from "../../../support/builders"
 import { FakeLibrary } from "../../../support/fake-library"
 import { tauriTestHost } from "../../../support/mock-tauri"
 import { renderWithProviders } from "../../../support/render"
+
+interface MockShiroAndroidTelemetryBridge {
+  startReadingTelemetry(
+    sessionId: string,
+    bookId: string,
+    windowMs: number,
+    locationOptIn: boolean
+  ): void
+  stopReadingTelemetry(): void
+  isLocationPermissionGranted(): boolean
+}
+
+type AndroidTelemetryTestWindow = Window & {
+  ShiroAndroidTelemetry?: MockShiroAndroidTelemetryBridge | undefined
+  __shiroDispatchAndroidTelemetry?:
+    | ((payload: TelemetryEventInput) => void)
+    | undefined
+}
 
 interface OpenedEngineRecord {
   readonly params: OpenDocumentParams
@@ -113,12 +135,17 @@ function makeSelectionContext(
 describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
   beforeEach(() => {
     resetReaderSettingsStoreForTest()
+    resetClientNotificationStoresForTest()
     setReaderBridgeForTest(createMockReaderBridge())
   })
 
   afterEach(() => {
     resetMobileReaderStoreForTest()
+    resetClientNotificationStoresForTest()
     delete window.__SHIRO_ANDROID_READER__
+    const telemetryWin: AndroidTelemetryTestWindow = window
+    delete telemetryWin.ShiroAndroidTelemetry
+    delete telemetryWin.__shiroDispatchAndroidTelemetry
   })
 
   it("consumes Android back strictly in order: open Sheet -> active selection -> reader overlay -> bookshelf handlers", async () => {
@@ -723,5 +750,274 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
     expect(
       document.querySelector('[data-reader-chrome="bottom"]')
     ).not.toBeInTheDocument()
+  })
+
+  it("manages Android ShiroAndroidTelemetry start/forward/stop, cross-device progress jump, and readerFlushBookClose on Android back close", async () => {
+    const bridge = createMockReaderBridge({ isMobile: true })
+    const recordTelemetrySpy = vi.spyOn(bridge, "readerRecordTelemetry")
+    const flushCloseSpy = vi.spyOn(bridge, "readerFlushBookClose")
+    setReaderBridgeForTest(bridge)
+
+    const remoteLocator: NavigationLocator = {
+      kind: "epub",
+      spine_index: 1,
+      href: "OEBPS/ch2.xhtml",
+      target: { kind: "cfi", cfi: "epubcfi(/6/4[ch2]!/4/2/1:6)" },
+    }
+    bridge.setCrossDevicePrompt(
+      makeCrossDeviceProgressPrompt({
+        bookId: "m-telemetry-1",
+        newerRemoteDevices: [
+          makeDeviceBookProgress({
+            deviceId: "dev-desktop",
+            deviceAlias: "Study PC",
+            locator: remoteLocator,
+            progression: 0.68,
+          }),
+        ],
+      })
+    )
+
+    const startReadingTelemetry = vi.fn<
+      (
+        sessionId: string,
+        bookId: string,
+        windowMs: number,
+        locationOptIn: boolean
+      ) => void
+    >()
+    const stopReadingTelemetry = vi.fn<() => void>()
+    const isLocationPermissionGranted = vi.fn<() => boolean>(() => true)
+    const telemetryWin: AndroidTelemetryTestWindow = window
+    telemetryWin.ShiroAndroidTelemetry = {
+      startReadingTelemetry,
+      stopReadingTelemetry,
+      isLocationPermissionGranted,
+    }
+
+    const { opened } = setupMockReaderEngine()
+    const { user } = renderWithProviders(<MobileReaderOverlay />)
+
+    act(() => {
+      mobileReaderStore.openBook(
+        makeBook({
+          id: "m-telemetry-1",
+          title: "Android Telemetry Book",
+          book_type: "EPUB",
+        })
+      )
+    })
+
+    await waitFor(() => {
+      expect(opened).toHaveLength(1)
+      expect(startReadingTelemetry).toHaveBeenCalledTimes(1)
+    })
+
+    const [sessionId, startedBookId, windowMs, locationOptIn] =
+      startReadingTelemetry.mock.calls[0]!
+    expect(startedBookId).toBe("m-telemetry-1")
+    expect(windowMs).toBe(10_000)
+    expect(locationOptIn).toBe(true)
+    expect(isLocationPermissionGranted).toHaveBeenCalledTimes(1)
+    expect(telemetryWin.__shiroDispatchAndroidTelemetry).toBeTypeOf("function")
+
+    // Cross-device progress prompt renders non-blockingly and jumps cleanly
+    const banner = await screen.findByRole("status")
+    expect(banner.textContent).toContain("68%")
+    expect(banner.textContent).toContain("Study PC")
+    const bannerButtons = within(banner).getAllByRole("button")
+    await user.click(bannerButtons[1]!)
+    await waitFor(() => {
+      expect(opened[0]!.instance.goToLocator).toHaveBeenCalledWith(
+        remoteLocator
+      )
+      expect(screen.queryByRole("status")).not.toBeInTheDocument()
+    })
+
+    // Record live relocation and dispatch an Android sensor telemetry sample
+    const activeLocator: NavigationLocator = {
+      kind: "epub",
+      spine_index: 0,
+      href: "OEBPS/ch1.xhtml",
+      target: { kind: "cfi", cfi: "epubcfi(/6/2[ch1]!/4/2/1:4)" },
+    }
+    act(() => {
+      opened[0]!.params.events.onRelocate({
+        locator: activeLocator,
+        fraction: 0.37,
+        unitOffset: 0.37,
+        sectionIndex: 0,
+        sectionTotal: 2,
+        activeTocIndex: 0,
+        pageStats: null,
+      })
+    })
+
+    const sensorEvent: TelemetryEventInput = {
+      bookId: "m-telemetry-1",
+      sessionId,
+      monotonicMs: 1234,
+      payload: {
+        stream: "sensor_window",
+        data: {
+          window_duration_ms: 10_000,
+          accel_mean_mps2: [0.1, 0.2, 9.8],
+          accel_variance_mps2: [0.01, 0.02, 0.03],
+          step_cadence_spm: null,
+          gravity_tilt_deg: [12, 3],
+          ambient_lux: 180,
+          screen_orientation_deg: 0,
+          screen_brightness_norm: 0.6,
+          battery_level_pct: 85,
+          battery_charging: false,
+        },
+      },
+    }
+    act(() => {
+      telemetryWin.__shiroDispatchAndroidTelemetry?.(sensorEvent)
+    })
+
+    await waitFor(() => {
+      expect(recordTelemetrySpy).toHaveBeenCalledWith(sensorEvent)
+    })
+
+    // Android back closes overlay -> stops ShiroAndroidTelemetry & flushes readerFlushBookClose once
+    act(() => {
+      expect(dispatchBack()).toBe(true)
+    })
+
+    await waitFor(() => {
+      expect(mobileReaderStore.getSnapshot().isOpen).toBe(false)
+      expect(stopReadingTelemetry).toHaveBeenCalled()
+      expect(telemetryWin.__shiroDispatchAndroidTelemetry).toBeUndefined()
+      expect(flushCloseSpy).toHaveBeenCalledTimes(1)
+    })
+
+    expect(flushCloseSpy).toHaveBeenCalledWith(
+      "m-telemetry-1",
+      expect.objectContaining({
+        bookId: "m-telemetry-1",
+        sessionId,
+        payload: expect.objectContaining({
+          stream: "progress_sample",
+          data: expect.objectContaining({
+            progression: 0.37,
+            is_closing_flush: true,
+          }),
+        }),
+      })
+    )
+    const recorded = bridge.getRecordedTelemetry("m-telemetry-1")
+    expect(recorded).toContainEqual(sensorEvent)
+    expect(recorded).toContainEqual(
+      expect.objectContaining({
+        bookId: "m-telemetry-1",
+        sessionId,
+        payload: expect.objectContaining({
+          stream: "progress_sample",
+          data: expect.objectContaining({
+            progression: 0.37,
+            is_closing_flush: true,
+          }),
+        }),
+      })
+    )
+  })
+
+  it("auto-evicts active mobile reader book on emitBookEviction and flushes closing telemetry while keeping unaffected tabs", async () => {
+    const bridge = createMockReaderBridge({ isMobile: true })
+    const flushCloseSpy = vi.spyOn(bridge, "readerFlushBookClose")
+    setReaderBridgeForTest(bridge)
+
+    const { opened } = setupMockReaderEngine()
+    renderWithProviders(<MobileReaderOverlay />)
+
+    act(() => {
+      mobileReaderStore.openBook(
+        makeBook({
+          id: "m-evict-keep",
+          title: "Keep Mobile Book",
+          book_type: "EPUB",
+        })
+      )
+    })
+    await waitFor(() => {
+      expect(opened).toHaveLength(1)
+    })
+
+    act(() => {
+      mobileReaderStore.openBook(
+        makeBook({
+          id: "m-evict-active",
+          title: "Evict Active Mobile Book",
+          book_type: "EPUB",
+        })
+      )
+    })
+    await waitFor(() => {
+      expect(opened).toHaveLength(2)
+    })
+
+    act(() => {
+      opened[1]!.params.events.onRelocate({
+        locator: {
+          kind: "epub",
+          spine_index: 1,
+          href: "OEBPS/ch2.xhtml",
+          target: { kind: "cfi", cfi: "epubcfi(/6/4[ch2]!/4/2/1:2)" },
+        },
+        fraction: 0.55,
+        unitOffset: 0.55,
+        sectionIndex: 1,
+        sectionTotal: 2,
+        activeTocIndex: 1,
+        pageStats: null,
+      })
+    })
+
+    expect(
+      mobileReaderStore.getSnapshot().tabs.map((tab) => tab.bookId)
+    ).toEqual(["m-evict-keep", "m-evict-active"])
+
+    // Evicting the active book flushes its closing telemetry and removes only that tab
+    act(() => {
+      bridge.emitBookEviction({
+        book_ids: ["m-evict-active"],
+        reason: "deleted",
+      })
+    })
+
+    await waitFor(() => {
+      expect(
+        mobileReaderStore.getSnapshot().tabs.map((tab) => tab.bookId)
+      ).toEqual(["m-evict-keep"])
+      expect(flushCloseSpy).toHaveBeenCalledWith(
+        "m-evict-active",
+        expect.objectContaining({
+          bookId: "m-evict-active",
+          payload: expect.objectContaining({
+            stream: "progress_sample",
+            data: expect.objectContaining({
+              progression: 0.55,
+              is_closing_flush: true,
+            }),
+          }),
+        })
+      )
+    })
+    expect(mobileReaderStore.getSnapshot().isOpen).toBe(true)
+
+    // Evicting the remaining open book closes the mobile reader overlay automatically
+    act(() => {
+      bridge.emitBookEviction({
+        book_ids: ["m-evict-keep"],
+        reason: "effectively_archived",
+      })
+    })
+
+    await waitFor(() => {
+      expect(mobileReaderStore.getSnapshot().tabs).toHaveLength(0)
+      expect(mobileReaderStore.getSnapshot().isOpen).toBe(false)
+    })
   })
 })

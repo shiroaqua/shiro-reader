@@ -37,6 +37,7 @@ import {
   normalizeAuthorInputs,
 } from "@shiro/ui-shared/lib/book-metadata"
 import { formatBookTagSearchQuery } from "@shiro/ui-shared/lib/book-search"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { getGroupPath } from "@shiro/ui-shared/lib/group-tree"
 import {
   formatBookDateTime,
@@ -45,13 +46,15 @@ import {
 } from "@shiro/ui-shared/lib/format"
 import { translateTagName, useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { LANGUAGE_OPTIONS } from "@shiro/ui-shared/lib/tag-value-patterns"
-import type {
-  Book,
-  BookDetail,
-  BookMetadata,
-  GroupTreeNode,
-  Tag,
-  TagTreeNode,
+import {
+  RESERVED_TEMP_NAME_PREFIX,
+  type Book,
+  type BookDetail,
+  type BookMetadata,
+  type DirtyBookMetadataPatch,
+  type GroupTreeNode,
+  type Tag,
+  type TagTreeNode,
 } from "@shiro/ui-shared/lib/types"
 import {
   useLibraryRegion,
@@ -96,6 +99,68 @@ function isBookUnavailableError(error: unknown): boolean {
 
 function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index])
+}
+
+type MetadataPatchDraft = {
+  readonly subtitle: string | null
+  readonly authors: readonly string[]
+  readonly publisher: string | null
+  readonly published_date: string | null
+  readonly language: string | null
+  readonly description: string | null
+  readonly identifier: string | null
+}
+
+function normalizeNullableField(
+  value: string | null | undefined
+): string | null {
+  const trimmed = value?.trim() ?? ""
+  return trimmed === "" ? null : trimmed
+}
+
+function normalizeLanguageField(
+  value: string | null | undefined
+): string | null {
+  const trimmed = value?.trim() ?? ""
+  if (trimmed === "") return null
+  return matchLanguageOption(trimmed)?.code ?? trimmed
+}
+
+function buildDirtyMetadataPatch(
+  initial: BookMetadata,
+  draft: MetadataPatchDraft
+): DirtyBookMetadataPatch {
+  const nextSubtitle = normalizeNullableField(draft.subtitle)
+  const nextAuthors = normalizeAuthorInputs([...draft.authors])
+  const nextPublisher = normalizeNullableField(draft.publisher)
+  const nextPublishedDate = normalizeNullableField(draft.published_date)
+  const nextLanguage = normalizeLanguageField(draft.language)
+  const nextDescription = normalizeNullableField(draft.description)
+  const nextIdentifier = normalizeNullableField(draft.identifier)
+
+  return {
+    ...(nextSubtitle !== normalizeNullableField(initial.subtitle)
+      ? { subtitle: nextSubtitle }
+      : {}),
+    ...(!stringArraysEqual(nextAuthors, normalizeAuthorInputs(initial.authors))
+      ? { authors: nextAuthors }
+      : {}),
+    ...(nextPublisher !== normalizeNullableField(initial.publisher)
+      ? { publisher: nextPublisher }
+      : {}),
+    ...(nextPublishedDate !== normalizeNullableField(initial.published_date)
+      ? { published_date: nextPublishedDate }
+      : {}),
+    ...(nextLanguage !== normalizeLanguageField(initial.language)
+      ? { language: nextLanguage }
+      : {}),
+    ...(nextDescription !== normalizeNullableField(initial.description)
+      ? { description: nextDescription }
+      : {}),
+    ...(nextIdentifier !== normalizeNullableField(initial.identifier)
+      ? { identifier: nextIdentifier }
+      : {}),
+  }
 }
 
 function toBaselineValues(
@@ -328,6 +393,7 @@ function BookPropertiesBody({
     description: "",
   }))
   const baselineRef = useRef<MetadataFormBaseline>(baseline)
+  const initialMetadataRef = useRef<BookMetadata | null>(null)
 
   const handleUnavailableBook = () => {
     onBookArchived?.()
@@ -358,10 +424,16 @@ function BookPropertiesBody({
 
   const submitSave = async (submitted: MetadataFormDraft) => {
     if (isSaving) return
+    const nextDraft = normalizeDraftValues(submitted)
+    if (
+      nextDraft.title === "" ||
+      nextDraft.title.startsWith(RESERVED_TEMP_NAME_PREFIX)
+    ) {
+      return
+    }
     setIsSaving(true)
     onSavingChange(true)
     try {
-      const nextDraft = normalizeDraftValues(submitted)
       const currentBaseline: MetadataFormBaseline = {
         ...baselineRef.current,
         authors: [...baselineRef.current.authors],
@@ -377,20 +449,59 @@ function BookPropertiesBody({
       }
 
       if (nextDraft.title !== currentBaseline.title) {
-        await library.bookshelf.book.rename(book.id, nextDraft.title)
+        await library.bookshelf.book.rename(
+          book.id,
+          nextDraft.title,
+          createCommandId()
+        )
         currentBaseline.title = nextDraft.title
         commitBaseline()
       }
 
-      await library.bookshelf.book.editMetadata(book.id, {
-        subtitle: nextDraft.subtitle,
-        authors: nextDraft.authors,
-        publisher: nextDraft.publisher,
-        published_date: nextDraft.published_date,
-        language: nextDraft.language,
-        description: nextDraft.description,
-        identifier: nextDraft.identifier,
-      })
+      const initialMetadata = initialMetadataRef.current ?? metadata
+      if (initialMetadata) {
+        const dirtyPatch = buildDirtyMetadataPatch(initialMetadata, {
+          subtitle: normalizeNullableField(nextDraft.subtitle),
+          authors: nextDraft.authors,
+          publisher: normalizeNullableField(nextDraft.publisher),
+          published_date: normalizeNullableField(nextDraft.published_date),
+          language: normalizeLanguageField(nextDraft.language),
+          description: normalizeNullableField(nextDraft.description),
+          identifier: normalizeNullableField(nextDraft.identifier),
+        })
+        if (Object.keys(dirtyPatch).length > 0) {
+          await library.bookshelf.book.editMetadata(
+            book.id,
+            dirtyPatch,
+            createCommandId()
+          )
+          initialMetadataRef.current = {
+            ...initialMetadata,
+            ...(dirtyPatch.subtitle !== undefined
+              ? { subtitle: dirtyPatch.subtitle }
+              : {}),
+            ...(dirtyPatch.authors !== undefined
+              ? { authors: [...dirtyPatch.authors] }
+              : {}),
+            ...(dirtyPatch.publisher !== undefined
+              ? { publisher: dirtyPatch.publisher }
+              : {}),
+            ...(dirtyPatch.published_date !== undefined
+              ? { published_date: dirtyPatch.published_date }
+              : {}),
+            ...(dirtyPatch.language !== undefined
+              ? { language: dirtyPatch.language }
+              : {}),
+            ...(dirtyPatch.description !== undefined
+              ? { description: dirtyPatch.description }
+              : {}),
+            ...(dirtyPatch.identifier !== undefined
+              ? { identifier: dirtyPatch.identifier }
+              : {}),
+          }
+        }
+      }
+
       Object.assign(currentBaseline, nextDraft)
       commitBaseline()
       onModeChange("view")
@@ -407,6 +518,9 @@ function BookPropertiesBody({
   const normalizedDraft = normalizeDraftValues(draft)
   const isDirty = !formsEqual(normalizedDraft, baseline)
   const isTitleMissing = normalizedDraft.title === ""
+  const isTitleReservedPrefix = normalizedDraft.title.startsWith(
+    RESERVED_TEMP_NAME_PREFIX
+  )
   const formattedAuthors = metadata
     ? formatBookAuthors(metadata.authors, locale)
     : null
@@ -423,6 +537,7 @@ function BookPropertiesBody({
       nextAuthorKeyRef.current += 1
       return { key, value }
     })
+    initialMetadataRef.current = metadata
     baselineRef.current = { ...initial, authors: [...initial.authors] }
     setBaseline({ ...initial, authors: [...initial.authors] })
     setDraft({
@@ -521,7 +636,9 @@ function BookPropertiesBody({
             <Button
               type="button"
               size="sm"
-              disabled={isSaving || !isDirty || isTitleMissing}
+              disabled={
+                isSaving || !isDirty || isTitleMissing || isTitleReservedPrefix
+              }
               onClick={() => {
                 void submitSave(draft)
               }}
@@ -615,10 +732,10 @@ function BookPropertiesBody({
                   value={formatByteSize(metadata.file_size)}
                   fallback={t("local.book.metadata.unknown")}
                 />
-                {metadata.page_count !== null && (
+                {book.page_count != null && book.page_count > 0 && (
                   <MetadataReadOnlyRow
                     label={t("local.book.metadata.page_count")}
-                    value={String(metadata.page_count)}
+                    value={String(book.page_count)}
                     fallback={t("local.book.metadata.unknown")}
                   />
                 )}
@@ -726,7 +843,12 @@ function BookPropertiesBody({
             className="flex flex-col gap-4"
             onSubmit={(event) => {
               event.preventDefault()
-              if (!isSaving && isDirty && !isTitleMissing) {
+              if (
+                !isSaving &&
+                isDirty &&
+                !isTitleMissing &&
+                !isTitleReservedPrefix
+              ) {
                 void submitSave(draft)
               }
             }}
@@ -748,7 +870,7 @@ function BookPropertiesBody({
                     id={`${formIdPrefix}-title`}
                     value={draft.title}
                     placeholder={t("local.book.metadata.title_placeholder")}
-                    aria-invalid={isTitleMissing}
+                    aria-invalid={isTitleMissing || isTitleReservedPrefix}
                     disabled={isSaving}
                     onChange={(event) =>
                       setDraft((current) => ({
@@ -757,6 +879,14 @@ function BookPropertiesBody({
                       }))
                     }
                   />
+                  {isTitleReservedPrefix && (
+                    <p role="alert" className="text-xs text-destructive">
+                      {t("local.common.validation.reserved_prefix").replace(
+                        "{prefix}",
+                        RESERVED_TEMP_NAME_PREFIX
+                      )}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex flex-col gap-1.5">

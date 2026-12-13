@@ -13,14 +13,19 @@ import {
   type PendingCreate,
   type PendingDelete,
 } from "@shiro/ui-shared/features/tags/tag-manage-model"
+import type { TagValueRule } from "@shiro/ui-shared/lib/types"
 import { makeTagNode } from "../../support/builders"
 import { FakeLibrary } from "../../support/fake-library"
 import { tauriTestHost } from "../../support/mock-tauri"
 
+const UUID_V7_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
 function draft(
   draftId: string,
   name: string,
-  parentId: string | null = null
+  parentId: string | null = null,
+  valueRule: TagValueRule = { kind: "flag_only" }
 ): PendingCreate {
   const id = draftId.startsWith("draft:")
     ? draftId.slice("draft:".length)
@@ -31,7 +36,7 @@ function draft(
     name,
     parent_id: parentId,
     color: "#75a9cc",
-    value_type: "none",
+    value_rule: valueRule,
   }
 }
 
@@ -274,32 +279,57 @@ describe("tag-manage-model", () => {
         makeTagNode({ id: "movable", name: "Movable" }),
       ])
       const callOrder: string[] = []
+      const dispatchedCommandIds: string[] = []
+      const defineDispatches: { id: string; commandId: string; valueRule: TagValueRule | undefined }[] = []
       const defineSpy = vi
         .spyOn(fakeLibrary, "tagDefine")
-        .mockImplementation(async (def) => {
+        .mockImplementation(async (def, commandId) => {
           callOrder.push(
             `define:${def.id}:${def.name}:${def.parent_id ?? "root"}`
           )
+          dispatchedCommandIds.push(commandId ?? "")
+          defineDispatches.push({
+            id: def.id,
+            commandId: commandId ?? "",
+            valueRule: def.value_rule,
+          })
         })
-      vi.spyOn(fakeLibrary, "tagUndefine").mockImplementation(async (id) => {
-        callOrder.push(`delete:${id}`)
-      })
-      vi.spyOn(fakeLibrary, "tagMove").mockImplementation(async (id, p) => {
-        callOrder.push(`move:${id}->${p}`)
-      })
-      vi.spyOn(fakeLibrary, "tagRename").mockImplementation(async (id, name) => {
-        callOrder.push(`rename:${id}=${name}`)
-      })
-      vi.spyOn(fakeLibrary, "tagRecolor").mockImplementation(async (id, c) => {
-        callOrder.push(`recolor:${id}=${c}`)
-      })
+      vi.spyOn(fakeLibrary, "tagUndefine").mockImplementation(
+        async (id, _strategy, commandId) => {
+          callOrder.push(`delete:${id}`)
+          dispatchedCommandIds.push(commandId ?? "")
+        }
+      )
+      vi.spyOn(fakeLibrary, "tagMove").mockImplementation(
+        async (id, p, commandId) => {
+          callOrder.push(`move:${id}->${p}`)
+          dispatchedCommandIds.push(commandId ?? "")
+        }
+      )
+      vi.spyOn(fakeLibrary, "tagRename").mockImplementation(
+        async (id, name, commandId) => {
+          callOrder.push(`rename:${id}=${name}`)
+          dispatchedCommandIds.push(commandId ?? "")
+        }
+      )
+      vi.spyOn(fakeLibrary, "tagRecolor").mockImplementation(
+        async (id, c, commandId) => {
+          callOrder.push(`recolor:${id}=${c}`)
+          dispatchedCommandIds.push(commandId ?? "")
+        }
+      )
       tauriTestHost.attachLibrary(fakeLibrary)
 
       await commitTagChanges({
         earlyDeletes: [["old", "CASCADE"]],
         creates: [
-          draft(`draft:${parentUuid}`, "ParentDraft"),
-          draft(`draft:${childUuid}`, "ChildDraft", `draft:${parentUuid}`),
+          draft(`draft:${parentUuid}`, "ParentDraft", null, {
+            kind: "free_text",
+          }),
+          draft(`draft:${childUuid}`, "ChildDraft", `draft:${parentUuid}`, {
+            kind: "regex_constrained",
+            pattern: "^\\d{4}$",
+          }),
         ],
         moves: [["movable", `draft:${parentUuid}`]],
         lateDeletes: [],
@@ -316,6 +346,25 @@ describe("tag-manage-model", () => {
         "rename:movable=RenamedMovable",
         "recolor:movable=#a4bd69",
       ])
+      expect(dispatchedCommandIds).toHaveLength(6)
+      for (const cmdId of dispatchedCommandIds) {
+        expect(cmdId).toMatch(UUID_V7_REGEX)
+      }
+      expect(new Set(dispatchedCommandIds).size).toBe(6)
+      expect(defineDispatches).toEqual([
+        {
+          id: parentUuid,
+          commandId: expect.stringMatching(UUID_V7_REGEX),
+          valueRule: { kind: "free_text" },
+        },
+        {
+          id: childUuid,
+          commandId: expect.stringMatching(UUID_V7_REGEX),
+          valueRule: { kind: "regex_constrained", pattern: "^\\d{4}$" },
+        },
+      ])
+      expect(defineDispatches[0]!.commandId).not.toBe(parentUuid)
+      expect(defineDispatches[1]!.commandId).not.toBe(childUuid)
     })
 
     it("throws TagManageCommitError carrying partial progress when a step fails", async () => {
@@ -352,6 +401,13 @@ describe("tag-manage-model", () => {
       expect(commitError.progress.createdIds.get("draft-1")).toBe(freshUuid)
       expect(commitError.progress.renamedIds).toEqual([])
       expect(commitError.progress.recoloredIds).toEqual([])
+      expect(commitError.operations).toHaveLength(2)
+      expect(commitError.operations[0]!.commandId).toMatch(UUID_V7_REGEX)
+      expect(commitError.operations[0]!.commandId).not.toBe(freshUuid)
+      expect(commitError.failedOperation?.commandId).toMatch(UUID_V7_REGEX)
+      expect(commitError.failedOperation?.commandId).not.toBe(
+        commitError.operations[0]!.commandId
+      )
     })
   })
 })

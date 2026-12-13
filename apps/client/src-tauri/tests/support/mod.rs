@@ -3,6 +3,7 @@
 //! Integration tests pull this in with `mod support;`, while library unit tests include the
 //! same file through `#[path]` from `src/lib.rs` (where `shiro_reader_client_lib` resolves to
 //! the crate itself), so ZIP/EPUB/SFNT builders and the recording sink live in one place.
+#![cfg(test)]
 #![allow(dead_code)]
 
 use std::{
@@ -14,13 +15,12 @@ use std::{
 
 use flate2::{Compression, Crc, write::DeflateEncoder};
 use shiro_error_catalog::ErrorEventPayload;
-use shiro_reader_client_lib::dto::compat::{
-    ArchivedItemDto, BookDetailDto, BookSummaryDto, BookmarkOutput, GroupTreeNodeOutput,
-    HighlightOutput,
-};
 use shiro_reader_client_lib::{
     config::PlatformCapabilities,
-    dto::{BootstrapStateDto, ImportPanelSnapshotDto, TagTreeNodeDto},
+    dto::{
+        ArchivedItemDto, BookDetailDto, BookSpanItemDto, BookSummaryDto, BookmarkItemDto,
+        BootstrapStateDto, GroupTreeNodeDto, ImportPanelSnapshotDto, TagTreeNodeDto,
+    },
     error_sink::ErrorSink,
     library_scheduler::{
         SharedWireFrame, WireLibraryRegion, WireLibraryRegionFrame, WireSnapshotData,
@@ -422,7 +422,7 @@ impl ErrorSink for RecordingSink {
 // -----------------------------------------------------------------------------
 
 pub async fn recv_frame_timeout(
-    rx: &mut mpsc::UnboundedReceiver<SharedWireFrame>,
+    rx: &mut mpsc::Receiver<SharedWireFrame>,
 ) -> SharedWireFrame {
     tokio::time::timeout(Duration::from_secs(3), rx.recv())
         .await
@@ -468,7 +468,7 @@ pub async fn snapshot_archived_items(runtime: &ClientRuntime) -> Vec<ArchivedIte
     }
 }
 
-pub async fn snapshot_group_tree(runtime: &ClientRuntime) -> Vec<GroupTreeNodeOutput> {
+pub async fn snapshot_group_tree(runtime: &ClientRuntime) -> Vec<GroupTreeNodeDto> {
     match probe_region_snapshot(runtime, WireLibraryRegion::GroupTree).await {
         WireSnapshotData::GroupTree(nodes) => nodes,
         other => panic!("unexpected GroupTree snapshot payload: {other:?}"),
@@ -502,7 +502,7 @@ pub async fn snapshot_book_detail(
 pub async fn snapshot_book_bookmarks(
     runtime: &ClientRuntime,
     book_id: impl Into<String>,
-) -> Vec<BookmarkOutput> {
+) -> Vec<BookmarkItemDto> {
     match probe_region_snapshot(
         runtime,
         WireLibraryRegion::BookBookmarks {
@@ -519,7 +519,7 @@ pub async fn snapshot_book_bookmarks(
 pub async fn snapshot_book_highlights(
     runtime: &ClientRuntime,
     book_id: impl Into<String>,
-) -> Vec<HighlightOutput> {
+) -> Vec<BookSpanItemDto> {
     match probe_region_snapshot(
         runtime,
         WireLibraryRegion::BookHighlights {

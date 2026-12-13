@@ -24,7 +24,7 @@ import {
 } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
 import { triggerTouchLongPress } from "../support/media"
-import { tauriTestHost } from "../support/mock-tauri"
+import { extractInvokeCommandId, tauriTestHost } from "../support/mock-tauri"
 import {
   renderDesktopApp,
   renderMobileApp,
@@ -316,9 +316,14 @@ describe("Bookshelf, Trash, and Import integration", () => {
           screen.getByRole("heading", { name: "Dune Messiah" })
         ).toBeInTheDocument()
       })
-      expect(tauriTestHost.invokeCalls("book_rename").map((c) => c.args)).toEqual(
-        [{ id: "b-card", title: "Dune Messiah" }]
-      )
+      expect(
+        tauriTestHost.invokeCalls("book_rename").map((c) => c.args)
+      ).toEqual([
+        { id: "b-card", title: "Dune Messiah", commandId: expect.any(String) },
+      ])
+      expect(
+        extractInvokeCommandId(tauriTestHost.invokeCalls("book_rename")[0]?.args)
+      ).toBeTruthy()
 
       // Single-card context-menu Delete archives immediately without AlertDialog
       const updatedCard = screen
@@ -333,7 +338,50 @@ describe("Bookshelf, Trash, and Import integration", () => {
         ).toBeInTheDocument()
       })
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
+      expect(
+        extractInvokeCommandId(tauriTestHost.invokeCalls("books_archive")[0]?.args)
+      ).toBeTruthy()
       expect(library.getArchive().map((b) => b.id)).toEqual(["b-card"])
+    })
+
+    it("supports multi-select manual book merge via bookshelf.book.merge with commandId propagation", async () => {
+      const sciFi = makeTagNode({ id: "t-merge-scifi", name: "SciFi" })
+      const keepBook = makeBook({ id: "b-keep", title: "Dune", updated_at: "2026-01-03T00:00:00.000Z" })
+      const splitBook = makeBook({ id: "b-split", title: "Dune (1)", updated_at: "2026-01-02T00:00:00.000Z" })
+      const library = new FakeLibrary()
+        .seedBooks([keepBook, splitBook])
+        .seedTags([sciFi])
+        .seedBindings(splitBook.id, [makeBookTag(sciFi.id)])
+      tauriTestHost.attachLibrary(library)
+
+      const { user } = renderWithProviders(<BookshelfHarness />)
+      await screen.findByRole("heading", { name: "Dune" })
+      await user.click(screen.getByRole("button", { name: 'Select "Dune"' }))
+      await user.click(screen.getByRole("heading", { name: "Dune (1)" }).closest("li")!)
+
+      const toolbar = screen.getByRole("toolbar", { name: "Selection actions" })
+      await user.click(within(toolbar).getByRole("button", { name: "Merge books…" }))
+
+      const mergeDialog = await screen.findByRole("alertdialog")
+      expect(within(mergeDialog).getByText("Merge duplicate books")).toBeInTheDocument()
+      const targetGroup = within(mergeDialog).getByRole("radiogroup", { name: "Select target book to keep" })
+      await user.click(within(targetGroup).getByRole("radio", { name: "Dune" }))
+
+      tauriTestHost.clearInvokeCalls()
+      await user.click(within(mergeDialog).getByRole("button", { name: "Merge into “Dune”" }))
+
+      await waitFor(() => {
+        expect(screen.queryByRole("heading", { name: "Dune (1)" })).not.toBeInTheDocument()
+      })
+      expect(screen.getByRole("heading", { name: "Dune" })).toBeInTheDocument()
+      const mergeCalls = tauriTestHost.invokeCalls("merge_books")
+      expect(mergeCalls.map((c) => c.args)).toEqual([
+        { input: { commandId: expect.any(String), sourceBookId: "b-split", targetBookId: "b-keep" } },
+      ])
+      const mergeCmdId = extractInvokeCommandId(mergeCalls[0]?.args)
+      expect(mergeCmdId).toBeTruthy()
+      expect(library.hasAppliedCommandId(mergeCmdId!)).toBe(true)
+      expect(library.getBookTags("b-keep")).toEqual([{ tag_id: "t-merge-scifi", value: null }])
     })
 
     it("supports Ctrl+A, Select all / Deselect all buttons, single delete, and batch shift-range delete", async () => {
@@ -548,6 +596,12 @@ describe("Bookshelf, Trash, and Import integration", () => {
       const { user } = renderWithProviders(<ArchivedBookList />)
 
       expect(await screen.findByText("Restorable Book")).toBeInTheDocument()
+      // local.archive.visibility_only_hint explains archiving only hides items from the main shelf
+      expect(
+        within(screen.getByRole("note")).getByText(
+          "Archiving only hides books from the main shelf without moving groups or deleting reading data."
+        )
+      ).toBeInTheDocument()
       expect(screen.getByText("Doomed Book")).toBeInTheDocument()
       expect(screen.getByText("Archived Group")).toBeInTheDocument()
       expect(screen.getByText(/Contains 3 books/)).toBeInTheDocument()
@@ -663,9 +717,9 @@ describe("Bookshelf, Trash, and Import integration", () => {
       library.seedArchive([leftover1, leftover2])
 
       const originalRestore = library.archivedBooksRestore
-      library.archivedBooksRestore = async (ids) => {
+      library.archivedBooksRestore = async (ids, commandId) => {
         const restorable = ids.filter((id) => id !== "arch-ghost")
-        await originalRestore(restorable)
+        await originalRestore(restorable, commandId)
         if (ids.includes("arch-ghost")) {
           library.dispatchCommandError({
             code: 2007,
@@ -676,6 +730,11 @@ describe("Bookshelf, Trash, and Import integration", () => {
       }
 
       await user.click(screen.getByRole("button", { name: "Restore selected" }))
+      expect(
+        extractInvokeCommandId(
+          tauriTestHost.invokeCalls("archived_books_restore")[0]?.args
+        )
+      ).toBeTruthy()
 
       // Paired shiro://error alert surfaces for the failed item while succeeded items are removed and unchecked
       expect(

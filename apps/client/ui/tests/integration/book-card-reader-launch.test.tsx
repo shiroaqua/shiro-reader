@@ -11,6 +11,7 @@ import {
 import type { ReaderDocumentInstance } from "@shiro/ui-shared/features/reader/contracts/engine"
 import { readerEngineRegistry } from "@shiro/ui-shared/features/reader/engine/engine-registry"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
+import { RESERVED_TEMP_NAME_PREFIX } from "@shiro/ui-shared/lib/types"
 import { makeBook } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
 import { tauriTestHost } from "../support/mock-tauri"
@@ -358,5 +359,38 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     } finally {
       window.matchMedia = prevMatchMedia
     }
+  })
+
+  it("blocks reserved prefix during inline book rename and attaches commandId on valid rename", async () => {
+    const book = makeBook({ id: "epub-rename", title: "Tea Book", book_type: "EPUB", page_count: 240 })
+    const library = new FakeLibrary().seedBooks([book])
+    const { user } = renderDesktopApp({ library })
+
+    const heading = await screen.findByRole("heading", { name: "Tea Book" })
+    fireEvent.contextMenu(heading.closest("li")!)
+    await user.click(await screen.findByRole("menuitem", { name: "Rename" }))
+
+    const input = screen.getByRole("textbox", { name: "Book title" })
+    await user.clear(input)
+    await user.type(input, `${RESERVED_TEMP_NAME_PREFIX}staging{Enter}`)
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      `Name cannot start with reserved prefix “${RESERVED_TEMP_NAME_PREFIX}”`
+    )
+    expect(tauriTestHost.invokeCalls("book_rename")).toHaveLength(0)
+    expect(library.getBooks()[0]?.title).toBe("Tea Book")
+
+    await user.clear(input)
+    await user.type(input, "Green Tea Book{Enter}")
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Green Tea Book" })).toBeInTheDocument()
+    })
+
+    const renameCalls = tauriTestHost.invokeCalls("book_rename")
+    expect(renameCalls).toHaveLength(1)
+    const args = renameCalls[0]?.args as { readonly commandId?: string; readonly id?: string; readonly title?: string }
+    expect(args).toEqual({ commandId: expect.any(String), id: book.id, title: "Green Tea Book" })
+    expect(args.commandId).toBeTruthy()
+    expect(args.commandId).not.toBe(book.id)
+    expect(library.hasAppliedCommandId(args.commandId!)).toBe(true)
   })
 })

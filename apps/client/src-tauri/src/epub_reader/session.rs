@@ -1,10 +1,13 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, RwLock,
         atomic::{AtomicU64, Ordering},
     },
 };
+
+use shiro_client_engine::{BookEvictionNotice, BookEvictionReason};
+use tracing::debug;
 
 use super::{EpubSessionId, MAX_OPEN_SESSIONS, byte_source::BookByteSource, zip_index::ZipIndex};
 
@@ -121,6 +124,38 @@ impl EpubSessionManager {
             .remove(&session_id);
     }
 
+    pub fn evict_notice(&self, notice: &BookEvictionNotice) {
+        let evicted_ids: HashSet<String> = std::iter::once(notice.book_ids.head())
+            .chain(notice.book_ids.tail().iter())
+            .map(|id| id.as_uuid().to_string())
+            .collect();
+
+        debug!(
+            reason = ?notice.reason,
+            book_count = evicted_ids.len(),
+            "evicting epub sessions from notice"
+        );
+
+        let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
+        match notice.reason {
+            BookEvictionReason::EffectivelyArchived
+            | BookEvictionReason::Deleted
+            | BookEvictionReason::UnsentCompacted
+            | BookEvictionReason::CasRejected
+            | BookEvictionReason::CheckpointRemoved => {
+                guard.eviction_epoch = guard.eviction_epoch.wrapping_add(1);
+                guard
+                    .sessions
+                    .retain(|_, session| !evicted_ids.contains(session.book_id.as_ref()));
+            }
+            BookEvictionReason::WorkspaceSwitched => {
+                guard.lifecycle_epoch = guard.lifecycle_epoch.wrapping_add(1);
+                guard.eviction_epoch = guard.eviction_epoch.wrapping_add(1);
+                guard.sessions.clear();
+            }
+        }
+    }
+
     pub fn evict_books(&self, book_ids: &[String]) {
         if book_ids.is_empty() {
             return;
@@ -208,6 +243,134 @@ mod tests {
                 .sessions
                 .len(),
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn evict_notice_releases_target_sessions_for_book_scoped_reasons() {
+        use shiro_domain::{BookId, NonEmptyVec};
+        use uuid::Uuid;
+
+        let manager = EpubSessionManager::new();
+        let (source, index) = empty_zip_index().await;
+
+        for reason in [
+            BookEvictionReason::EffectivelyArchived,
+            BookEvictionReason::Deleted,
+            BookEvictionReason::UnsentCompacted,
+            BookEvictionReason::CasRejected,
+            BookEvictionReason::CheckpointRemoved,
+        ] {
+            let target_id = BookId::from_uuid(Uuid::now_v7());
+            let survivor_id = BookId::from_uuid(Uuid::now_v7());
+            let target_key = target_id.as_uuid().to_string();
+            let survivor_key = survivor_id.as_uuid().to_string();
+
+            let token = manager.snapshot_token();
+            let target_session = manager
+                .try_insert(
+                    token,
+                    target_key.clone(),
+                    source.clone(),
+                    Arc::clone(&index),
+                )
+                .expect("insert target session");
+            let survivor_session = manager
+                .try_insert(
+                    token,
+                    survivor_key.clone(),
+                    source.clone(),
+                    Arc::clone(&index),
+                )
+                .expect("insert survivor session");
+
+            let before_evict = manager.snapshot_token();
+            let notice = BookEvictionNotice {
+                book_ids: NonEmptyVec::singleton(target_id),
+                reason,
+            };
+            manager.evict_notice(&notice);
+
+            assert!(
+                manager.get(target_session.session_id).is_none(),
+                "expected target session evicted for {reason:?}"
+            );
+            assert!(
+                manager.get(survivor_session.session_id).is_some(),
+                "expected unrelated session preserved for {reason:?}"
+            );
+            assert_eq!(
+                manager
+                    .try_insert(
+                        before_evict,
+                        target_key,
+                        source.clone(),
+                        Arc::clone(&index),
+                    )
+                    .err(),
+                Some(InsertSessionError::EvictionOccurred)
+            );
+            manager.remove(survivor_session.session_id);
+        }
+    }
+
+    #[tokio::test]
+    async fn evict_notice_handles_multi_book_and_workspace_switch() {
+        use shiro_domain::{BookId, NonEmptyVec};
+        use uuid::Uuid;
+
+        let manager = EpubSessionManager::new();
+        let (source, index) = empty_zip_index().await;
+
+        let id1 = BookId::from_uuid(Uuid::now_v7());
+        let id2 = BookId::from_uuid(Uuid::now_v7());
+        let id3 = BookId::from_uuid(Uuid::now_v7());
+
+        let token = manager.snapshot_token();
+        let s1 = manager
+            .try_insert(
+                token,
+                id1.as_uuid().to_string(),
+                source.clone(),
+                Arc::clone(&index),
+            )
+            .expect("insert s1");
+        let s2 = manager
+            .try_insert(
+                token,
+                id2.as_uuid().to_string(),
+                source.clone(),
+                Arc::clone(&index),
+            )
+            .expect("insert s2");
+        let s3 = manager
+            .try_insert(
+                token,
+                id3.as_uuid().to_string(),
+                source.clone(),
+                Arc::clone(&index),
+            )
+            .expect("insert s3");
+
+        manager.evict_notice(&BookEvictionNotice {
+            book_ids: NonEmptyVec::new(id1, vec![id2]),
+            reason: BookEvictionReason::CheckpointRemoved,
+        });
+        assert!(manager.get(s1.session_id).is_none());
+        assert!(manager.get(s2.session_id).is_none());
+        assert!(manager.get(s3.session_id).is_some());
+
+        let before_switch = manager.snapshot_token();
+        manager.evict_notice(&BookEvictionNotice {
+            book_ids: NonEmptyVec::singleton(id3),
+            reason: BookEvictionReason::WorkspaceSwitched,
+        });
+        assert!(manager.get(s3.session_id).is_none());
+        assert_eq!(
+            manager
+                .try_insert(before_switch, id3.as_uuid().to_string(), source, index)
+                .err(),
+            Some(InsertSessionError::LifecycleChanged)
         );
     }
 }

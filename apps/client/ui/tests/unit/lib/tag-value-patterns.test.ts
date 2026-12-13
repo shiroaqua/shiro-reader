@@ -3,15 +3,22 @@ import { describe, expect, it } from "vitest"
 import { enLocal } from "@shiro/ui-shared/lib/locales/en/local"
 import {
   LANGUAGE_OPTIONS,
+  PRESET_TAG_VALUE_REGEXES,
   VALUE_TYPES,
+  inferTagValueType,
   isValidTagName,
   isValueValid,
+  presetTagValueRule,
+  tagHasValue,
   valueTypeLabelKey,
   type ValueType,
 } from "@shiro/ui-shared/lib/tag-value-patterns"
-import type { TagTreeNode } from "@shiro/ui-shared/lib/types"
+import {
+  RESERVED_TEMP_NAME_PREFIX,
+  type TagTreeNode,
+  type TagValueRule,
+} from "@shiro/ui-shared/lib/types"
 import { getRegionSnapshot, subscribeRegion } from "@shiro/ui-shared/region"
-import { PRESET_TAG_VALUE_REGEXES } from "../../support/builders"
 import { FakeLibrary } from "../../support/fake-library"
 import { tauriTestHost } from "../../support/mock-tauri"
 
@@ -33,29 +40,63 @@ function findTagInSnapshot(id: string): TagTreeNode {
   return found
 }
 
+function requireTagValueRule(tag: TagTreeNode): TagValueRule {
+  if (!tag.value_rule) {
+    throw new Error(`Expected tag ${tag.id} to carry value_rule`)
+  }
+  return tag.value_rule
+}
+
 describe("tag-value-patterns", () => {
-  it("populates backend preset regexes via tagDefine and ships all 185 unique ISO language options", async () => {
+  it("persists preset TagValueRule via tagDefine, infers preset types, and ships all 185 unique ISO language options", async () => {
     expect(LANGUAGE_OPTIONS).toHaveLength(185)
     const codes = LANGUAGE_OPTIONS.map(({ code }) => code)
     expect(new Set(codes).size).toBe(185)
     expect(codes.slice(0, 4)).toEqual(["zh-Hans", "zh-Hant", "en", "ja"])
+
+    expect(presetTagValueRule("none")).toEqual({ kind: "flag_only" })
+    expect(presetTagValueRule("text")).toEqual({ kind: "free_text" })
+    expect(
+      inferTagValueType({ kind: "regex_constrained", pattern: "^[A-Z]{3}$" })
+    ).toBe("text")
+    expect(tagHasValue({ value_rule: { kind: "flag_only" } })).toBe(false)
+    expect(tagHasValue({ value_rule: { kind: "free_text" } })).toBe(true)
+    expect(
+      tagHasValue({
+        value_rule: { kind: "regex_constrained", pattern: "^[0-9]+$" },
+      })
+    ).toBe(true)
 
     const library = new FakeLibrary()
     const unsubscribe = await subscribeTagTree(library)
     try {
       for (const type of VALUE_TYPES) {
         expect(enLocal[valueTypeLabelKey(type)].trim().length).toBeGreaterThan(0)
+        const expectedRule = presetTagValueRule(type)
         const id = crypto.randomUUID()
         const result = await library.tagDefine({
           id,
           name: `preset.${type.replace("_", ".")}`,
           parent_id: null,
           color: "#75a9cc",
-          value_type: type,
+          value_rule: expectedRule,
         })
         expect(result).toBeUndefined()
         const created = findTagInSnapshot(id)
-        expect(created.value_regex).toBe(PRESET_TAG_VALUE_REGEXES[type])
+        const storedRule = requireTagValueRule(created)
+        expect(storedRule).toEqual(expectedRule)
+        expect(inferTagValueType(storedRule)).toBe(type)
+        expect(tagHasValue(created)).toBe(type !== "none")
+        if (type === "none") {
+          expect(storedRule).toEqual({ kind: "flag_only" })
+        } else if (type === "text") {
+          expect(storedRule).toEqual({ kind: "free_text" })
+        } else {
+          expect(storedRule).toEqual({
+            kind: "regex_constrained",
+            pattern: PRESET_TAG_VALUE_REGEXES[type],
+          })
+        }
       }
     } finally {
       unsubscribe()
@@ -67,6 +108,19 @@ describe("tag-value-patterns", () => {
       ["Author", true],
       ["tag.custom", true],
       ["科幻2026", true],
+      ["Fiction (1)", true],
+      ["Fiction (2)", true],
+      ["科幻2026 (42)", true],
+      ["tag.custom (18446744073709551615)", true],
+      ["Fiction (0)", false],
+      ["Fiction (01)", false],
+      ["Fiction (18446744073709551616)", false],
+      ["Fiction  (1)", false],
+      ["Fiction(1)", false],
+      ["Fiction (1) ", false],
+      [`${RESERVED_TEMP_NAME_PREFIX}abc`, false],
+      [RESERVED_TEMP_NAME_PREFIX, false],
+      [`${RESERVED_TEMP_NAME_PREFIX}1 (1)`, false],
       ["with space", false],
       ["with-dash", false],
       ["tag_underscore", false],
@@ -81,7 +135,7 @@ describe("tag-value-patterns", () => {
     it("validates preset patterns across all TagValueTypes", async () => {
       const library = new FakeLibrary()
       const unsubscribe = await subscribeTagTree(library)
-      const rules = new Map<ValueType, TagTreeNode>()
+      const rules = new Map<ValueType, TagValueRule>()
       try {
         for (const type of VALUE_TYPES) {
           const id = crypto.randomUUID()
@@ -90,9 +144,9 @@ describe("tag-value-patterns", () => {
             name: `rule.${type.replace("_", ".")}`,
             parent_id: null,
             color: "#75a9cc",
-            value_type: type,
+            value_rule: presetTagValueRule(type),
           })
-          rules.set(type, findTagInSnapshot(id))
+          rules.set(type, requireTagValueRule(findTagInSnapshot(id)))
         }
 
         const cases: [ValueType, string, boolean][] = [
@@ -146,9 +200,9 @@ describe("tag-value-patterns", () => {
           name: "PublishedDate",
           parent_id: null,
           color: "#75a9cc",
-          value_type: "date",
+          value_rule: presetTagValueRule("date"),
         })
-        const dateRule = findTagInSnapshot(id)
+        const dateRule = requireTagValueRule(findTagInSnapshot(id))
 
         const cases: [string, boolean][] = [
           ["2024-02-29", true],
@@ -183,9 +237,9 @@ describe("tag-value-patterns", () => {
           name: "Code",
           parent_id: null,
           color: "#75a9cc",
-          value_type: "issn_isbn",
+          value_rule: presetTagValueRule("issn_isbn"),
         })
-        const codeRule = findTagInSnapshot(id)
+        const codeRule = requireTagValueRule(findTagInSnapshot(id))
 
         const cases: [string, boolean][] = [
           ["978-0-306-40615-7", true],
@@ -224,10 +278,26 @@ describe("tag-value-patterns", () => {
       }
     })
 
-    it("falls back gracefully when server supplies JS-unsupported regex syntax", () => {
-      const unsupportedSyntaxRule = {
-        value_type: "text" as const,
-        value_regex: "(?invalid",
+    it("validates direct TagValueRule variants including custom regex and JS-unsupported regex fallback", () => {
+      const flagOnlyRule: TagValueRule = { kind: "flag_only" }
+      expect(isValueValid(flagOnlyRule, "")).toBe(true)
+      expect(isValueValid(flagOnlyRule, "unexpected")).toBe(false)
+
+      const freeTextRule: TagValueRule = { kind: "free_text" }
+      expect(isValueValid(freeTextRule, "non-empty")).toBe(true)
+      expect(isValueValid(freeTextRule, "")).toBe(false)
+
+      const customRegexRule: TagValueRule = {
+        kind: "regex_constrained",
+        pattern: "^[A-Z]{2}-[0-9]{3}$",
+      }
+      expect(isValueValid(customRegexRule, "AB-123")).toBe(true)
+      expect(isValueValid(customRegexRule, "ab-123")).toBe(false)
+      expect(isValueValid(customRegexRule, "")).toBe(false)
+
+      const unsupportedSyntaxRule: TagValueRule = {
+        kind: "regex_constrained",
+        pattern: "(?invalid",
       }
       expect(isValueValid(unsupportedSyntaxRule, "non-empty")).toBe(true)
       expect(isValueValid(unsupportedSyntaxRule, "")).toBe(false)

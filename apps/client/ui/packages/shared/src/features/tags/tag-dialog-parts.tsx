@@ -30,16 +30,21 @@ import {
 } from "@shiro/ui-shared/components/ui/label"
 import { NativeSelect } from "@shiro/ui-shared/components/ui/native-select"
 import { createCommandId } from "@shiro/ui-shared/lib/command-id"
-import { useTranslation } from "@shiro/ui-shared/lib/i18n"
+import { translateTagName, useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { collectBranchIds, collectSubtreeIds } from "@shiro/ui-shared/lib/tag-tree"
 import { filterTagTree } from "@shiro/ui-shared/lib/tag-filter"
 import {
   VALUE_TYPES,
   isValidTagName,
+  presetTagValueRule,
   valueTypeLabelKey,
   type ValueType,
 } from "@shiro/ui-shared/lib/tag-value-patterns"
-import type { TagDefinitionInput, TagTreeNode } from "@shiro/ui-shared/lib/types"
+import {
+  RESERVED_TEMP_NAME_PREFIX,
+  type TagDefinitionInput,
+  type TagTreeNode,
+} from "@shiro/ui-shared/lib/types"
 import { useLibraryRegion } from "@shiro/ui-shared/region"
 import { cn } from "cn"
 import {
@@ -391,23 +396,25 @@ export function CreateTagDialog({
   onStage?: ((definition: TagDefinitionInput) => void) | undefined
   onCreated?: ((tagId: string, definition: TagDefinitionInput) => void) | undefined
 }) {
-  const { t } = useTranslation()
+  const { locale, t } = useTranslation()
   const [name, setName] = useState("")
   const [valueType, setValueType] = useState<ValueType>("none")
   const [color, setColor] = useState(DEFAULT_TAG_COLOR)
   const [isCreating, setIsCreating] = useState(false)
   const trimmedName = name.trim()
+  const isReservedPrefix = trimmedName.startsWith(RESERVED_TEMP_NAME_PREFIX)
   const isNameInvalid = trimmedName !== "" && !isValidTagName(trimmedName)
   const canSubmit = trimmedName !== "" && !isNameInvalid && !isCreating
 
   const submit = async () => {
     if (!canSubmit) return
+    const tagId = createCommandId()
     const definition: TagDefinitionInput = {
-      id: createCommandId(),
+      id: tagId,
       name: trimmedName,
       parent_id: parentId,
       color,
-      value_type: valueType,
+      value_rule: presetTagValueRule(valueType),
     }
     if (onStage) {
       onStage(definition)
@@ -416,8 +423,9 @@ export function CreateTagDialog({
     }
     setIsCreating(true)
     try {
-      await library.tag.define(definition)
-      onCreated?.(definition.id, definition)
+      const commandId = createCommandId()
+      await library.tag.define(definition, commandId)
+      onCreated?.(tagId, definition)
       onClose()
     } catch {
       // Error notification handled by global shiro://error stream.
@@ -459,7 +467,12 @@ export function CreateTagDialog({
             />
             {isNameInvalid && (
               <span className="text-xs font-normal text-destructive">
-                {t("local.tag.name_format")}
+                {isReservedPrefix
+                  ? translateTagName(
+                      "tags.validation.reserved_prefix",
+                      locale
+                    ).replace("{prefix}", RESERVED_TEMP_NAME_PREFIX)
+                  : t("local.tag.name_format")}
               </span>
             )}
           </Label>
@@ -488,11 +501,11 @@ export function CreateTagDialog({
           </Field>
           <Field>
             <span className="text-sm font-medium">
-              {t("local.tag.value_type")}
+              {t("local.tag.value")}
             </span>
             <NativeSelect
               value={valueType}
-              aria-label={t("local.tag.value_type")}
+              aria-label={t("local.tag.value")}
               disabled={isCreating}
               onChange={(event) =>
                 setValueType(event.target.value as ValueType)
@@ -504,7 +517,9 @@ export function CreateTagDialog({
                 </option>
               ))}
             </NativeSelect>
-            <FieldDescription>{t("local.tag.allows_value_hint")}</FieldDescription>
+            <FieldDescription>
+              {translateTagName("tags.rule.immutable_hint", locale)}
+            </FieldDescription>
           </Field>
         </div>
         <DialogFooter>

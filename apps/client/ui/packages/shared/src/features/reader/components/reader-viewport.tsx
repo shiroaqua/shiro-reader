@@ -11,6 +11,7 @@ import { AlertCircle, RotateCcw } from "lucide-react"
 import {
   BOOK_FILE_ERROR_CODES,
   READER_ERROR_CODES,
+  readerBridge,
 } from "@shiro/ui-shared/api/reader-bridge"
 import {
   CommandError,
@@ -20,13 +21,30 @@ import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
 import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
 import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import {
   useTranslation,
   type LocalTranslationKey,
 } from "@shiro/ui-shared/lib/i18n"
+import type {
+  PageTurnDirection,
+  ReaderRenderMode,
+  TelemetryEpubPointTarget,
+  TelemetryEventInput,
+  TelemetryNavigationLocator,
+  TelemetryPayload,
+  TelemetryPdfDestination,
+  UUID,
+} from "@shiro/ui-shared/lib/types"
 import { cn } from "cn"
 import { useBookAnnotations } from "../annotations/book-annotation-store"
-import { isSameRelocationPosition } from "../annotations/locators"
+import {
+  aggregateOverlappingSpansByStyle,
+  highlightAppearancesEqual,
+  highlightLocatorsEqual,
+  isSameRelocationPosition,
+  normalizeEpubHrefKey,
+} from "../annotations/locators"
 import type { HighlightItem } from "../contracts/annotations"
 import type {
   ActiveHighlightTapPayload,
@@ -74,6 +92,169 @@ interface TappedHighlightSession {
   readonly initialHighlight: HighlightItem
 }
 
+const PROGRESS_TELEMETRY_DEBOUNCE_MS = 1000
+const NAVIGATION_HINT_TTL_MS = 2000
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0
+  return Math.min(1, Math.max(0, value))
+}
+
+function nextMonotonicMs(lastRef: { current: number }): number {
+  const raw =
+    typeof performance !== "undefined" && Number.isFinite(performance.now())
+      ? Math.round(performance.now())
+      : Date.now()
+  const clamped = Math.max(0, raw)
+  const next = Math.max(lastRef.current, clamped)
+  lastRef.current = next
+  return next
+}
+
+function resolveTelemetryRenderMode(
+  snapshot: RelocationSnapshot,
+  instance: ReaderDocumentInstance | null,
+  style: CompiledReaderStyle
+): ReaderRenderMode {
+  if (
+    snapshot.locator.kind === "pdf" ||
+    instance?.metadata.isFixedLayout === true
+  ) {
+    return "fixed_page"
+  }
+  return style.paginatorAttributes.flow === "scrolled"
+    ? "continuous_scroll"
+    : "paginated"
+}
+
+function toTelemetryNavigationLocator(
+  snapshot: RelocationSnapshot
+): TelemetryNavigationLocator | null {
+  const { locator } = snapshot
+  if (locator.kind === "pdf") {
+    let destination: TelemetryPdfDestination
+    if (locator.target.kind === "page_only") {
+      destination = { kind: "page_only", page_index: locator.page_index }
+    } else if (locator.target.kind === "fit_page") {
+      destination = { kind: "fit_page", page_index: locator.page_index }
+    } else if (locator.target.kind === "fit_h") {
+      destination = {
+        kind: "fit_h",
+        page_index: locator.page_index,
+        top: locator.target.top ?? null,
+      }
+    } else {
+      destination = {
+        kind: "xyz",
+        page_index: locator.page_index,
+        left: locator.target.left ?? null,
+        top: locator.target.top ?? null,
+        zoom: locator.target.zoom ?? null,
+      }
+    }
+    return { format: "pdf", destination }
+  }
+
+  const resourcePath = normalizeEpubHrefKey(locator.href)
+  if (!resourcePath) return null
+  const fragment =
+    locator.target.kind === "fragment"
+      ? locator.target.fragment.trim() || null
+      : null
+  const target: TelemetryEpubPointTarget =
+    locator.target.kind === "cfi" && locator.target.cfi.trim().length > 0
+      ? { kind: "cfi", value: locator.target.cfi.trim() }
+      : { kind: "unit_offset", value: clamp01(snapshot.unitOffset ?? 0) }
+  return {
+    format: "epub",
+    resource_path: resourcePath,
+    fragment,
+    target,
+  }
+}
+
+function buildProgressSamplePayload(
+  snapshot: RelocationSnapshot,
+  renderMode: ReaderRenderMode,
+  isClosingFlush: boolean
+): TelemetryPayload | null {
+  const locator = toTelemetryNavigationLocator(snapshot)
+  if (!locator) return null
+  return {
+    stream: "progress_sample",
+    data: {
+      locator,
+      chapter_index:
+        Number.isInteger(snapshot.sectionIndex) && snapshot.sectionIndex >= 0
+          ? snapshot.sectionIndex
+          : null,
+      progression: clamp01(snapshot.fraction),
+      visible_start_offset:
+        snapshot.unitOffset !== undefined && Number.isFinite(snapshot.unitOffset)
+          ? clamp01(snapshot.unitOffset)
+          : null,
+      visible_end_offset: null,
+      render_mode: renderMode,
+      is_closing_flush: isClosingFlush,
+    },
+  }
+}
+
+function classifyPageTurn(
+  prev: RelocationSnapshot,
+  next: RelocationSnapshot,
+  hint: PageTurnDirection | null
+): { readonly direction: PageTurnDirection; readonly page_delta: number } {
+  const pageDeltaFromStats =
+    prev.pageStats && next.pageStats
+      ? Math.abs(next.pageStats.current - prev.pageStats.current)
+      : null
+  const sectionDelta = Math.abs(next.sectionIndex - prev.sectionIndex)
+  const fractionDelta = Math.abs(next.fraction - prev.fraction)
+
+  const page_delta = Math.max(
+    1,
+    pageDeltaFromStats !== null && pageDeltaFromStats > 0
+      ? pageDeltaFromStats
+      : sectionDelta > 0
+        ? sectionDelta
+        : 1
+  )
+
+  const isLargeJump =
+    hint === "jump" ||
+    sectionDelta > 1 ||
+    fractionDelta >= 0.05 ||
+    (pageDeltaFromStats !== null && pageDeltaFromStats > 2)
+
+  if (isLargeJump) {
+    return { direction: "jump", page_delta }
+  }
+
+  let signedDelta = 0
+  if (
+    prev.pageStats &&
+    next.pageStats &&
+    next.pageStats.current !== prev.pageStats.current
+  ) {
+    signedDelta = next.pageStats.current - prev.pageStats.current
+  } else if (next.sectionIndex !== prev.sectionIndex) {
+    signedDelta = next.sectionIndex - prev.sectionIndex
+  } else if (next.fraction !== prev.fraction) {
+    signedDelta = next.fraction - prev.fraction
+  } else if (
+    prev.unitOffset !== undefined &&
+    next.unitOffset !== undefined &&
+    next.unitOffset !== prev.unitOffset
+  ) {
+    signedDelta = next.unitOffset - prev.unitOffset
+  }
+
+  if (signedDelta > 0) return { direction: "forward", page_delta }
+  if (signedDelta < 0) return { direction: "backward", page_delta }
+  return { direction: hint ?? "forward", page_delta }
+}
+
 export const READER_COMMAND_ERROR_BY_CODE: Readonly<
   Record<number, LocalTranslationKey>
 > = {
@@ -93,6 +274,14 @@ export const READER_COMMAND_ERROR_BY_CODE: Readonly<
   [READER_ERROR_CODES.FONT_NOT_FOUND]: "local.reader.error.font_not_found",
 }
 
+// Fallback reader-UI copy for v21 CAS / asset-availability error codes (4001..4199 in catalog.rs).
+const READER_CAS_ERROR_BY_CODE: Readonly<Record<number, LocalTranslationKey>> = {
+  4002: "local.reader.error.book_file_not_found", // sync.adjudication.asset_not_in_cas
+  4105: "local.reader.error.corrupted_epub", // cas.corrupt_book
+  4106: "local.reader.error.book_file_not_found", // cas.policy_rejected
+  4107: "local.reader.error.open_failed", // cas.sandbox_timeout
+}
+
 export const READER_COMMAND_ERROR_BY_KEY: Readonly<
   Record<string, LocalTranslationKey>
 > = {
@@ -107,6 +296,75 @@ export const READER_COMMAND_ERROR_BY_KEY: Readonly<
   "client.reader.invalid_font_file": "local.reader.error.invalid_font_file",
   "client.reader.font_too_large": "local.reader.error.font_too_large",
   "client.reader.font_not_found": "local.reader.error.font_not_found",
+  "sync.adjudication.asset_not_in_cas":
+    "local.reader.error.book_file_not_found",
+  "cas.corrupt_book": "local.reader.error.corrupted_epub",
+  "cas.policy_rejected": "local.reader.error.book_file_not_found",
+  "cas.sandbox_timeout": "local.reader.error.open_failed",
+  "cas.blob.not_found": "local.reader.error.book_file_not_found",
+  "cas.object.not_found": "local.reader.error.book_file_not_found",
+  "cas.not_found": "local.reader.error.book_file_not_found",
+  "cas.missing": "local.reader.error.book_file_not_found",
+  "cas.rejected": "local.reader.error.book_file_not_found",
+  "cas.corrupted": "local.reader.error.corrupted_epub",
+  "cas.hash_mismatch": "local.reader.error.corrupted_epub",
+  "cas.entry_too_large": "local.reader.error.entry_too_large",
+  "cas.read_limit_exceeded": "local.reader.error.entry_too_large",
+  "cas.container.entry_not_found": "local.reader.error.entry_not_found",
+  "cas.container.corrupted": "local.reader.error.corrupted_epub",
+  "cas.container.entry_too_large": "local.reader.error.entry_too_large",
+  "cas.container.unsupported_format": "local.reader.error.unsupported_format",
+}
+
+function resolveCasErrorKey(key: string): LocalTranslationKey {
+  if (
+    key.includes("too_large") ||
+    key.includes("limit") ||
+    key.includes("bound")
+  ) {
+    return "local.reader.error.entry_too_large"
+  }
+  if (key.includes("entry_not_found")) {
+    return "local.reader.error.entry_not_found"
+  }
+  if (key.includes("unsupported")) {
+    return "local.reader.error.unsupported_format"
+  }
+  if (
+    key.includes("corrupt") ||
+    key.includes("hash") ||
+    key.includes("checksum") ||
+    key.includes("integrity")
+  ) {
+    return "local.reader.error.corrupted_epub"
+  }
+  return "local.reader.error.book_file_not_found"
+}
+
+function resolveReaderCommandErrorKey(
+  code: number,
+  key: string
+): LocalTranslationKey | undefined {
+  if (code < 4001 || code > 4199) {
+    const legacyMapped =
+      READER_COMMAND_ERROR_BY_CODE[code] ?? READER_COMMAND_ERROR_BY_KEY[key]
+    if (legacyMapped) return legacyMapped
+  } else {
+    const byKey = READER_COMMAND_ERROR_BY_KEY[key]
+    if (byKey) return byKey
+    if (key.startsWith("cas.")) {
+      return resolveCasErrorKey(key)
+    }
+    const byCode = READER_CAS_ERROR_BY_CODE[code]
+    if (byCode) return byCode
+    return code < 4100
+      ? "local.reader.error.book_file_not_found"
+      : "local.reader.error.corrupted_epub"
+  }
+  if (key.startsWith("cas.")) {
+    return resolveCasErrorKey(key)
+  }
+  return undefined
 }
 
 export function resolveReaderOpenErrorMessage(
@@ -120,9 +378,7 @@ export function resolveReaderOpenErrorMessage(
         ? err
         : null
   if (payload !== null) {
-    const mappedKey =
-      READER_COMMAND_ERROR_BY_CODE[payload.code] ??
-      READER_COMMAND_ERROR_BY_KEY[payload.key]
+    const mappedKey = resolveReaderCommandErrorKey(payload.code, payload.key)
     return t(mappedKey ?? "local.reader.error.open_failed")
   }
   if (err instanceof UnsupportedFormatError) {
@@ -248,15 +504,28 @@ export function ReaderViewport({
   }, [])
 
   const annotations = useBookAnnotations(bookId)
-  const matchedTappedHighlight = useMemo(
-    () =>
-      activeHighlightTap
-        ? annotations.highlights.find(
-            (item) => item.id === activeHighlightTap.highlightId
-          ) ?? null
-        : null,
-    [annotations.highlights, activeHighlightTap]
+  const aggregatedHighlights = useMemo(
+    () => aggregateOverlappingSpansByStyle(annotations.highlights),
+    [annotations.highlights]
   )
+  const matchedTappedHighlight = useMemo(() => {
+    if (!activeHighlightTap) return null
+    const directMatch = aggregatedHighlights.find(
+      (item) => item.id === activeHighlightTap.highlightId
+    )
+    if (directMatch) return directMatch
+    const rawMatch = annotations.highlights.find(
+      (item) => item.id === activeHighlightTap.highlightId
+    )
+    if (!rawMatch) return null
+    return (
+      aggregatedHighlights.find(
+        (item) =>
+          highlightLocatorsEqual(item.locator, rawMatch.locator) &&
+          highlightAppearancesEqual(item.appearance, rawMatch.appearance)
+      ) ?? rawMatch
+    )
+  }, [aggregatedHighlights, annotations.highlights, activeHighlightTap])
 
   if (activeHighlightTap === null && tappedHighlightSession !== null) {
     setTappedHighlightSession(null)
@@ -306,6 +575,44 @@ export function ReaderViewport({
   const latestRelocationRef = useRef<RelocationSnapshot | null>(null)
   const suppressNextTapRef = useRef(false)
   const selectionRegistryRef = useRef(selectionRegistry)
+  const lastTelemetryMsRef = useRef<number>(0)
+  const pendingNavigationHintRef = useRef<{
+    readonly direction: PageTurnDirection
+    readonly expiresAt: number
+  } | null>(null)
+  const progressTelemetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  )
+  const pendingProgressSampleRef = useRef<RelocationSnapshot | null>(null)
+  const setNavigationHint = useCallback((direction: PageTurnDirection) => {
+    pendingNavigationHintRef.current = {
+      direction,
+      expiresAt: Date.now() + NAVIGATION_HINT_TTL_MS,
+    }
+  }, [])
+  const consumeNavigationHint = useCallback((): PageTurnDirection | null => {
+    const entry = pendingNavigationHintRef.current
+    pendingNavigationHintRef.current = null
+    if (!entry || Date.now() > entry.expiresAt) return null
+    return entry.direction
+  }, [])
+  const emitTelemetry = useCallback(
+    (sessionId: UUID, payload: TelemetryPayload) => {
+      const input: TelemetryEventInput = {
+        bookId,
+        sessionId,
+        monotonicMs: nextMonotonicMs(lastTelemetryMsRef),
+        payload,
+      }
+      const pending = readerBridge.readerRecordTelemetry?.(input)
+      if (pending !== undefined) {
+        void Promise.resolve(pending).catch(() => {
+          // Objective telemetry is strictly best-effort and must not disrupt reading.
+        })
+      }
+    },
+    [bookId]
+  )
   const callbacksRef = useRef({
     onDocumentSurfaceChange,
     onInstanceReady,
@@ -403,8 +710,45 @@ export function ReaderViewport({
     if (!container) return
 
     const abortController = new AbortController()
+    const telemetrySessionId = createCommandId()
     let activeInstance: ReaderDocumentInstance | null = null
+    let sessionOpened = false
     let disposed = false
+
+    const flushProgressSample = (
+      snapshot: RelocationSnapshot,
+      docInstance: ReaderDocumentInstance | null,
+      isClosingFlush: boolean
+    ) => {
+      const renderMode = resolveTelemetryRenderMode(
+        snapshot,
+        docInstance,
+        latestStyleRef.current
+      )
+      const payload = buildProgressSamplePayload(
+        snapshot,
+        renderMode,
+        isClosingFlush
+      )
+      if (payload !== null) {
+        emitTelemetry(telemetrySessionId, payload)
+      }
+    }
+
+    const scheduleProgressSample = (snapshot: RelocationSnapshot) => {
+      pendingProgressSampleRef.current = snapshot
+      if (progressTelemetryTimerRef.current !== null) {
+        clearTimeout(progressTelemetryTimerRef.current)
+      }
+      progressTelemetryTimerRef.current = setTimeout(() => {
+        progressTelemetryTimerRef.current = null
+        const pending = pendingProgressSampleRef.current
+        pendingProgressSampleRef.current = null
+        if (!disposed && pending !== null) {
+          flushProgressSample(pending, activeInstance, false)
+        }
+      }, PROGRESS_TELEMETRY_DEBOUNCE_MS)
+    }
 
     setIsLoading(true)
     setOpenError(null)
@@ -437,7 +781,22 @@ export function ReaderViewport({
         events: {
           onRelocate: (snapshot) => {
             if (disposed) return
+            const prevRelocation = latestRelocationRef.current
             latestRelocationRef.current = snapshot
+            scheduleProgressSample(snapshot)
+            if (
+              prevRelocation !== null &&
+              !isSameRelocationPosition(prevRelocation, snapshot)
+            ) {
+              const hint = consumeNavigationHint()
+              const detail = classifyPageTurn(prevRelocation, snapshot, hint)
+              emitTelemetry(telemetrySessionId, {
+                stream: "interaction_event",
+                data: { kind: { event: "page_turn", detail } },
+              })
+            } else {
+              pendingNavigationHintRef.current = null
+            }
             if (activeHighlightTapRef.current !== null) {
               if (highlightTapRelocationRef.current === null) {
                 highlightTapRelocationRef.current = snapshot
@@ -502,8 +861,10 @@ export function ReaderViewport({
               tapZonesEnabledRef.current
             )
             if (command === "go_left") {
+              setNavigationHint("backward")
               void activeInstance.goLeft()
             } else if (command === "go_right") {
+              setNavigationHint("forward")
               void activeInstance.goRight()
             } else if (command === "toggle_chrome") {
               callbacksRef.current.onToggleChrome?.()
@@ -520,6 +881,7 @@ export function ReaderViewport({
           },
           onInternalLink: (href, before) => {
             if (disposed) return
+            setNavigationHint("jump")
             setActiveFootnote(null)
             setActiveHighlightTap(null)
             callbacksRef.current.onInternalLink?.(href, before)
@@ -536,21 +898,33 @@ export function ReaderViewport({
             if (res.outcome === "dismiss") {
               ctx.clearSelection()
             }
+            if (!disposed) {
+              emitTelemetry(telemetrySessionId, {
+                stream: "interaction_event",
+                data: { kind: { event: "text_copy" } },
+              })
+            }
           },
           onKeyCommand: (event) => {
             if (disposed || !activeInstance) return
             const cmd = resolveReaderKeyCommand(event)
             if (cmd === "go_left") {
+              setNavigationHint("backward")
               void activeInstance.goLeft()
             } else if (cmd === "go_right") {
+              setNavigationHint("forward")
               void activeInstance.goRight()
             } else if (cmd === "go_prev") {
+              setNavigationHint("backward")
               void activeInstance.goPrev()
             } else if (cmd === "go_next") {
+              setNavigationHint("forward")
               void activeInstance.goNext()
             } else if (cmd === "go_start") {
+              setNavigationHint("jump")
               void activeInstance.goToFraction(0)
             } else if (cmd === "go_end") {
+              setNavigationHint("jump")
               void activeInstance.goToFraction(1)
             } else if (cmd === "escape" && selectionRef.current) {
               activeInstance.clearSelection()
@@ -575,10 +949,15 @@ export function ReaderViewport({
           return
         }
         activeInstance = opened
+        sessionOpened = true
         instanceRef.current = opened
         opened.applyStyle(latestStyleRef.current)
         setInstance(opened)
         setIsLoading(false)
+        emitTelemetry(telemetrySessionId, {
+          stream: "interaction_event",
+          data: { kind: { event: "session_open" } },
+        })
         callbacksRef.current.onInstanceReady?.(opened)
       })
       .catch((err: unknown) => {
@@ -609,7 +988,24 @@ export function ReaderViewport({
     return () => {
       disposed = true
       abortController.abort()
+      if (progressTelemetryTimerRef.current !== null) {
+        clearTimeout(progressTelemetryTimerRef.current)
+        progressTelemetryTimerRef.current = null
+      }
+      const closingSnapshot =
+        pendingProgressSampleRef.current ?? latestRelocationRef.current
+      pendingProgressSampleRef.current = null
+      pendingNavigationHintRef.current = null
       const current = activeInstance
+      if (sessionOpened) {
+        if (closingSnapshot !== null) {
+          flushProgressSample(closingSnapshot, current, true)
+        }
+        emitTelemetry(telemetrySessionId, {
+          stream: "interaction_event",
+          data: { kind: { event: "session_close" } },
+        })
+      }
       activeInstance = null
       instanceRef.current = null
       setInstance(null)
@@ -639,6 +1035,9 @@ export function ReaderViewport({
     manageSessionLifecycleInFrontend,
     keepBackendSessionOnUnmount,
     openAttempt,
+    consumeNavigationHint,
+    emitTelemetry,
+    setNavigationHint,
   ])
 
   useEffect(() => {
@@ -723,6 +1122,7 @@ export function ReaderViewport({
       data-reader-root=""
       data-reader-surface={compiledStyle.surface}
       data-dark-surface={effectiveSurface.isDarkSurface ? "true" : "false"}
+      data-visible-highlight-count={aggregatedHighlights.length}
       style={rootStyle}
       className={cn(
         "relative flex h-full w-full min-h-0 min-w-0 flex-1 overflow-hidden select-none",
@@ -801,6 +1201,7 @@ export function ReaderViewport({
         onClose={() => setActiveFootnote(null)}
         onJumpToSource={(footnote) => {
           setActiveFootnote(null)
+          setNavigationHint("jump")
           callbacksRef.current.onInternalLink?.(footnote.href, relocation)
           if (footnote.locator && instanceRef.current) {
             void instanceRef.current.goToLocator(footnote.locator)
@@ -821,6 +1222,7 @@ export function ReaderViewport({
           const fragment = hashIdx >= 0 ? href.slice(hashIdx + 1) : ""
           const active = instanceRef.current
           if (active && pathPart) {
+            setNavigationHint("jump")
             void active.goToLocator({
               kind: "epub",
               spine_index: null,

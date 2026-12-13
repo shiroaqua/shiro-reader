@@ -7,7 +7,10 @@ import type {
   Book,
   BookDetail,
   BookTagIndexEntry,
+  ConflictInboxItem,
+  CrossDeviceProgressPrompt,
   GroupTreeNode,
+  SyncStatusSnapshot,
   TagTreeNode,
 } from "@shiro/ui-shared/lib/types"
 
@@ -198,3 +201,26 @@ export function isKeyedRegion(
     region.kind === "book_highlights"
   )
 }
+
+export interface CasTransferProgressSnapshot {
+  readonly totalPending: number
+  readonly completed: number
+}
+
+export type ClientNotificationEvent =
+  | {
+      readonly event: "sync_status_updated"
+      readonly payload: SyncStatusSnapshot
+    }
+  | {
+      readonly event: "conflict_inbox_updated"
+      readonly payload: readonly ConflictInboxItem[]
+    }
+  | {
+      readonly event: "cross_device_progress"
+      readonly payload: CrossDeviceProgressPrompt
+    }
+  | {
+      readonly event: "cas_transfer_progress"
+      readonly payload: CasTransferProgressSnapshot
+    }

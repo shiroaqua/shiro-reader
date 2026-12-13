@@ -1,22 +1,70 @@
 import { library } from "@shiro/ui-shared/api/library"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { collectSubtreeIds, findTag } from "@shiro/ui-shared/lib/tag-tree"
 import type {
   TagDefinitionInput,
   TagTreeNode,
+  TagValueRule,
   UndefineTagStrategy,
+  UUID,
 } from "@shiro/ui-shared/lib/types"
 
+export type TagManageCommitOperationKind =
+  | "undefine"
+  | "define"
+  | "move"
+  | "rename"
+  | "recolor"
+
+export interface TagManageCommitOperation {
+  readonly kind: TagManageCommitOperationKind
+  readonly targetId: UUID
+  readonly commandId: UUID
+  readonly status: "succeeded" | "failed"
+}
+
 export async function commitTagChanges(changes: TagChanges) {
+  const operations: TagManageCommitOperation[] = []
   const progress: CommitProgress = {
     createdIds: new Map(),
     movedIds: [],
     renamedIds: [],
     recoloredIds: [],
     deletedIds: [],
+    operations,
   }
+  let currentOperation: TagManageCommitOperation | null = null
+
+  const executeStep = async (
+    kind: TagManageCommitOperationKind,
+    targetId: UUID,
+    run: (commandId: UUID) => Promise<void>
+  ): Promise<void> => {
+    let commandId = createCommandId()
+    if (kind === "define" && commandId === targetId) {
+      commandId = createCommandId()
+    }
+    currentOperation = {
+      kind,
+      targetId,
+      commandId,
+      status: "failed",
+    }
+    await run(commandId)
+    operations.push({
+      kind,
+      targetId,
+      commandId,
+      status: "succeeded",
+    })
+    currentOperation = null
+  }
+
   try {
     for (const [id, strategy] of changes.earlyDeletes) {
-      await library.tag.undefine(id, strategy)
+      await executeStep("undefine", id, (commandId) =>
+        library.tag.undefine(id, strategy, commandId)
+      )
       progress.deletedIds.push(id)
     }
     for (const create of changes.creates) {
@@ -25,33 +73,53 @@ export async function commitTagChanges(changes: TagChanges) {
         ? (progress.createdIds.get(definition.parent_id) ??
           definition.parent_id)
         : null
-      await library.tag.define({
-        ...definition,
-        parent_id: parentId,
-      })
+      const valueRule: TagValueRule = definition.value_rule ?? {
+        kind: "flag_only",
+      }
+      await executeStep("define", definition.id, (commandId) =>
+        library.tag.define(
+          {
+            ...definition,
+            parent_id: parentId,
+            value_rule: valueRule,
+          },
+          commandId
+        )
+      )
       progress.createdIds.set(draftId, definition.id)
     }
     for (const [id, parentId] of changes.moves) {
-      await library.tag.move(
-        id,
-        parentId ? (progress.createdIds.get(parentId) ?? parentId) : null
+      const resolvedParentId = parentId
+        ? (progress.createdIds.get(parentId) ?? parentId)
+        : null
+      await executeStep("move", id, (commandId) =>
+        library.tag.move(id, resolvedParentId, commandId)
       )
       progress.movedIds.push(id)
     }
     for (const [id, strategy] of changes.lateDeletes) {
-      await library.tag.undefine(id, strategy)
+      await executeStep("undefine", id, (commandId) =>
+        library.tag.undefine(id, strategy, commandId)
+      )
       progress.deletedIds.push(id)
     }
     for (const [id, name] of changes.renames) {
-      await library.tag.rename(id, name)
+      await executeStep("rename", id, (commandId) =>
+        library.tag.rename(id, name, commandId)
+      )
       progress.renamedIds.push(id)
     }
     for (const [id, color] of changes.recolors) {
-      await library.tag.recolor(id, color)
+      await executeStep("recolor", id, (commandId) =>
+        library.tag.recolor(id, color, commandId)
+      )
       progress.recoloredIds.push(id)
     }
   } catch (error) {
-    throw new TagManageCommitError(error, progress)
+    if (currentOperation !== null) {
+      operations.push(currentOperation)
+    }
+    throw new TagManageCommitError(error, progress, currentOperation)
   }
 }
 
@@ -85,15 +153,54 @@ export type CommitProgress = {
   renamedIds: string[]
   recoloredIds: string[]
   deletedIds: string[]
+  operations?: TagManageCommitOperation[]
 }
 
 export class TagManageCommitError extends Error {
   readonly progress: CommitProgress
+  readonly operations: readonly TagManageCommitOperation[]
+  readonly failedOperation: TagManageCommitOperation | null
 
-  constructor(originalError: unknown, progress: CommitProgress) {
+  constructor(
+    originalError: unknown,
+    progress: CommitProgress,
+    failedOperation: TagManageCommitOperation | null = null
+  ) {
     super("Failed to commit tag changes", { cause: originalError })
+    this.name = "TagManageCommitError"
     this.progress = progress
+    this.failedOperation = failedOperation
+    this.operations = progress.operations ? [...progress.operations] : []
   }
+}
+
+const SPLIT_SUFFIX_PATTERN = /^[\p{L}\p{N}.]+ (\(([1-9][0-9]*)\))$/u
+const MAX_U64_DIGITS = "18446744073709551615"
+
+export function extractTagSplitSuffix(name: string): string | null {
+  const match = SPLIT_SUFFIX_PATTERN.exec(name)
+  if (match === null) return null
+  const suffix = match[1]
+  const digits = match[2]
+  if (suffix === undefined || digits === undefined) return null
+  if (
+    digits.length > MAX_U64_DIGITS.length ||
+    (digits.length === MAX_U64_DIGITS.length && digits > MAX_U64_DIGITS)
+  ) {
+    return null
+  }
+  return suffix
+}
+
+export function areTagValueRulesCompatible(
+  left: TagValueRule,
+  right: TagValueRule
+): boolean {
+  if (left.kind !== right.kind) return false
+  if (left.kind === "regex_constrained" && right.kind === "regex_constrained") {
+    return left.pattern === right.pattern
+  }
+  return true
 }
 
 export function collectSelectedRoots(
@@ -171,13 +278,13 @@ export function addPendingCreates(
   const tree = cloneTree(serverTree)
 
   for (const create of sortPendingCreates(pendingCreates)) {
+    const valueRule: TagValueRule = create.value_rule ?? { kind: "flag_only" }
     const node: TagTreeNode = {
       id: create.draftId,
       name: create.name,
       parent_id: create.parent_id,
       color: create.color,
-      value_type: create.value_type,
-      value_regex: null,
+      value_rule: valueRule,
       created_at: "",
       updated_at: "",
       children: [],

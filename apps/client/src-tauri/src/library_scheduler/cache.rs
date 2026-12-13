@@ -4,13 +4,12 @@ use std::{
     sync::Arc,
 };
 
+use shiro_domain::BookId;
+
 use crate::{
     dto::{
-        TagTreeNodeDto,
-        compat::{
-            ArchivedItemDto, BookDetailDto, BookId, BookSummaryDto, BookTagIndexEntryDto,
-            BookmarkOutput, GroupTreeNodeOutput, HighlightOutput,
-        },
+        ArchivedItemDto, BookDetailDto, BookSpanItemDto, BookSummaryDto, BookTagIndexEntryDto,
+        BookmarkItemDto, GroupTreeNodeDto, TagTreeNodeDto,
     },
     library_scheduler::protocol::{
         LibraryRegion, SharedWireFrame, WireLibraryRegion, WireLibraryRegionFrame, WireSnapshotData,
@@ -51,7 +50,7 @@ impl KeyedItem for BookTagIndexEntryDto {
     }
 }
 
-impl KeyedItem for BookmarkOutput {
+impl KeyedItem for BookmarkItemDto {
     type Key = String;
 
     fn item_key(&self) -> Self::Key {
@@ -59,7 +58,7 @@ impl KeyedItem for BookmarkOutput {
     }
 }
 
-impl KeyedItem for HighlightOutput {
+impl KeyedItem for BookSpanItemDto {
     type Key = String;
 
     fn item_key(&self) -> Self::Key {
@@ -216,12 +215,12 @@ impl<T: Clone + PartialEq> SnapshotRegionCache<T> {
 pub(crate) struct RegionCacheStore {
     pub(crate) bookshelf: Option<KeyedCollectionCache<BookSummaryDto>>,
     pub(crate) archived_items: Option<KeyedCollectionCache<ArchivedItemDto>>,
-    pub(crate) group_tree: Option<SnapshotRegionCache<Vec<GroupTreeNodeOutput>>>,
+    pub(crate) group_tree: Option<SnapshotRegionCache<Vec<GroupTreeNodeDto>>>,
     pub(crate) tag_tree: Option<SnapshotRegionCache<Vec<TagTreeNodeDto>>>,
     pub(crate) bookshelf_tag_index: Option<KeyedCollectionCache<BookTagIndexEntryDto>>,
     pub(crate) book_details: HashMap<BookId, SnapshotRegionCache<Option<Box<BookDetailDto>>>>,
-    pub(crate) book_bookmarks: HashMap<BookId, KeyedCollectionCache<BookmarkOutput>>,
-    pub(crate) book_highlights: HashMap<BookId, KeyedCollectionCache<HighlightOutput>>,
+    pub(crate) book_bookmarks: HashMap<BookId, KeyedCollectionCache<BookmarkItemDto>>,
+    pub(crate) book_highlights: HashMap<BookId, KeyedCollectionCache<BookSpanItemDto>>,
 }
 
 impl RegionCacheStore {
@@ -452,7 +451,7 @@ mod tests {
 
     #[test]
     fn archived_item_keyed_collection_cache_disambiguates_book_and_group_with_same_uuid() {
-        use crate::dto::compat::{ArchivedBookDto, ArchivedGroupDto};
+        use crate::dto::{ArchivedBookDto, ArchivedGroupDto};
 
         let shared_uuid = uuid::Uuid::now_v7().to_string();
         let book_item = ArchivedItemDto::Book(ArchivedBookDto {
@@ -462,6 +461,7 @@ mod tests {
                 file_hash: "a".repeat(64),
                 book_type: "EPUB".into(),
                 file_size: 1024,
+                page_count: 64,
                 group_id: None,
                 created_at: "2026-12-04T00:00:00Z".into(),
                 updated_at: "2026-12-04T00:00:00Z".into(),

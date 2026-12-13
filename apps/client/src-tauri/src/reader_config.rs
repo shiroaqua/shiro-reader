@@ -6,11 +6,38 @@ use std::{
     sync::RwLock,
 };
 
-use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use shiro_error_catalog::ErrorCode;
+use shiro_error_catalog::{CatalogMappedError, ErrorCode};
 use tempfile::NamedTempFile;
+use thiserror::Error;
 use tracing::warn;
+
+#[derive(Debug, Error)]
+pub enum ReaderConfigError {
+    #[error("invalid custom font metadata: {reason}")]
+    InvalidCustomFont { reason: &'static str },
+    #[error("failed to serialize reader settings: {source}")]
+    Serialize {
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("failed to {stage} reader settings at {}: {source}", path.display())]
+    Io {
+        stage: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+impl CatalogMappedError for ReaderConfigError {
+    fn error_code(&self) -> ErrorCode {
+        match self {
+            Self::InvalidCustomFont { .. } => ErrorCode::ReaderInvalidFontFile,
+            Self::Serialize { .. } | Self::Io { .. } => ErrorCode::ConfigSaveFailed,
+        }
+    }
+}
 
 pub const READER_SETTINGS_SCHEMA_VERSION: u32 = 1;
 pub const READER_SETTINGS_FILE_NAME: &str = "reader_settings.json";
@@ -845,7 +872,7 @@ impl ReaderConfigStore {
         profile: ReaderProfileDto,
         font_url_base: String,
         can_enumerate_system_fonts: bool,
-    ) -> anyhow::Result<ReaderSettingsSnapshotDto> {
+    ) -> Result<ReaderSettingsSnapshotDto, ReaderConfigError> {
         let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
         let mut next = guard.clone();
         let valid_font_ids: HashSet<&str> = next
@@ -930,7 +957,7 @@ impl ReaderConfigStore {
             .cloned()
     }
 
-    pub fn upsert_custom_font(&self, meta: CustomFontMetaDto) -> anyhow::Result<()> {
+    pub fn upsert_custom_font(&self, meta: CustomFontMetaDto) -> Result<(), ReaderConfigError> {
         let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
         let mut next = guard.clone();
         if let Some(existing) = next
@@ -1086,35 +1113,41 @@ impl ReaderConfigStore {
         }
     }
 
-    fn persist_config(&self, config: &ReaderSettingsConfig) -> anyhow::Result<()> {
-        fs::create_dir_all(&self.config_dir).with_context(|| {
-            format!(
-                "failed to create reader config directory {}",
-                self.config_dir.display()
-            )
+    fn persist_config(&self, config: &ReaderSettingsConfig) -> Result<(), ReaderConfigError> {
+        fs::create_dir_all(&self.config_dir).map_err(|source| ReaderConfigError::Io {
+            stage: "create config directory for",
+            path: self.config_dir.clone(),
+            source,
         })?;
 
         let serialized = serde_json::to_vec_pretty(config)
-            .context("failed to serialize reader configuration")?;
+            .map_err(|source| ReaderConfigError::Serialize { source })?;
 
-        let mut temp = NamedTempFile::new_in(&self.config_dir).with_context(|| {
-            format!(
-                "failed to create temp reader config file in {}",
-                self.config_dir.display()
-            )
-        })?;
+        let mut temp =
+            NamedTempFile::new_in(&self.config_dir).map_err(|source| ReaderConfigError::Io {
+                stage: "create temp file for",
+                path: self.config_dir.clone(),
+                source,
+            })?;
         temp.write_all(&serialized)
-            .context("failed to write temporary reader config file")?;
+            .map_err(|source| ReaderConfigError::Io {
+                stage: "write temp file for",
+                path: temp.path().to_path_buf(),
+                source,
+            })?;
         temp.as_file()
             .sync_all()
-            .context("failed to sync temporary reader config file")?;
-        if let Err(err) = temp.persist(&self.settings_path) {
-            bail!(
-                "failed to persist reader config file {}: {}",
-                self.settings_path.display(),
-                err.error
-            );
-        }
+            .map_err(|source| ReaderConfigError::Io {
+                stage: "sync temp file for",
+                path: temp.path().to_path_buf(),
+                source,
+            })?;
+        temp.persist(&self.settings_path)
+            .map_err(|err| ReaderConfigError::Io {
+                stage: "persist",
+                path: self.settings_path.clone(),
+                source: err.error,
+            })?;
         Ok(())
     }
 }

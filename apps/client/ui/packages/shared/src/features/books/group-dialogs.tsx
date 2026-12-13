@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react"
+import { useState, type FormEvent, type JSX } from "react"
 import { Check, LoaderCircle } from "lucide-react"
 import { library } from "@shiro/ui-shared/api/library"
 import {
@@ -27,12 +27,19 @@ import {
   collectGroupSubtreeIds,
   flattenGroupTargets,
   formatGroupContentsSummary,
+  getGroupPath,
   hasSiblingGroupName,
   validateGroupName,
   type GroupSummary,
+  type GroupTargetRow,
 } from "@shiro/ui-shared/lib/group-tree"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
-import type { Book, GroupTreeNode } from "@shiro/ui-shared/lib/types"
+import {
+  RESERVED_TEMP_NAME_PREFIX,
+  type Book,
+  type GroupTreeNode,
+  type UUID,
+} from "@shiro/ui-shared/lib/types"
 
 const TARGET_ROW_CLASS_NAME =
   "h-11 w-full justify-start gap-2 px-3 text-left font-normal pointer-coarse:h-11 active:bg-accent"
@@ -63,6 +70,7 @@ export function CreateGroupDialog({
 
   const trimmed = name.trim()
   const validationError = validateGroupName(trimmed)
+  const isReservedPrefix = validationError === "reserved_prefix"
   const isInvalidFormat = validationError === "invalid_format"
   const isConflict =
     trimmed.length > 0 &&
@@ -87,11 +95,16 @@ export function CreateGroupDialog({
     if (!canSubmit) return
     setIsCreating(true)
     try {
-      await library.group.create({
-        id: createCommandId(),
-        name: trimmed,
-        parent_id: parentId,
-      })
+      const groupId = createCommandId()
+      const commandId = createCommandId()
+      await library.group.create(
+        {
+          id: groupId,
+          name: trimmed,
+          parent_id: parentId,
+        },
+        commandId
+      )
       setName("")
       onOpenChange(false)
     } catch {
@@ -123,11 +136,18 @@ export function CreateGroupDialog({
               onChange={(event) => setName(event.currentTarget.value)}
               placeholder={t("local.group.name_placeholder")}
               aria-label={t("local.group.name")}
-              aria-invalid={isInvalidFormat || isConflict}
+              aria-invalid={isReservedPrefix || isInvalidFormat || isConflict}
               disabled={isCreating}
               enterKeyHint="done"
             />
-            {isInvalidFormat ? (
+            {isReservedPrefix ? (
+              <p className="text-xs text-destructive">
+                {t("local.common.validation.reserved_prefix").replace(
+                  "{prefix}",
+                  RESERVED_TEMP_NAME_PREFIX
+                )}
+              </p>
+            ) : isInvalidFormat ? (
               <p className="text-xs text-destructive">
                 {t("local.group.name_invalid")}
               </p>
@@ -180,7 +200,7 @@ export function MoveGroupDialog({
     if (!group || isMoving || parentId === group.parent_id) return
     setIsMoving(true)
     try {
-      await library.group.move(group.id, parentId)
+      await library.group.move(group.id, parentId, createCommandId())
       onClose()
     } catch {
       // Error notification handled by global shiro://error stream.
@@ -283,7 +303,7 @@ export async function moveShelfItemsToGroup({
   for (const group of groups) {
     if (group.parent_id === targetGroupId) continue
     try {
-      await library.group.move(group.id, targetGroupId)
+      await library.group.move(group.id, targetGroupId, createCommandId())
       movedGroupIds.push(group.id)
     } catch {
       hasError = true
@@ -293,7 +313,11 @@ export async function moveShelfItemsToGroup({
   for (const book of books) {
     if (book.group_id === targetGroupId) continue
     try {
-      await library.bookshelf.book.moveToGroup(book.id, targetGroupId)
+      await library.bookshelf.book.moveToGroup(
+        book.id,
+        targetGroupId,
+        createCommandId()
+      )
       movedBookIds.push(book.id)
     } catch {
       hasError = true
@@ -466,7 +490,7 @@ export function DissolveGroupDialog({
     if (!group || isDissolving) return
     setIsDissolving(true)
     try {
-      await library.group.dissolve(group.id)
+      await library.group.dissolve(group.id, createCommandId())
       onDissolved?.(group)
       onClose()
     } catch {
@@ -567,7 +591,7 @@ export function ArchiveGroupDialog({
     if (!group || isArchiving) return
     setIsArchiving(true)
     try {
-      await library.group.archive(group.id)
+      await library.group.archive(group.id, createCommandId())
       onArchived?.(group, subtreeBookIds)
       onClose()
     } catch {
@@ -619,5 +643,340 @@ export function ArchiveGroupDialog({
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  )
+}
+
+export interface MergeGroupsDialogProps {
+  readonly open: boolean
+  readonly onOpenChange: (open: boolean) => void
+  readonly sourceGroups: readonly GroupTreeNode[]
+  readonly allGroups: readonly GroupTreeNode[]
+}
+
+function collectUniqueGroupRows(
+  groups: readonly GroupTreeNode[],
+  extraGroups: readonly GroupTreeNode[] = []
+): GroupTargetRow[] {
+  const rows: GroupTargetRow[] = []
+  const seen = new Set<UUID>()
+  const visit = (nodes: readonly GroupTreeNode[], depth: number) => {
+    for (const node of nodes) {
+      if (seen.has(node.id)) continue
+      seen.add(node.id)
+      rows.push({ node, depth })
+      visit(node.children, depth + 1)
+    }
+  }
+  visit(groups, 0)
+  visit(extraGroups, 0)
+  return rows
+}
+
+function isSelfOrCycleMerge(
+  keepGroupId: UUID,
+  mergeGroupId: UUID,
+  nodeById: ReadonlyMap<UUID, GroupTreeNode>
+): boolean {
+  if (keepGroupId === mergeGroupId) return true
+  const visited = new Set<UUID>([keepGroupId])
+  let cursor = nodeById.get(keepGroupId)?.parent_id ?? null
+  while (cursor !== null) {
+    if (cursor === mergeGroupId) return true
+    if (visited.has(cursor)) break
+    visited.add(cursor)
+    cursor = nodeById.get(cursor)?.parent_id ?? null
+  }
+  const mergeNode = nodeById.get(mergeGroupId)
+  return mergeNode ? collectGroupSubtreeIds(mergeNode).includes(keepGroupId) : false
+}
+
+function computeInitialMergeSelection(
+  sourceGroups: readonly GroupTreeNode[],
+  allRows: readonly GroupTargetRow[],
+  nodeById: ReadonlyMap<UUID, GroupTreeNode>
+): { keepGroupId: UUID | null; mergeGroupIds: UUID[] } {
+  const uniqueSources = Array.from(
+    new Map(sourceGroups.map((group) => [group.id, group])).values()
+  )
+  if (uniqueSources.length === 0) return { keepGroupId: null, mergeGroupIds: [] }
+  if (uniqueSources.length === 1) {
+    const source = uniqueSources[0]!
+    const splitMatch = allRows.find(
+      ({ node }) =>
+        node.name === source.name &&
+        !isSelfOrCycleMerge(node.id, source.id, nodeById)
+    )
+    return { keepGroupId: splitMatch?.node.id ?? null, mergeGroupIds: [source.id] }
+  }
+  const keepCandidate =
+    uniqueSources.find((candidate) =>
+      uniqueSources.some(
+        (other) => !isSelfOrCycleMerge(candidate.id, other.id, nodeById)
+      )
+    ) ?? uniqueSources[0]!
+  return {
+    keepGroupId: keepCandidate.id,
+    mergeGroupIds: uniqueSources
+      .map((group) => group.id)
+      .filter((id) => !isSelfOrCycleMerge(keepCandidate.id, id, nodeById)),
+  }
+}
+
+export function MergeGroupsDialog({
+  open,
+  onOpenChange,
+  sourceGroups,
+  allGroups,
+}: MergeGroupsDialogProps): JSX.Element | null {
+  const { t } = useTranslation()
+  const allRows = collectUniqueGroupRows(allGroups, sourceGroups)
+  const nodeById = new Map<UUID, GroupTreeNode>(
+    allRows.map(({ node }) => [node.id, node])
+  )
+  const sourceGroupIds = new Set<UUID>(sourceGroups.map((group) => group.id))
+  const initialState = computeInitialMergeSelection(sourceGroups, allRows, nodeById)
+
+  const currentSessionKey = open ? sourceGroups.map((g) => g.id).join(",") : null
+  const [prevSessionKey, setPrevSessionKey] = useState<string | null>(
+    currentSessionKey
+  )
+  const [keepGroupId, setKeepGroupId] = useState<UUID | null>(
+    initialState.keepGroupId
+  )
+  const [mergeGroupIds, setMergeGroupIds] = useState<readonly UUID[]>(
+    initialState.mergeGroupIds
+  )
+  const [isMerging, setIsMerging] = useState(false)
+
+  if (currentSessionKey !== prevSessionKey) {
+    setPrevSessionKey(currentSessionKey)
+    if (open) {
+      setKeepGroupId(initialState.keepGroupId)
+      setMergeGroupIds(initialState.mergeGroupIds)
+    }
+  }
+
+  if (sourceGroups.length === 0) return null
+
+  const activeKeepGroup =
+    keepGroupId !== null ? (nodeById.get(keepGroupId) ?? null) : null
+  const effectiveKeepGroupId = activeKeepGroup?.id ?? null
+  const effectiveMergeGroupIds = Array.from(new Set(mergeGroupIds)).filter(
+    (id) =>
+      nodeById.has(id) &&
+      (effectiveKeepGroupId === null ||
+        !isSelfOrCycleMerge(effectiveKeepGroupId, id, nodeById))
+  )
+  const effectiveMergeSet = new Set<UUID>(effectiveMergeGroupIds)
+
+  const nameCounts = new Map<string, number>()
+  for (const { node } of allRows) {
+    nameCounts.set(node.name, (nameCounts.get(node.name) ?? 0) + 1)
+  }
+
+  const formatDisambiguator = (node: GroupTreeNode): string | null => {
+    if ((nameCounts.get(node.name) ?? 0) <= 1) return null
+    const path = getGroupPath(allGroups, node.id)
+    const shortId = `#${node.id.slice(0, 8)}`
+    return path.length > 1
+      ? `${path.slice(0, -1).map((item) => item.name).join(" / ")} · ${shortId}`
+      : shortId
+  }
+
+  const validMergeRows = allRows.filter(
+    ({ node }) =>
+      effectiveKeepGroupId === null ||
+      !isSelfOrCycleMerge(effectiveKeepGroupId, node.id, nodeById)
+  )
+
+  const handleSelectKeepGroup = (nextKeepId: UUID) => {
+    const prevKeepId = effectiveKeepGroupId
+    setKeepGroupId(nextKeepId)
+    setMergeGroupIds((current) => {
+      const next = new Set<UUID>(current)
+      if (prevKeepId && prevKeepId !== nextKeepId && sourceGroupIds.has(prevKeepId)) {
+        next.add(prevKeepId)
+      }
+      const filtered = Array.from(next).filter(
+        (id) => !isSelfOrCycleMerge(nextKeepId, id, nodeById)
+      )
+      return filtered.length > 0
+        ? filtered
+        : sourceGroups
+            .map((group) => group.id)
+            .filter((id) => !isSelfOrCycleMerge(nextKeepId, id, nodeById))
+    })
+  }
+
+  const handleToggleMergeGroup = (candidateId: UUID) => {
+    if (
+      effectiveKeepGroupId !== null &&
+      isSelfOrCycleMerge(effectiveKeepGroupId, candidateId, nodeById)
+    ) {
+      return
+    }
+    setMergeGroupIds((current) =>
+      current.includes(candidateId)
+        ? current.filter((id) => id !== candidateId)
+        : [...current, candidateId]
+    )
+  }
+
+  const canSubmit =
+    !isMerging && effectiveKeepGroupId !== null && effectiveMergeGroupIds.length > 0
+
+  const sourceSummary = (
+    effectiveMergeGroupIds.length > 0
+      ? effectiveMergeGroupIds
+          .map((id) => nodeById.get(id)?.name)
+          .filter((name): name is string => name !== undefined)
+      : sourceGroups.map((group) => group.name)
+  ).join(", ")
+
+  const handleConfirm = async () => {
+    if (!effectiveKeepGroupId || isMerging) return
+    const sanitizedMergeGroupIds = effectiveMergeGroupIds.filter(
+      (mergeId) => !isSelfOrCycleMerge(effectiveKeepGroupId, mergeId, nodeById)
+    )
+    if (sanitizedMergeGroupIds.length === 0) return
+    setIsMerging(true)
+    try {
+      await library.group.merge(
+        { keepGroupId: effectiveKeepGroupId, mergeGroupIds: sanitizedMergeGroupIds },
+        createCommandId()
+      )
+      onOpenChange(false)
+    } catch {
+      // Error notification handled by global shiro://error stream.
+    } finally {
+      setIsMerging(false)
+    }
+  }
+
+  const renderGroupRow = (
+    { node, depth }: GroupTargetRow,
+    selected: boolean,
+    disabled: boolean,
+    onClick: () => void,
+    pressed?: boolean
+  ) => {
+    const disambiguator = formatDisambiguator(node)
+    return (
+      <li key={node.id}>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={disabled}
+          aria-pressed={pressed}
+          style={{ paddingLeft: `${depth * 1.25 + 0.75}rem` }}
+          className={cn(
+            TARGET_ROW_CLASS_NAME,
+            selected && CURRENT_TARGET_ROW_CLASS_NAME
+          )}
+          onClick={onClick}
+        >
+          <span className="min-w-0 flex-1 truncate">
+            {node.name}
+            {disambiguator && (
+              <span className="ml-1.5 text-xs text-muted-foreground">
+                {disambiguator}
+              </span>
+            )}
+          </span>
+          {selected && <Check aria-hidden="true" />}
+        </Button>
+      </li>
+    )
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!isMerging) onOpenChange(nextOpen)
+      }}
+    >
+      <DialogContent className="max-h-[min(36rem,calc(100dvh-2rem))] sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{t("local.group.merge.title")}</DialogTitle>
+          <DialogDescription>
+            {t("local.group.merge.description").replace("{source}", sourceSummary)}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid min-h-0 gap-3">
+          <div className="grid min-h-0 gap-1">
+            <p className="text-xs font-medium text-muted-foreground">
+              {t("local.group.merge.select_target")}
+            </p>
+            <ul className="-mx-1 flex max-h-44 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1">
+              {allRows.map((row) => {
+                const { node } = row
+                const hasMergeablePeer = allRows.some(
+                  ({ node: peer }) => !isSelfOrCycleMerge(node.id, peer.id, nodeById)
+                )
+                const conflictsWithSelected =
+                  !sourceGroupIds.has(node.id) &&
+                  effectiveMergeGroupIds.length > 0 &&
+                  effectiveMergeGroupIds.every((mergeId) =>
+                    isSelfOrCycleMerge(node.id, mergeId, nodeById)
+                  )
+                return renderGroupRow(
+                  row,
+                  node.id === effectiveKeepGroupId,
+                  isMerging || !hasMergeablePeer || conflictsWithSelected,
+                  () => handleSelectKeepGroup(node.id)
+                )
+              })}
+            </ul>
+          </div>
+          {validMergeRows.length > 0 && (
+            <div className="grid min-h-0 gap-1">
+              <p className="text-xs font-medium text-muted-foreground">
+                {t("local.group.selected_items_count").replace(
+                  "{count}",
+                  String(effectiveMergeGroupIds.length)
+                )}
+              </p>
+              <ul className="-mx-1 flex max-h-40 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1">
+                {validMergeRows.map((row) => {
+                  const isChecked = effectiveMergeSet.has(row.node.id)
+                  return renderGroupRow(
+                    row,
+                    isChecked,
+                    isMerging,
+                    () => handleToggleMergeGroup(row.node.id),
+                    isChecked
+                  )
+                })}
+              </ul>
+            </div>
+          )}
+        </div>
+        <DialogFooter>
+          <DialogClose
+            disabled={isMerging}
+            render={<Button type="button" variant="soft" />}
+          >
+            {t("local.common.cancel")}
+          </DialogClose>
+          <Button
+            type="button"
+            disabled={!canSubmit}
+            aria-busy={isMerging}
+            onClick={() => void handleConfirm()}
+          >
+            {isMerging && (
+              <LoaderCircle aria-hidden="true" className="animate-spin" />
+            )}
+            {activeKeepGroup
+              ? t("local.group.merge.confirm").replace(
+                  "{target}",
+                  activeKeepGroup.name
+                )
+              : t("local.group.merge.title")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

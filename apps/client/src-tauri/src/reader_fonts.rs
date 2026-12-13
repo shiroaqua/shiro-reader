@@ -97,10 +97,12 @@ pub fn validate_and_parse_single_font(
         return Err(ErrorCode::ReaderInvalidFontFile);
     }
 
-    let format = match &bytes[..4] {
-        b"ttcf" | b"wOFF" | b"wOF2" => return Err(ErrorCode::ReaderInvalidFontFile),
-        [0x00, 0x01, 0x00, 0x00] | b"true" => CustomFontFormat::Ttf,
-        b"OTTO" => CustomFontFormat::Otf,
+    let format = match bytes.get(..4) {
+        Some(b"ttcf") | Some(b"wOFF") | Some(b"wOF2") => {
+            return Err(ErrorCode::ReaderInvalidFontFile);
+        }
+        Some([0x00, 0x01, 0x00, 0x00]) | Some(b"true") => CustomFontFormat::Ttf,
+        Some(b"OTTO") => CustomFontFormat::Otf,
         _ => return Err(ErrorCode::ReaderInvalidFontFile),
     };
 

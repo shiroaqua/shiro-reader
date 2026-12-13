@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -34,13 +34,15 @@ use crate::{
     error_sink::ErrorDispatcher,
     local_import::{
         FileProbeStatus, ImportProgressCallback, ImportTarget, ImportedBookInfo, StagedBook,
-        derive_book_title, resolve_staged_book_title, stage_book,
+        derive_book_title, stage_book,
     },
 };
 
 const AUTO_DISMISS_DELAY: Duration = Duration::from_millis(1_000);
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
 const SPEED_MIN_ELAPSED: Duration = Duration::from_millis(150);
+const IMPORT_CMD_CHANNEL_CAPACITY: usize = 256;
+const IMPORT_WORKER_CHANNEL_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportSourceLocator {
@@ -84,7 +86,20 @@ impl ImportSourceOpener for StdFsSourceOpener {
     }
 }
 
-pub(crate) type TargetResolver = Arc<dyn Fn() -> Result<ImportTarget, ErrorCode> + Send + Sync>;
+#[derive(Debug, Clone)]
+pub(crate) struct ImportTargetHandle {
+    rx: watch::Receiver<Option<ImportTarget>>,
+}
+
+impl ImportTargetHandle {
+    pub(crate) fn new(rx: watch::Receiver<Option<ImportTarget>>) -> Self {
+        Self { rx }
+    }
+
+    pub(crate) fn resolve(&self) -> Result<ImportTarget, ErrorCode> {
+        self.rx.borrow().clone().ok_or(ErrorCode::RuntimeNotReady)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpandedImportPaths {
@@ -498,10 +513,10 @@ struct CoordinatorState {
     drain_waiters: Vec<oneshot::Sender<()>>,
     flight_map: Arc<ClientHashFlightMap>,
     source_opener: Arc<dyn ImportSourceOpener>,
-    resolve_target: TargetResolver,
+    target_handle: ImportTargetHandle,
     error_dispatcher: Arc<ErrorDispatcher>,
-    latest_snapshot: Arc<RwLock<ImportPanelSnapshotDto>>,
-    worker_tx: mpsc::UnboundedSender<WorkerUpdate>,
+    snapshot_tx: watch::Sender<ImportPanelSnapshotDto>,
+    worker_tx: mpsc::Sender<WorkerUpdate>,
     auto_dismiss_delay: Duration,
     retain_completed_imports: bool,
 }
@@ -538,21 +553,14 @@ impl CoordinatorState {
             && now.saturating_duration_since(last) < PROGRESS_EMIT_INTERVAL
         {
             self.progress_dirty = true;
-            return self
-                .latest_snapshot
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            return self.snapshot_tx.borrow().clone();
         }
 
         self.revision = self.revision.saturating_add(1);
         self.last_progress_emit = Some(now);
         self.progress_dirty = false;
         let snapshot = self.build_snapshot();
-        *self
-            .latest_snapshot
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = snapshot.clone();
+        self.snapshot_tx.send_replace(snapshot.clone());
         self.error_dispatcher.emit_import_state(&snapshot);
         snapshot
     }
@@ -590,7 +598,7 @@ impl CoordinatorState {
                 continue;
             }
 
-            let target = match (self.resolve_target)() {
+            let target = match self.target_handle.resolve() {
                 Ok(target) => target,
                 Err(code) => {
                     let error = PairedClientError::new(
@@ -637,11 +645,7 @@ impl CoordinatorState {
 
     fn handle_enqueue(&mut self, items: Vec<EnqueueImportItem>) -> ImportPanelSnapshotDto {
         if items.is_empty() {
-            return self
-                .latest_snapshot
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            return self.snapshot_tx.borrow().clone();
         }
 
         if self.retain_completed_imports
@@ -695,10 +699,7 @@ impl CoordinatorState {
             self.pump_queue();
             self.publish_snapshot(true)
         } else {
-            self.latest_snapshot
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
+            self.snapshot_tx.borrow().clone()
         }
     }
 
@@ -732,10 +733,7 @@ impl CoordinatorState {
             self.maybe_hide_and_reset();
             self.publish_snapshot(true)
         } else {
-            self.latest_snapshot
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
+            self.snapshot_tx.borrow().clone()
         }
     }
 
@@ -764,20 +762,13 @@ impl CoordinatorState {
             self.maybe_hide_and_reset();
             self.publish_snapshot(true)
         } else {
-            self.latest_snapshot
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
+            self.snapshot_tx.borrow().clone()
         }
     }
 
     fn handle_dismiss_task(&mut self, task_id: u64) -> ImportPanelSnapshotDto {
         let Some(record) = self.tasks.get(&task_id) else {
-            return self
-                .latest_snapshot
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            return self.snapshot_tx.borrow().clone();
         };
 
         let dismissed = match record.state {
@@ -799,10 +790,7 @@ impl CoordinatorState {
             self.maybe_hide_and_reset();
             self.publish_snapshot(true)
         } else {
-            self.latest_snapshot
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
+            self.snapshot_tx.borrow().clone()
         }
     }
 
@@ -814,11 +802,7 @@ impl CoordinatorState {
             .collect();
 
         if failed_ids.is_empty() {
-            return self
-                .latest_snapshot
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            return self.snapshot_tx.borrow().clone();
         }
 
         for id in failed_ids {
@@ -836,11 +820,7 @@ impl CoordinatorState {
             || !self.active_workers.is_empty()
             || (self.tasks.is_empty() && !self.visible)
         {
-            return self
-                .latest_snapshot
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            return self.snapshot_tx.borrow().clone();
         }
 
         self.tasks.clear();
@@ -855,11 +835,7 @@ impl CoordinatorState {
     fn handle_set_concurrency(&mut self, concurrency: usize) -> ImportPanelSnapshotDto {
         let clamped = clamp_import_concurrency(concurrency);
         if clamped == self.max_concurrency {
-            return self
-                .latest_snapshot
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            return self.snapshot_tx.borrow().clone();
         }
         self.max_concurrency = clamped;
         self.pump_queue();
@@ -1103,8 +1079,8 @@ impl CoordinatorState {
 
     async fn run(
         mut self,
-        mut cmd_rx: mpsc::UnboundedReceiver<ImportCommand>,
-        mut worker_rx: mpsc::UnboundedReceiver<WorkerUpdate>,
+        mut cmd_rx: mpsc::Receiver<ImportCommand>,
+        mut worker_rx: mpsc::Receiver<WorkerUpdate>,
     ) {
         loop {
             let next_dismiss = self.next_auto_dismiss_deadline();
@@ -1204,7 +1180,7 @@ async fn run_import_worker(
     opener: Arc<dyn ImportSourceOpener>,
     flight_map: Arc<ClientHashFlightMap>,
     cancel: CancellationToken,
-    worker_tx: mpsc::UnboundedSender<WorkerUpdate>,
+    worker_tx: mpsc::Sender<WorkerUpdate>,
 ) -> Result<ImportedBookInfo, ErrorCode> {
     if cancel.is_cancelled() {
         return Err(ErrorCode::ImportCancelled);
@@ -1219,16 +1195,18 @@ async fn run_import_worker(
     };
     let effective_total = item.total_bytes.or(opened_size);
 
-    let _ = worker_tx.send(WorkerUpdate::Stage {
-        task_id,
-        stage: ImportActiveStage::Staging,
-        total_bytes: effective_total,
-    });
+    let _ = worker_tx
+        .send(WorkerUpdate::Stage {
+            task_id,
+            stage: ImportActiveStage::Staging,
+            total_bytes: effective_total,
+        })
+        .await;
 
-    let mut staged = {
+    let staged = {
         let worker_tx_ref = &worker_tx;
         let mut stage_cb = |bytes: u64| {
-            let _ = worker_tx_ref.send(WorkerUpdate::Progress {
+            let _ = worker_tx_ref.try_send(WorkerUpdate::Progress {
                 task_id,
                 stage: ImportActiveStage::Staging,
                 bytes_processed: bytes,
@@ -1244,27 +1222,29 @@ async fn run_import_worker(
         .await?
     };
 
-    let title = resolve_staged_book_title(&item.file_name, &mut staged).await?;
     let StagedBook {
         mut file,
-        file_hash,
-        file_size,
+        book_type,
+        content_hash,
+        payload_size,
     } = staged;
+    let file_hash_hex = content_hash.to_hex();
+    let file_size = payload_size.as_u64();
 
     if let NextFlightAction::Lead(leader_guard) = await_or_acquire_flight(
         &flight_map,
-        &file_hash,
+        &file_hash_hex,
         file_size,
         &cancel,
         |stage_total| {
-            let _ = worker_tx.send(WorkerUpdate::Stage {
+            let _ = worker_tx.try_send(WorkerUpdate::Stage {
                 task_id,
                 stage: ImportActiveStage::Finalizing,
                 total_bytes: Some(stage_total),
             });
         },
         |bytes, total| {
-            let _ = worker_tx.send(WorkerUpdate::Progress {
+            let _ = worker_tx.try_send(WorkerUpdate::Progress {
                 task_id,
                 stage: ImportActiveStage::Finalizing,
                 bytes_processed: bytes,
@@ -1277,18 +1257,20 @@ async fn run_import_worker(
         let probe_res = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(ErrorCode::ImportCancelled),
-            res = target.probe_file(&file_hash) => res,
+            res = target.probe_file(content_hash) => res,
         };
         match probe_res {
             Ok(FileProbeStatus::Exists) => {
                 leader_guard.finish(Ok(()));
             }
             Ok(FileProbeStatus::Missing) => {
-                let _ = worker_tx.send(WorkerUpdate::Stage {
-                    task_id,
-                    stage: ImportActiveStage::Finalizing,
-                    total_bytes: Some(file_size),
-                });
+                let _ = worker_tx
+                    .send(WorkerUpdate::Stage {
+                        task_id,
+                        stage: ImportActiveStage::Finalizing,
+                        total_bytes: Some(file_size),
+                    })
+                    .await;
 
                 if file.seek(SeekFrom::Start(0)).await.is_err() {
                     leader_guard.finish(Err(ErrorCode::CommonInternalServerError));
@@ -1307,7 +1289,7 @@ async fn run_import_worker(
                     let leader_ref = &leader_guard;
                     let mut store_cb = |bytes: u64| {
                         leader_ref.update_progress(bytes, file_size);
-                        let _ = worker_tx_ref.send(WorkerUpdate::Progress {
+                        let _ = worker_tx_ref.try_send(WorkerUpdate::Progress {
                             task_id,
                             stage: ImportActiveStage::Finalizing,
                             bytes_processed: bytes,
@@ -1316,13 +1298,14 @@ async fn run_import_worker(
                     };
                     target
                         .store_staged_file(
-                            &file_hash,
-                            file_size,
+                            book_type,
+                            payload_size,
                             attempt_file,
                             &cancel,
                             Some(&mut store_cb as ImportProgressCallback<'_>),
                         )
                         .await
+                        .map(|_token| ())
                 };
                 leader_guard.finish(store_res);
                 store_res?;
@@ -1338,7 +1321,9 @@ async fn run_import_worker(
         return Err(ErrorCode::ImportCancelled);
     }
 
-    target.add_book(title, file_hash).await
+    target
+        .add_book(&item.file_name, book_type, content_hash, payload_size)
+        .await
 }
 
 enum NextFlightAction {
@@ -1407,10 +1392,10 @@ where
 }
 
 pub struct ImportManager {
-    cmd_tx: mpsc::UnboundedSender<ImportCommand>,
-    latest_snapshot: Arc<RwLock<ImportPanelSnapshotDto>>,
+    cmd_tx: mpsc::Sender<ImportCommand>,
+    snapshot_rx: watch::Receiver<ImportPanelSnapshotDto>,
     can_import_books: bool,
-    resolve_target: TargetResolver,
+    target_handle: ImportTargetHandle,
     error_dispatcher: Arc<ErrorDispatcher>,
 }
 
@@ -1422,12 +1407,12 @@ impl ImportManager {
         retain_completed_imports: bool,
         error_dispatcher: Arc<ErrorDispatcher>,
         source_opener: Arc<dyn ImportSourceOpener>,
-        resolve_target: TargetResolver,
+        target_handle: ImportTargetHandle,
     ) -> Self {
         let concurrency = clamp_import_concurrency(initial_concurrency);
-        let latest_snapshot = Arc::new(RwLock::new(initial_snapshot(concurrency)));
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (worker_tx, worker_rx) = mpsc::unbounded_channel();
+        let (snapshot_tx, snapshot_rx) = watch::channel(initial_snapshot(concurrency));
+        let (cmd_tx, cmd_rx) = mpsc::channel(IMPORT_CMD_CHANNEL_CAPACITY);
+        let (worker_tx, worker_rx) = mpsc::channel(IMPORT_WORKER_CHANNEL_CAPACITY);
 
         let coordinator = CoordinatorState {
             tasks: BTreeMap::new(),
@@ -1451,9 +1436,9 @@ impl ImportManager {
             drain_waiters: Vec::new(),
             flight_map: Arc::new(ClientHashFlightMap::new()),
             source_opener,
-            resolve_target: Arc::clone(&resolve_target),
+            target_handle: target_handle.clone(),
             error_dispatcher: Arc::clone(&error_dispatcher),
-            latest_snapshot: Arc::clone(&latest_snapshot),
+            snapshot_tx,
             worker_tx,
             auto_dismiss_delay: AUTO_DISMISS_DELAY,
             retain_completed_imports,
@@ -1463,18 +1448,15 @@ impl ImportManager {
 
         Self {
             cmd_tx,
-            latest_snapshot,
+            snapshot_rx,
             can_import_books,
-            resolve_target,
+            target_handle,
             error_dispatcher,
         }
     }
 
     pub fn snapshot(&self) -> ImportPanelSnapshotDto {
-        self.latest_snapshot
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.snapshot_rx.borrow().clone()
     }
 
     fn ensure_can_enqueue(&self) -> Result<(), CommandErrorPayload> {
@@ -1483,7 +1465,7 @@ impl ImportManager {
                 .error_dispatcher
                 .dispatch_operation(ErrorCode::ImportNotSupportedOnPlatform));
         }
-        if let Err(code) = (self.resolve_target)() {
+        if let Err(code) = self.target_handle.resolve() {
             return Err(self.error_dispatcher.dispatch_operation(code));
         }
         Ok(())
@@ -1498,10 +1480,13 @@ impl ImportManager {
             return Ok(self.snapshot());
         }
         let (reply_tx, reply_rx) = oneshot::channel();
-        let _ = self.cmd_tx.send(ImportCommand::Enqueue {
-            items,
-            reply: reply_tx,
-        });
+        let _ = self
+            .cmd_tx
+            .send(ImportCommand::Enqueue {
+                items,
+                reply: reply_tx,
+            })
+            .await;
         Ok(reply_rx.await.unwrap_or_else(|_| self.snapshot()))
     }
 
@@ -1538,19 +1523,25 @@ impl ImportManager {
     ) -> Result<ImportPanelSnapshotDto, CommandErrorPayload> {
         self.ensure_can_enqueue()?;
         let (reply_tx, reply_rx) = oneshot::channel();
-        let _ = self.cmd_tx.send(ImportCommand::RetryTask {
-            task_id,
-            reply: reply_tx,
-        });
+        let _ = self
+            .cmd_tx
+            .send(ImportCommand::RetryTask {
+                task_id,
+                reply: reply_tx,
+            })
+            .await;
         Ok(reply_rx.await.unwrap_or_else(|_| self.snapshot()))
     }
 
     pub async fn cancel_task(&self, task_id: u64) -> ImportPanelSnapshotDto {
         let (reply_tx, reply_rx) = oneshot::channel();
-        let _ = self.cmd_tx.send(ImportCommand::CancelTask {
-            task_id,
-            reply: reply_tx,
-        });
+        let _ = self
+            .cmd_tx
+            .send(ImportCommand::CancelTask {
+                task_id,
+                reply: reply_tx,
+            })
+            .await;
         reply_rx.await.unwrap_or_else(|_| self.snapshot())
     }
 
@@ -1558,16 +1549,20 @@ impl ImportManager {
         let (reply_tx, reply_rx) = oneshot::channel();
         let _ = self
             .cmd_tx
-            .send(ImportCommand::CancelAllRemaining { reply: reply_tx });
+            .send(ImportCommand::CancelAllRemaining { reply: reply_tx })
+            .await;
         reply_rx.await.unwrap_or_else(|_| self.snapshot())
     }
 
     pub async fn dismiss_task(&self, task_id: u64) -> ImportPanelSnapshotDto {
         let (reply_tx, reply_rx) = oneshot::channel();
-        let _ = self.cmd_tx.send(ImportCommand::DismissTask {
-            task_id,
-            reply: reply_tx,
-        });
+        let _ = self
+            .cmd_tx
+            .send(ImportCommand::DismissTask {
+                task_id,
+                reply: reply_tx,
+            })
+            .await;
         reply_rx.await.unwrap_or_else(|_| self.snapshot())
     }
 
@@ -1575,7 +1570,8 @@ impl ImportManager {
         let (reply_tx, reply_rx) = oneshot::channel();
         let _ = self
             .cmd_tx
-            .send(ImportCommand::DismissFailed { reply: reply_tx });
+            .send(ImportCommand::DismissFailed { reply: reply_tx })
+            .await;
         reply_rx.await.unwrap_or_else(|_| self.snapshot())
     }
 
@@ -1583,32 +1579,37 @@ impl ImportManager {
         let (reply_tx, reply_rx) = oneshot::channel();
         let _ = self
             .cmd_tx
-            .send(ImportCommand::ClearCompleted { reply: reply_tx });
+            .send(ImportCommand::ClearCompleted { reply: reply_tx })
+            .await;
         reply_rx.await.unwrap_or_else(|_| self.snapshot())
     }
 
     pub async fn set_concurrency(&self, concurrency: usize) -> ImportPanelSnapshotDto {
         let (reply_tx, reply_rx) = oneshot::channel();
-        let _ = self.cmd_tx.send(ImportCommand::SetConcurrency {
-            concurrency,
-            reply: reply_tx,
-        });
+        let _ = self
+            .cmd_tx
+            .send(ImportCommand::SetConcurrency {
+                concurrency,
+                reply: reply_tx,
+            })
+            .await;
         reply_rx.await.unwrap_or_else(|_| self.snapshot())
     }
 
     pub fn relocalize_errors(&self, locale: AppLocale) {
         let _ = self
             .cmd_tx
-            .send(ImportCommand::RelocalizeErrors { locale });
+            .try_send(ImportCommand::RelocalizeErrors { locale });
     }
 
     /// Cancels all queued and active imports and awaits full worker teardown so
-    /// all `Arc<LocalLibrary>` clones and temporary file handles are released.
+    /// all `ImportTarget` clones and temporary file handles are released.
     pub async fn abort_all_and_drain(&self) {
         let (ack_tx, ack_rx) = oneshot::channel();
         if self
             .cmd_tx
             .send(ImportCommand::AbortAll { ack: ack_tx })
+            .await
             .is_ok()
         {
             let _ = ack_rx.await;

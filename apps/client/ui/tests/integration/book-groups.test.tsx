@@ -5,7 +5,12 @@ import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-
 import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
 import { BookshelfHeaderTitle } from "@shiro/ui-shared/features/books/bookshelf-header-title"
+import { MergeGroupsDialog } from "@shiro/ui-shared/features/books/group-dialogs"
 import { dispatchBack } from "@shiro/ui-shared/lib/back-navigation"
+import {
+  RESERVED_TEMP_NAME_PREFIX,
+  type GroupTreeNode,
+} from "@shiro/ui-shared/lib/types"
 import {
   makeArchivedBookItem,
   makeArchivedGroupItem,
@@ -1099,14 +1104,14 @@ describe("Book Groups Frontend Integration", () => {
     // Each item moved individually (not merged into a single batch transaction)
     expect(
       tauriTestHost.invokeCalls("group_move").map((call) => call.args)
-    ).toEqual([{ id: "g-a", parentId: "g-b" }])
+    ).toEqual([{ commandId: expect.any(String), id: "g-a", parentId: "g-b" }])
     expect(
       tauriTestHost
         .invokeCalls("books_move_to_group")
         .map((call) => call.args)
     ).toEqual([
-      { bookIds: ["b1"], groupId: "g-b" },
-      { bookIds: ["b2"], groupId: "g-b" },
+      { commandId: expect.any(String), bookIds: ["b1"], groupId: "g-b" },
+      { commandId: expect.any(String), bookIds: ["b2"], groupId: "g-b" },
     ])
     expect(screen.queryByRole("toolbar")).not.toBeInTheDocument()
 
@@ -1539,5 +1544,119 @@ describe("Book Groups Frontend Integration", () => {
 
     expect(tauriTestHost.invokeCalls("books_move_to_group")).toHaveLength(0)
     expect(tauriTestHost.invokeCalls("group_move")).toHaveLength(0)
+  })
+
+  it("blocks reserved prefix on group create and inline rename while separating entity groupId from commandId", async () => {
+    const library = new FakeLibrary()
+    tauriTestHost.attachLibrary(library)
+    const { user } = renderWithProviders(<BookshelfGroupHarness />, { withRuntime: true })
+
+    await screen.findByText("Bookshelf has no books yet.")
+    await user.click(screen.getByRole("button", { name: "New group" }))
+    const dialog = await screen.findByRole("dialog", { name: "New group" })
+    const nameInput = within(dialog).getByRole("textbox", { name: "Group name" })
+    const createBtn = within(dialog).getByRole("button", { name: "Create" })
+
+    await user.type(nameInput, `${RESERVED_TEMP_NAME_PREFIX}draft`)
+    expect(
+      within(dialog).getByText(`Name cannot start with reserved prefix “${RESERVED_TEMP_NAME_PREFIX}”`)
+    ).toBeInTheDocument()
+    expect(createBtn).toBeDisabled()
+    expect(tauriTestHost.invokeCalls("group_create")).toHaveLength(0)
+
+    await user.clear(nameInput)
+    await user.type(nameInput, "Archive Sync")
+    expect(createBtn).toBeEnabled()
+    await user.click(createBtn)
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    const heading = await screen.findByRole("heading", { name: "Archive Sync" })
+
+    const createCalls = tauriTestHost.invokeCalls("group_create")
+    expect(createCalls).toHaveLength(1)
+    const args = createCalls[0]?.args as {
+      readonly commandId?: string
+      readonly id?: string
+      readonly name?: string
+      readonly parentId?: string | null
+    }
+    expect(args).toEqual({ commandId: expect.any(String), id: expect.any(String), name: "Archive Sync", parentId: null })
+    expect(args.id).toBeTruthy()
+    expect(args.commandId).toBeTruthy()
+    expect(args.id).not.toBe(args.commandId)
+    expect(library.getGroups().map((group) => group.id)).toEqual([args.id])
+    expect(library.hasAppliedCommandId(args.commandId!)).toBe(true)
+
+    await user.pointer({ keys: "[MouseRight]", target: heading })
+    await user.click(await screen.findByRole("menuitem", { name: "Rename" }))
+    const renameInput = screen.getByRole("textbox", { name: "Group name" })
+    await user.clear(renameInput)
+    await user.type(renameInput, `${RESERVED_TEMP_NAME_PREFIX}rename{Enter}`)
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      `Name cannot start with reserved prefix “${RESERVED_TEMP_NAME_PREFIX}”`
+    )
+    expect(tauriTestHost.invokeCalls("group_rename")).toHaveLength(0)
+  })
+
+  it("merges split groups manually via MergeGroupsDialog and consolidates books and subgroups", async () => {
+    const keepGroup = makeGroupTreeNode({ id: "11111111-keep-group", name: "Science", updated_at: "2026-01-16T10:00:00.000Z" })
+    const splitSubgroup = makeGroupTreeNode({ id: "g-physics", name: "Physics" })
+    const splitGroup = makeGroupTreeNode({
+      id: "22222222-split-group",
+      name: "Science",
+      updated_at: "2026-01-15T10:00:00.000Z",
+      children: [splitSubgroup],
+    })
+    const bookInKeep = makeBook({ id: "b-keep", title: "Astronomy", group_id: keepGroup.id })
+    const bookInSplit = makeBook({ id: "b-split", title: "Quantum Mechanics", group_id: splitGroup.id })
+
+    const library = new FakeLibrary().seedGroups([keepGroup, splitGroup]).seedBooks([bookInKeep, bookInSplit])
+    tauriTestHost.attachLibrary(library)
+
+    function SplitGroupMergeHarness({ sourceGroup, allGroups }: { sourceGroup: GroupTreeNode; allGroups: readonly GroupTreeNode[] }) {
+      const [mergeOpen, setMergeOpen] = useState(false)
+      return (
+        <>
+          <button type="button" onClick={() => setMergeOpen(true)}>Open split group merge</button>
+          <BookshelfGroupHarness />
+          <MergeGroupsDialog open={mergeOpen} onOpenChange={setMergeOpen} sourceGroups={[sourceGroup]} allGroups={allGroups} />
+        </>
+      )
+    }
+
+    const { user } = renderWithProviders(
+      <SplitGroupMergeHarness sourceGroup={splitGroup} allGroups={[keepGroup, splitGroup]} />,
+      { withRuntime: true }
+    )
+    expect(await screen.findAllByRole("heading", { name: "Science" })).toHaveLength(2)
+
+    await user.click(screen.getByRole("button", { name: "Open split group merge" }))
+    const mergeDialog = await screen.findByRole("dialog", { name: "Merge groups" })
+    expect(within(mergeDialog).getAllByText("#11111111").length).toBeGreaterThan(0)
+    expect(within(mergeDialog).getAllByText("#22222222").length).toBeGreaterThan(0)
+    expect(within(mergeDialog).getAllByRole("button", { name: "Physics" })[0]).toBeDisabled()
+
+    const confirmBtn = within(mergeDialog).getByRole("button", { name: "Merge into “Science”" })
+    expect(confirmBtn).toBeEnabled()
+    await user.click(confirmBtn)
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+
+    const mergeCalls = tauriTestHost.invokeCalls("merge_groups")
+    expect(mergeCalls).toHaveLength(1)
+    const mergePayload = (
+      mergeCalls[0]?.args as { readonly input?: { readonly commandId?: string; readonly sourceGroupId?: string; readonly targetGroupId?: string } }
+    ).input
+    expect(mergePayload).toEqual({ commandId: expect.any(String), sourceGroupId: splitGroup.id, targetGroupId: keepGroup.id })
+    expect(mergePayload?.commandId).toBeTruthy()
+    expect(library.hasAppliedCommandId(mergePayload!.commandId!)).toBe(true)
+
+    await waitFor(() => expect(screen.getAllByRole("heading", { name: "Science" })).toHaveLength(1))
+    expect(library.getGroups().find((group) => group.id === splitGroup.id)).toBeUndefined()
+    expect(library.getGroups().find((group) => group.id === splitSubgroup.id)?.parent_id).toBe(keepGroup.id)
+    expect(library.getBooks().find((book) => book.id === bookInSplit.id)?.group_id).toBe(keepGroup.id)
+
+    await user.click(screen.getByRole("heading", { name: "Science" }))
+    expect(await screen.findByRole("heading", { name: "Physics" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Astronomy" })).toBeInTheDocument()
+    expect(screen.getByRole("heading", { name: "Quantum Mechanics" })).toBeInTheDocument()
   })
 })

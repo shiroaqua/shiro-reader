@@ -1,6 +1,15 @@
+import { useCallback, useSyncExternalStore } from "react"
 import { Channel } from "@tauri-apps/api/core"
+import type { UnlistenFn } from "@tauri-apps/api/event"
 import { tauriBridge } from "@shiro/ui-shared/api/tauri-bridge"
-import type { GroupTreeNode, TagTreeNode } from "@shiro/ui-shared/lib/types"
+import type {
+  ConflictInboxItem,
+  CrossDeviceProgressPrompt,
+  GroupTreeNode,
+  SyncStatusSnapshot,
+  TagTreeNode,
+  UUID,
+} from "@shiro/ui-shared/lib/types"
 import {
   applyKeyedDiff,
   createKeyedSnapshotState,
@@ -10,6 +19,8 @@ import {
 import {
   isKeyedRegion,
   toRegionKey,
+  type CasTransferProgressSnapshot,
+  type ClientNotificationEvent,
   type KeyedRegionKind,
   type LibraryRegion,
   type LibraryRegionActiveState,
@@ -520,4 +531,528 @@ export function resetRegionStore(): void {
 
 export function resetRegionStoreForTest(): void {
   regionStore.resetForTest()
+}
+
+const DEFAULT_SYNC_STATUS: SyncStatusSnapshot = Object.freeze({
+  connection: Object.freeze({ state: "offline_local_only" as const }),
+})
+
+const EMPTY_CONFLICT_INBOX: readonly ConflictInboxItem[] = Object.freeze([])
+
+const DEFAULT_CAS_TRANSFER_PROGRESS: CasTransferProgressSnapshot =
+  Object.freeze({
+    totalPending: 0,
+    completed: 0,
+  })
+
+function syncStatusEquals(
+  a: SyncStatusSnapshot,
+  b: SyncStatusSnapshot
+): boolean {
+  const ca = a.connection
+  const cb = b.connection
+  if (ca.state !== cb.state) {
+    return false
+  }
+  switch (ca.state) {
+    case "offline_local_only":
+    case "connecting":
+    case "authenticating":
+      return true
+    case "catching_up":
+      return cb.state === "catching_up" && ca.target_seq === cb.target_seq
+    case "local_rebasing":
+      return cb.state === "local_rebasing" && ca.target_seq === cb.target_seq
+    case "online_full_duplex":
+      return (
+        cb.state === "online_full_duplex" &&
+        ca.active_reading === cb.active_reading &&
+        ca.clock_drift_paused === cb.clock_drift_paused
+      )
+  }
+}
+
+class ClientNotificationStoreController {
+  private syncStatus: SyncStatusSnapshot = DEFAULT_SYNC_STATUS
+  private conflictInbox: readonly ConflictInboxItem[] = EMPTY_CONFLICT_INBOX
+  private readonly crossDeviceProgressByBook = new Map<
+    UUID,
+    CrossDeviceProgressPrompt
+  >()
+  private casTransferProgress: CasTransferProgressSnapshot =
+    DEFAULT_CAS_TRANSFER_PROGRESS
+
+  private readonly syncStatusListeners = new Set<() => void>()
+  private readonly conflictInboxListeners = new Set<() => void>()
+  private readonly crossDeviceProgressListeners = new Map<
+    UUID,
+    Set<() => void>
+  >()
+  private readonly casTransferProgressListeners = new Set<() => void>()
+
+  private dataEpoch = 0
+  private listenerEpoch = 0
+  private syncStatusVersion = 0
+  private conflictInboxVersion = 0
+  private syncStatusHydrated = false
+  private conflictInboxHydrated = false
+  private syncStateListenPending = false
+  private clientNotificationsListenPending = false
+  private unlistenSyncState: UnlistenFn | null = null
+  private unlistenClientNotifications: UnlistenFn | null = null
+
+  getSyncStatus(): SyncStatusSnapshot {
+    return this.syncStatus
+  }
+
+  getConflictInbox(): readonly ConflictInboxItem[] {
+    return this.conflictInbox
+  }
+
+  getCrossDeviceProgress(bookId: UUID): CrossDeviceProgressPrompt | null {
+    return this.crossDeviceProgressByBook.get(bookId) ?? null
+  }
+
+  getCasTransferProgress(): CasTransferProgressSnapshot {
+    return this.casTransferProgress
+  }
+
+  subscribeSyncStatus(listener: () => void): () => void {
+    this.syncStatusListeners.add(listener)
+    this.ensureListening()
+    this.hydrateSyncStatus()
+    return () => {
+      this.syncStatusListeners.delete(listener)
+      this.cleanupIfIdle()
+    }
+  }
+
+  subscribeConflictInbox(listener: () => void): () => void {
+    this.conflictInboxListeners.add(listener)
+    this.ensureListening()
+    this.hydrateConflictInbox()
+    return () => {
+      this.conflictInboxListeners.delete(listener)
+      this.cleanupIfIdle()
+    }
+  }
+
+  subscribeCrossDeviceProgress(bookId: UUID, listener: () => void): () => void {
+    let listeners = this.crossDeviceProgressListeners.get(bookId)
+    if (!listeners) {
+      listeners = new Set<() => void>()
+      this.crossDeviceProgressListeners.set(bookId, listeners)
+    }
+    listeners.add(listener)
+    this.ensureListening()
+    return () => {
+      const active = this.crossDeviceProgressListeners.get(bookId)
+      if (active) {
+        active.delete(listener)
+        if (active.size === 0) {
+          this.crossDeviceProgressListeners.delete(bookId)
+        }
+      }
+      this.cleanupIfIdle()
+    }
+  }
+
+  subscribeCasTransferProgress(listener: () => void): () => void {
+    this.casTransferProgressListeners.add(listener)
+    this.ensureListening()
+    return () => {
+      this.casTransferProgressListeners.delete(listener)
+      this.cleanupIfIdle()
+    }
+  }
+
+  dismissCrossDeviceProgress(bookId: UUID): void {
+    if (!this.crossDeviceProgressByBook.delete(bookId)) {
+      return
+    }
+    const listeners = this.crossDeviceProgressListeners.get(bookId)
+    if (listeners) {
+      this.notifyListeners(listeners)
+    }
+  }
+
+  resetForWorkspaceSwitch(): void {
+    this.dataEpoch += 1
+    this.syncStatusVersion += 1
+    this.conflictInboxVersion += 1
+    this.syncStatusHydrated = false
+    this.conflictInboxHydrated = false
+
+    const syncChanged = !syncStatusEquals(this.syncStatus, DEFAULT_SYNC_STATUS)
+    this.syncStatus = DEFAULT_SYNC_STATUS
+
+    const conflictChanged = this.conflictInbox.length > 0
+    this.conflictInbox = EMPTY_CONFLICT_INBOX
+
+    const clearedBookIds = [...this.crossDeviceProgressByBook.keys()]
+    this.crossDeviceProgressByBook.clear()
+
+    const casChanged =
+      this.casTransferProgress.totalPending !== 0 ||
+      this.casTransferProgress.completed !== 0
+    this.casTransferProgress = DEFAULT_CAS_TRANSFER_PROGRESS
+
+    if (syncChanged) {
+      this.notifyListeners(this.syncStatusListeners)
+    }
+    if (conflictChanged) {
+      this.notifyListeners(this.conflictInboxListeners)
+    }
+    for (const bookId of clearedBookIds) {
+      const listeners = this.crossDeviceProgressListeners.get(bookId)
+      if (listeners) {
+        this.notifyListeners(listeners)
+      }
+    }
+    if (casChanged) {
+      this.notifyListeners(this.casTransferProgressListeners)
+    }
+
+    if (this.hasAnyListeners()) {
+      this.ensureListening()
+      if (this.syncStatusListeners.size > 0) {
+        this.hydrateSyncStatus()
+      }
+      if (this.conflictInboxListeners.size > 0) {
+        this.hydrateConflictInbox()
+      }
+    }
+  }
+
+  resetForTest(): void {
+    this.dataEpoch += 1
+    this.syncStatusVersion = 0
+    this.conflictInboxVersion = 0
+    this.syncStatusHydrated = false
+    this.conflictInboxHydrated = false
+    this.teardownListeners()
+    this.syncStatus = DEFAULT_SYNC_STATUS
+    this.conflictInbox = EMPTY_CONFLICT_INBOX
+    this.crossDeviceProgressByBook.clear()
+    this.casTransferProgress = DEFAULT_CAS_TRANSFER_PROGRESS
+    this.syncStatusListeners.clear()
+    this.conflictInboxListeners.clear()
+    this.crossDeviceProgressListeners.clear()
+    this.casTransferProgressListeners.clear()
+  }
+
+  private hasAnyListeners(): boolean {
+    return (
+      this.syncStatusListeners.size > 0 ||
+      this.conflictInboxListeners.size > 0 ||
+      this.crossDeviceProgressListeners.size > 0 ||
+      this.casTransferProgressListeners.size > 0
+    )
+  }
+
+  private cleanupIfIdle(): void {
+    if (this.hasAnyListeners()) {
+      return
+    }
+    this.syncStatusHydrated = false
+    this.conflictInboxHydrated = false
+    this.teardownListeners()
+  }
+
+  private teardownListeners(): void {
+    this.listenerEpoch += 1
+    this.syncStateListenPending = false
+    this.clientNotificationsListenPending = false
+    const unlistenSync = this.unlistenSyncState
+    const unlistenNotifications = this.unlistenClientNotifications
+    this.unlistenSyncState = null
+    this.unlistenClientNotifications = null
+    unlistenSync?.()
+    unlistenNotifications?.()
+  }
+
+  private attachListener(
+    start: () => Promise<UnlistenFn>,
+    attachEpoch: number,
+    onAttach: (unlisten: UnlistenFn) => void,
+    onError: () => void
+  ): void {
+    try {
+      void start()
+        .then((unlisten) => {
+          if (this.listenerEpoch !== attachEpoch || !this.hasAnyListeners()) {
+            unlisten()
+            return
+          }
+          onAttach(unlisten)
+        })
+        .catch(() => {
+          if (this.listenerEpoch === attachEpoch) {
+            onError()
+          }
+        })
+    } catch {
+      if (this.listenerEpoch === attachEpoch) {
+        onError()
+      }
+    }
+  }
+
+  private ensureListening(): void {
+    if (!this.hasAnyListeners()) {
+      return
+    }
+    const attachEpoch = this.listenerEpoch
+
+    if (!this.unlistenSyncState && !this.syncStateListenPending) {
+      this.syncStateListenPending = true
+      this.attachListener(
+        () =>
+          tauriBridge.listenSyncState((status) => {
+            if (this.listenerEpoch === attachEpoch) {
+              this.applySyncStatus(status)
+            }
+          }),
+        attachEpoch,
+        (unlisten) => {
+          this.syncStateListenPending = false
+          this.unlistenSyncState = unlisten
+        },
+        () => {
+          this.syncStateListenPending = false
+        }
+      )
+    }
+
+    if (
+      !this.unlistenClientNotifications &&
+      !this.clientNotificationsListenPending
+    ) {
+      this.clientNotificationsListenPending = true
+      this.attachListener(
+        () =>
+          tauriBridge.listenClientNotifications((event) => {
+            if (this.listenerEpoch === attachEpoch) {
+              this.handleClientNotification(event)
+            }
+          }),
+        attachEpoch,
+        (unlisten) => {
+          this.clientNotificationsListenPending = false
+          this.unlistenClientNotifications = unlisten
+        },
+        () => {
+          this.clientNotificationsListenPending = false
+        }
+      )
+    }
+  }
+
+  private hydrateSyncStatus(): void {
+    if (this.syncStatusHydrated) {
+      return
+    }
+    this.syncStatusHydrated = true
+    const hydrateEpoch = this.dataEpoch
+    const hydrateVersion = this.syncStatusVersion
+    try {
+      void tauriBridge
+        .syncGetStatus()
+        .then((snapshot) => {
+          if (
+            this.dataEpoch === hydrateEpoch &&
+            this.syncStatusVersion === hydrateVersion
+          ) {
+            this.applySyncStatus(snapshot)
+          }
+        })
+        .catch(() => {
+          if (this.dataEpoch === hydrateEpoch) {
+            this.syncStatusHydrated = false
+          }
+        })
+    } catch {
+      if (this.dataEpoch === hydrateEpoch) {
+        this.syncStatusHydrated = false
+      }
+    }
+  }
+
+  private hydrateConflictInbox(): void {
+    if (this.conflictInboxHydrated) {
+      return
+    }
+    this.conflictInboxHydrated = true
+    const hydrateEpoch = this.dataEpoch
+    const hydrateVersion = this.conflictInboxVersion
+    try {
+      void tauriBridge
+        .conflictInboxList()
+        .then((items) => {
+          if (
+            this.dataEpoch === hydrateEpoch &&
+            this.conflictInboxVersion === hydrateVersion
+          ) {
+            this.applyConflictInbox(items)
+          }
+        })
+        .catch(() => {
+          if (this.dataEpoch === hydrateEpoch) {
+            this.conflictInboxHydrated = false
+          }
+        })
+    } catch {
+      if (this.dataEpoch === hydrateEpoch) {
+        this.conflictInboxHydrated = false
+      }
+    }
+  }
+
+  private handleClientNotification(event: ClientNotificationEvent): void {
+    switch (event.event) {
+      case "sync_status_updated":
+        this.applySyncStatus(event.payload)
+        break
+      case "conflict_inbox_updated":
+        this.applyConflictInbox(event.payload)
+        break
+      case "cross_device_progress":
+        this.applyCrossDeviceProgress(event.payload)
+        break
+      case "cas_transfer_progress":
+        this.applyCasTransferProgress(event.payload)
+        break
+    }
+  }
+
+  private applySyncStatus(next: SyncStatusSnapshot): void {
+    this.syncStatusVersion += 1
+    if (syncStatusEquals(this.syncStatus, next)) {
+      return
+    }
+    this.syncStatus = Object.freeze({
+      connection: Object.freeze({ ...next.connection }),
+    })
+    this.notifyListeners(this.syncStatusListeners)
+  }
+
+  private applyConflictInbox(items: readonly ConflictInboxItem[]): void {
+    this.conflictInboxVersion += 1
+    if (items.length === 0 && this.conflictInbox === EMPTY_CONFLICT_INBOX) {
+      return
+    }
+    this.conflictInbox =
+      items.length === 0 ? EMPTY_CONFLICT_INBOX : Object.freeze([...items])
+    this.notifyListeners(this.conflictInboxListeners)
+  }
+
+  private applyCrossDeviceProgress(prompt: CrossDeviceProgressPrompt): void {
+    this.crossDeviceProgressByBook.set(prompt.bookId, prompt)
+    const listeners = this.crossDeviceProgressListeners.get(prompt.bookId)
+    if (listeners) {
+      this.notifyListeners(listeners)
+    }
+  }
+
+  private applyCasTransferProgress(next: CasTransferProgressSnapshot): void {
+    if (
+      this.casTransferProgress.totalPending === next.totalPending &&
+      this.casTransferProgress.completed === next.completed
+    ) {
+      return
+    }
+    this.casTransferProgress = Object.freeze({
+      totalPending: next.totalPending,
+      completed: next.completed,
+    })
+    this.notifyListeners(this.casTransferProgressListeners)
+  }
+
+  private notifyListeners(listeners: ReadonlySet<() => void>): void {
+    for (const listener of [...listeners]) {
+      listener()
+    }
+  }
+}
+
+const clientNotificationStore = new ClientNotificationStoreController()
+
+const subscribeSyncStatus = (listener: () => void): (() => void) =>
+  clientNotificationStore.subscribeSyncStatus(listener)
+
+const getSyncStatusSnapshot = (): SyncStatusSnapshot =>
+  clientNotificationStore.getSyncStatus()
+
+const subscribeConflictInbox = (listener: () => void): (() => void) =>
+  clientNotificationStore.subscribeConflictInbox(listener)
+
+const getConflictInboxSnapshot = (): readonly ConflictInboxItem[] =>
+  clientNotificationStore.getConflictInbox()
+
+const subscribeCasTransferProgress = (listener: () => void): (() => void) =>
+  clientNotificationStore.subscribeCasTransferProgress(listener)
+
+const getCasTransferProgressSnapshot = (): CasTransferProgressSnapshot =>
+  clientNotificationStore.getCasTransferProgress()
+
+export function handleWorkspaceSwitchReset(): void {
+  regionStore.reset()
+  clientNotificationStore.resetForWorkspaceSwitch()
+}
+
+export function useSyncStatus(): SyncStatusSnapshot {
+  return useSyncExternalStore(
+    subscribeSyncStatus,
+    getSyncStatusSnapshot,
+    getSyncStatusSnapshot
+  )
+}
+
+export function useConflictInbox(): readonly ConflictInboxItem[] {
+  return useSyncExternalStore(
+    subscribeConflictInbox,
+    getConflictInboxSnapshot,
+    getConflictInboxSnapshot
+  )
+}
+
+export function useCrossDeviceProgress(
+  bookId: UUID | null | undefined
+): CrossDeviceProgressPrompt | null {
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!bookId) {
+        return () => {}
+      }
+      return clientNotificationStore.subscribeCrossDeviceProgress(
+        bookId,
+        listener
+      )
+    },
+    [bookId]
+  )
+
+  const getSnapshot = useCallback(
+    () =>
+      bookId ? clientNotificationStore.getCrossDeviceProgress(bookId) : null,
+    [bookId]
+  )
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+export function useCasTransferProgress(): CasTransferProgressSnapshot {
+  return useSyncExternalStore(
+    subscribeCasTransferProgress,
+    getCasTransferProgressSnapshot,
+    getCasTransferProgressSnapshot
+  )
+}
+
+export function dismissCrossDeviceProgress(bookId: UUID): void {
+  clientNotificationStore.dismissCrossDeviceProgress(bookId)
+}
+
+export function resetClientNotificationStoresForTest(): void {
+  clientNotificationStore.resetForTest()
 }

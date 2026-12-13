@@ -1,10 +1,12 @@
+import type { BookmarkItem } from "@shiro/ui-shared/api/reader-bridge"
 import type {
   BootstrapState,
   CommandErrorPayload,
   ImportPanelSnapshot,
-  ImportTask,
   StartupDiagnostic,
+  ImportTask,
 } from "@shiro/ui-shared/api/tauri-bridge"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import type { RustErrorEvent } from "@shiro/ui-shared/lib/error-notifications"
 import type { Locale } from "@shiro/ui-shared/lib/i18n"
 import type {
@@ -14,12 +16,20 @@ import type {
   Book,
   BookDetail,
   BookGroup,
+  BookLatestPosition,
   BookMetadata,
+  BookNavigationLocator,
   BookTag,
   BookTagIndexEntry,
+  ConflictInboxItem,
+  CrossDeviceProgressPrompt,
+  DeviceBookProgress,
   GroupTreeNode,
+  SyncStatusSnapshot,
   Tag,
   TagTreeNode,
+  TagValueRule,
+  UUID,
 } from "@shiro/ui-shared/lib/types"
 
 let idCounter = 0
@@ -37,12 +47,14 @@ import {
   LANGUAGE_VALUE_REGEX,
   PRESET_TAG_VALUE_REGEXES,
   presetTagValueRegex,
+  presetTagValueRule,
 } from "@shiro/ui-shared/lib/tag-value-patterns"
 
 export {
   LANGUAGE_VALUE_REGEX,
   PRESET_TAG_VALUE_REGEXES,
   presetTagValueRegex,
+  presetTagValueRule,
 }
 
 export interface CatalogErrorSpec {
@@ -322,6 +334,7 @@ export function makeBook(overrides: Partial<Book> = {}): Book {
     file_hash: `hash-${id}`,
     book_type: "EPUB",
     file_size: 1_048_576,
+    page_count: 120,
     group_id: null,
     created_at: overrides.created_at ?? timestamp,
     updated_at: timestamp,
@@ -347,7 +360,6 @@ export function makeBookMetadata(
     identifier: null,
     book_type: "EPUB",
     file_size: 1_048_576,
-    page_count: null,
     created_at: overrides.created_at ?? timestamp,
     updated_at: timestamp,
     ...overrides,
@@ -472,20 +484,18 @@ export const buildBookTagIndexEntry = makeBookTagIndexEntry
 export function makeTag(overrides: Partial<Tag> = {}): Tag {
   const id = overrides.id ?? nextId("tag")
   const timestamp = overrides.updated_at ?? "2026-01-15T10:00:00.000Z"
-  const valueType = overrides.value_type ?? "none"
+  const valueRule: TagValueRule = overrides.value_rule ?? {
+    kind: "flag_only",
+  }
   return {
     id,
     name: `tag_${id}`,
     parent_id: null,
     color: "#75a9cc",
-    value_type: valueType,
-    value_regex:
-      overrides.value_regex !== undefined
-        ? overrides.value_regex
-        : presetTagValueRegex(valueType),
     created_at: overrides.created_at ?? timestamp,
     updated_at: timestamp,
     ...overrides,
+    value_rule: valueRule,
   }
 }
 
@@ -617,8 +627,113 @@ export function makeBootstrapState(
     coverUrlBase: "shiro-cover://localhost/book/",
     startupError: null,
     bufferedErrors: [],
+    workspaceBinding: { mode: "unbound_local" },
+    syncStatus: makeSyncStatus(),
+    conflictInboxCount: 0,
     ...overrides,
   }
+}
+
+const DEFAULT_BOOK_NAV_LOCATOR: BookNavigationLocator = {
+  kind: "epub",
+  spine_index: 0,
+  href: "OEBPS/ch1.xhtml",
+  target: { kind: "cfi", cfi: "/6/2!/4/2/1:0" },
+}
+
+export function makeConflictInboxItem(
+  overrides: Partial<ConflictInboxItem> = {}
+): ConflictInboxItem {
+  return {
+    command_id: overrides.command_id ?? createCommandId(),
+    error_code: "library.book.title_conflict",
+    detected_at: Date.parse("2026-01-20T12:00:00.000Z"),
+    ...overrides,
+  }
+}
+
+export function makeSyncStatus(
+  overrides: Partial<SyncStatusSnapshot> = {}
+): SyncStatusSnapshot {
+  return {
+    connection: { state: "offline_local_only" },
+    ...overrides,
+  }
+}
+
+export function makeDeviceBookProgress(
+  overrides: Partial<DeviceBookProgress> = {}
+): DeviceBookProgress {
+  const deviceId = overrides.deviceId ?? nextId("device")
+  return {
+    deviceId,
+    deviceModel: "ShiroReader Desktop",
+    deviceAlias: "Office Laptop",
+    platform: "linux",
+    updatedAt: "2026-01-21T08:00:00.000Z",
+    locator: DEFAULT_BOOK_NAV_LOCATOR,
+    progression: 0.42,
+    ...overrides,
+  }
+}
+
+export function makeCrossDeviceProgressPrompt(
+  overrides: Partial<CrossDeviceProgressPrompt> = {}
+): CrossDeviceProgressPrompt {
+  return {
+    bookId: overrides.bookId ?? nextId("book"),
+    newerRemoteDevices: overrides.newerRemoteDevices ?? [
+      makeDeviceBookProgress(),
+    ],
+    ...overrides,
+  }
+}
+
+export function makeBookLatestPosition(
+  overrides: Partial<BookLatestPosition> = {}
+): BookLatestPosition {
+  return {
+    bookId: overrides.bookId ?? nextId("book"),
+    updatedAt: "2026-01-20T12:00:00.000Z",
+    locator: DEFAULT_BOOK_NAV_LOCATOR,
+    progression: 0.25,
+    ...overrides,
+  }
+}
+
+export function makeMultiBookmarksAtLocator(
+  bookId: UUID = nextId("book"),
+  locator: BookmarkItem["locator"] = {
+    kind: "epub",
+    spine_index: 0,
+    href: "OEBPS/ch1.xhtml",
+    target: { kind: "cfi", cfi: "/6/2!/4/2/1:0" },
+  },
+  count = 2,
+  options: {
+    readonly labels?: readonly (string | null)[] | undefined
+    readonly progression?: number | null | undefined
+  } = {}
+): BookmarkItem[] {
+  const safeCount = Math.max(0, count)
+  return Array.from({ length: safeCount }, (_, index) => {
+    const timestamp = new Date(
+      Date.UTC(2026, 0, 20, 12, 0, index)
+    ).toISOString()
+    const label =
+      options.labels !== undefined
+        ? (options.labels[index] ?? null)
+        : `Bookmark ${index + 1}`
+    return {
+      id: createCommandId(),
+      book_id: bookId,
+      locator: structuredClone(locator),
+      progression: options.progression ?? 0.25,
+      label,
+      created_at: timestamp,
+      updated_at: timestamp,
+    }
+  })
 }
 
 export function readyLocalState(

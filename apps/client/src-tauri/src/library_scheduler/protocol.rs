@@ -1,15 +1,14 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize, Serializer};
+use shiro_domain::BookId;
 use shiro_error_catalog::ErrorCode;
 use uuid::Uuid;
 
 use crate::dto::{
-    TagTreeNodeDto,
-    compat::{
-        ArchivedItemDto, BookDetailDto, BookId, BookSummaryDto, BookTagIndexEntryDto,
-        BookmarkOutput, GroupTreeNodeOutput, HighlightOutput,
-    },
+    ArchivedItemDto, BookDetailDto, BookSpanItemDto, BookSummaryDto, BookTagIndexEntryDto,
+    BookmarkItemDto, ConflictInboxItemDto, CrossDeviceProgressPromptDto, GroupTreeNodeDto,
+    SyncStatusDto, TagTreeNodeDto,
 };
 
 /// Strongly-typed library subscription region.
@@ -67,7 +66,11 @@ impl TryFrom<WireLibraryRegion> for LibraryRegion {
     type Error = ErrorCode;
 
     fn try_from(value: WireLibraryRegion) -> Result<Self, Self::Error> {
-        let parse_id = |raw: &str| BookId::parse(raw).map_err(|_| ErrorCode::BookInvalidId);
+        let parse_id = |raw: &str| {
+            Uuid::parse_str(raw)
+                .map(BookId::from_uuid)
+                .map_err(|_| ErrorCode::BookInvalidId)
+        };
         match value {
             WireLibraryRegion::Bookshelf => Ok(Self::Bookshelf),
             WireLibraryRegion::ArchivedItems => Ok(Self::ArchivedItems),
@@ -96,13 +99,13 @@ impl From<&LibraryRegion> for WireLibraryRegion {
             LibraryRegion::TagTree => Self::TagTree,
             LibraryRegion::BookshelfTagIndex => Self::BookshelfTagIndex,
             LibraryRegion::BookDetail { book_id } => Self::BookDetail {
-                book_id: book_id.to_string(),
+                book_id: book_id.as_uuid().to_string(),
             },
             LibraryRegion::BookBookmarks { book_id } => Self::BookBookmarks {
-                book_id: book_id.to_string(),
+                book_id: book_id.as_uuid().to_string(),
             },
             LibraryRegion::BookHighlights { book_id } => Self::BookHighlights {
-                book_id: book_id.to_string(),
+                book_id: book_id.as_uuid().to_string(),
             },
         }
     }
@@ -120,12 +123,12 @@ impl From<LibraryRegion> for WireLibraryRegion {
 pub enum WireSnapshotData {
     Bookshelf(Vec<BookSummaryDto>),
     ArchivedItems(Vec<ArchivedItemDto>),
-    GroupTree(Vec<GroupTreeNodeOutput>),
+    GroupTree(Vec<GroupTreeNodeDto>),
     TagTree(Vec<TagTreeNodeDto>),
     BookshelfTagIndex(Vec<BookTagIndexEntryDto>),
     BookDetail(Option<Box<BookDetailDto>>),
-    BookBookmarks(Vec<BookmarkOutput>),
-    BookHighlights(Vec<HighlightOutput>),
+    BookBookmarks(Vec<BookmarkItemDto>),
+    BookHighlights(Vec<BookSpanItemDto>),
 }
 
 /// Strongly-typed keyed-diff upsert array serialized directly without `serde_json::Value`.
@@ -135,8 +138,21 @@ pub enum WireDiffUpserts {
     Bookshelf(Vec<BookSummaryDto>),
     ArchivedItems(Vec<ArchivedItemDto>),
     BookshelfTagIndex(Vec<BookTagIndexEntryDto>),
-    BookBookmarks(Vec<BookmarkOutput>),
-    BookHighlights(Vec<HighlightOutput>),
+    BookBookmarks(Vec<BookmarkItemDto>),
+    BookHighlights(Vec<BookSpanItemDto>),
+}
+
+/// Outbound side-channel client notification events (sync status, conflict inbox, cross-device progress, CAS progress).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", content = "payload", rename_all = "snake_case")]
+pub enum WireClientNotificationEvent {
+    SyncStatusUpdated(SyncStatusDto),
+    ConflictInboxUpdated(Vec<ConflictInboxItemDto>),
+    CrossDeviceProgress(CrossDeviceProgressPromptDto),
+    CasTransferProgress {
+        total_pending: usize,
+        completed: usize,
+    },
 }
 
 /// Outbound wire frame matching TypeScript `LibraryRegionFrame`.
@@ -212,16 +228,16 @@ pub struct SchedulerDiagnostics {
 
 #[cfg(test)]
 mod tests {
+    use shiro_client_engine::SyncConnectionSnapshot;
     use uuid::Uuid;
 
     use super::*;
-    use crate::dto::compat::{
-        ArchivedBookDto, ArchivedGroupDto, BookMetadataOutput, BookTagOutput,
-        BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto, GroupOutput,
-        HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
-        TagDefinitionOutput, TagTreeNodeOutput,
+    use crate::dto::{
+        ArchivedBookDto, ArchivedGroupDto, BookMetadataOutput, BookTagOutput, BookmarkLocatorDto,
+        DeviceProgressSummaryDto, EpubNavTargetDto, EpubPointTargetDto, EpubRangeTargetDto,
+        GroupOutput, HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
+        NavigationLocatorDto, TagDefinitionDto, TagValueRuleDto,
     };
-    use crate::tag_value::TagValueType;
 
     #[test]
     fn wire_library_region_roundtrips_all_eight_variants_and_validates_book_id() {
@@ -314,6 +330,7 @@ mod tests {
             file_hash: "a".repeat(64),
             book_type: "EPUB".to_owned(),
             file_size: 4096,
+            page_count: 128,
             group_id: Some(group_id_str.clone()),
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             updated_at: "2026-01-02T00:00:00Z".to_owned(),
@@ -330,6 +347,7 @@ mod tests {
         assert_eq!(v["region"], serde_json::json!({ "kind": "bookshelf" }));
         assert_eq!(v["rev"], 1);
         assert_eq!(v["data"][0]["file_size"], 4096);
+        assert_eq!(v["data"][0]["page_count"], 128);
 
         let shelf_diff = SharedWireFrame(Arc::new(WireLibraryRegionFrame::KeyedDiff {
             region: WireLibraryRegion::Bookshelf,
@@ -386,7 +404,7 @@ mod tests {
         let group_snap = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
             region: WireLibraryRegion::GroupTree,
             rev: 3,
-            data: WireSnapshotData::GroupTree(vec![GroupTreeNodeOutput {
+            data: WireSnapshotData::GroupTree(vec![GroupTreeNodeDto {
                 group: GroupOutput {
                     id: group_id_str.clone(),
                     name: "Fiction".to_owned(),
@@ -403,20 +421,21 @@ mod tests {
         assert_eq!(vg["data"][0]["name"], "Fiction");
         assert_eq!(vg["data"][0]["children"], serde_json::json!([]));
 
-        // 3. TagTree Snapshot converts TagTreeNodeOutput -> TagTreeNodeDto with value_type
-        let tag_node = TagTreeNodeDto::from(TagTreeNodeOutput {
-            tag: TagDefinitionOutput {
+        // 3. TagTree Snapshot serializes TagTreeNodeDto with closed TagValueRuleDto ADT
+        let tag_node = TagTreeNodeDto {
+            tag: TagDefinitionDto {
                 id: "t-root".to_owned(),
                 name: "Volume".to_owned(),
                 parent_id: None,
                 color: "#112233".to_owned(),
-                allows_value: true,
-                value_regex: TagValueType::Number.default_regex().map(str::to_owned),
+                value_rule: TagValueRuleDto::RegexConstrained {
+                    pattern: "^[0-9]+$".to_owned(),
+                },
                 created_at: "2026-01-01T00:00:00Z".to_owned(),
                 updated_at: "2026-01-01T00:00:00Z".to_owned(),
             },
             children: vec![],
-        });
+        };
         let tag_snap = SharedWireFrame(Arc::new(WireLibraryRegionFrame::Snapshot {
             region: WireLibraryRegion::TagTree,
             rev: 4,
@@ -424,8 +443,8 @@ mod tests {
         }));
         let vt = serde_json::to_value(&tag_snap).unwrap();
         assert_eq!(vt["data"][0]["id"], "t-root");
-        assert_eq!(vt["data"][0]["value_type"], "number");
-        assert_eq!(vt["data"][0]["value_regex"], TagValueType::Number.default_regex().unwrap());
+        assert_eq!(vt["data"][0]["value_rule"]["kind"], "regex_constrained");
+        assert_eq!(vt["data"][0]["value_rule"]["pattern"], "^[0-9]+$");
         assert_eq!(vt["data"][0]["children"], serde_json::json!([]));
 
         // 4. BookshelfTagIndex KeyedDiff
@@ -481,7 +500,6 @@ mod tests {
                     identifier: None,
                     book_type: "EPUB".to_owned(),
                     file_size: 4096,
-                    page_count: None,
                     created_at: "2026-01-01T00:00:00Z".to_owned(),
                     updated_at: "2026-01-01T00:00:00Z".to_owned(),
                 },
@@ -499,7 +517,7 @@ mod tests {
             },
             base_rev: 2,
             rev: 3,
-            upserts: WireDiffUpserts::BookBookmarks(vec![BookmarkOutput {
+            upserts: WireDiffUpserts::BookBookmarks(vec![BookmarkItemDto {
                 id: "bm-1".to_owned(),
                 book_id: book_id_str.clone(),
                 locator: BookmarkLocatorDto::Epub {
@@ -527,7 +545,7 @@ mod tests {
             },
             base_rev: 4,
             rev: 5,
-            upserts: WireDiffUpserts::BookHighlights(vec![HighlightOutput {
+            upserts: WireDiffUpserts::BookHighlights(vec![BookSpanItemDto {
                 id: "hl-1".to_owned(),
                 book_id: book_id_str.clone(),
                 locator: HighlightLocatorDto::Epub {
@@ -559,5 +577,48 @@ mod tests {
         // 7. Cloning SharedWireFrame preserves pointer identity.
         let cloned = hl_diff.clone();
         assert!(Arc::ptr_eq(&hl_diff.0, &cloned.0));
+    }
+
+    #[test]
+    fn wire_client_notification_event_roundtrips_all_variants() {
+        let events = vec![
+            WireClientNotificationEvent::SyncStatusUpdated(SyncStatusDto {
+                connection: SyncConnectionSnapshot::OfflineLocalOnly,
+            }),
+            WireClientNotificationEvent::ConflictInboxUpdated(vec![ConflictInboxItemDto {
+                command_id: Uuid::now_v7().to_string(),
+                error_code: ErrorCode::BookInvalidId.code(),
+                error_key: ErrorCode::BookInvalidId.key().to_owned(),
+                detected_at: "1700000000000".to_owned(),
+            }]),
+            WireClientNotificationEvent::CrossDeviceProgress(CrossDeviceProgressPromptDto {
+                book_id: Uuid::now_v7().to_string(),
+                newer_remote_devices: vec![DeviceProgressSummaryDto {
+                    device_id: Uuid::now_v7().to_string(),
+                    device_model: "Pixel 9".to_owned(),
+                    device_alias: Some("Phone".to_owned()),
+                    platform: shiro_protocol::ClientPlatform::Android,
+                    updated_at: "1700000000000".to_owned(),
+                    locator: NavigationLocatorDto::Epub {
+                        spine_index: Some(0),
+                        href: "EPUB/ch1.xhtml".to_owned(),
+                        target: EpubNavTargetDto::Start,
+                    },
+                    progression: 0.42,
+                }],
+            }),
+            WireClientNotificationEvent::CasTransferProgress {
+                total_pending: 5,
+                completed: 2,
+            },
+        ];
+
+        for event in events {
+            let json = serde_json::to_value(&event).unwrap();
+            assert!(json.get("event").is_some());
+            assert!(json.get("payload").is_some());
+            let decoded: WireClientNotificationEvent = serde_json::from_value(json).unwrap();
+            assert_eq!(decoded, event);
+        }
     }
 }

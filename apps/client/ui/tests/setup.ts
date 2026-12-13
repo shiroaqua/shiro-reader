@@ -9,7 +9,10 @@ import { resetHighlightColorMemoryForTest } from "@shiro/ui-shared/features/read
 import { resetReaderSettingsStoreForTest } from "@shiro/ui-shared/features/reader/settings/reader-settings-store"
 import { resetErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
-import { resetRegionStoreForTest } from "@shiro/ui-shared/region"
+import {
+  resetClientNotificationStoresForTest,
+  resetRegionStoreForTest,
+} from "@shiro/ui-shared/region"
 import { resetBuilderIds } from "./support/builders"
 import { installMediaMocks, resetMediaMocks } from "./support/media"
 import { tauriTestHost } from "./support/mock-tauri"
@@ -124,6 +127,7 @@ afterEach(() => {
   resetBookAnnotationStoreForTest()
   resetHighlightColorMemoryForTest()
   resetRegionStoreForTest()
+  resetClientNotificationStoresForTest()
   localStorage.clear()
   resetMediaMocks()
   tauriTestHost.reset()

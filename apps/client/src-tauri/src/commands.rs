@@ -1,9 +1,6 @@
 use std::{io, path::PathBuf};
 
-use crate::dto::compat::{
-    BookNavigationOutput, BookmarkLocatorDto, HighlightAppearanceDto, HighlightLocatorDto,
-    NavigationLocatorDto,
-};
+use shiro_domain::{BookId, BookmarkId, CommandId, GroupId, SpanId, TagId};
 use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorCode};
 #[cfg(target_os = "android")]
 use tauri::Manager;
@@ -15,9 +12,14 @@ use uuid::Uuid;
 
 use crate::{
     ClientAppState,
-    config::AppTheme,
+    config::{AppTheme, PersistedWorkspaceSelection},
     dto::{
-        BootstrapStateDto, ImportPanelSnapshotDto, UndefineTagStrategyDto, UpdateSettingsRequest,
+        BookLatestPositionDto, BookNavigationOutput, BookmarkLocatorDto, BootstrapStateDto,
+        ConflictInboxItemDto, CrossDeviceProgressPromptDto, DirtyBookMetadataPatchDto,
+        HighlightAppearanceDto, HighlightLocatorDto, ImportPanelSnapshotDto, LoginInputDto,
+        ManualMergeBooksDto, ManualMergeGroupsDto, ManualMergeTagsDto, NavigationLocatorDto,
+        ServerDiscoveryDto, SyncStatusDto, TagValueRuleDto, TelemetryEventInputDto,
+        UndefineTagStrategyDto, UpdateSettingsRequest,
     },
     epub_reader::{EpubSessionId, OpenEpubResponseDto},
     import_manager::{EnqueueImportItem, ImportSourceLocator},
@@ -25,9 +27,57 @@ use crate::{
     reader_config::{ReaderProfileDto, ReaderProfilePatchDto, ReaderSettingsSnapshotDto},
     reader_fonts::SystemFontFamilyDto,
     reader_windows::{ReaderWindowHost, ReaderWindowSnapshotDto, TabStateUpdate},
-    runtime::EditableBookMetadata,
-    tag_value::TagValueType,
 };
+
+fn parse_command_id(raw: &str, invalid_code: ErrorCode) -> Result<CommandId, ErrorCode> {
+    let uuid = uuid::Uuid::parse_str(raw).map_err(|_| invalid_code)?;
+    if uuid.get_version_num() != 7 {
+        return Err(invalid_code);
+    }
+    Ok(CommandId::from_uuid(uuid))
+}
+
+fn parse_cmd_for_state(
+    state: &ClientAppState,
+    raw: &str,
+    invalid_code: ErrorCode,
+) -> Result<CommandId, CommandErrorPayload> {
+    parse_command_id(raw, invalid_code)
+        .map_err(|code| state.runtime.error_dispatcher().command_only(code))
+}
+
+fn parse_uuid_id<T>(
+    state: &ClientAppState,
+    raw: &str,
+    invalid_code: ErrorCode,
+    wrap: fn(Uuid) -> T,
+) -> Result<T, CommandErrorPayload> {
+    Uuid::parse_str(raw)
+        .map(wrap)
+        .map_err(|_| state.runtime.error_dispatcher().command_only(invalid_code))
+}
+
+fn parse_opt_uuid_id<T>(
+    state: &ClientAppState,
+    raw: Option<String>,
+    invalid_code: ErrorCode,
+    wrap: fn(Uuid) -> T,
+) -> Result<Option<T>, CommandErrorPayload> {
+    raw.map(|value| parse_uuid_id(state, &value, invalid_code, wrap))
+        .transpose()
+}
+
+fn parse_uuid_ids<T>(
+    state: &ClientAppState,
+    raw_ids: Vec<String>,
+    invalid_code: ErrorCode,
+    wrap: fn(Uuid) -> T,
+) -> Result<Vec<T>, CommandErrorPayload> {
+    raw_ids
+        .into_iter()
+        .map(|value| parse_uuid_id(state, &value, invalid_code, wrap))
+        .collect()
+}
 
 pub(crate) trait CommandEventHost: ReaderWindowHost {
     fn emit_reader_settings(&self, snapshot: &ReaderSettingsSnapshotDto);
@@ -350,34 +400,52 @@ pub async fn library_unsubscribe(
 #[tauri::command]
 pub async fn book_rename(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
     title: String,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.rename_book(id, title).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookInvalidId)?;
+    let book_id = parse_uuid_id(&state, &id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    state.runtime.rename_book_with_cmd(cmd_id, book_id, title).await
 }
 
 #[tauri::command]
 pub async fn books_archive(
     state: State<'_, ClientAppState>,
+    command_id: String,
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.archive_books(ids).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookInvalidId)?;
+    let book_ids = parse_uuid_ids(&state, ids, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    state
+        .runtime
+        .archive_books_with_cmd(cmd_id, book_ids, true)
+        .await
 }
 
 #[tauri::command]
 pub async fn archived_books_restore(
     state: State<'_, ClientAppState>,
+    command_id: String,
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.restore_books(ids).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookInvalidId)?;
+    let book_ids = parse_uuid_ids(&state, ids, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    state
+        .runtime
+        .archive_books_with_cmd(cmd_id, book_ids, false)
+        .await
 }
 
 #[tauri::command]
 pub async fn archived_books_purge(
     state: State<'_, ClientAppState>,
+    command_id: String,
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.purge_archived_books(ids).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookInvalidId)?;
+    let book_ids = parse_uuid_ids(&state, ids, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    state.runtime.purge_books_with_cmd(cmd_id, book_ids).await
 }
 
 #[tauri::command]
@@ -391,10 +459,16 @@ pub async fn book_navigation(
 #[tauri::command]
 pub async fn book_metadata_edit(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
-    metadata: EditableBookMetadata,
+    patch: DirtyBookMetadataPatchDto,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.edit_book_metadata(id, metadata).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookInvalidId)?;
+    let book_id = parse_uuid_id(&state, &id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    state
+        .runtime
+        .edit_book_metadata_patch(cmd_id, book_id, patch)
+        .await
 }
 
 // -----------------------------------------------------------------------------
@@ -402,57 +476,95 @@ pub async fn book_metadata_edit(
 // -----------------------------------------------------------------------------
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn book_bookmark_add(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
     book_id: String,
     locator: BookmarkLocatorDto,
     progression: Option<f64>,
     label: Option<String>,
 ) -> Result<(), CommandErrorPayload> {
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookmarkInvalidId)?;
+    let bookmark_id =
+        parse_uuid_id(&state, &id, ErrorCode::BookmarkInvalidId, BookmarkId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
     state
         .runtime
-        .add_bookmark(id, book_id, locator, progression, label)
+        .add_bookmark_with_cmd(cmd_id, bookmark_id, book_id, locator, progression, label)
         .await
 }
 
 #[tauri::command]
 pub async fn book_bookmark_label_change(
     state: State<'_, ClientAppState>,
+    command_id: String,
     book_id: String,
     bookmark_id: String,
     label: String,
 ) -> Result<(), CommandErrorPayload> {
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookmarkInvalidId)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let bookmark_id = parse_uuid_id(
+        &state,
+        &bookmark_id,
+        ErrorCode::BookmarkInvalidId,
+        BookmarkId::from_uuid,
+    )?;
     state
         .runtime
-        .change_bookmark_label(book_id, bookmark_id, label)
+        .update_bookmark_label_with_cmd(cmd_id, book_id, bookmark_id, Some(label))
         .await
 }
 
 #[tauri::command]
 pub async fn book_bookmark_label_clear(
     state: State<'_, ClientAppState>,
+    command_id: String,
     book_id: String,
     bookmark_id: String,
 ) -> Result<(), CommandErrorPayload> {
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookmarkInvalidId)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let bookmark_id = parse_uuid_id(
+        &state,
+        &bookmark_id,
+        ErrorCode::BookmarkInvalidId,
+        BookmarkId::from_uuid,
+    )?;
     state
         .runtime
-        .clear_bookmark_label(book_id, bookmark_id)
+        .update_bookmark_label_with_cmd(cmd_id, book_id, bookmark_id, None)
         .await
 }
 
 #[tauri::command]
 pub async fn book_bookmark_remove(
     state: State<'_, ClientAppState>,
+    command_id: String,
     book_id: String,
     bookmark_id: String,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.remove_bookmark(book_id, bookmark_id).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookmarkInvalidId)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let bookmark_id = parse_uuid_id(
+        &state,
+        &bookmark_id,
+        ErrorCode::BookmarkInvalidId,
+        BookmarkId::from_uuid,
+    )?;
+    state
+        .runtime
+        .remove_bookmark_with_cmd(cmd_id, book_id, bookmark_id)
+        .await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn book_highlight_add(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
     book_id: String,
     locator: HighlightLocatorDto,
@@ -460,32 +572,56 @@ pub async fn book_highlight_add(
     quote: String,
     appearance: HighlightAppearanceDto,
 ) -> Result<(), CommandErrorPayload> {
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::HighlightInvalidId)?;
+    let span_id = parse_uuid_id(&state, &id, ErrorCode::HighlightInvalidId, SpanId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
     state
         .runtime
-        .add_highlight(id, book_id, locator, progression, quote, appearance)
+        .add_highlight_with_cmd(cmd_id, span_id, book_id, locator, progression, quote, appearance)
         .await
 }
 
 #[tauri::command]
 pub async fn book_highlight_restyle(
     state: State<'_, ClientAppState>,
+    command_id: String,
     book_id: String,
     highlight_id: String,
     appearance: HighlightAppearanceDto,
 ) -> Result<(), CommandErrorPayload> {
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::HighlightInvalidId)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let span_id = parse_uuid_id(
+        &state,
+        &highlight_id,
+        ErrorCode::HighlightInvalidId,
+        SpanId::from_uuid,
+    )?;
     state
         .runtime
-        .restyle_highlight(book_id, highlight_id, appearance)
+        .restyle_highlight_with_cmd(cmd_id, book_id, span_id, appearance)
         .await
 }
 
 #[tauri::command]
 pub async fn book_highlight_remove(
     state: State<'_, ClientAppState>,
+    command_id: String,
     book_id: String,
     highlight_id: String,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.remove_highlight(book_id, highlight_id).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::HighlightInvalidId)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let span_id = parse_uuid_id(
+        &state,
+        &highlight_id,
+        ErrorCode::HighlightInvalidId,
+        SpanId::from_uuid,
+    )?;
+    state
+        .runtime
+        .remove_highlight_with_cmd(cmd_id, book_id, span_id)
+        .await
 }
 
 // -----------------------------------------------------------------------------
@@ -890,73 +1026,114 @@ pub fn reader_drag_cancel(
 // -----------------------------------------------------------------------------
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn tag_define(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
     name: String,
     parent_id: Option<String>,
     color: String,
-    value_type: TagValueType,
+    value_rule: TagValueRuleDto,
 ) -> Result<(), CommandErrorPayload> {
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
+    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    let parent_id = parse_opt_uuid_id(&state, parent_id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
     state
         .runtime
-        .define_tag(id, name, parent_id, color, value_type)
+        .define_tag_with_cmd(cmd_id, tag_id, name, parent_id, color, value_rule)
         .await
 }
 
 #[tauri::command]
 pub async fn tag_rename(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
     name: String,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.rename_tag(id, name).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
+    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    state.runtime.rename_tag_with_cmd(cmd_id, tag_id, name).await
 }
 
 #[tauri::command]
 pub async fn tag_recolor(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
     color: String,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.recolor_tag(id, color).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
+    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    state
+        .runtime
+        .recolor_tag_with_cmd(cmd_id, tag_id, color)
+        .await
 }
 
 #[tauri::command]
 pub async fn tag_move(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
     parent_id: Option<String>,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.move_tag(id, parent_id).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
+    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    let parent_id = parse_opt_uuid_id(&state, parent_id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    state
+        .runtime
+        .move_tag_with_cmd(cmd_id, tag_id, parent_id)
+        .await
 }
 
 #[tauri::command]
 pub async fn tag_undefine(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
     strategy: UndefineTagStrategyDto,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.undefine_tag(id, strategy).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
+    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    state
+        .runtime
+        .undefine_tag_with_cmd(cmd_id, tag_id, strategy)
+        .await
 }
 
 #[tauri::command]
 pub async fn book_tag_bind(
     state: State<'_, ClientAppState>,
+    command_id: String,
     book_id: String,
     tag_id: String,
     value: Option<String>,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.bind_book_tag(book_id, tag_id, value).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let tag_id = parse_uuid_id(&state, &tag_id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    state
+        .runtime
+        .bind_book_tag_with_cmd(cmd_id, book_id, tag_id, value)
+        .await
 }
 
 #[tauri::command]
 pub async fn book_tag_unbind(
     state: State<'_, ClientAppState>,
+    command_id: String,
     book_id: String,
     tag_id: String,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.unbind_book_tag(book_id, tag_id).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let tag_id = parse_uuid_id(&state, &tag_id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    state
+        .runtime
+        .unbind_book_tag_with_cmd(cmd_id, book_id, tag_id)
+        .await
 }
 
 // -----------------------------------------------------------------------------
@@ -966,70 +1143,290 @@ pub async fn book_tag_unbind(
 #[tauri::command]
 pub async fn group_create(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
     name: String,
     parent_id: Option<String>,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.create_group(id, name, parent_id).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
+    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    let parent_id =
+        parse_opt_uuid_id(&state, parent_id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    state
+        .runtime
+        .create_group_with_cmd(cmd_id, group_id, name, parent_id)
+        .await
 }
 
 #[tauri::command]
 pub async fn group_rename(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
     name: String,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.rename_group(id, name).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
+    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    state
+        .runtime
+        .rename_group_with_cmd(cmd_id, group_id, name)
+        .await
 }
 
 #[tauri::command]
 pub async fn group_move(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
     parent_id: Option<String>,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.move_group(id, parent_id).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
+    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    let parent_id =
+        parse_opt_uuid_id(&state, parent_id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    state
+        .runtime
+        .move_group_with_cmd(cmd_id, group_id, parent_id)
+        .await
 }
 
 #[tauri::command]
 pub async fn group_dissolve(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.dissolve_group(id).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
+    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    state.runtime.dissolve_group_with_cmd(cmd_id, group_id).await
 }
 
 #[tauri::command]
 pub async fn group_archive(
     state: State<'_, ClientAppState>,
+    command_id: String,
     id: String,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.archive_group(id).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
+    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    state
+        .runtime
+        .archive_group_with_cmd(cmd_id, group_id, true)
+        .await
 }
 
 #[tauri::command]
 pub async fn archived_groups_restore(
     state: State<'_, ClientAppState>,
+    command_id: String,
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.restore_groups(ids).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
+    let group_ids = parse_uuid_ids(&state, ids, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    if group_ids.is_empty() {
+        state.runtime.ensure_library_ready(&command_id)?;
+        return Ok(());
+    }
+    for (idx, group_id) in group_ids.into_iter().enumerate() {
+        let item_cmd_id = if idx == 0 {
+            cmd_id
+        } else {
+            CommandId::from_uuid(Uuid::now_v7())
+        };
+        state
+            .runtime
+            .archive_group_with_cmd(item_cmd_id, group_id, false)
+            .await?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn archived_groups_purge(
     state: State<'_, ClientAppState>,
+    command_id: String,
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.purge_archived_groups(ids).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
+    let group_ids = parse_uuid_ids(&state, ids, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    state
+        .runtime
+        .purge_archived_groups_with_cmd(cmd_id, group_ids)
+        .await
 }
 
 #[tauri::command]
 pub async fn books_move_to_group(
     state: State<'_, ClientAppState>,
+    command_id: String,
     book_ids: Vec<String>,
     group_id: Option<String>,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.move_books_to_group(book_ids, group_id).await
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookInvalidId)?;
+    let book_ids = parse_uuid_ids(&state, book_ids, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let group_id =
+        parse_opt_uuid_id(&state, group_id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    state
+        .runtime
+        .move_books_to_group_with_cmd(cmd_id, book_ids, group_id)
+        .await
+}
+
+// -----------------------------------------------------------------------------
+// Manual Merge, Conflict Inbox, Sync, Workspace & Telemetry IPC Commands
+// -----------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn merge_books(
+    state: State<'_, ClientAppState>,
+    input: ManualMergeBooksDto,
+) -> Result<(), CommandErrorPayload> {
+    let cmd_id = parse_cmd_for_state(&state, &input.command_id, ErrorCode::BookInvalidId)?;
+    state.runtime.merge_books(cmd_id, input).await
+}
+
+#[tauri::command]
+pub async fn merge_groups(
+    state: State<'_, ClientAppState>,
+    input: ManualMergeGroupsDto,
+) -> Result<(), CommandErrorPayload> {
+    let cmd_id = parse_cmd_for_state(&state, &input.command_id, ErrorCode::GroupInvalidId)?;
+    state.runtime.merge_groups(cmd_id, input).await
+}
+
+#[tauri::command]
+pub async fn merge_tags(
+    state: State<'_, ClientAppState>,
+    input: ManualMergeTagsDto,
+) -> Result<(), CommandErrorPayload> {
+    let cmd_id = parse_cmd_for_state(&state, &input.command_id, ErrorCode::TagInvalidId)?;
+    state.runtime.merge_tags(cmd_id, input).await
+}
+
+#[tauri::command]
+pub async fn conflict_inbox_list(
+    state: State<'_, ClientAppState>,
+) -> Result<Vec<ConflictInboxItemDto>, CommandErrorPayload> {
+    state.runtime.list_conflict_inbox().await
+}
+
+#[tauri::command]
+pub async fn conflict_inbox_dismiss(
+    state: State<'_, ClientAppState>,
+    command_id: String,
+    target_cmd_id: String,
+) -> Result<(), CommandErrorPayload> {
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::ConfigInvalid)?;
+    let target_id = parse_uuid_id(
+        &state,
+        &target_cmd_id,
+        ErrorCode::ConfigInvalid,
+        CommandId::from_uuid,
+    )?;
+    state
+        .runtime
+        .dismiss_conflict_inbox_item(cmd_id, target_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn sync_discover_server(
+    state: State<'_, ClientAppState>,
+    server_url: String,
+) -> Result<ServerDiscoveryDto, CommandErrorPayload> {
+    state.runtime.discover_server(server_url).await
+}
+
+#[tauri::command]
+pub async fn sync_login(
+    app: AppHandle,
+    state: State<'_, ClientAppState>,
+    command_id: String,
+    input: LoginInputDto,
+) -> Result<BootstrapStateDto, CommandErrorPayload> {
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::ConfigInvalid)?;
+    let bootstrap = state.runtime.login_and_bind_workspace(cmd_id, input).await?;
+    state
+        .reader_windows
+        .close_all_windows_sync(&app, &state.runtime);
+    Ok(bootstrap)
+}
+
+#[tauri::command]
+pub async fn sync_logout(
+    app: AppHandle,
+    state: State<'_, ClientAppState>,
+    command_id: String,
+) -> Result<BootstrapStateDto, CommandErrorPayload> {
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::ConfigInvalid)?;
+    let bootstrap = state.runtime.logout_to_local_workspace(cmd_id).await?;
+    state
+        .reader_windows
+        .close_all_windows_sync(&app, &state.runtime);
+    Ok(bootstrap)
+}
+
+#[tauri::command]
+pub async fn sync_switch_workspace(
+    app: AppHandle,
+    state: State<'_, ClientAppState>,
+    command_id: String,
+    target: PersistedWorkspaceSelection,
+) -> Result<BootstrapStateDto, CommandErrorPayload> {
+    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::ConfigInvalid)?;
+    let bootstrap = state.runtime.switch_workspace(cmd_id, target).await?;
+    state
+        .reader_windows
+        .close_all_windows_sync(&app, &state.runtime);
+    Ok(bootstrap)
+}
+
+#[tauri::command]
+pub async fn sync_trigger_now(
+    state: State<'_, ClientAppState>,
+) -> Result<(), CommandErrorPayload> {
+    state.runtime.trigger_sync_now().await
+}
+
+#[tauri::command]
+pub fn sync_get_status(state: State<'_, ClientAppState>) -> SyncStatusDto {
+    state.runtime.sync_status()
+}
+
+#[tauri::command]
+pub async fn reader_get_local_resume(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+) -> Result<Option<BookLatestPositionDto>, CommandErrorPayload> {
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    state.runtime.get_local_book_resume(book_id).await
+}
+
+#[tauri::command]
+pub async fn reader_query_cross_device_progress(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+) -> Result<Option<CrossDeviceProgressPromptDto>, CommandErrorPayload> {
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    state.runtime.query_cross_device_progress(book_id).await
+}
+
+#[tauri::command]
+pub async fn reader_record_telemetry(
+    state: State<'_, ClientAppState>,
+    input: TelemetryEventInputDto,
+) -> Result<(), CommandErrorPayload> {
+    state.runtime.record_telemetry_event(input).await
+}
+
+#[tauri::command]
+pub async fn reader_flush_book_close(
+    state: State<'_, ClientAppState>,
+    book_id: String,
+    tail: TelemetryEventInputDto,
+) -> Result<(), CommandErrorPayload> {
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    state.runtime.flush_book_close_telemetry(book_id, tail).await
 }
 
 // -----------------------------------------------------------------------------
@@ -1167,17 +1564,14 @@ fn decode_percent_strict_utf8(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return None;
-            }
-            let hi = hex_val(bytes[i + 1])?;
-            let lo = hex_val(bytes[i + 2])?;
+    while let Some(&byte) = bytes.get(i) {
+        if byte == b'%' {
+            let hi = hex_val(*bytes.get(i + 1)?)?;
+            let lo = hex_val(*bytes.get(i + 2)?)?;
             out.push((hi << 4) | lo);
             i += 3;
         } else {
-            out.push(bytes[i]);
+            out.push(byte);
             i += 1;
         }
     }
@@ -1467,16 +1861,16 @@ fn percent_decode_utf8(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+    while let Some(&byte) = bytes.get(i) {
+        if byte == b'%'
+            && let (Some(&hi_byte), Some(&lo_byte)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(hi), Some(lo)) = (hex_val(hi_byte), hex_val(lo_byte))
         {
             out.push((hi << 4) | lo);
             i += 3;
             continue;
         }
-        out.push(bytes[i]);
+        out.push(byte);
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -1621,12 +2015,14 @@ mod tests {
             sync::{Arc, Mutex},
         };
 
+        use shiro_domain::{BookId, CommandId, GroupId};
         use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorCode};
+        use uuid::Uuid;
 
         use crate::{
             ClientAppState,
             commands::{
-                CommandEventHost, reader_delete_custom_font_with_host,
+                CommandEventHost, parse_command_id, reader_delete_custom_font_with_host,
                 reader_reset_book_override_with_host, reader_set_book_override_with_host,
                 reader_update_global_settings_with_host, repair_local_library_root_with_host,
                 update_settings_with_host,
@@ -1906,9 +2302,10 @@ mod tests {
             // 3. Archived book returns 2006 (BookNotFound) in reader_open_book, and metadata fallback resolves
             //    book_hash, title, and "EPUB" via O(1) get_book_file_descriptor and emits shiro://reader-window-state.
             {
+                let epub_id = BookId::from_uuid(Uuid::parse_str(&epub.id).unwrap());
                 state
                     .runtime
-                    .archive_books(vec![epub.id.clone()])
+                    .archive_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub_id], true)
                     .await
                     .unwrap();
                 let archived_open_err = state
@@ -1919,7 +2316,7 @@ mod tests {
                 assert_eq!(archived_open_err.code, ErrorCode::BookNotFound.code());
                 state
                     .runtime
-                    .restore_books(vec![epub.id.clone()])
+                    .archive_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub_id], false)
                     .await
                     .unwrap();
                 host.clear_events();
@@ -2030,20 +2427,23 @@ mod tests {
             .await;
             let state = state_with_hit_test(runtime);
             let host = Arc::new(FakeWindowHost::default());
-            let evict_host = Arc::clone(&host);
-            let evict_windows = Arc::clone(&state.reader_windows);
-            let evict_sessions = state.runtime.epub_sessions();
-            state
+            let mut eviction_rx = state
                 .runtime
                 .library_scheduler()
-                .add_book_eviction_handler(move |book_ids| {
-                    evict_windows.evict_books_sync_with_host(
-                        evict_host.as_ref(),
-                        &evict_sessions,
-                        book_ids,
-                    );
-                })
+                .subscribe_book_evictions()
                 .await;
+            let (evict_done_tx, mut evict_done_rx) = tokio::sync::mpsc::unbounded_channel();
+            let evict_host = Arc::clone(&host);
+            let evict_windows = Arc::clone(&state.reader_windows);
+            let evict_runtime = Arc::clone(&state.runtime);
+            let evict_task = tokio::spawn(async move {
+                while let Some(notice) = eviction_rx.recv().await {
+                    evict_windows
+                        .evict_notice_with_host(evict_host.as_ref(), &evict_runtime, &notice)
+                        .await;
+                    let _ = evict_done_tx.send(());
+                }
+            });
 
             let epub1 = state
                 .runtime
@@ -2188,10 +2588,15 @@ mod tests {
                 .drag_over_with_host(host.as_ref(), &win_a.window_id, 1050.0, 20.0);
             host.clear_events();
 
+            let epub1_id = BookId::from_uuid(Uuid::parse_str(&epub1.id).unwrap());
             state
                 .runtime
-                .archive_books(vec![epub1.id.clone()])
+                .archive_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub1_id], true)
                 .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), evict_done_rx.recv())
+                .await
+                .unwrap()
                 .unwrap();
 
             assert_eq!(
@@ -2221,7 +2626,7 @@ mod tests {
             // purge_archived_books also triggers scheduler eviction for any remaining tab/window!
             state
                 .runtime
-                .restore_books(vec![epub1.id.clone()])
+                .archive_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub1_id], false)
                 .await
                 .unwrap();
             let win_purge = state
@@ -2258,8 +2663,12 @@ mod tests {
             host.closed_labels.lock().unwrap().clear();
             state
                 .runtime
-                .archive_books(vec![epub1.id.clone()])
+                .archive_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub1_id], true)
                 .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), evict_done_rx.recv())
+                .await
+                .unwrap()
                 .unwrap();
             assert!(host.closed_labels().contains(&win_purge.window_label));
             assert_eq!(
@@ -2280,8 +2689,12 @@ mod tests {
 
             state
                 .runtime
-                .purge_archived_books(vec![epub1.id])
+                .purge_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub1_id])
                 .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), evict_done_rx.recv())
+                .await
+                .unwrap()
                 .unwrap();
             assert!(host.closed_labels().contains(&stale_book_tab.window_label));
 
@@ -2297,15 +2710,26 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let g_evict_id = uuid::Uuid::now_v7().to_string();
+            let g_evict_id = GroupId::from_uuid(Uuid::now_v7());
+            let epub_group_book_id =
+                BookId::from_uuid(Uuid::parse_str(&epub_group_book.id).unwrap());
             state
                 .runtime
-                .create_group(g_evict_id.clone(), "Evict Group".to_owned(), None)
+                .create_group_with_cmd(
+                    CommandId::from_uuid(Uuid::now_v7()),
+                    g_evict_id,
+                    "Evict Group".to_owned(),
+                    None,
+                )
                 .await
                 .unwrap();
             state
                 .runtime
-                .move_books_to_group(vec![epub_group_book.id.clone()], Some(g_evict_id.clone()))
+                .move_books_to_group_with_cmd(
+                    CommandId::from_uuid(Uuid::now_v7()),
+                    vec![epub_group_book_id],
+                    Some(g_evict_id),
+                )
                 .await
                 .unwrap();
             let win_group_arch = state
@@ -2343,8 +2767,12 @@ mod tests {
 
             state
                 .runtime
-                .archive_group(g_evict_id.clone())
+                .archive_group_with_cmd(CommandId::from_uuid(Uuid::now_v7()), g_evict_id, true)
                 .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), evict_done_rx.recv())
+                .await
+                .unwrap()
                 .unwrap();
             assert!(host.closed_labels().contains(&win_group_arch.window_label));
             assert_eq!(
@@ -2361,7 +2789,7 @@ mod tests {
             // also triggers scheduler eviction for any remaining tab referencing the archived book.
             state
                 .runtime
-                .restore_groups(vec![g_evict_id.clone()])
+                .archive_group_with_cmd(CommandId::from_uuid(Uuid::now_v7()), g_evict_id, false)
                 .await
                 .unwrap();
             let win_group_purge = state
@@ -2398,8 +2826,12 @@ mod tests {
             host.closed_labels.lock().unwrap().clear();
             state
                 .runtime
-                .archive_group(g_evict_id.clone())
+                .archive_group_with_cmd(CommandId::from_uuid(Uuid::now_v7()), g_evict_id, true)
                 .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), evict_done_rx.recv())
+                .await
+                .unwrap()
                 .unwrap();
             assert!(host.closed_labels().contains(&win_group_purge.window_label));
             assert_eq!(
@@ -2419,8 +2851,15 @@ mod tests {
 
             state
                 .runtime
-                .purge_archived_groups(vec![g_evict_id])
+                .purge_archived_groups_with_cmd(
+                    CommandId::from_uuid(Uuid::now_v7()),
+                    vec![g_evict_id],
+                )
                 .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), evict_done_rx.recv())
+                .await
+                .unwrap()
                 .unwrap();
             assert!(host.closed_labels().contains(&stale_group_tab.window_label));
 
@@ -2498,8 +2937,9 @@ mod tests {
 
             // repair_local_library_root_with_host recovers StartupFailed and closes all reader windows.
             let broken_dir = tmp.path().join("broken_lib");
-            fs::create_dir_all(&broken_dir).unwrap();
-            fs::write(broken_dir.join("library.db"), b"corrupt-sqlite").unwrap();
+            let broken_db = broken_dir.join("workspaces/local/client.db");
+            fs::create_dir_all(broken_db.parent().unwrap()).unwrap();
+            fs::write(&broken_db, b"corrupt-sqlite").unwrap();
             let broken_cfg = tmp.path().join("broken_cfg");
             fs::create_dir_all(&broken_cfg).unwrap();
             fs::write(
@@ -2535,6 +2975,38 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(repaired.phase, StartupPhase::Ready);
+            evict_task.abort();
+        }
+
+        #[test]
+        fn parse_command_id_enforces_uuid_v7_and_domain_error_codes() {
+            let valid_v7 = Uuid::now_v7();
+            assert_eq!(
+                parse_command_id(&valid_v7.to_string(), ErrorCode::BookInvalidId),
+                Ok(CommandId::from_uuid(valid_v7))
+            );
+
+            let v4 = Uuid::new_v4();
+            assert_eq!(
+                parse_command_id(&v4.to_string(), ErrorCode::GroupInvalidId),
+                Err(ErrorCode::GroupInvalidId)
+            );
+            assert_eq!(
+                parse_command_id("not-a-uuid", ErrorCode::TagInvalidId),
+                Err(ErrorCode::TagInvalidId)
+            );
+            assert_eq!(
+                parse_command_id(&v4.to_string(), ErrorCode::BookmarkInvalidId),
+                Err(ErrorCode::BookmarkInvalidId)
+            );
+            assert_eq!(
+                parse_command_id(&v4.to_string(), ErrorCode::HighlightInvalidId),
+                Err(ErrorCode::HighlightInvalidId)
+            );
+            assert_eq!(
+                parse_command_id(&v4.to_string(), ErrorCode::ConfigInvalid),
+                Err(ErrorCode::ConfigInvalid)
+            );
         }
     }
 }

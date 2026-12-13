@@ -1,4 +1,5 @@
 import type { Book, BookTag, Tag, TagTreeNode } from "@shiro/ui-shared/lib/types"
+import { tagHasValue } from "@shiro/ui-shared/lib/tag-value-patterns"
 import {
   translateTagName,
   type Locale,
@@ -9,9 +10,9 @@ import {
  * Client-side book search.
  *
  * Query syntax: free words match titles (case-insensitive, every word must
- * match), and `#name` / `#name:"value"` filters by tag binding. All conditions
- * are combined with AND. A tag filter matches only books bound to that exact
- * tag (no subtree), and its value must be equal, case-sensitively.
+ * match), and `#name` / `#"name (1)"` / `#name:"value"` filters by tag binding.
+ * All conditions are combined with AND. A tag filter matches only books bound
+ * to that exact tag (no subtree), and its value must be equal, case-sensitively.
  */
 
 export type TextSegment = {
@@ -63,6 +64,40 @@ export type ParsedBookSearch = {
 
 const TAG_NAME_STOP = /[\s:"]/
 
+function escapeQuoted(text: string): string {
+  return text.replace(/[\\"]/g, (char) => `\\${char}`)
+}
+
+function formatTagNamePrefix(name: string): string {
+  return TAG_NAME_STOP.test(name) ? `#"${escapeQuoted(name)}"` : `#${name}`
+}
+
+function extractTagNamePrefix(
+  query: string,
+  start: number,
+  clamped: number,
+  nameEnd: number
+): string {
+  const limit = Math.min(clamped, nameEnd)
+  if (query[start + 1] !== '"') {
+    return query.slice(start + 1, limit)
+  }
+  let prefix = ""
+  let index = start + 2
+  while (index < limit) {
+    const char = query[index]!
+    if (char === "\\" && index + 1 < limit) {
+      prefix += query[index + 1]!
+      index += 2
+      continue
+    }
+    if (char === '"') break
+    prefix += char
+    index += 1
+  }
+  return prefix
+}
+
 export function tokenizeBookSearch(query: string): SearchSegment[] {
   const segments: SearchSegment[] = []
   let index = 0
@@ -80,9 +115,33 @@ export function tokenizeBookSearch(query: string): SearchSegment[] {
     }
 
     index += 1
-    while (index < query.length && !TAG_NAME_STOP.test(query[index]!)) index += 1
+    let name = ""
+    let nameQuoted = false
+    let nameClosed = true
+    if (query[index] === '"') {
+      nameQuoted = true
+      nameClosed = false
+      index += 1
+      while (index < query.length) {
+        const char = query[index]!
+        if (char === "\\" && index + 1 < query.length) {
+          name += query[index + 1]!
+          index += 2
+          continue
+        }
+        if (char === '"') {
+          nameClosed = true
+          index += 1
+          break
+        }
+        name += char
+        index += 1
+      }
+    } else {
+      while (index < query.length && !TAG_NAME_STOP.test(query[index]!)) index += 1
+      name = query.slice(start + 1, index)
+    }
     const nameEnd = index
-    const name = query.slice(start + 1, nameEnd)
     let hasColon = false
     let quoted = false
     let closed = false
@@ -135,6 +194,7 @@ export function tokenizeBookSearch(query: string): SearchSegment[] {
       closed,
       complete:
         !hasTrailing &&
+        (!nameQuoted || nameClosed) &&
         name.length > 0 &&
         (!hasColon || (value.length > 0 && (!quoted || closed))),
     })
@@ -160,8 +220,9 @@ export function parseBookSearch(query: string): ParsedBookSearch {
 }
 
 export function formatTagToken(name: string, value?: string | null): string {
-  if (value === undefined || value === null) return `#${name}`
-  return `#${name}:"${value.replace(/[\\"]/g, (char) => `\\${char}`)}"`
+  const prefix = formatTagNamePrefix(name)
+  if (value === undefined || value === null) return prefix
+  return `${prefix}:"${escapeQuoted(value)}"`
 }
 
 export function formatBookTagSearchQuery(
@@ -286,7 +347,7 @@ export function getSearchContext(query: string, caret: number): SearchContext {
     return {
       mode: "tag-name",
       segment,
-      prefix: query.slice(segment.start + 1, Math.min(clamped, segment.nameEnd)),
+      prefix: extractTagNamePrefix(query, segment.start, clamped, segment.nameEnd),
     }
   }
   // Once the caret moves past a closing quote, the tag value is finished.
@@ -456,10 +517,10 @@ export function applySuggestion(
   let caretOffset: number | null = null
   if (suggestion.kind === "tag") {
     const hasValues =
-      suggestion.entry.tag.value_type !== "none" &&
+      tagHasValue(suggestion.entry.tag) &&
       (index?.valuesByTag.get(suggestion.entry.tag.id)?.size ?? 0) > 0
     if (hasValues) {
-      token = `#${suggestion.entry.tokenName}:""`
+      token = `${formatTagNamePrefix(suggestion.entry.tokenName)}:""`
       // Park the caret between the quotes so value hints show up right away.
       caretOffset = token.length - 1
     } else {

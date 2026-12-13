@@ -11,11 +11,18 @@ export {
   IDLE_REGION_STATE,
   LOADING_REGION_STATE,
   REGION_UNSUBSCRIBE_GRACE_MS,
+  dismissCrossDeviceProgress,
   getRegionSnapshot,
   getRegionState,
+  handleWorkspaceSwitchReset,
+  resetClientNotificationStoresForTest,
   resetRegionStore,
   resetRegionStoreForTest,
   subscribeRegion,
+  useCasTransferProgress,
+  useConflictInbox,
+  useCrossDeviceProgress,
+  useSyncStatus,
 } from "./region-store"
 
 export {
@@ -23,6 +30,8 @@ export {
   isKeyedRegion,
   regionsEqual,
   toRegionKey,
+  type CasTransferProgressSnapshot,
+  type ClientNotificationEvent,
   type KeyedRegionKind,
   type LibraryRegion,
   type LibraryRegionActiveState,

@@ -37,7 +37,7 @@ use crate::{
     dto::{BootstrapStateDto, ImportPanelSnapshotDto, StartupPhase},
     error_sink::ErrorSink,
     import_manager::{ImportSourceLocator, ImportSourceOpener, OpenImportSourceFuture},
-    pdfium::load_bundled_pdfium,
+    pdfium::PdfiumHandle,
     runtime::ClientRuntime,
 };
 
@@ -52,6 +52,15 @@ pub const IMPORT_STATE_EVENT_NAME: &str = "shiro://import-state";
 
 /// Tauri event name carrying local reader settings and custom font manifest updates.
 pub const READER_SETTINGS_EVENT_NAME: &str = "shiro://reader-settings";
+
+/// Tauri event name carrying bounded book eviction notifications.
+pub const BOOK_EVICTION_EVENT_NAME: &str = "shiro://book-eviction";
+
+/// Tauri event name carrying sync connection status snapshots.
+pub const SYNC_STATE_EVENT_NAME: &str = "shiro://sync-state";
+
+/// Tauri event name carrying side-channel client notifications.
+pub const CLIENT_NOTIFICATION_EVENT_NAME: &str = "shiro://client-notification";
 
 pub struct ClientAppState {
     pub runtime: Arc<ClientRuntime>,
@@ -181,7 +190,7 @@ fn init_client_logging(config_dir: &Path, capabilities: &PlatformCapabilities) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let app = match tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_os::init())
@@ -223,7 +232,7 @@ pub fn run() {
             init_client_logging(&config_dir, &capabilities);
 
             let resource_dir = handle.path().resource_dir().ok();
-            let pdfium = load_bundled_pdfium(resource_dir.as_deref());
+            let pdfium = PdfiumHandle::spawn_bundled(resource_dir.as_deref());
             let detected_locale = detect_system_locale();
             let sink = Arc::new(TauriErrorSink {
                 app: handle.clone(),
@@ -248,19 +257,42 @@ pub fn run() {
             let app_state = ClientAppState::new(runtime);
             let evict_app = handle.clone();
             let evict_windows = Arc::clone(&app_state.reader_windows);
-            let evict_sessions = app_state.runtime.epub_sessions();
-            tauri::async_runtime::block_on(
+            let evict_runtime = Arc::clone(&app_state.runtime);
+            let mut eviction_rx = tauri::async_runtime::block_on(
                 app_state
                     .runtime
                     .library_scheduler()
-                    .add_book_eviction_handler(move |book_ids| {
-                        evict_windows.evict_books_sync_with_host(
-                            &evict_app,
-                            &evict_sessions,
-                            book_ids,
-                        );
-                    }),
+                    .subscribe_book_evictions(),
             );
+            tauri::async_runtime::spawn(async move {
+                while let Some(notice) = eviction_rx.recv().await {
+                    evict_windows
+                        .evict_notice_with_host(&evict_app, &evict_runtime, &notice)
+                        .await;
+                    let _ = evict_app.emit(
+                        BOOK_EVICTION_EVENT_NAME,
+                        crate::dto::BookEvictionNoticeDto::from(&notice),
+                    );
+                }
+            });
+            let notify_app = handle.clone();
+            let mut notification_rx = tauri::async_runtime::block_on(
+                app_state
+                    .runtime
+                    .library_scheduler()
+                    .subscribe_notifications(),
+            );
+            tauri::async_runtime::spawn(async move {
+                while let Some(event) = notification_rx.recv().await {
+                    if let crate::library_scheduler::WireClientNotificationEvent::SyncStatusUpdated(
+                        ref status,
+                    ) = event
+                    {
+                        let _ = notify_app.emit(SYNC_STATE_EVENT_NAME, status);
+                    }
+                    let _ = notify_app.emit(CLIENT_NOTIFICATION_EVENT_NAME, &event);
+                }
+            });
             app.manage(app_state);
             Ok(())
         })
@@ -332,6 +364,21 @@ pub fn run() {
             commands::archived_groups_restore,
             commands::archived_groups_purge,
             commands::books_move_to_group,
+            commands::merge_books,
+            commands::merge_groups,
+            commands::merge_tags,
+            commands::conflict_inbox_list,
+            commands::conflict_inbox_dismiss,
+            commands::sync_discover_server,
+            commands::sync_login,
+            commands::sync_logout,
+            commands::sync_switch_workspace,
+            commands::sync_trigger_now,
+            commands::sync_get_status,
+            commands::reader_get_local_resume,
+            commands::reader_query_cross_device_progress,
+            commands::reader_record_telemetry,
+            commands::reader_flush_book_close,
             commands::import_get_state,
             commands::import_pick_and_enqueue,
             commands::import_enqueue_paths,
@@ -373,7 +420,13 @@ pub fn run() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("error while building ShiroReader desktop client");
+    {
+        Ok(app) => app,
+        Err(err) => {
+            tracing::error!(error = %err, "failed to build ShiroReader client");
+            return;
+        }
+    };
 
     fn handle_run_event(app_handle: &AppHandle, event: RunEvent) {
         if let RunEvent::Exit = event {

@@ -11,6 +11,7 @@ import { X } from "lucide-react"
 import {
   readerBridge,
   type ReaderWindowSnapshot,
+  type ReaderWindowTabDto,
   type TabDropPreviewEvent,
 } from "@shiro/ui-shared/api/reader-bridge"
 import { ApiErrorAlerts } from "@shiro/ui-shared/components/api-error-alerts"
@@ -23,6 +24,7 @@ import { highlightColorMemory } from "@shiro/ui-shared/features/reader/annotatio
 import {
   findMatchingBookmark,
   highlightLocatorToNavigationLocator,
+  normalizeEpubHrefKey,
 } from "@shiro/ui-shared/features/reader/annotations/locators"
 import {
   ExternalLinkConfirmDialog,
@@ -37,6 +39,7 @@ import { ReaderViewport } from "@shiro/ui-shared/features/reader/components/read
 import { ReaderSettingsPanel } from "@shiro/ui-shared/features/reader/components/settings-panel/ReaderSettingsPanel"
 import type {
   EngineCapabilities,
+  NavigationLocator,
   ReaderDocumentInstance,
   RelocationSnapshot,
 } from "@shiro/ui-shared/features/reader/contracts/engine"
@@ -49,7 +52,21 @@ import {
   MAX_NAVIGATION_HISTORY,
   type NavigationHistoryEntry,
 } from "@shiro/ui-shared/features/reader/workspace/tab-session-store"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
+import type {
+  BookLatestPosition,
+  CrossDeviceProgressPrompt,
+  DeviceBookProgress,
+  ReaderRenderMode,
+  TelemetryEventInput,
+  TelemetryNavigationLocator,
+  UUID,
+} from "@shiro/ui-shared/lib/types"
+import {
+  dismissCrossDeviceProgress,
+  useCrossDeviceProgress,
+} from "@shiro/ui-shared/region"
 import { cn } from "cn"
 import { ReaderTabStrip } from "./ReaderTabStrip"
 
@@ -64,6 +81,59 @@ const REFLOW_DEFAULT_CAPS: EngineCapabilities = {
 }
 
 const STATE_SYNC_THROTTLE_MS = 250
+
+const clamp01 = (v: number): number =>
+  Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0
+
+function nextMonotonicMs(lastRef: { current: number }): number {
+  const raw =
+    typeof performance !== "undefined" && Number.isFinite(performance.now())
+      ? Math.round(performance.now())
+      : Date.now()
+  const next = Math.max(lastRef.current, Math.max(0, raw))
+  lastRef.current = next
+  return next
+}
+
+function toTelemetryLocator(
+  locator: NavigationLocator,
+  unitOffset?: number
+): TelemetryNavigationLocator | null {
+  if (locator.kind === "pdf") {
+    const t = locator.target
+    const destination =
+      t.kind === "page_only" || t.kind === "fit_page"
+        ? { kind: t.kind, page_index: locator.page_index }
+        : t.kind === "fit_h"
+          ? { kind: "fit_h" as const, page_index: locator.page_index, top: t.top ?? null }
+          : {
+              kind: "xyz" as const,
+              page_index: locator.page_index,
+              left: t.left ?? null,
+              top: t.top ?? null,
+              zoom: t.zoom ?? null,
+            }
+    return { format: "pdf", destination }
+  }
+  const resourcePath = normalizeEpubHrefKey(locator.href)
+  if (!resourcePath) return null
+  const fragment =
+    locator.target.kind === "fragment" ? locator.target.fragment.trim() || null : null
+  const target =
+    locator.target.kind === "cfi" && locator.target.cfi.trim().length > 0
+      ? ({ kind: "cfi", value: locator.target.cfi.trim() } as const)
+      : ({ kind: "unit_offset", value: clamp01(unitOffset ?? 0) } as const)
+  return { format: "epub", resource_path: resourcePath, fragment, target }
+}
+
+function pickLatestRemoteDevice(
+  prompt: CrossDeviceProgressPrompt | null
+): DeviceBookProgress | null {
+  if (!prompt || prompt.newerRemoteDevices.length === 0) return null
+  return prompt.newerRemoteDevices.reduce((best, cur) =>
+    cur.updatedAt > best.updatedAt ? cur : best
+  )
+}
 
 export interface DesktopReaderChromeProps {
   readonly windowId: string
@@ -90,9 +160,21 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
     readonly heightPx: number
   }>({ widthPx: 1120, heightPx: 760 })
 
-  const [instance, setInstance] = useState<ReaderDocumentInstance | null>(null)
+  const [instanceEntry, setInstanceEntry] = useState<{
+    readonly tabId: string
+    readonly instance: ReaderDocumentInstance
+  } | null>(null)
   const [relocationByTab, setRelocationByTab] = useState<
     Readonly<Record<string, RelocationSnapshot>>
+  >({})
+  const [localResumeByTab, setLocalResumeByTab] = useState<
+    Readonly<Record<string, BookLatestPosition>>
+  >({})
+  const [queriedCrossDeviceByBook, setQueriedCrossDeviceByBook] = useState<
+    Readonly<Record<string, CrossDeviceProgressPrompt | null>>
+  >({})
+  const [dismissedPromptKeyByBook, setDismissedPromptKeyByBook] = useState<
+    Readonly<Record<string, string>>
   >({})
   const [historyByTab, setHistoryByTab] = useState<
     Readonly<Record<string, readonly NavigationHistoryEntry[]>>
@@ -107,11 +189,19 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
   const topBarRef = useRef<HTMLDivElement | null>(null)
   const snapshotRef = useRef<ReaderWindowSnapshot | null>(snapshot)
   const trackedTabIdsRef = useRef<Set<string>>(new Set())
+  const relocationByTabRef = useRef(relocationByTab)
+  const localResumeByTabRef = useRef(localResumeByTab)
+  const instanceRef = useRef<ReaderDocumentInstance | null>(null)
+  const appliedResumeTabsRef = useRef<Set<string>>(new Set())
+  const fallbackSessionsRef = useRef<Map<string, UUID>>(new Map())
+  const lastTelemetryMsRef = useRef(0)
 
   useLayoutEffect(() => {
     zenModeRef.current = zenMode
     snapshotRef.current = snapshot
-  }, [zenMode, snapshot])
+    relocationByTabRef.current = relocationByTab
+    localResumeByTabRef.current = localResumeByTab
+  }, [zenMode, snapshot, relocationByTab, localResumeByTab])
 
   const applyWindowSnapshot = useCallback((next: ReaderWindowSnapshot) => {
     setSnapshot(next)
@@ -119,6 +209,8 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
     for (const trackedTabId of [...trackedTabIdsRef.current]) {
       if (!liveIds.has(trackedTabId)) {
         trackedTabIdsRef.current.delete(trackedTabId)
+        appliedResumeTabsRef.current.delete(trackedTabId)
+        fallbackSessionsRef.current.delete(trackedTabId)
         highlightColorMemory.clearTab(trackedTabId)
       }
     }
@@ -130,30 +222,20 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
         pendingStateSyncMapRef.current.delete(pendingTabId)
       }
     }
-    setRelocationByTab((prev) => {
+    const pruneByLiveIds = <T,>(
+      prev: Readonly<Record<string, T>>
+    ): Readonly<Record<string, T>> => {
       const keys = Object.keys(prev)
       if (!keys.some((k) => !liveIds.has(k))) return prev
-      const nextMap: Record<string, RelocationSnapshot> = {}
+      const nextMap: Record<string, T> = {}
       for (const k of keys) {
-        if (liveIds.has(k)) {
-          const val = prev[k]
-          if (val) nextMap[k] = val
-        }
+        if (liveIds.has(k) && prev[k] !== undefined) nextMap[k] = prev[k]
       }
       return nextMap
-    })
-    setHistoryByTab((prev) => {
-      const keys = Object.keys(prev)
-      if (!keys.some((k) => !liveIds.has(k))) return prev
-      const nextMap: Record<string, readonly NavigationHistoryEntry[]> = {}
-      for (const k of keys) {
-        if (liveIds.has(k)) {
-          const val = prev[k]
-          if (val) nextMap[k] = val
-        }
-      }
-      return nextMap
-    })
+    }
+    setRelocationByTab(pruneByLiveIds)
+    setLocalResumeByTab(pruneByLiveIds)
+    setHistoryByTab(pruneByLiveIds)
   }, [])
 
   const handleViewportSizeChange = useCallback(
@@ -175,6 +257,11 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
       null
     )
   }, [snapshot])
+
+  const instance =
+    activeTab && instanceEntry?.tabId === activeTab.tabId
+      ? instanceEntry.instance
+      : null
 
   const { snapshot: settingsSnapshot, effectiveProfile } =
     useEffectiveReaderProfile(activeTab?.bookHash ?? "", false)
@@ -203,6 +290,95 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
       viewportSize.heightPx,
       instance,
     ]
+  )
+
+  const compiledStyleRef = useRef(compiledStyle)
+  const activeTabRef = useRef(activeTab)
+  useLayoutEffect(() => {
+    compiledStyleRef.current = compiledStyle
+    activeTabRef.current = activeTab
+    instanceRef.current = instance
+  }, [compiledStyle, activeTab, instance])
+
+  const flushBookCloseForTab = useCallback(
+    async (tab: ReaderWindowTabDto): Promise<void> => {
+      const flushFn = readerBridge.readerFlushBookClose
+      if (!flushFn) return
+      const reloc =
+        pendingStateSyncMapRef.current.get(tab.tabId) ??
+        relocationByTabRef.current[tab.tabId] ??
+        null
+      const localResume = localResumeByTabRef.current[tab.tabId] ?? null
+      const locator = reloc?.locator ?? tab.currentLocator ?? localResume?.locator ?? null
+      const telemetryLocator = locator ? toTelemetryLocator(locator, reloc?.unitOffset) : null
+      if (!locator || !telemetryLocator) return
+      const isFixed =
+        locator.kind === "pdf" ||
+        (activeTabRef.current?.tabId === tab.tabId &&
+          instanceRef.current?.metadata.isFixedLayout === true)
+      const renderMode: ReaderRenderMode = isFixed
+        ? "fixed_page"
+        : compiledStyleRef.current.paginatorAttributes.flow === "scrolled"
+          ? "continuous_scroll"
+          : "paginated"
+      const sessionId =
+        tab.sessionId ??
+        fallbackSessionsRef.current.get(tab.tabId) ??
+        (() => {
+          const id = createCommandId()
+          fallbackSessionsRef.current.set(tab.tabId, id)
+          return id
+        })()
+      const tail: TelemetryEventInput = {
+        bookId: tab.bookId,
+        sessionId,
+        monotonicMs: nextMonotonicMs(lastTelemetryMsRef),
+        payload: {
+          stream: "progress_sample",
+          data: {
+            locator: telemetryLocator,
+            chapter_index:
+              reloc !== null && Number.isInteger(reloc.sectionIndex) && reloc.sectionIndex >= 0
+                ? reloc.sectionIndex
+                : null,
+            progression: clamp01(reloc?.fraction ?? localResume?.progression ?? tab.fraction),
+            visible_start_offset:
+              reloc?.unitOffset !== undefined && Number.isFinite(reloc.unitOffset)
+                ? clamp01(reloc.unitOffset)
+                : null,
+            visible_end_offset: null,
+            render_mode: renderMode,
+            is_closing_flush: true,
+          },
+        },
+      }
+      await flushFn(tab.bookId, tail).catch(() => {})
+    },
+    []
+  )
+
+  const flushBookCloseForAllTabs = useCallback(async (): Promise<void> => {
+    const tabs = snapshotRef.current?.tabs ?? []
+    await Promise.all(tabs.map((tab) => flushBookCloseForTab(tab)))
+  }, [flushBookCloseForTab])
+
+  const closeTabById = useCallback(
+    async (tabId: string): Promise<void> => {
+      const tab = snapshotRef.current?.tabs.find((t) => t.tabId === tabId)
+      if (tab) await flushBookCloseForTab(tab)
+      pendingStateSyncMapRef.current.delete(tabId)
+      trackedTabIdsRef.current.delete(tabId)
+      appliedResumeTabsRef.current.delete(tabId)
+      fallbackSessionsRef.current.delete(tabId)
+      highlightColorMemory.clearTab(tabId)
+      try {
+        const next = await readerBridge.readerCloseTab(windowId, tabId)
+        applyWindowSnapshot(next)
+      } catch {
+        // Ignore error if tab/window already closed.
+      }
+    },
+    [applyWindowSnapshot, flushBookCloseForTab, windowId]
   )
 
   const flushPendingTabSync = useCallback(
@@ -288,8 +464,98 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
       unlistenWindow?.()
       unlistenPreview?.()
       void flushPendingTabSync()
+      void flushBookCloseForAllTabs()
     }
-  }, [applyWindowSnapshot, flushPendingTabSync, windowId])
+  }, [applyWindowSnapshot, flushBookCloseForAllTabs, flushPendingTabSync, windowId])
+
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const onBeforeUnload = () => {
+      void flushPendingTabSync()
+      void flushBookCloseForAllTabs()
+    }
+    window.addEventListener("beforeunload", onBeforeUnload)
+    return () => window.removeEventListener("beforeunload", onBeforeUnload)
+  }, [flushBookCloseForAllTabs, flushPendingTabSync])
+
+  useEffect(() => {
+    let active = true
+    let unlistenEviction: (() => void) | undefined
+    void (async () => {
+      try {
+        const unlisten = await readerBridge.listenBookEviction?.((notice) => {
+          if (!active) return
+          const evictedIds = new Set(notice.book_ids)
+          if (evictedIds.size === 0) return
+          evictedIds.forEach((id) => dismissCrossDeviceProgress(id))
+          const matched = (snapshotRef.current?.tabs ?? []).filter((tab) =>
+            evictedIds.has(tab.bookId)
+          )
+          if (matched.length === 0) return
+          void (async () => {
+            for (const tab of matched) {
+              if (!active) break
+              await closeTabById(tab.tabId)
+            }
+          })()
+        })
+        if (!active) {
+          unlisten?.()
+          return
+        }
+        unlistenEviction = unlisten
+      } catch {
+        // Ignore if window closed mid-subscribe.
+      }
+    })()
+    return () => {
+      active = false
+      unlistenEviction?.()
+    }
+  }, [closeTabById])
+
+  const activeTabId = activeTab?.tabId ?? null
+  const activeBookId = activeTab?.bookId ?? null
+
+  useEffect(() => {
+    if (!activeTabId || !activeBookId) return
+    let cancelled = false
+    void readerBridge
+      .readerGetLocalResume?.(activeBookId)
+      ?.then((resume) => {
+        if (!cancelled && resume) {
+          setLocalResumeByTab((prev) => ({ ...prev, [activeTabId]: resume }))
+        }
+      })
+      .catch(() => {})
+    void readerBridge
+      .readerQueryCrossDeviceProgress?.(activeBookId)
+      ?.then((prompt) => {
+        if (!cancelled) {
+          setQueriedCrossDeviceByBook((prev) => ({ ...prev, [activeBookId]: prompt }))
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [activeBookId, activeTabId])
+
+  const activeLocalResume = activeTab ? localResumeByTab[activeTab.tabId] ?? null : null
+  useEffect(() => {
+    if (!activeTab || !instance || !activeLocalResume) return
+    if (appliedResumeTabsRef.current.has(activeTab.tabId)) return
+    appliedResumeTabsRef.current.add(activeTab.tabId)
+    if (activeTab.currentLocator !== null) return
+    const currentReloc = relocationByTabRef.current[activeTab.tabId]
+    if (
+      currentReloc &&
+      JSON.stringify(currentReloc.locator) === JSON.stringify(activeLocalResume.locator)
+    ) {
+      return
+    }
+    void instance.goToLocator(activeLocalResume.locator).catch(() => {})
+  }, [activeLocalResume, activeTab, instance])
 
   useEffect(() => {
     if (typeof document === "undefined") return
@@ -329,12 +595,18 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
   }, [])
 
   const handleCloseWindow = useCallback(() => {
-    for (const tab of snapshotRef.current?.tabs ?? []) {
-      trackedTabIdsRef.current.delete(tab.tabId)
-      highlightColorMemory.clearTab(tab.tabId)
-    }
-    void getCurrentWindow().close().catch(() => {})
-  }, [])
+    void (async () => {
+      await flushPendingTabSync()
+      await flushBookCloseForAllTabs()
+      for (const tab of snapshotRef.current?.tabs ?? []) {
+        trackedTabIdsRef.current.delete(tab.tabId)
+        appliedResumeTabsRef.current.delete(tab.tabId)
+        fallbackSessionsRef.current.delete(tab.tabId)
+        highlightColorMemory.clearTab(tab.tabId)
+      }
+      await getCurrentWindow().close().catch(() => {})
+    })()
+  }, [flushBookCloseForAllTabs, flushPendingTabSync])
 
   useEffect(() => {
     if (typeof window === "undefined") return
@@ -370,17 +642,8 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
 
   const handleCloseOtherTabs = async (keepTabId: string) => {
     if (!snapshot) return
-    const toClose = snapshot.tabs.filter((tab) => tab.tabId !== keepTabId)
-    for (const tab of toClose) {
-      pendingStateSyncMapRef.current.delete(tab.tabId)
-      trackedTabIdsRef.current.delete(tab.tabId)
-      highlightColorMemory.clearTab(tab.tabId)
-      try {
-        const next = await readerBridge.readerCloseTab(windowId, tab.tabId)
-        applyWindowSnapshot(next)
-      } catch {
-        // Ignore error if tab/window already closed.
-      }
+    for (const tab of snapshot.tabs.filter((t) => t.tabId !== keepTabId)) {
+      await closeTabById(tab.tabId)
     }
   }
 
@@ -388,17 +651,8 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
     if (!snapshot) return
     const idx = snapshot.tabs.findIndex((t) => t.tabId === tabId)
     if (idx < 0) return
-    const toClose = snapshot.tabs.slice(idx + 1)
-    for (const tab of toClose) {
-      pendingStateSyncMapRef.current.delete(tab.tabId)
-      trackedTabIdsRef.current.delete(tab.tabId)
-      highlightColorMemory.clearTab(tab.tabId)
-      try {
-        const next = await readerBridge.readerCloseTab(windowId, tab.tabId)
-        applyWindowSnapshot(next)
-      } catch {
-        // Ignore error if tab/window already closed.
-      }
+    for (const tab of snapshot.tabs.slice(idx + 1)) {
+      await closeTabById(tab.tabId)
     }
   }
 
@@ -468,16 +722,42 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
 
   const handleCloseTab = useCallback(
     (tabId: string) => {
-      pendingStateSyncMapRef.current.delete(tabId)
-      trackedTabIdsRef.current.delete(tabId)
-      highlightColorMemory.clearTab(tabId)
-      void readerBridge
-        .readerCloseTab(windowId, tabId)
-        .then(applyWindowSnapshot)
-        .catch(() => {})
+      void closeTabById(tabId)
     },
-    [applyWindowSnapshot, windowId]
+    [closeTabById]
   )
+
+  const liveCrossDevicePrompt = useCrossDeviceProgress(activeBookId)
+  const targetRemoteProgress = useMemo(
+    () =>
+      pickLatestRemoteDevice(
+        liveCrossDevicePrompt ??
+          (activeBookId ? queriedCrossDeviceByBook[activeBookId] ?? null : null)
+      ),
+    [activeBookId, liveCrossDevicePrompt, queriedCrossDeviceByBook]
+  )
+  const promptKey = targetRemoteProgress
+    ? `${targetRemoteProgress.deviceId}:${targetRemoteProgress.updatedAt}`
+    : null
+  const showCrossDeviceBanner =
+    activeTab !== null &&
+    targetRemoteProgress !== null &&
+    promptKey !== null &&
+    dismissedPromptKeyByBook[activeTab.bookId] !== promptKey
+
+  const dismissActiveCrossDevicePrompt = () => {
+    if (!activeTab || !promptKey) return
+    setDismissedPromptKeyByBook((prev) => ({ ...prev, [activeTab.bookId]: promptKey }))
+    setQueriedCrossDeviceByBook((prev) => ({ ...prev, [activeTab.bookId]: null }))
+    dismissCrossDeviceProgress(activeTab.bookId)
+  }
+
+  const handleJumpCrossDeviceProgress = () => {
+    if (!activeTab || !targetRemoteProgress || !instance) return
+    pushTabHistory(activeTab.tabId)
+    void instance.goToLocator(targetRemoteProgress.locator).catch(() => {})
+    dismissActiveCrossDevicePrompt()
+  }
 
   const showTopChrome = !zenMode || zenTopHover
   const showBottomChrome = !zenMode || zenBottomHover
@@ -527,6 +807,9 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
             onContextMenuOpenChange={handleTabContextMenuOpenChange}
             onActivateTab={(tabId) => {
               void (async () => {
+                if (activeTab && activeTab.tabId !== tabId) {
+                  await flushBookCloseForTab(activeTab)
+                }
                 await flushPendingTabSync()
                 const next = await readerBridge.readerActivateTab(
                   windowId,
@@ -668,6 +951,42 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
         )}
 
         <main className="relative flex min-h-0 min-w-0 flex-1">
+          {showCrossDeviceBanner && targetRemoteProgress && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="absolute top-3 left-1/2 z-30 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-lg border border-border bg-popover/95 px-3 py-2 text-xs text-popover-foreground shadow-raised backdrop-blur-sm"
+            >
+              <span className="truncate">
+                {t("local.reader.cross_device_progress.banner")
+                  .replace(
+                    "{progress}",
+                    `${Math.round(clamp01(targetRemoteProgress.progression) * 100)}%`
+                  )
+                  .replace(
+                    "{device}",
+                    targetRemoteProgress.deviceAlias?.trim() ||
+                      targetRemoteProgress.deviceModel
+                  )}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                disabled={!instance}
+                onClick={handleJumpCrossDeviceProgress}
+              >
+                {t("local.reader.cross_device_progress.jump")}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={dismissActiveCrossDevicePrompt}
+              >
+                {t("local.reader.cross_device_progress.dismiss")}
+              </Button>
+            </div>
+          )}
           {activeTab ? (
             <ReaderViewport
               key={activeTab.tabId}
@@ -682,12 +1001,21 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
               initialLocator={
                 activeRelocation?.locator ??
                 activeTab.currentLocator ??
+                activeLocalResume?.locator ??
                 undefined
               }
               compiledStyle={compiledStyle}
               tapZonesEnabled={effectiveProfile.behavior.tapZonesEnabled}
               onViewportSizeChange={handleViewportSizeChange}
-              onInstanceReady={setInstance}
+              onInstanceReady={(nextInstance) =>
+                setInstanceEntry((prev) =>
+                  nextInstance
+                    ? { tabId: activeTab.tabId, instance: nextInstance }
+                    : prev?.tabId === activeTab.tabId
+                      ? null
+                      : prev
+                )
+              }
               onSessionChange={(sid) => {
                 void readerBridge
                   .readerUpdateTabState({

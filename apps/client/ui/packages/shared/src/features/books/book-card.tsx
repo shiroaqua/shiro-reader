@@ -3,6 +3,7 @@ import {
   Check,
   ExternalLink,
   FolderInput,
+  GitMerge,
   Info,
   Pencil,
   Tag,
@@ -27,8 +28,9 @@ import { useLongPress } from "@shiro/ui-shared/hooks/use-long-press"
 import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
 import { useIsTouch } from "@shiro/ui-shared/hooks/use-touch"
 import { BookTagDialog } from "@shiro/ui-shared/features/tags/book-tag-dialog"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
-import type { Book } from "@shiro/ui-shared/lib/types"
+import { RESERVED_TEMP_NAME_PREFIX, type Book } from "@shiro/ui-shared/lib/types"
 import { cn } from "cn"
 
 export type SelectionPreview = "select" | "deselect" | null
@@ -46,6 +48,7 @@ export function BookCard({
   onBooksArchived,
   onSearchTag,
   onMoveToGroup,
+  onRequestMerge,
   onNavigateGroup,
   onDragPointerDown,
   consumeDragClick,
@@ -62,12 +65,15 @@ export function BookCard({
   onBooksArchived?: ((bookIds: readonly string[]) => void) | undefined
   onSearchTag?: ((query: string) => void) | undefined
   onMoveToGroup?: ((book: Book) => void) | undefined
+  onRequestMerge?: ((book: Book) => void) | undefined
   onNavigateGroup?: ((groupId: string | null) => void) | undefined
   onDragPointerDown?: ((event: ReactPointerEvent<HTMLElement>) => void) | undefined
   consumeDragClick?: (() => boolean) | undefined
 }) {
   const { t } = useTranslation()
   const [renaming, setRenaming] = useState(false)
+  const [renameValue, setRenameValue] = useState(book.title)
+  const [renameError, setRenameError] = useState<string | null>(null)
   const [isRenamingPending, setIsRenamingPending] = useState(false)
   const [isDeletingPending, setIsDeletingPending] = useState(false)
   const [tagsOpen, setTagsOpen] = useState(false)
@@ -80,6 +86,7 @@ export function BookCard({
     setPrevSelectionMode(isSelectionMode)
     if (isSelectionMode) {
       setRenaming(false)
+      setRenameError(null)
       setTagsOpen(false)
       setPropertiesOpen(false)
       setActionsOpen(false)
@@ -93,12 +100,23 @@ export function BookCard({
   const willSelect = !selected && selectionPreview === "select"
   const willDeselect = selected && selectionPreview === "deselect"
 
+  const startRenaming = () => {
+    setRenameValue(book.title)
+    setRenameError(null)
+    setRenaming(true)
+  }
+
+  const cancelRenaming = () => {
+    setRenaming(false)
+    setRenameError(null)
+  }
+
   const handleMutationError = (error: unknown) => {
     if (
       error instanceof CommandError &&
       error.payload.key === "library.book.not_found"
     ) {
-      setRenaming(false)
+      cancelRenaming()
       onBooksArchived?.([book.id])
     }
   }
@@ -107,14 +125,24 @@ export function BookCard({
     const title = value.trim()
     // Nothing to send for an empty or unchanged title; just leave edit mode.
     if (title === "" || title === book.title) {
-      setRenaming(false)
+      cancelRenaming()
+      return
+    }
+    if (title.startsWith(RESERVED_TEMP_NAME_PREFIX)) {
+      setRenameError(
+        t("local.common.validation.reserved_prefix").replace(
+          "{prefix}",
+          RESERVED_TEMP_NAME_PREFIX
+        )
+      )
       return
     }
     if (isRenamingPending) return
+    setRenameError(null)
     setIsRenamingPending(true)
     try {
-      await library.bookshelf.book.rename(book.id, title)
-      setRenaming(false)
+      await library.bookshelf.book.rename(book.id, title, createCommandId())
+      cancelRenaming()
     } catch (error) {
       handleMutationError(error)
     } finally {
@@ -126,7 +154,7 @@ export function BookCard({
     if (isDeletingPending) return
     setIsDeletingPending(true)
     try {
-      await library.bookshelf.book.archive(book.id)
+      await library.bookshelf.book.archive(book.id, createCommandId())
       onBooksArchived?.([book.id])
     } catch (error) {
       handleMutationError(error)
@@ -267,28 +295,53 @@ export function BookCard({
           )}
         </div>
         {isRenaming ? (
-          <Input
-            autoFocus
-            defaultValue={book.title}
-            aria-label={t("local.book.title")}
-            disabled={isRenamingPending}
-            enterKeyHint="done"
-            className="mt-1.5 h-7 text-center"
-            onFocus={(event) => event.currentTarget.select()}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return
-              if (event.key === "Enter") {
-                event.preventDefault()
-                void submitRename(event.currentTarget.value)
-              } else if (event.key === "Escape") {
-                event.preventDefault()
-                setRenaming(false)
-              }
-            }}
-            onBlur={() => {
-              if (!isRenamingPending) setRenaming(false)
-            }}
-          />
+          <div className="mt-1.5 flex flex-col gap-1">
+            <Input
+              autoFocus
+              value={renameValue}
+              aria-label={t("local.book.title")}
+              aria-invalid={renameError !== null}
+              disabled={isRenamingPending}
+              enterKeyHint="done"
+              className="h-7 text-center"
+              onFocus={(event) => event.currentTarget.select()}
+              onChange={(event) => {
+                const nextValue = event.target.value
+                setRenameValue(nextValue)
+                if (nextValue.trim().startsWith(RESERVED_TEMP_NAME_PREFIX)) {
+                  setRenameError(
+                    t("local.common.validation.reserved_prefix").replace(
+                      "{prefix}",
+                      RESERVED_TEMP_NAME_PREFIX
+                    )
+                  )
+                } else if (renameError !== null) {
+                  setRenameError(null)
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return
+                if (event.key === "Enter") {
+                  event.preventDefault()
+                  void submitRename(event.currentTarget.value)
+                } else if (event.key === "Escape") {
+                  event.preventDefault()
+                  cancelRenaming()
+                }
+              }}
+              onBlur={() => {
+                if (!isRenamingPending) cancelRenaming()
+              }}
+            />
+            {renameError !== null && (
+              <p
+                role="alert"
+                className="text-center text-xs leading-tight text-destructive"
+              >
+                {renameError}
+              </p>
+            )}
+          </div>
         ) : (
           <h2
             title={book.title}
@@ -314,7 +367,7 @@ export function BookCard({
         {onOpenBookInNewWindow && (
           <Separator className="my-1" />
         )}
-        <ContextMenuItem onClick={() => setRenaming(true)}>
+        <ContextMenuItem onClick={startRenaming}>
           <Pencil aria-hidden="true" />
           {t("local.book.rename")}
         </ContextMenuItem>
@@ -326,6 +379,12 @@ export function BookCard({
           <ContextMenuItem onClick={() => onMoveToGroup(book)}>
             <FolderInput aria-hidden="true" />
             {t("local.book.move_to_group")}
+          </ContextMenuItem>
+        )}
+        {onRequestMerge && (
+          <ContextMenuItem onClick={() => onRequestMerge(book)}>
+            <GitMerge aria-hidden="true" />
+            {t("local.bookshelf.merge.action")}
           </ContextMenuItem>
         )}
         <ContextMenuItem onClick={() => setPropertiesOpen(true)}>
@@ -367,7 +426,7 @@ export function BookCard({
             key: "rename",
             label: t("local.book.rename"),
             icon: <Pencil aria-hidden="true" />,
-            onSelect: () => setRenaming(true),
+            onSelect: startRenaming,
           },
           {
             key: "tags",
@@ -382,6 +441,16 @@ export function BookCard({
                   label: t("local.book.move_to_group"),
                   icon: <FolderInput aria-hidden="true" />,
                   onSelect: () => onMoveToGroup(book),
+                },
+              ]
+            : []),
+          ...(onRequestMerge
+            ? [
+                {
+                  key: "merge",
+                  label: t("local.bookshelf.merge.action"),
+                  icon: <GitMerge aria-hidden="true" />,
+                  onSelect: () => onRequestMerge(book),
                 },
               ]
             : []),

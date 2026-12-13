@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react"
+import { screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { SettingsDialog } from "@shiro/ui-shared/features/settings/settings-dialog"
 import { getRegionSnapshot, subscribeRegion } from "@shiro/ui-shared/region"
@@ -6,12 +6,13 @@ import { DesktopStartupErrorScreen } from "@shiro/desktop-ui/screens/StartupErro
 import { MobileStartupErrorScreen } from "@shiro/mobile-ui/screens/StartupError"
 import {
   makeBook,
+  makeConflictInboxItem,
   makeStartupDiagnostic,
   readyLocalState,
   startupFailedState,
 } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
-import { tauriTestHost } from "../support/mock-tauri"
+import { extractInvokeCommandId, tauriTestHost } from "../support/mock-tauri"
 import { renderWithProviders } from "../support/render"
 
 describe("StartupError screens and SettingsDialog", () => {
@@ -373,6 +374,112 @@ describe("StartupError screens and SettingsDialog", () => {
       expect(
         await screen.findByRole("heading", { name: "设置" })
       ).toBeInTheDocument()
+    })
+
+    it("discovers self-hosted server, binds bound_remote with RegionStore reset and zero fetch, and logs out back to unbound_local", async () => {
+      const serverUrl = "https://sync.shiro.example"
+      const discovery = { serverUrl, systemInfo: { server_id: "srv-home-1", protocol_version: 1 } }
+      const localLib = new FakeLibrary()
+        .seedBooks([makeBook({ id: "b-local", title: "Local Shelf Book" })])
+        .setServerDiscovery(serverUrl, discovery)
+      const remoteLib = new FakeLibrary()
+        .seedBooks([makeBook({ id: "b-remote", title: "Remote Synced Book" })])
+        .setServerDiscovery(serverUrl, discovery)
+
+      tauriTestHost.attachLibrary(localLib)
+      tauriTestHost.onInvoke("get_bootstrap_state", () => localLib.buildBootstrapState())
+      tauriTestHost.onInvoke("sync_login", async (args) => {
+        const commandId = extractInvokeCommandId(args)
+        if (!commandId) throw new Error("Missing sync_login commandId")
+        const input = (args?.input ?? {}) as { readonly serverUrl?: string; readonly username?: string; readonly password?: string }
+        const nextState = await remoteLib.syncLogin(
+          { serverUrl: input.serverUrl ?? "", username: input.username ?? "", password: input.password ?? "" },
+          commandId
+        )
+        tauriTestHost.attachLibrary(remoteLib)
+        tauriTestHost.onInvoke("sync_logout", async (logoutArgs) => {
+          const logoutCmdId = extractInvokeCommandId(logoutArgs)
+          if (!logoutCmdId) throw new Error("Missing sync_logout commandId")
+          const localState = await localLib.syncLogout(logoutCmdId)
+          tauriTestHost.attachLibrary(localLib)
+          return localState
+        })
+        return nextState
+      })
+
+      const fetchSpy = vi.spyOn(globalThis, "fetch")
+      const unsubscribe = subscribeRegion({ kind: "bookshelf" }, () => {})
+      try {
+        await waitFor(() => {
+          expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe("b-local")
+        })
+
+        const { user } = renderWithProviders(<SettingsDialog open onOpenChange={() => {}} />, { withRuntime: true })
+        const dialog = await screen.findByRole("dialog")
+        await user.click(within(dialog).getByRole("tab", { name: "Workspace" }))
+
+        await user.type(within(dialog).getByLabelText("Server URL"), serverUrl)
+        await user.click(within(dialog).getByRole("button", { name: "Discover server" }))
+        expect(await within(dialog).findByText(`Server detected (${serverUrl})`)).toBeInTheDocument()
+        expect(within(dialog).getByText("srv-home-1 · v1")).toBeInTheDocument()
+        expect(tauriTestHost.invokeCalls("sync_discover_server").map((c) => c.args)).toEqual([{ serverUrl }])
+
+        await user.type(within(dialog).getByLabelText("Username"), "alice")
+        await user.type(within(dialog).getByLabelText("Password"), "secret-pass")
+        await user.click(within(dialog).getByRole("button", { name: "Sign in and bind" }))
+        expect(await within(dialog).findByText(`Bound to ${serverUrl}`)).toBeInTheDocument()
+        expect(within(dialog).getByText("Online (synced)")).toBeInTheDocument()
+        expect(extractInvokeCommandId(tauriTestHost.invokeCalls("sync_login")[0]?.args)).toBeTruthy()
+        await waitFor(() => {
+          expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe("b-remote")
+        })
+
+        await user.click(within(dialog).getByRole("button", { name: "Sign out" }))
+        expect(within(dialog).getByText("Sign out and switch to local mode?")).toBeInTheDocument()
+        await user.click(within(dialog).getByRole("button", { name: "Sign out and use local" }))
+        expect(await within(dialog).findByText("Switched back to local-only mode")).toBeInTheDocument()
+        expect(within(dialog).getByText("Current workspace: Local library")).toBeInTheDocument()
+        expect(extractInvokeCommandId(tauriTestHost.invokeCalls("sync_logout")[0]?.args)).toBeTruthy()
+        await waitFor(() => {
+          expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe("b-local")
+        })
+        expect(fetchSpy).not.toHaveBeenCalled()
+      } finally {
+        unsubscribe()
+        fetchSpy.mockRestore()
+      }
+    })
+
+    it("lists conflict inbox notices and dismisses them via conflictInboxDismiss", async () => {
+      const library = new FakeLibrary().seedConflictInbox([
+        makeConflictInboxItem({ command_id: "cmd-conflict-1", error_code: "library.book.title_conflict" }),
+        makeConflictInboxItem({ command_id: "cmd-conflict-2", error_code: "library.tag.name_conflict" }),
+      ])
+
+      const { user } = renderWithProviders(<SettingsDialog open onOpenChange={() => {}} />, { withRuntime: true, library })
+      const dialog = await screen.findByRole("dialog")
+      const conflictTab = within(dialog).getByRole("tab", { name: /Conflict inbox/ })
+      expect(within(conflictTab).getByText("2")).toBeInTheDocument()
+
+      await user.click(conflictTab)
+      expect(await within(dialog).findByText("2 conflict notices")).toBeInTheDocument()
+      expect(tauriTestHost.invokeCalls("conflict_inbox_list")).toHaveLength(1)
+      expect(within(dialog).getByText("library.book.title_conflict")).toBeInTheDocument()
+
+      const firstRow = within(dialog).getByText("cmd-conflict-1").closest("li")!
+      await user.click(within(firstRow).getByRole("button", { name: "Dismiss" }))
+      await waitFor(() => {
+        expect(within(dialog).queryByText("cmd-conflict-1")).not.toBeInTheDocument()
+      })
+      expect(within(dialog).getByText("1 conflict notices")).toBeInTheDocument()
+      const dismissCalls = tauriTestHost.invokeCalls("conflict_inbox_dismiss")
+      expect(dismissCalls.map((c) => c.args)).toEqual([{ commandId: expect.any(String), targetCmdId: "cmd-conflict-1" }])
+      expect(extractInvokeCommandId(dismissCalls[0]?.args)).toBeTruthy()
+
+      const secondRow = within(dialog).getByText("cmd-conflict-2").closest("li")!
+      await user.click(within(secondRow).getByRole("button", { name: "Dismiss" }))
+      expect(await within(dialog).findByText("No unresolved sync conflicts")).toBeInTheDocument()
+      expect(library.getConflictInbox()).toEqual([])
     })
   })
 })

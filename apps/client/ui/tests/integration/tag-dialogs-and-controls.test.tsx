@@ -10,6 +10,11 @@ import { RenameTagInput } from "@shiro/ui-shared/features/tags/tag-manage-contro
 import { TagManageDialog } from "@shiro/ui-shared/features/tags/tag-manage-dialog"
 import { TagValueInput } from "@shiro/ui-shared/features/tags/tag-value-input"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
+import { presetTagValueRule } from "@shiro/ui-shared/lib/tag-value-patterns"
+import {
+  RESERVED_TEMP_NAME_PREFIX,
+  type TagValueRule,
+} from "@shiro/ui-shared/lib/types"
 import {
   makeBook,
   makeBookTag,
@@ -18,14 +23,14 @@ import {
 } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
 import { setTouchDevice } from "../support/media"
-import { tauriTestHost } from "../support/mock-tauri"
+import { extractInvokeCommandId, tauriTestHost } from "../support/mock-tauri"
 import { renderWithProviders } from "../support/render"
 
 describe("Tag UI subsystem components and dialogs", () => {
   describe("TagValueInput", () => {
     it("renders select for language, date input for date, decimal inputMode for number, and tracks aria-invalid", async () => {
       const onChange = vi.fn()
-      const langTag = makeTag({ value_type: "language" })
+      const langTag = makeTag({ value_rule: presetTagValueRule("language") })
       const { user, rerender } = renderWithProviders(
         <TagValueInput
           tag={langTag}
@@ -56,7 +61,7 @@ describe("Tag UI subsystem components and dialogs", () => {
         "false"
       )
 
-      const dateTag = makeTag({ value_type: "date" })
+      const dateTag = makeTag({ value_rule: presetTagValueRule("date") })
       rerender(
         <TagValueInput
           tag={dateTag}
@@ -69,7 +74,7 @@ describe("Tag UI subsystem components and dialogs", () => {
       expect(dateInput).toHaveAttribute("type", "date")
       expect(dateInput).toHaveAttribute("aria-invalid", "true")
 
-      const numberTag = makeTag({ value_type: "number" })
+      const numberTag = makeTag({ value_rule: presetTagValueRule("number") })
       rerender(
         <TagValueInput
           tag={numberTag}
@@ -246,13 +251,13 @@ describe("Tag UI subsystem components and dialogs", () => {
         id: "t-date",
         name: "ReadDate",
         color: "#df9a74",
-        value_type: "date",
+        value_rule: presetTagValueRule("date"),
       })
       const isbnTag = makeTagNode({
         id: "t-isbn",
         name: "ISBN",
         color: "#8495d1",
-        value_type: "issn_isbn",
+        value_rule: presetTagValueRule("issn_isbn"),
       })
       const book = makeBook({ id: "b-1", title: "Dune" })
 
@@ -344,12 +349,24 @@ describe("Tag UI subsystem components and dialogs", () => {
       })
       expect(
         tauriTestHost.invokeCalls("book_tag_unbind").map((c) => c.args)
-      ).toEqual([{ bookId: "b-1", tagId: "t-remove" }])
+      ).toEqual([
+        { commandId: expect.any(String), bookId: "b-1", tagId: "t-remove" },
+      ])
       expect(
         tauriTestHost.invokeCalls("book_tag_bind").map((c) => c.args)
       ).toEqual([
-        { bookId: "b-1", tagId: "t-isbn", value: "0-8044-2957-X" },
-        { bookId: "b-1", tagId: "t-date", value: "2024-02-29" },
+        {
+          commandId: expect.any(String),
+          bookId: "b-1",
+          tagId: "t-isbn",
+          value: "0-8044-2957-X",
+        },
+        {
+          commandId: expect.any(String),
+          bookId: "b-1",
+          tagId: "t-date",
+          value: "2024-02-29",
+        },
       ])
     })
 
@@ -470,7 +487,7 @@ describe("Tag UI subsystem components and dialogs", () => {
       expect(deferredInvalidations).toHaveLength(1)
       expect(existingColorBtn.style.color).toBe("rgb(217, 130, 130)")
 
-      // 2. Inline CreateTagDialog with value_type = "none" renders and binds even before TagTree snapshot arrives
+      // 2. Inline CreateTagDialog with value_rule = flag_only renders and binds even before TagTree snapshot arrives
       await user.click(
         within(dialog).getByRole("button", { name: "Define tag" })
       )
@@ -505,7 +522,7 @@ describe("Tag UI subsystem components and dialogs", () => {
       })
       unmount()
 
-      // 3. Inline CreateTagDialog with value_type = "date" blocks Done until a valid date is entered even before TagTree arrives
+      // 3. Inline CreateTagDialog with value_rule = regex_constrained (date) blocks Done until a valid date is entered even before TagTree arrives
       deferTagTree = true
       const onDateClose = vi.fn()
       const second = renderWithProviders(
@@ -529,7 +546,7 @@ describe("Tag UI subsystem components and dialogs", () => {
         "QuickDate"
       )
       await user.selectOptions(
-        within(createDateDialog).getByLabelText("Value type"),
+        within(createDateDialog).getByLabelText("Tag value"),
         "date"
       )
       await user.click(
@@ -1072,6 +1089,91 @@ describe("Tag UI subsystem components and dialogs", () => {
       expect(tauriTestHost.invokeCalls("tag_define")).toHaveLength(0)
       expect(tauriTestHost.invokeCalls("tag_undefine")).toHaveLength(0)
       expect(tauriTestHost.invokeCalls("tag_rename")).toHaveLength(0)
+    })
+
+    it("enforces immutable rule hint, rejects RESERVED_TEMP_NAME_PREFIX, allows split-suffix names, and supports manual tag merge", async () => {
+      const flagOnlyRule: TagValueRule = { kind: "flag_only" }
+      const keepTag = makeTagNode({ id: "t-keep", name: "Novel", value_rule: flagOnlyRule })
+      const splitTag = makeTagNode({ id: "t-split", name: "Novel (1)", value_rule: flagOnlyRule })
+      const dateTag = makeTagNode({ id: "t-date", name: "ReadDate", value_rule: presetTagValueRule("date") })
+      const book = makeBook({ id: "b-merge", title: "Dune" })
+      const library = new FakeLibrary()
+        .seedBooks([book])
+        .seedTags([keepTag, splitTag, dateTag])
+        .seedBindings(book.id, [makeBookTag(splitTag.id)])
+      tauriTestHost.attachLibrary(library)
+
+      const onOpenChange = vi.fn()
+      const { user } = renderWithProviders(<TagManageDialog open onOpenChange={onOpenChange} />)
+      const dialog = await screen.findByRole("dialog", { name: "Manage tags" })
+      await within(dialog).findByText("Novel (1)")
+
+      // CreateTagDialog: lifetime read-only rule hint, reserved prefix block, and "SciFi (1)" split-suffix acceptance
+      await user.click(within(dialog).getByRole("button", { name: "Define tag" }))
+      const createDialog = await screen.findByRole("dialog", { name: "Define tag" })
+      expect(
+        within(createDialog).getByText("Tag value rules are locked after creation and cannot be changed later.")
+      ).toBeInTheDocument()
+
+      const nameInput = within(createDialog).getByLabelText("Name")
+      const createBtn = within(createDialog).getByRole("button", { name: "Create" })
+      await user.type(nameInput, `${RESERVED_TEMP_NAME_PREFIX}draft`)
+      expect(nameInput).toHaveAttribute("aria-invalid", "true")
+      expect(createBtn).toBeDisabled()
+      expect(
+        within(createDialog).getByText(`Tag name cannot start with reserved prefix “${RESERVED_TEMP_NAME_PREFIX}”`)
+      ).toBeInTheDocument()
+      await user.keyboard("{Enter}")
+      expect(tauriTestHost.invokeCalls("tag_define")).toHaveLength(0)
+
+      await user.clear(nameInput)
+      await user.type(nameInput, "SciFi (1)")
+      expect(nameInput).not.toHaveAttribute("aria-invalid", "true")
+      expect(createBtn).toBeEnabled()
+      await user.click(createBtn)
+      expect(await within(dialog).findByText("SciFi (1)")).toBeInTheDocument()
+
+      // Incompatible rules block merging; compatible tags allow merging
+      await user.click(within(dialog).getByRole("checkbox", { name: "Select tag Novel" }))
+      await user.click(within(dialog).getByRole("checkbox", { name: "Select tag ReadDate" }))
+      expect(within(dialog).getByText("Only tags with compatible value rules can be merged.")).toBeInTheDocument()
+      const mergeBtn = within(dialog).getByRole("button", { name: "Merge tags…" })
+      expect(mergeBtn).toBeDisabled()
+
+      await user.click(within(dialog).getByRole("checkbox", { name: "Select tag ReadDate" }))
+      await user.click(within(dialog).getByRole("checkbox", { name: "Select tag Novel (1)" }))
+      expect(mergeBtn).toBeEnabled()
+      await user.click(mergeBtn)
+
+      const mergeDialog = await screen.findByRole("dialog", { name: "Merge tags" })
+      expect(within(mergeDialog).getByRole("radio", { name: "Novel" })).toBeChecked()
+
+      tauriTestHost.clearInvokeCalls()
+      await user.click(within(mergeDialog).getByRole("button", { name: "Merge into “Novel”" }))
+      await waitFor(() => {
+        expect(within(dialog).queryByText("Novel (1)")).not.toBeInTheDocument()
+      })
+      const mergeCalls = tauriTestHost.invokeCalls("merge_tags")
+      expect(mergeCalls.map((c) => c.args)).toEqual([
+        { input: { commandId: expect.any(String), sourceTagId: "t-split", targetTagId: "t-keep" } },
+      ])
+      const mergeCmdId = extractInvokeCommandId(mergeCalls[0]?.args)
+      expect(mergeCmdId).toBeTruthy()
+      expect(library.hasAppliedCommandId(mergeCmdId!)).toBe(true)
+      expect(library.getBookTags(book.id)).toEqual([{ tag_id: "t-keep", value: null }])
+
+      // Commit staged "SciFi (1)" creation and verify tag_define passes valueRule + commandId
+      await user.click(within(dialog).getByRole("button", { name: "Done" }))
+      await waitFor(() => {
+        expect(onOpenChange).toHaveBeenCalledWith(false)
+      })
+      const defineArgs = tauriTestHost.invokeCalls("tag_define")[0]?.args
+      expect(defineArgs).toMatchObject({
+        commandId: expect.any(String),
+        name: "SciFi (1)",
+        valueRule: flagOnlyRule,
+      })
+      expect(extractInvokeCommandId(defineArgs)).toBeTruthy()
     })
   })
 })

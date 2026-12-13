@@ -4,7 +4,8 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use crate::dto::compat::{BookType, NavigationLocatorDto};
+use shiro_client_engine::BookEvictionNotice;
+use shiro_domain::{BookId, BookType};
 use shiro_error_catalog::{CommandErrorPayload, ErrorCode};
 use tauri::{AppHandle, Emitter};
 #[cfg(desktop)]
@@ -12,6 +13,7 @@ use tauri::{Manager, PhysicalPosition, Position, WebviewUrl, WebviewWindowBuilde
 use uuid::Uuid;
 
 use crate::{
+    dto::NavigationLocatorDto,
     epub_reader::{EpubSessionId, session::EpubSessionManager},
     runtime::ClientRuntime,
 };
@@ -269,7 +271,11 @@ impl CoordinatorCore {
             .map(|w| w.window_id.clone())
     }
 
-    fn new_tab_record(spec: BookOpenSpec) -> ReaderTabRecord {
+    fn new_tab_record(
+        spec: BookOpenSpec,
+        current_locator: Option<NavigationLocatorDto>,
+        fraction: f64,
+    ) -> ReaderTabRecord {
         ReaderTabRecord {
             tab_id: format!("tab-{}", Uuid::new_v4()),
             book_id: spec.book_id,
@@ -277,8 +283,8 @@ impl CoordinatorCore {
             title: spec.title,
             format: spec.format,
             session_id: None,
-            current_locator: None,
-            fraction: 0.0,
+            current_locator,
+            fraction,
             translation_mode: "original".to_owned(),
             target_language: None,
         }
@@ -289,26 +295,31 @@ impl CoordinatorCore {
         spec: BookOpenSpec,
         force_new_window: bool,
     ) -> OpenBookOutcome {
+        self.open_book_with_resume(spec, force_new_window, None, 0.0)
+    }
+
+    pub fn open_book_with_resume(
+        &mut self,
+        spec: BookOpenSpec,
+        force_new_window: bool,
+        initial_locator: Option<NavigationLocatorDto>,
+        initial_fraction: f64,
+    ) -> OpenBookOutcome {
         let tick = self.next_tick();
 
-        if !force_new_window && let Some(target_id) = self.most_recently_focused_window_id() {
-            let label = {
-                let win = self
-                    .windows
-                    .get_mut(&target_id)
-                    .expect("target window exists");
-                win.last_focused_tick = tick;
-                if let Some(existing_tab) =
-                    win.tabs.iter().find(|tab| tab.book_id == spec.book_id)
-                {
-                    win.active_tab_id = Some(existing_tab.tab_id.clone());
-                } else {
-                    let tab = Self::new_tab_record(spec);
-                    win.active_tab_id = Some(tab.tab_id.clone());
-                    win.tabs.push(tab);
-                }
-                win.window_label.clone()
-            };
+        if !force_new_window
+            && let Some(target_id) = self.most_recently_focused_window_id()
+            && let Some(win) = self.windows.get_mut(&target_id)
+        {
+            win.last_focused_tick = tick;
+            if let Some(existing_tab) = win.tabs.iter().find(|tab| tab.book_id == spec.book_id) {
+                win.active_tab_id = Some(existing_tab.tab_id.clone());
+            } else {
+                let tab = Self::new_tab_record(spec, initial_locator, initial_fraction);
+                win.active_tab_id = Some(tab.tab_id.clone());
+                win.tabs.push(tab);
+            }
+            let label = win.window_label.clone();
 
             return OpenBookOutcome {
                 window_id: target_id,
@@ -320,7 +331,7 @@ impl CoordinatorCore {
 
         let window_id = Uuid::new_v4().to_string();
         let window_label = format!("reader-{window_id}");
-        let tab = Self::new_tab_record(spec);
+        let tab = Self::new_tab_record(spec, initial_locator, initial_fraction);
         let active_tab_id = Some(tab.tab_id.clone());
 
         let record = ReaderWindowRecord {
@@ -424,7 +435,8 @@ impl CoordinatorCore {
         let mut reordered = Vec::with_capacity(slots.len());
         for id in tab_ids {
             if let Some(&idx) = index_by_id.get(id)
-                && let Some(tab) = slots[idx].take()
+                && let Some(slot) = slots.get_mut(idx)
+                && let Some(tab) = slot.take()
             {
                 reordered.push(tab);
             }
@@ -851,6 +863,54 @@ impl CoordinatorCore {
         }
 
         None
+    }
+
+    pub(crate) fn opened_book_tail_snapshots(
+        &self,
+        book_ids: &[BookId],
+    ) -> Vec<(BookId, Option<NavigationLocatorDto>, f64)> {
+        if book_ids.is_empty() {
+            return Vec::new();
+        }
+        let target_by_str: HashMap<String, BookId> = book_ids
+            .iter()
+            .copied()
+            .map(|id| (id.as_uuid().to_string(), id))
+            .collect();
+        let mut best_by_book: HashMap<BookId, (u64, Option<NavigationLocatorDto>, f64)> =
+            HashMap::new();
+
+        for win in self.windows.values() {
+            for tab in &win.tabs {
+                if let Some(&book_id) = target_by_str.get(&tab.book_id) {
+                    let replace = match best_by_book.get(&book_id) {
+                        None => true,
+                        Some((best_tick, best_locator, _)) => {
+                            win.last_focused_tick > *best_tick
+                                || (best_locator.is_none() && tab.current_locator.is_some())
+                        }
+                    };
+                    if replace {
+                        best_by_book.insert(
+                            book_id,
+                            (
+                                win.last_focused_tick,
+                                tab.current_locator.clone(),
+                                tab.fraction,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+
+        let mut snapshots = Vec::with_capacity(best_by_book.len());
+        for &book_id in book_ids {
+            if let Some((_, locator, fraction)) = best_by_book.remove(&book_id) {
+                snapshots.push((book_id, locator, fraction));
+            }
+        }
+        snapshots
     }
 
     pub fn evict_books(&mut self, book_ids: &[String]) -> CloseOrEvictEffect {
@@ -1350,28 +1410,40 @@ impl ReaderWindowCoordinator {
         };
         let validated_hash =
             runtime.validate_reader_open_target(&book_id, book_hash.as_deref())?;
-        let descriptor = runtime.get_book_file_descriptor(&book_id).await?;
-        if descriptor.is_archived {
+        let parsed_book_id = BookId::parse(&book_id).map_err(|_| {
+            runtime
+                .error_dispatcher()
+                .dispatch_operation(ErrorCode::BookInvalidId)
+        })?;
+        let open_info = runtime.resolve_reader_book_open_info(parsed_book_id).await?;
+        if open_info.is_archived {
             return Err(runtime
                 .error_dispatcher()
                 .dispatch_operation(ErrorCode::BookNotFound));
         }
-        runtime.ensure_book_file_exists(&descriptor.file_hash)?;
+        runtime.ensure_book_file_exists_hash(open_info.file_hash)?;
 
-        let effective_format = format.unwrap_or_else(|| descriptor.book_type.to_string());
-        if descriptor.book_type != BookType::EPUB
-            || !effective_format.trim().eq_ignore_ascii_case("EPUB")
+        let effective_format = format.unwrap_or_else(|| open_info.book_type.as_str().to_owned());
+        if open_info.book_type != BookType::Epub
+            || !effective_format
+                .trim()
+                .eq_ignore_ascii_case(BookType::Epub.as_str())
         {
             return Err(runtime
                 .error_dispatcher()
                 .dispatch_operation(ErrorCode::ReaderUnsupportedFormat));
         }
 
+        let local_resume = runtime.get_local_book_resume(parsed_book_id).await;
+        let (initial_locator, initial_fraction) = match local_resume {
+            Ok(Some(pos)) => (Some(pos.locator), pos.progression),
+            Ok(None) | Err(_) => (None, 0.0),
+        };
+
         let resolved = BookOpenSpec {
             book_id,
-            book_hash: validated_hash
-                .unwrap_or_else(|| descriptor.file_hash.to_hex().to_string()),
-            title: title.unwrap_or(descriptor.title),
+            book_hash: validated_hash.unwrap_or_else(|| open_info.file_hash.to_hex()),
+            title: title.unwrap_or(open_info.title),
             format: "EPUB".to_owned(),
         };
 
@@ -1385,7 +1457,12 @@ impl ReaderWindowCoordinator {
                     .error_dispatcher()
                     .dispatch_operation(ErrorCode::RuntimeNotReady));
             }
-            let outcome = core.open_book(resolved.clone(), new_window);
+            let outcome = core.open_book_with_resume(
+                resolved.clone(),
+                new_window,
+                initial_locator.clone(),
+                initial_fraction,
+            );
             let title = core
                 .active_tab_title(&outcome.window_id)
                 .map(|t| format!("{t} - ShiroReader"))
@@ -1401,7 +1478,12 @@ impl ReaderWindowCoordinator {
                     let stale = core.remove_window_on_destroy_effect(&outcome.window_label);
                     let next = match runtime.ensure_reader_ready() {
                         Ok(()) if core.reset_generation() == start_gen => {
-                            let fresh = core.open_book(resolved, true);
+                            let fresh = core.open_book_with_resume(
+                                resolved,
+                                true,
+                                initial_locator,
+                                initial_fraction,
+                            );
                             let title = core
                                 .active_tab_title(&fresh.window_id)
                                 .map(|t| format!("{t} - ShiroReader"))
@@ -2046,6 +2128,35 @@ impl ReaderWindowCoordinator {
         self.emit_all_snapshots(host);
     }
 
+    pub(crate) async fn evict_notice_with_host<H: ReaderWindowHost>(
+        &self,
+        host: &H,
+        runtime: &ClientRuntime,
+        notice: &BookEvictionNotice,
+    ) {
+        let notice_book_ids: Vec<BookId> = std::iter::once(*notice.book_ids.head())
+            .chain(notice.book_ids.tail().iter().copied())
+            .collect();
+        let tail_snapshots = {
+            let core = self.core.lock().unwrap_or_else(|e| e.into_inner());
+            core.opened_book_tail_snapshots(&notice_book_ids)
+        };
+
+        for (book_id, locator, fraction) in tail_snapshots {
+            runtime
+                .flush_evicted_book_tail(book_id, locator.as_ref(), fraction, notice.reason)
+                .await;
+        }
+
+        let book_id_strings: Vec<String> = notice_book_ids
+            .iter()
+            .map(|id| id.as_uuid().to_string())
+            .collect();
+        let epub_sessions = runtime.epub_sessions();
+        self.evict_books_sync_with_host(host, &epub_sessions, &book_id_strings);
+        runtime.handle_book_eviction(notice);
+    }
+
     pub(crate) fn evict_books_sync_with_host<H: ReaderWindowHost>(
         &self,
         host: &H,
@@ -2060,6 +2171,7 @@ impl ReaderWindowCoordinator {
         for sid in effect.sessions_to_close {
             epub_sessions.remove(sid);
         }
+        epub_sessions.evict_books(book_ids);
         host.close_window_labels(&effect.windows_to_close);
         if !effect.affected_window_ids.is_empty() || !effect.windows_to_close.is_empty() {
             self.emit_all_snapshots(host);
@@ -2153,7 +2265,7 @@ impl ReaderWindowCoordinator {
 mod tests {
     use std::collections::HashMap;
 
-    use crate::dto::compat::{EpubNavTargetDto, NavigationLocatorDto};
+    use crate::dto::{EpubNavTargetDto, NavigationLocatorDto};
 
     use crate::epub_reader::EpubSessionId;
 
@@ -2803,5 +2915,35 @@ mod tests {
                 .map(|h| h.target_window_id),
             Some(w1.window_id)
         );
+    }
+
+    #[test]
+    fn open_book_with_resume_and_tail_snapshots_preserve_open_positions() {
+        let mut core = CoordinatorCore::new(true);
+        let book_a = shiro_domain::BookId::from_uuid(uuid::Uuid::new_v4());
+        let book_b = shiro_domain::BookId::from_uuid(uuid::Uuid::new_v4());
+        let resumed_locator = NavigationLocatorDto::Epub {
+            spine_index: Some(3),
+            href: "ch3.xhtml".to_owned(),
+            target: EpubNavTargetDto::Cfi {
+                cfi: "epubcfi(/6/8!/4/6)".to_owned(),
+            },
+        };
+
+        let win = core.open_book_with_resume(
+            make_spec(&book_a.as_uuid().to_string(), "Book A"),
+            true,
+            Some(resumed_locator.clone()),
+            0.35,
+        );
+        let snap = core.snapshot(&win.window_id).unwrap();
+        assert_eq!(snap.tabs[0].current_locator, Some(resumed_locator.clone()));
+        assert!((snap.tabs[0].fraction - 0.35).abs() < f64::EPSILON);
+
+        let tails = core.opened_book_tail_snapshots(&[book_a, book_b]);
+        assert_eq!(tails.len(), 1);
+        assert_eq!(tails[0].0, book_a);
+        assert_eq!(tails[0].1, Some(resumed_locator));
+        assert!((tails[0].2 - 0.35).abs() < f64::EPSILON);
     }
 }

@@ -1,26 +1,126 @@
+#![cfg(test)]
+
 mod support;
 
-use std::{fs, io::Cursor, sync::Arc, time::Duration};
+use std::{fs, io::Cursor, num::NonZeroUsize, path::Path, sync::Arc, time::Duration};
 
-use shiro_reader_client_lib::dto::compat::{
-    BookCommand, BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto,
-    HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto, LocalLibrary,
-    checkpoint_library_wal,
+use shiro_client_engine::{
+    BookEvictionHandler, BookEvictionReceiver, LocalCasStore, RegionKind, SqliteDriverConfig,
+    WorkspaceHandle,
+    dag::{LocalWriteClockInput, submit_local_command},
+    default_client_runtime_config,
+};
+use shiro_domain::{
+    BookId, BookTitle, BookType, BookmarkId, CommandId, DeviceId, FileSize, PageCount, SpanId,
+    TagId, Timestamp,
 };
 use shiro_error_catalog::{AppLocale, ErrorCode};
+use shiro_protocol::{LibraryCommand, NonZeroDuration};
 use shiro_reader_client_lib::{
-    dto::{ImportTaskStatusDto, StartupPhase, UndefineTagStrategyDto, UpdateSettingsRequest},
-    library_scheduler::{
-        LibraryRegion, LibrarySchedulerHandle, WireDiffUpserts, WireLibraryRegion,
-        WireLibraryRegionFrame, WireSnapshotData, open_client_local_library,
+    dto::{
+        BookmarkLocatorDto, DirtyBookMetadataPatchDto, EpubPointTargetDto, EpubRangeTargetDto,
+        HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto, ImportTaskStatusDto,
+        StartupPhase, TagValueRuleDto, UndefineTagStrategyDto, UpdateSettingsRequest,
     },
-    runtime::{ClientRuntime, EditableBookMetadata},
-    tag_value::TagValueType,
+    library_scheduler::{
+        AttachedEnginePool, LibraryRegion, LibrarySchedulerHandle, WireDiffUpserts,
+        WireLibraryRegion, WireLibraryRegionFrame, WireSnapshotData,
+    },
+    runtime::ClientRuntime,
 };
 use support::{
     RecordingSink, desktop_caps, recv_frame_timeout, sample_document_epub, smoke_cover_epub,
 };
+use tokio::sync::mpsc;
 use uuid::Uuid;
+
+fn parse_book_id(raw: &str) -> BookId {
+    BookId::from_uuid(Uuid::parse_str(raw).expect("valid book uuid"))
+}
+
+fn test_driver_config() -> SqliteDriverConfig {
+    SqliteDriverConfig {
+        busy_timeout: NonZeroDuration::try_new(Duration::from_secs(5))
+            .expect("non-zero busy timeout"),
+        read_pool_max_connections: NonZeroUsize::new(4).expect("non-zero read pool size"),
+    }
+}
+
+async fn seed_book_in_workspace(
+    workspace: &mut WorkspaceHandle,
+    cas: &LocalCasStore,
+    title: &str,
+    bytes: Vec<u8>,
+) -> BookId {
+    let cfg = default_client_runtime_config().expect("default runtime config");
+    let size = FileSize::try_new(bytes.len() as u64).expect("non-empty book bytes");
+    let mut cursor = Cursor::new(bytes);
+    let token = cas
+        .import_payload_fsync(BookType::Epub, size, &mut cursor)
+        .expect("import payload into local CAS");
+    let book_id = BookId::from_uuid(Uuid::now_v7());
+    let clock = LocalWriteClockInput {
+        local_device_id: DeviceId::from_uuid(Uuid::now_v7()),
+        local_now_ms: Timestamp::from_millis(1_700_000_000_000),
+    };
+    let mut tx = workspace
+        .write_db_mut()
+        .begin_local_write_tx()
+        .await
+        .expect("begin local write tx");
+    let _ = submit_local_command(
+        &mut tx,
+        cas.registry(),
+        &cfg,
+        clock,
+        CommandId::from_uuid(Uuid::now_v7()),
+        LibraryCommand::AddBook {
+            book_id,
+            file_hash: token.content_hash(),
+            book_type: token.book_type(),
+            file_size: token.payload_size(),
+            page_count: PageCount::new(1),
+            title: BookTitle::parse(title.to_owned()).expect("valid book title"),
+            group_id: None,
+        },
+    )
+    .await
+    .expect("submit AddBook");
+    tx.commit().await.expect("commit local write tx");
+    book_id
+}
+
+async fn open_local_workspace_pool(
+    root: &Path,
+) -> (
+    WorkspaceHandle,
+    LocalCasStore,
+    mpsc::Sender<Vec<RegionKind>>,
+    BookEvictionReceiver,
+    AttachedEnginePool,
+) {
+    let workspace = WorkspaceHandle::open_local(&root.join("workspaces"), &test_driver_config())
+        .await
+        .expect("open local workspace");
+    let cas = LocalCasStore::open_or_create(
+        root.join("cas"),
+        root.join("staging"),
+        root.join("covers"),
+    )
+    .expect("open local cas");
+    let cfg = default_client_runtime_config().expect("default runtime config");
+    let (dirty_tx, dirty_regions_rx) = mpsc::channel(64);
+    let (eviction, eviction_rx) = BookEvictionHandler::bounded_channel(
+        NonZeroUsize::new(64).expect("non-zero eviction capacity"),
+    );
+    let pool = AttachedEnginePool {
+        read_pool: workspace.read_pool().clone(),
+        cfg,
+        dirty_regions_rx,
+        eviction,
+    };
+    (workspace, cas, dirty_tx, eviction_rx, pool)
+}
 
 #[tokio::test]
 async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
@@ -149,8 +249,13 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
         .unwrap()
         .projection_queries;
 
+    let epub_id = parse_book_id(&epub.id);
     runtime
-        .rename_book(epub.id.clone(), "Renamed Reactive Title".to_owned())
+        .rename_book_with_cmd(
+            CommandId::from_uuid(Uuid::now_v7()),
+            epub_id,
+            "Renamed Reactive Title".to_owned(),
+        )
         .await
         .unwrap();
 
@@ -192,26 +297,38 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     assert_eq!(queries_after - queries_before, 3);
 
     // 3. TagTree TagTreeNodeDto conversion + BookshelfTagIndex diff + BookDetail tag refresh.
-    let tag_id = Uuid::now_v7().to_string();
+    let tag_id = TagId::from_uuid(Uuid::now_v7());
+    let tag_id_str = tag_id.as_uuid().to_string();
     runtime
-        .define_tag(
-            tag_id.clone(),
+        .define_tag_with_cmd(
+            CommandId::from_uuid(Uuid::now_v7()),
+            tag_id,
             "Series".to_owned(),
             None,
             "#336699".to_owned(),
-            TagValueType::Date,
+            TagValueRuleDto::RegexConstrained {
+                pattern: "^\\d{4}-\\d{2}-\\d{2}$".to_owned(),
+            },
         )
         .await
         .unwrap();
     let tag_snap = recv_frame_timeout(&mut main_rx).await;
     let tag_json = serde_json::to_value(&tag_snap).unwrap();
     assert_eq!(tag_json["region"]["kind"], "tag_tree");
-    assert_eq!(tag_json["data"][0]["id"], tag_id);
-    assert_eq!(tag_json["data"][0]["value_type"], "date");
+    assert_eq!(tag_json["data"][0]["id"], tag_id_str);
+    assert_eq!(
+        tag_json["data"][0]["value_rule"]["kind"],
+        "regex_constrained"
+    );
     assert!(tag_json["data"][0].get("allows_value").is_none());
 
     runtime
-        .bind_book_tag(epub.id.clone(), tag_id.clone(), Some("2026-05-01".into()))
+        .bind_book_tag_with_cmd(
+            CommandId::from_uuid(Uuid::now_v7()),
+            epub_id,
+            tag_id,
+            Some("2026-05-01".into()),
+        )
         .await
         .unwrap();
     let idx_diff = recv_frame_timeout(&mut main_rx).await;
@@ -222,11 +339,15 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     );
     assert_eq!(
         serde_json::to_value(&detail_tagged).unwrap()["data"]["tags"][0]["tag_id"],
-        tag_id
+        tag_id_str
     );
 
     runtime
-        .undefine_tag(tag_id, UndefineTagStrategyDto::Cascade)
+        .undefine_tag_with_cmd(
+            CommandId::from_uuid(Uuid::now_v7()),
+            tag_id,
+            UndefineTagStrategyDto::Cascade,
+        )
         .await
         .unwrap();
     // Main receives TagTree snapshot + BookshelfTagIndex diff; reader receives BookDetail snapshot.
@@ -243,16 +364,13 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
 
     // 4. Metadata edit, bookmark add/relabel/remove, highlight add/restyle/remove with pre-generated IDs.
     runtime
-        .edit_book_metadata(
-            epub.id.clone(),
-            EditableBookMetadata {
-                subtitle: "Sub".into(),
-                authors: vec!["Author A".into()],
-                publisher: String::new(),
-                published_date: String::new(),
-                language: String::new(),
-                description: String::new(),
-                identifier: String::new(),
+        .edit_book_metadata_patch(
+            CommandId::from_uuid(Uuid::now_v7()),
+            epub_id,
+            DirtyBookMetadataPatchDto {
+                subtitle: Some(Some("Sub".into())),
+                authors: Some(vec!["Author A".into()]),
+                ..DirtyBookMetadataPatchDto::default()
             },
         )
         .await
@@ -263,11 +381,13 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
         "Sub"
     );
 
-    let bm_id = Uuid::now_v7().to_string();
+    let bm_id = BookmarkId::from_uuid(Uuid::now_v7());
+    let bm_id_str = bm_id.as_uuid().to_string();
     runtime
-        .add_bookmark(
-            bm_id.clone(),
-            epub.id.clone(),
+        .add_bookmark_with_cmd(
+            CommandId::from_uuid(Uuid::now_v7()),
+            bm_id,
+            epub_id,
             BookmarkLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "EPUB/chapter1.xhtml".into(),
@@ -281,11 +401,16 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     let bm_added = recv_frame_timeout(&mut reader_rx).await;
     assert_eq!(
         serde_json::to_value(&bm_added).unwrap()["upserts"][0]["id"],
-        bm_id
+        bm_id_str
     );
 
     runtime
-        .change_bookmark_label(epub.id.clone(), bm_id.clone(), "Updated".into())
+        .update_bookmark_label_with_cmd(
+            CommandId::from_uuid(Uuid::now_v7()),
+            epub_id,
+            bm_id,
+            Some("Updated".into()),
+        )
         .await
         .unwrap();
     let bm_changed = recv_frame_timeout(&mut reader_rx).await;
@@ -295,20 +420,22 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     );
 
     runtime
-        .remove_bookmark(epub.id.clone(), bm_id.clone())
+        .remove_bookmark_with_cmd(CommandId::from_uuid(Uuid::now_v7()), epub_id, bm_id)
         .await
         .unwrap();
     let bm_removed = recv_frame_timeout(&mut reader_rx).await;
     assert_eq!(
         serde_json::to_value(&bm_removed).unwrap()["removed"],
-        serde_json::json!([bm_id])
+        serde_json::json!([bm_id_str])
     );
 
-    let hl_id = Uuid::now_v7().to_string();
+    let hl_id = SpanId::from_uuid(Uuid::now_v7());
+    let hl_id_str = hl_id.as_uuid().to_string();
     runtime
-        .add_highlight(
-            hl_id.clone(),
-            epub.id.clone(),
+        .add_highlight_with_cmd(
+            CommandId::from_uuid(Uuid::now_v7()),
+            hl_id,
+            epub_id,
             HighlightLocatorDto::Epub {
                 spine_index: Some(0),
                 href: "EPUB/chapter1.xhtml".into(),
@@ -328,13 +455,14 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     let hl_added = recv_frame_timeout(&mut reader_rx).await;
     assert_eq!(
         serde_json::to_value(&hl_added).unwrap()["upserts"][0]["id"],
-        hl_id
+        hl_id_str
     );
 
     runtime
-        .restyle_highlight(
-            epub.id.clone(),
-            hl_id.clone(),
+        .restyle_highlight_with_cmd(
+            CommandId::from_uuid(Uuid::now_v7()),
+            epub_id,
+            hl_id,
             HighlightAppearanceDto {
                 style: HighlightStyleDto::Underline,
                 color: Some("#ff5722".into()),
@@ -349,13 +477,13 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     );
 
     runtime
-        .remove_highlight(epub.id.clone(), hl_id.clone())
+        .remove_highlight_with_cmd(CommandId::from_uuid(Uuid::now_v7()), epub_id, hl_id)
         .await
         .unwrap();
     let hl_removed = recv_frame_timeout(&mut reader_rx).await;
     assert_eq!(
         serde_json::to_value(&hl_removed).unwrap()["removed"],
-        serde_json::json!([hl_id])
+        serde_json::json!([hl_id_str])
     );
 
     // 5. Re-subscribing an already subscribed region unconditionally pushes a fresh Snapshot
@@ -477,10 +605,10 @@ async fn window_f5_reconnect_clears_previous_subscriptions_and_destroy_frees_sch
     assert_eq!(diag_empty.cached_regions, 0);
 
     // Also verify Tauri's own tauri::ipc::Channel<SharedWireFrame> delivery via connect_library_session.
-    let (tauri_tx, mut tauri_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tauri_tx, mut tauri_rx) = mpsc::channel(64);
     let ipc_channel = tauri::ipc::Channel::new(move |body| {
         if let tauri::ipc::InvokeResponseBody::Json(json_str) = body {
-            let _ = tauri_tx.send(json_str);
+            let _ = tauri_tx.try_send(json_str);
         }
         Ok(())
     });
@@ -510,30 +638,28 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
     fs::write(&broken_root, b"regular-file-not-directory").unwrap();
     let repaired_root = tmp.path().join("repaired_root");
 
-    // Pre-seed repaired_root with one book and cleanly close + checkpoint it.
+    // Pre-seed repaired_root with one book and cleanly drain + checkpoint it via WorkspaceHandle.
     {
-        let seeded = LocalLibrary::open(&repaired_root, None).await.unwrap();
-        let id = Uuid::now_v7().to_string();
-        let epub = smoke_cover_epub();
-        let hash = blake3::hash(&epub).to_hex().to_string();
-        seeded
-            .book_file_service()
-            .upload_book_file(hash.clone(), epub.len() as u64, Cursor::new(epub))
-            .await
-            .unwrap();
-        seeded
-            .book_command_service()
-            .execute(BookCommand::Add {
-                id,
-                title: "Preseeded Recovery Book".into(),
-                file_hash: hash,
-                group_id: None,
-            })
-            .await
-            .unwrap();
-        let db_path = seeded.db_path().to_path_buf();
-        drop(seeded);
-        checkpoint_library_wal(&db_path).await.unwrap();
+        let mut workspace = WorkspaceHandle::open_local(
+            &repaired_root.join("workspaces"),
+            &test_driver_config(),
+        )
+        .await
+        .unwrap();
+        let cas = LocalCasStore::open_or_create(
+            repaired_root.join("cas"),
+            repaired_root.join("staging"),
+            repaired_root.join("covers"),
+        )
+        .unwrap();
+        let _ = seed_book_in_workspace(
+            &mut workspace,
+            &cas,
+            "Preseeded Recovery Book",
+            smoke_cover_epub(),
+        )
+        .await;
+        let _ = workspace.close_and_checkpoint().await.unwrap();
     }
 
     let config_dir = tmp.path().join("config");
@@ -606,43 +732,32 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
     assert!(updated.pending_restart);
 
     runtime.shutdown().await;
-    let wal_path = repaired_root.join("library.db-wal");
+    let wal_path = repaired_root.join("workspaces/local/client.db-wal");
     if wal_path.exists() {
         assert_eq!(
             fs::metadata(&wal_path).unwrap().len(),
             0,
-            "WAL must be truncated cleanly after detach_library + close().await"
+            "WAL must be truncated cleanly after detach_engine_pool + close_and_checkpoint"
         );
     }
 
-    // 4. Also directly verify live LibraryScheduler detach_library -> drop(lib_a) -> checkpoint_library_wal -> attach_library
-    //    seamless rebinding onto a second LocalLibrary without reconnecting windows!
-    let (lib_a, attached_a) = open_client_local_library(&repaired_root, None).await.unwrap();
-    let (lib_b, attached_b) = open_client_local_library(&next_root, None).await.unwrap();
-    let book_b_id = Uuid::now_v7().to_string();
-    let book_b_bytes = sample_document_epub();
-    let book_b_hash = blake3::hash(&book_b_bytes).to_hex().to_string();
-    lib_b
-        .book_file_service()
-        .upload_book_file(
-            book_b_hash.clone(),
-            book_b_bytes.len() as u64,
-            Cursor::new(book_b_bytes),
-        )
-        .await
-        .unwrap();
-    lib_b
-        .book_command_service()
-        .execute(BookCommand::Add {
-            id: book_b_id.clone(),
-            title: "New Library Book".into(),
-            file_hash: book_b_hash,
-            group_id: None,
-        })
-        .await
-        .unwrap();
+    // 4. Directly verify live LibraryScheduler detach_engine_pool -> close_and_checkpoint
+    //    -> attach_engine_pool seamless rebinding onto a second workspace without reconnecting windows.
+    let (ws_a, _cas_a, _dirty_tx_a, _evict_rx_a, attached_a) =
+        open_local_workspace_pool(&repaired_root).await;
+    let (mut ws_b, cas_b, _dirty_tx_b, _evict_rx_b, attached_b) =
+        open_local_workspace_pool(&next_root).await;
+    let book_b_id = seed_book_in_workspace(
+        &mut ws_b,
+        &cas_b,
+        "New Library Book",
+        sample_document_epub(),
+    )
+    .await;
+    let book_b_id_str = book_b_id.as_uuid().to_string();
 
-    let scheduler = LibrarySchedulerHandle::new(Some(attached_a));
+    let scheduler = LibrarySchedulerHandle::new(None);
+    scheduler.attach_engine_pool(attached_a).await;
     let mut live_rx = scheduler.connect_memory_channel("main").await;
     scheduler.subscribe("main", LibraryRegion::Bookshelf).await;
     let snap_a = recv_frame_timeout(&mut live_rx).await;
@@ -651,23 +766,20 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
         "Preseeded Recovery Book"
     );
 
-    // Strictly ordered: ① detach_library -> ② drop(lib_a) -> ③ checkpoint_library_wal -> ④ attach_library(attached_b)
-    scheduler.detach_library().await;
-    let db_a = lib_a.db_path().to_path_buf();
-    drop(lib_a);
-    checkpoint_library_wal(&db_a).await.unwrap();
+    // Strictly ordered: ① detach_engine_pool -> ② close_and_checkpoint -> ③ attach_engine_pool(attached_b)
+    scheduler.detach_engine_pool().await;
+    let _ = ws_a.close_and_checkpoint().await.unwrap();
 
-    scheduler.attach_library(attached_b).await;
+    scheduler.attach_engine_pool(attached_b).await;
     let snap_b = recv_frame_timeout(&mut live_rx).await;
     let snap_b_json = serde_json::to_value(&snap_b).unwrap();
     assert_eq!(snap_b_json["frame"], "snapshot");
-    assert_eq!(snap_b_json["data"][0]["id"], book_b_id);
+    assert_eq!(snap_b_json["data"][0]["id"], book_b_id_str);
     assert_eq!(snap_b_json["data"][0]["title"], "New Library Book");
 
-    scheduler.detach_library().await;
-    let db_b = lib_b.db_path().to_path_buf();
-    drop(lib_b);
-    checkpoint_library_wal(&db_b).await.unwrap();
+    scheduler.detach_engine_pool().await;
+    scheduler.shutdown().await;
+    let _ = ws_b.close_and_checkpoint().await.unwrap();
 }
 
 #[tokio::test]
@@ -747,8 +859,14 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
     let _ = recv_frame_timeout(&mut main_rx).await; // Bookshelf KeyedDiff for second
 
     // Archive both books -> drains Bookshelf + ArchivedBooks KeyedDiffs.
+    let queued_id = parse_book_id(&queued_book_id);
+    let second_id = parse_book_id(&second.id);
     runtime
-        .archive_books(vec![queued_book_id.clone(), second.id.clone()])
+        .archive_books_with_cmd(
+            CommandId::from_uuid(Uuid::now_v7()),
+            vec![queued_id, second_id],
+            true,
+        )
         .await
         .unwrap();
     for _ in 0..2 {
@@ -761,12 +879,16 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
     let bad_1 = "00000000-0000-0000-0000-000000000001".to_owned();
     let bad_2 = "00000000-0000-0000-0000-000000000002".to_owned();
     runtime
-        .restore_books(vec![
-            bad_1.clone(),
-            queued_book_id.clone(),
-            bad_2.clone(),
-            second.id.clone(),
-        ])
+        .archive_books_with_cmd(
+            CommandId::from_uuid(Uuid::now_v7()),
+            vec![
+                parse_book_id(&bad_1),
+                queued_id,
+                parse_book_id(&bad_2),
+                second_id,
+            ],
+            false,
+        )
         .await
         .expect("partial restore must return Ok(())");
 
@@ -808,10 +930,13 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
 
     // Verify archived descriptor check directly through ClientRuntime:
     runtime
-        .archive_books(vec![second.id.clone()])
+        .archive_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![second_id], true)
         .await
         .unwrap();
-    let archived_desc = runtime.get_book_file_descriptor(&second.id).await.unwrap();
+    let archived_desc = runtime
+        .resolve_reader_book_open_info(BookId::from_uuid(Uuid::parse_str(&second.id).unwrap()))
+        .await
+        .unwrap();
     assert!(archived_desc.is_archived);
 
     runtime.shutdown().await;

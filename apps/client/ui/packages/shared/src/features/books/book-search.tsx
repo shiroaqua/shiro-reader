@@ -45,6 +45,7 @@ import {
   type TagSegment,
 } from "@shiro/ui-shared/lib/book-search"
 import { formatCountMessage, useTranslation } from "@shiro/ui-shared/lib/i18n"
+import { tagHasValue } from "@shiro/ui-shared/lib/tag-value-patterns"
 
 /**
  * Header search field for the bookshelf. Typing filters in real time; a
@@ -865,7 +866,7 @@ function SuggestionRow({
           <span className="truncate" style={{ color: accent }}>
             <Highlight text={item.entry.displayName} keyword={keyword} />
           </span>
-          {item.entry.tag.value_type !== "none" && (
+          {tagHasValue(item.entry.tag) && (
             <Badge variant="muted" size="sm" className="font-normal">
               {t("local.search.valued")}
             </Badge>
@@ -887,7 +888,9 @@ function SuggestionRow({
     } else {
       title = <span className="truncate">{t("local.search.any_value")}</span>
       subtitle = (
-        <code className="truncate font-mono text-2xs">#{item.entry.tokenName}</code>
+        <code className="truncate font-mono text-2xs">
+          {formatTagToken(item.entry.tokenName)}
+        </code>
       )
     }
   }
@@ -922,7 +925,11 @@ function SuggestionRow({
 
 function TagPath({ entry }: { entry: IndexedTag }) {
   if (entry.path.length === 0) {
-    return <code className="truncate font-mono text-2xs">#{entry.tokenName}</code>
+    return (
+      <code className="truncate font-mono text-2xs">
+        {formatTagToken(entry.tokenName)}
+      </code>
+    )
   }
   return (
     <span className="flex min-w-0 items-center gap-1 truncate">

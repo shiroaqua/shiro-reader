@@ -15,7 +15,16 @@ import {
   type ReaderWindowSnapshot,
   type TabDropPreviewEvent,
 } from "@shiro/ui-shared/api/reader-bridge"
-import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
+import {
+  CommandError,
+  RUST_BOOK_EVICTION_EVENT,
+} from "@shiro/ui-shared/api/tauri-bridge"
+import type {
+  BookEvictionNotice,
+  BookLatestPosition,
+  CrossDeviceProgressPrompt,
+  TelemetryEventInput,
+} from "@shiro/ui-shared/lib/types"
 import {
   READER_COMMAND_ERROR_BY_CODE,
   READER_COMMAND_ERROR_BY_KEY,
@@ -251,27 +260,39 @@ describe("reader-bridge", () => {
 
     const generatedBmId = createCommandId()
     expect(generatedBmId).toMatch(UUID_V7_REGEX)
+    const bmAddCmd1 = createCommandId()
+    const bmAddCmd2 = createCommandId()
+    const bmLabelCmd = createCommandId()
+    const bmClearCmd = createCommandId()
+    const bmRemoveCmd = createCommandId()
 
     expect(
-      await tauriReaderBridge.bookBookmarkAdd({
-        id: generatedBmId,
-        bookId: "book-1",
-        locator: sampleBookmarkLocator,
-      })
+      await tauriReaderBridge.bookBookmarkAdd(
+        {
+          id: generatedBmId,
+          bookId: "book-1",
+          locator: sampleBookmarkLocator,
+        },
+        bmAddCmd1
+      )
     ).toBeUndefined()
     expect(
-      await tauriReaderBridge.bookBookmarkAdd({
-        id: "custom-bm-id",
-        bookId: "book-1",
-        locator: sampleBookmarkLocator,
-        progression: 0.4,
-        label: "Chapter mark",
-      })
+      await tauriReaderBridge.bookBookmarkAdd(
+        {
+          id: "custom-bm-id",
+          bookId: "book-1",
+          locator: sampleBookmarkLocator,
+          progression: 0.4,
+          label: "Chapter mark",
+        },
+        bmAddCmd2
+      )
     ).toBeUndefined()
 
     const bmAddCalls = tauriTestHost.invokeCalls("book_bookmark_add")
     expect(bmAddCalls).toHaveLength(2)
     expect(bmAddCalls[0]!.args).toEqual({
+      commandId: bmAddCmd1,
       id: generatedBmId,
       bookId: "book-1",
       locator: sampleBookmarkLocator,
@@ -279,6 +300,7 @@ describe("reader-bridge", () => {
       label: null,
     })
     expect(bmAddCalls[1]!.args).toEqual({
+      commandId: bmAddCmd2,
       id: "custom-bm-id",
       bookId: "book-1",
       locator: sampleBookmarkLocator,
@@ -290,61 +312,80 @@ describe("reader-bridge", () => {
       await tauriReaderBridge.bookBookmarkLabelChange(
         "book-1",
         "bm-1",
-        "Renamed"
+        "Renamed",
+        bmLabelCmd
       )
     ).toBeUndefined()
     expect(
       tauriTestHost.invokeCalls("book_bookmark_label_change")[0]!.args
     ).toEqual({
+      commandId: bmLabelCmd,
       bookId: "book-1",
       bookmarkId: "bm-1",
       label: "Renamed",
     })
 
     expect(
-      await tauriReaderBridge.bookBookmarkLabelClear("book-1", "bm-1")
+      await tauriReaderBridge.bookBookmarkLabelClear(
+        "book-1",
+        "bm-1",
+        bmClearCmd
+      )
     ).toBeUndefined()
     expect(
       tauriTestHost.invokeCalls("book_bookmark_label_clear")[0]!.args
     ).toEqual({
+      commandId: bmClearCmd,
       bookId: "book-1",
       bookmarkId: "bm-1",
     })
 
     expect(
-      await tauriReaderBridge.bookBookmarkRemove("book-1", "bm-1")
+      await tauriReaderBridge.bookBookmarkRemove("book-1", "bm-1", bmRemoveCmd)
     ).toBeUndefined()
     expect(tauriTestHost.invokeCalls("book_bookmark_remove")[0]!.args).toEqual({
+      commandId: bmRemoveCmd,
       bookId: "book-1",
       bookmarkId: "bm-1",
     })
 
     const generatedHlId = createCommandId()
     expect(generatedHlId).toMatch(UUID_V7_REGEX)
+    const hlAddCmd1 = createCommandId()
+    const hlAddCmd2 = createCommandId()
+    const hlRestyleCmd = createCommandId()
+    const hlRemoveCmd = createCommandId()
 
     expect(
-      await tauriReaderBridge.bookHighlightAdd({
-        id: generatedHlId,
-        bookId: "book-1",
-        locator: sampleHighlightLocator,
-        quote: "Hello",
-        appearance: { style: "highlight", color: "#F6C445" },
-      })
+      await tauriReaderBridge.bookHighlightAdd(
+        {
+          id: generatedHlId,
+          bookId: "book-1",
+          locator: sampleHighlightLocator,
+          quote: "Hello",
+          appearance: { style: "highlight", color: "#F6C445" },
+        },
+        hlAddCmd1
+      )
     ).toBeUndefined()
     expect(
-      await tauriReaderBridge.bookHighlightAdd({
-        id: "custom-hl-id",
-        bookId: "book-1",
-        locator: sampleHighlightLocator,
-        progression: 0.25,
-        quote: "World",
-        appearance: { style: "underline", color: "#E06C75" },
-      })
+      await tauriReaderBridge.bookHighlightAdd(
+        {
+          id: "custom-hl-id",
+          bookId: "book-1",
+          locator: sampleHighlightLocator,
+          progression: 0.25,
+          quote: "World",
+          appearance: { style: "underline", color: "#E06C75" },
+        },
+        hlAddCmd2
+      )
     ).toBeUndefined()
 
     const hlAddCalls = tauriTestHost.invokeCalls("book_highlight_add")
     expect(hlAddCalls).toHaveLength(2)
     expect(hlAddCalls[0]!.args).toEqual({
+      commandId: hlAddCmd1,
       id: generatedHlId,
       bookId: "book-1",
       locator: sampleHighlightLocator,
@@ -353,6 +394,7 @@ describe("reader-bridge", () => {
       appearance: { style: "highlight", color: "#F6C445" },
     })
     expect(hlAddCalls[1]!.args).toEqual({
+      commandId: hlAddCmd2,
       id: "custom-hl-id",
       bookId: "book-1",
       locator: sampleHighlightLocator,
@@ -362,25 +404,32 @@ describe("reader-bridge", () => {
     })
 
     expect(
-      await tauriReaderBridge.bookHighlightRestyle("book-1", "hl-1", {
-        style: "underline",
-        color: "#E06C75",
-      })
+      await tauriReaderBridge.bookHighlightRestyle(
+        "book-1",
+        "hl-1",
+        {
+          style: "underline",
+          color: "#E06C75",
+        },
+        hlRestyleCmd
+      )
     ).toBeUndefined()
     expect(
       tauriTestHost.invokeCalls("book_highlight_restyle")[0]!.args
     ).toEqual({
+      commandId: hlRestyleCmd,
       bookId: "book-1",
       highlightId: "hl-1",
       appearance: { style: "underline", color: "#E06C75" },
     })
 
     expect(
-      await tauriReaderBridge.bookHighlightRemove("book-1", "hl-1")
+      await tauriReaderBridge.bookHighlightRemove("book-1", "hl-1", hlRemoveCmd)
     ).toBeUndefined()
     expect(
       tauriTestHost.invokeCalls("book_highlight_remove")[0]!.args
     ).toEqual({
+      commandId: hlRemoveCmd,
       bookId: "book-1",
       highlightId: "hl-1",
     })
@@ -667,6 +716,132 @@ describe("reader-bridge", () => {
     expect(settingsEvents).toEqual([settingsSnap])
     expect(windowEvents).toEqual([windowSnap])
     expect(previewEvents).toEqual([previewEvent])
+  })
+
+  it("maps local resume, cross-device progress, telemetry, book-close flush, and book eviction events", async () => {
+    const localResume: BookLatestPosition = {
+      bookId: "book-1",
+      updatedAt: "2026-04-12T08:00:00Z",
+      locator: {
+        kind: "epub",
+        spine_index: 1,
+        href: "OEBPS/ch2.xhtml",
+        target: { kind: "cfi", cfi: "epubcfi(/6/4!/4/2/1:0)" },
+      },
+      progression: 0.42,
+    }
+    const crossDevicePrompt: CrossDeviceProgressPrompt = {
+      bookId: "book-1",
+      newerRemoteDevices: [
+        {
+          deviceId: "dev-remote-1",
+          deviceModel: "Pixel Tablet",
+          deviceAlias: "Reading Tablet",
+          platform: "android",
+          updatedAt: "2026-04-12T09:15:00Z",
+          locator: {
+            kind: "epub",
+            spine_index: 2,
+            href: "OEBPS/ch3.xhtml",
+            target: { kind: "start" },
+          },
+          progression: 0.68,
+        },
+      ],
+    }
+    const telemetrySample: TelemetryEventInput = {
+      bookId: "book-1",
+      sessionId: "sess-telemetry-1",
+      monotonicMs: 1200,
+      payload: {
+        stream: "interaction_event",
+        data: {
+          kind: {
+            event: "page_turn",
+            detail: { direction: "forward", page_delta: 1 },
+          },
+        },
+      },
+    }
+    const closeTail: TelemetryEventInput = {
+      bookId: "book-1",
+      sessionId: "sess-telemetry-1",
+      monotonicMs: 4800,
+      payload: {
+        stream: "progress_sample",
+        data: {
+          locator: {
+            format: "epub",
+            resource_path: "OEBPS/ch2.xhtml",
+            fragment: null,
+            target: { kind: "cfi", value: "epubcfi(/6/4!/4/2/1:0)" },
+          },
+          chapter_index: 1,
+          progression: 0.42,
+          visible_start_offset: 0,
+          visible_end_offset: 640,
+          render_mode: "paginated",
+          is_closing_flush: true,
+        },
+      },
+    }
+    const evictionNotice: BookEvictionNotice = {
+      book_ids: ["book-1"],
+      reason: "workspace_switched",
+    }
+
+    tauriTestHost.onInvoke("reader_get_local_resume", () => localResume)
+    tauriTestHost.onInvoke(
+      "reader_query_cross_device_progress",
+      () => crossDevicePrompt
+    )
+    tauriTestHost.onInvoke("reader_record_telemetry", () => undefined)
+    tauriTestHost.onInvoke("reader_flush_book_close", () => undefined)
+
+    expect(tauriReaderBridge.readerGetLocalResume).toBeDefined()
+    expect(tauriReaderBridge.readerQueryCrossDeviceProgress).toBeDefined()
+    expect(tauriReaderBridge.readerRecordTelemetry).toBeDefined()
+    expect(tauriReaderBridge.readerFlushBookClose).toBeDefined()
+    expect(tauriReaderBridge.listenBookEviction).toBeDefined()
+
+    expect(await tauriReaderBridge.readerGetLocalResume?.("book-1")).toEqual(
+      localResume
+    )
+    expect(
+      await tauriReaderBridge.readerQueryCrossDeviceProgress?.("book-1")
+    ).toEqual(crossDevicePrompt)
+    expect(
+      await tauriReaderBridge.readerRecordTelemetry?.(telemetrySample)
+    ).toBeUndefined()
+    expect(
+      await tauriReaderBridge.readerFlushBookClose?.("book-1", closeTail)
+    ).toBeUndefined()
+
+    expect(
+      tauriTestHost.invokeCalls("reader_get_local_resume")[0]!.args
+    ).toEqual({ bookId: "book-1" })
+    expect(
+      tauriTestHost.invokeCalls("reader_query_cross_device_progress")[0]!.args
+    ).toEqual({ bookId: "book-1" })
+    expect(
+      tauriTestHost.invokeCalls("reader_record_telemetry")[0]!.args
+    ).toEqual({ input: telemetrySample })
+    expect(
+      tauriTestHost.invokeCalls("reader_flush_book_close")[0]!.args
+    ).toEqual({ bookId: "book-1", tail: closeTail })
+
+    const evictionEvents: BookEvictionNotice[] = []
+    const unlistenEviction = await tauriReaderBridge.listenBookEviction?.(
+      (notice) => evictionEvents.push(notice)
+    )
+    tauriTestHost.emitEvent(RUST_BOOK_EVICTION_EVENT, evictionNotice)
+    unlistenEviction?.()
+    tauriTestHost.emitEvent(RUST_BOOK_EVICTION_EVENT, {
+      book_ids: ["book-2"],
+      reason: "deleted",
+    })
+
+    expect(evictionEvents).toEqual([evictionNotice])
   })
 
   it("routes readerOpenExternalUrl to Android bridge when present and falls back to Tauri IPC otherwise", async () => {

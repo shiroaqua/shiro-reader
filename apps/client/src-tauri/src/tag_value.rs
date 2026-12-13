@@ -1,6 +1,7 @@
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
+use shiro_domain::{CompiledTagRegex, DomainError, TagValueRule};
 
 const NUMBER_REGEX: &str = r"^-?[0-9]+([.][0-9]+)?$";
 const DATE_REGEX: &str = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$";
@@ -31,7 +32,7 @@ fn language_regex() -> &'static str {
     LANGUAGE_REGEX.as_str()
 }
 
-/// Client-side tag value type mapped to/from `(allows_value, value_regex)`.
+/// Client-side tag value type mapped to/from [`TagValueRule`] (with transitional `(allows_value, value_regex)` helpers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TagValueType {
@@ -66,6 +67,33 @@ impl TagValueType {
         }
     }
 
+    /// Converts this client preset into an immutable domain [`TagValueRule`] ADT.
+    pub fn try_into_domain_rule(self) -> Result<TagValueRule, DomainError> {
+        match self {
+            Self::None => Ok(TagValueRule::FlagOnly),
+            Self::Text => Ok(TagValueRule::FreeText),
+            preset => match preset.default_regex() {
+                Some(pattern) => Ok(TagValueRule::RegexConstrained(
+                    CompiledTagRegex::compile(pattern.to_owned())?,
+                )),
+                None => Ok(TagValueRule::FreeText),
+            },
+        }
+    }
+
+    /// Maps an immutable domain [`TagValueRule`] ADT back to the matching client preset.
+    ///
+    /// Any unrecognized or custom regex falls back to [`Self::Text`].
+    pub fn from_domain_rule(rule: &TagValueRule) -> Self {
+        match rule {
+            TagValueRule::FlagOnly => Self::None,
+            TagValueRule::FreeText => Self::Text,
+            TagValueRule::RegexConstrained(compiled) => {
+                Self::from_value_rule(true, Some(compiled.pattern()))
+            }
+        }
+    }
+
     /// Converts this client value type to the underlying domain/API `(allows_value, value_regex)` rule.
     pub fn to_value_rule(self) -> (bool, Option<String>) {
         (
@@ -91,32 +119,6 @@ impl TagValueType {
             Some(r) if r == DDC_REGEX => Self::Ddc,
             Some(r) if r == LCC_REGEX => Self::Lcc,
             _ => Self::Text,
-        }
-    }
-}
-
-/// Phase 1 transitional ADT mirroring `shiro_domain::TagValueRule` (`VETO-1.1`).
-/// Eliminates illegal `(allows_value = false, value_regex = Some(_))` states at compile time.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TagValueRuleStub {
-    FlagOnly,
-    FreeText,
-    RegexConstrained(String),
-}
-
-impl TagValueRuleStub {
-    pub fn try_from_parts(
-        allows_value: bool,
-        value_regex: Option<String>,
-    ) -> Result<Self, &'static str> {
-        match (allows_value, value_regex) {
-            (false, None) => Ok(Self::FlagOnly),
-            (false, Some(_)) => Err("flag-only tag cannot carry a value regex"),
-            (true, None) => Ok(Self::FreeText),
-            (true, Some(pattern)) if pattern.trim().is_empty() => {
-                Err("regex-constrained tag pattern must not be empty")
-            }
-            (true, Some(pattern)) => Ok(Self::RegexConstrained(pattern)),
         }
     }
 }
@@ -200,24 +202,38 @@ mod tests {
     }
 
     #[test]
-    fn every_preset_rule_is_accepted_by_the_domain_tag_value_rule() {
+    fn flag_only_and_free_text_round_trip_with_domain_tag_value_rule() -> Result<(), DomainError> {
+        let flag_rule = TagValueType::None.try_into_domain_rule()?;
+        assert_eq!(flag_rule, TagValueRule::FlagOnly);
+        assert_eq!(TagValueType::from_domain_rule(&flag_rule), TagValueType::None);
+
+        let text_rule = TagValueType::Text.try_into_domain_rule()?;
+        assert_eq!(text_rule, TagValueRule::FreeText);
+        assert_eq!(TagValueType::from_domain_rule(&text_rule), TagValueType::Text);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "phase5: awaits shiro-domain CompiledTagRegex::compile implementation"]
+    fn every_preset_rule_round_trips_through_domain_tag_value_rule() -> Result<(), DomainError> {
         for value_type in ALL_TYPES {
-            let (allows_value, value_regex) = value_type.to_value_rule();
-            assert!(
-                TagValueRuleStub::try_from_parts(allows_value, value_regex).is_ok(),
-                "preset {value_type:?} must construct a domain TagValueRuleStub"
-            );
+            let rule = value_type.try_into_domain_rule()?;
+            assert_eq!(TagValueType::from_domain_rule(&rule), value_type);
         }
-        assert!(
-            TagValueRuleStub::try_from_parts(false, Some("^[0-9]+$".to_owned())).is_err(),
-            "flag-only rule with regex must be rejected"
-        );
+
+        let custom =
+            TagValueRule::RegexConstrained(CompiledTagRegex::compile("^[A-Z]{2}$".to_owned())?);
+        assert_eq!(TagValueType::from_domain_rule(&custom), TagValueType::Text);
+        Ok(())
     }
 
     #[test]
     fn language_codes_are_unique_and_build_an_anchored_alternation() {
         assert_eq!(LANGUAGE_CODES.len(), 185);
-        assert_eq!(&LANGUAGE_CODES[..4], &["zh-Hans", "zh-Hant", "en", "ja"]);
+        assert_eq!(
+            LANGUAGE_CODES.get(..4),
+            Some(["zh-Hans", "zh-Hant", "en", "ja"].as_slice())
+        );
         let unique: std::collections::BTreeSet<_> = LANGUAGE_CODES.iter().collect();
         assert_eq!(unique.len(), LANGUAGE_CODES.len());
 

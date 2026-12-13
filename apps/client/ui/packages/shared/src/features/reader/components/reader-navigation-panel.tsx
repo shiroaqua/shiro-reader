@@ -6,13 +6,17 @@ import {
   ToggleGroup,
   type ToggleGroupOption,
 } from "@shiro/ui-shared/components/ui/toggle-group"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { cn } from "cn"
 import {
   bookAnnotationStore,
   useBookAnnotations,
 } from "../annotations/book-annotation-store"
-import { resolveChapterTitleForLocator } from "../annotations/locators"
+import {
+  bookmarkLocatorsEqual,
+  resolveChapterTitleForLocator,
+} from "../annotations/locators"
 import type { BookmarkItem, HighlightItem } from "../contracts/annotations"
 import type { BookNavigationData, ReaderTocNode } from "../contracts/engine"
 import { HighlightStyleIcon } from "./highlight-style-icons"
@@ -40,6 +44,37 @@ export interface ReaderNavigationPanelProps {
 function formatProgressionLabel(progression: number | null): string | null {
   if (progression === null || !Number.isFinite(progression)) return null
   return `${Math.round(Math.min(1, Math.max(0, progression)) * 100)}%`
+}
+
+interface BookmarkLocatorGroup {
+  readonly key: string
+  readonly representative: BookmarkItem
+  readonly items: readonly BookmarkItem[]
+}
+
+function groupBookmarksByLocator(
+  bookmarks: readonly BookmarkItem[]
+): readonly BookmarkLocatorGroup[] {
+  const groups: {
+    key: string
+    representative: BookmarkItem
+    items: BookmarkItem[]
+  }[] = []
+  for (const bookmark of bookmarks) {
+    const existing = groups.find((group) =>
+      bookmarkLocatorsEqual(group.representative.locator, bookmark.locator)
+    )
+    if (existing) {
+      existing.items.push(bookmark)
+    } else {
+      groups.push({
+        key: bookmark.id,
+        representative: bookmark,
+        items: [bookmark],
+      })
+    }
+  }
+  return groups
 }
 
 export function ReaderNavigationPanel({
@@ -80,12 +115,151 @@ export function ReaderNavigationPanel({
       await bookAnnotationStore.updateBookmarkLabel(
         bookId,
         bookmarkId,
-        editingDraft
+        editingDraft,
+        undefined,
+        createCommandId()
       )
       setEditingBookmarkId(null)
     } finally {
       setSavingBookmarkId(null)
     }
+  }
+
+  const removeBookmarkGroup = async (items: readonly BookmarkItem[]) => {
+    if (
+      editingBookmarkId !== null &&
+      items.some((item) => item.id === editingBookmarkId)
+    ) {
+      setEditingBookmarkId(null)
+    }
+    await Promise.allSettled(
+      items.map((item) =>
+        bookAnnotationStore.removeBookmark(
+          bookId,
+          item.id,
+          undefined,
+          createCommandId()
+        )
+      )
+    )
+  }
+
+  const bookmarkGroups = groupBookmarksByLocator(bookmarks)
+
+  const renderBookmarkRow = (bookmark: BookmarkItem) => {
+    const chapterTitle = resolveChapterTitleForLocator(
+      navigation,
+      bookmark.locator
+    )
+    const progressText = formatProgressionLabel(bookmark.progression)
+    const isEditing = editingBookmarkId === bookmark.id
+    const displayTitle =
+      bookmark.label ?? chapterTitle ?? t("local.reader.bookmark.unnamed")
+
+    return (
+      <div
+        key={bookmark.id}
+        data-bookmark-id={bookmark.id}
+        className="group rounded-lg px-2.5 py-2 transition-colors hover:bg-foreground/5"
+      >
+        {isEditing ? (
+          <div className="flex items-center gap-1">
+            <Input
+              value={editingDraft}
+              aria-label={t("local.reader.bookmark.edit_label")}
+              placeholder={t("local.reader.bookmark.label_placeholder")}
+              onChange={(event) => setEditingDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault()
+                  void commitBookmarkLabel(bookmark.id)
+                } else if (event.key === "Escape") {
+                  event.preventDefault()
+                  setEditingBookmarkId(null)
+                }
+              }}
+              className="h-7 min-w-0 flex-1 text-xs"
+              autoFocus
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              disabled={savingBookmarkId === bookmark.id}
+              aria-label={t("local.reader.bookmark.save_label")}
+              onClick={() => void commitBookmarkLabel(bookmark.id)}
+            >
+              <Check className="size-3.5" aria-hidden="true" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("local.reader.bookmark.cancel_edit")}
+              onClick={() => setEditingBookmarkId(null)}
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </Button>
+          </div>
+        ) : (
+          <div className="flex items-start gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => onSelectBookmark(bookmark)}
+              className={cn(ROW_BUTTON_CLASS, "flex-col items-stretch")}
+            >
+              <span className="truncate text-xs font-medium">
+                {displayTitle}
+              </span>
+              {(bookmark.label !== null || progressText !== null) && (
+                <span className="flex items-center gap-1.5 truncate text-2xs text-muted-foreground">
+                  {bookmark.label !== null && chapterTitle && (
+                    <span className="truncate">{chapterTitle}</span>
+                  )}
+                  {progressText !== null && (
+                    <span className="shrink-0 tabular-nums">
+                      {progressText}
+                    </span>
+                  )}
+                </span>
+              )}
+            </Button>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("local.reader.bookmark.edit_label")}
+                onClick={() => {
+                  setEditingBookmarkId(bookmark.id)
+                  setEditingDraft(bookmark.label ?? "")
+                }}
+              >
+                <Pencil className="size-3" aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("local.reader.bookmark.delete")}
+                onClick={() => {
+                  void bookAnnotationStore.removeBookmark(
+                    bookId,
+                    bookmark.id,
+                    undefined,
+                    createCommandId()
+                  )
+                }}
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+              >
+                <Trash2 className="size-3" aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    )
   }
 
   const navItems: readonly {
@@ -131,116 +305,53 @@ export function ReaderNavigationPanel({
                 {t("local.reader.bookmark.empty")}
               </div>
             ) : (
-              bookmarks.map((bookmark) => {
-                const chapterTitle = resolveChapterTitleForLocator(
+              bookmarkGroups.map((group) => {
+                if (group.items.length === 1) {
+                  return renderBookmarkRow(group.representative)
+                }
+                const groupChapterTitle = resolveChapterTitleForLocator(
                   navigation,
-                  bookmark.locator
+                  group.representative.locator
                 )
-                const progressText = formatProgressionLabel(bookmark.progression)
-                const isEditing = editingBookmarkId === bookmark.id
-                const displayTitle =
-                  bookmark.label ?? chapterTitle ?? t("local.reader.bookmark.unnamed")
-
+                const groupProgressText = formatProgressionLabel(
+                  group.representative.progression
+                )
                 return (
                   <div
-                    key={bookmark.id}
-                    data-bookmark-id={bookmark.id}
-                    className="group rounded-lg px-2.5 py-2 transition-colors hover:bg-foreground/5"
+                    key={group.key}
+                    data-bookmark-locator-group=""
+                    data-bookmark-group-size={group.items.length}
+                    className="flex flex-col gap-0.5 rounded-lg border border-foreground/10 bg-foreground/[0.02] p-1"
                   >
-                    {isEditing ? (
-                      <div className="flex items-center gap-1">
-                        <Input
-                          value={editingDraft}
-                          aria-label={t("local.reader.bookmark.edit_label")}
-                          placeholder={t("local.reader.bookmark.label_placeholder")}
-                          onChange={(event) => setEditingDraft(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter") {
-                              event.preventDefault()
-                              void commitBookmarkLabel(bookmark.id)
-                            } else if (event.key === "Escape") {
-                              event.preventDefault()
-                              setEditingBookmarkId(null)
-                            }
-                          }}
-                          className="h-7 min-w-0 flex-1 text-xs"
-                          autoFocus
-                        />
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          disabled={savingBookmarkId === bookmark.id}
-                          aria-label={t("local.reader.bookmark.save_label")}
-                          onClick={() => void commitBookmarkLabel(bookmark.id)}
-                        >
-                          <Check className="size-3.5" aria-hidden="true" />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label={t("local.reader.bookmark.cancel_edit")}
-                          onClick={() => setEditingBookmarkId(null)}
-                        >
-                          <X className="size-3.5" aria-hidden="true" />
-                        </Button>
-                      </div>
-                    ) : (
-                      <div className="flex items-start gap-1.5">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          onClick={() => onSelectBookmark(bookmark)}
-                          className={cn(ROW_BUTTON_CLASS, "flex-col items-stretch")}
-                        >
-                          <span className="truncate text-xs font-medium">
-                            {displayTitle}
+                    <div className="flex items-center justify-between gap-1.5 px-1.5 py-0.5 text-2xs text-muted-foreground">
+                      <span className="flex min-w-0 items-center gap-1.5 truncate">
+                        <span className="truncate font-medium">
+                          {groupChapterTitle ?? t("local.reader.bookmark.unnamed")}
+                        </span>
+                        {groupProgressText !== null && (
+                          <span className="shrink-0 tabular-nums">
+                            {groupProgressText}
                           </span>
-                          {(bookmark.label !== null || progressText !== null) && (
-                            <span className="flex items-center gap-1.5 truncate text-2xs text-muted-foreground">
-                              {bookmark.label !== null && chapterTitle && (
-                                <span className="truncate">{chapterTitle}</span>
-                              )}
-                              {progressText !== null && (
-                                <span className="shrink-0 tabular-nums">
-                                  {progressText}
-                                </span>
-                              )}
-                            </span>
-                          )}
-                        </Button>
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={t("local.reader.bookmark.edit_label")}
-                            onClick={() => {
-                              setEditingBookmarkId(bookmark.id)
-                              setEditingDraft(bookmark.label ?? "")
-                            }}
-                          >
-                            <Pencil className="size-3" aria-hidden="true" />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={t("local.reader.bookmark.delete")}
-                            onClick={() => {
-                              void bookAnnotationStore.removeBookmark(
-                                bookId,
-                                bookmark.id
-                              )
-                            }}
-                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                          >
-                            <Trash2 className="size-3" aria-hidden="true" />
-                          </Button>
-                        </div>
-                      </div>
-                    )}
+                        )}
+                        <span className="shrink-0 rounded bg-foreground/10 px-1 py-px tabular-nums">
+                          {group.items.length}
+                        </span>
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        data-testid="reader-bookmark-group-remove"
+                        aria-label={t("local.reader.bookmark.remove")}
+                        onClick={() => {
+                          void removeBookmarkGroup(group.items)
+                        }}
+                        className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <Trash2 className="size-3" aria-hidden="true" />
+                      </Button>
+                    </div>
+                    {group.items.map((bookmark) => renderBookmarkRow(bookmark))}
                   </div>
                 )
               })
@@ -309,7 +420,9 @@ export function ReaderNavigationPanel({
                       onClick={() => {
                         void bookAnnotationStore.removeHighlight(
                           bookId,
-                          highlight.id
+                          highlight.id,
+                          undefined,
+                          createCommandId()
                         )
                       }}
                       className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"

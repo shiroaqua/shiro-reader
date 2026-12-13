@@ -9,7 +9,11 @@ import { tauriTestHost } from "../support/mock-tauri"
 describe("useBookTagIndex", () => {
   it("defers tag_tree and bookshelf_tag_index region subscriptions until enabled turns true", async () => {
     const book = makeBook({ id: "b1", title: "Dune" })
-    const tag = makeTagNode({ id: "t1", name: "SciFi" })
+    const tag = makeTagNode({
+      id: "t1",
+      name: "SciFi",
+      value_rule: { kind: "flag_only" },
+    })
     const fakeLibrary = new FakeLibrary()
       .seedBooks([book])
       .seedTags([tag])
@@ -53,7 +57,11 @@ describe("useBookTagIndex", () => {
     const books = Array.from({ length: 15 }, (_, idx) =>
       makeBook({ id: `book-${idx}`, title: `Book ${idx}` })
     )
-    const tag = makeTagNode({ id: "t-series", name: "Series", value_type: "text" })
+    const tag = makeTagNode({
+      id: "t-series",
+      name: "Series",
+      value_rule: { kind: "free_text" },
+    })
     const fakeLibrary = new FakeLibrary().seedBooks(books).seedTags([tag])
     for (let idx = 0; idx < 10; idx += 1) {
       fakeLibrary.seedBindings(`book-${idx}`, [makeBookTag("t-series", "Foundation")])
@@ -79,7 +87,11 @@ describe("useBookTagIndex", () => {
   it("reactively updates tag counts and tag names when bindings and tags change", async () => {
     const b1 = makeBook({ id: "b1", title: "Book One" })
     const b2 = makeBook({ id: "b2", title: "Book Two" })
-    const tag = makeTagNode({ id: "t1", name: "DraftName" })
+    const tag = makeTagNode({
+      id: "t1",
+      name: "DraftName",
+      value_rule: { kind: "flag_only" },
+    })
     const fakeLibrary = new FakeLibrary()
       .seedBooks([b1, b2])
       .seedTags([tag])
@@ -109,5 +121,54 @@ describe("useBookTagIndex", () => {
     await waitFor(() => {
       expect(result.current.index?.bookCountByTag.get("t1")).toBe(1)
     })
+  })
+
+  it("indexes conflict-split tag names and regex-constrained TagValueRule contracts", async () => {
+    const b1 = makeBook({ id: "b1", title: "Dune" })
+    const splitFlagTag = makeTagNode({
+      id: "t-split-flag",
+      name: "SciFi (1)",
+      value_rule: { kind: "flag_only" },
+    })
+    const splitRegexTag = makeTagNode({
+      id: "t-split-code",
+      name: "Code (2)",
+      value_rule: { kind: "regex_constrained", pattern: "^[A-Z]{2}-[0-9]{3}$" },
+    })
+    const fakeLibrary = new FakeLibrary()
+      .seedBooks([b1])
+      .seedTags([splitFlagTag, splitRegexTag])
+      .seedBindings("b1", [
+        makeBookTag("t-split-flag"),
+        makeBookTag("t-split-code", "AB-123"),
+      ])
+    tauriTestHost.attachLibrary(fakeLibrary)
+
+    const { result } = renderHook(() => useBookTagIndex(true))
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false)
+      expect(result.current.index).not.toBeNull()
+    })
+
+    const indexedFlag = result.current.index?.tags.find(
+      (entry) => entry.tag.id === "t-split-flag"
+    )
+    const indexedCode = result.current.index?.tags.find(
+      (entry) => entry.tag.id === "t-split-code"
+    )
+    expect(indexedFlag?.tokenName).toBe("SciFi (1)")
+    expect(indexedFlag?.tag.value_rule).toEqual({ kind: "flag_only" })
+    expect(indexedCode?.tokenName).toBe("Code (2)")
+    expect(indexedCode?.tag.value_rule).toEqual({
+      kind: "regex_constrained",
+      pattern: "^[A-Z]{2}-[0-9]{3}$",
+    })
+    expect(result.current.index?.tagsByName.has("SciFi (1)")).toBe(true)
+    expect(result.current.index?.tagsByName.has("Code (2)")).toBe(true)
+    expect(result.current.index?.bookCountByTag.get("t-split-flag")).toBe(1)
+    expect(
+      result.current.index?.valuesByTag.get("t-split-code")?.get("AB-123")
+    ).toBe(1)
   })
 })

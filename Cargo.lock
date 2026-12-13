@@ -4521,7 +4521,6 @@ dependencies = [
 name = "shiro-reader-client"
 version = "0.0.1"
 dependencies = [
- "anyhow",
  "blake3",
  "bytes",
  "flate2",
@@ -4529,9 +4528,14 @@ dependencies = [
  "futures-util",
  "jni 0.21.1",
  "pdfium-render",
+ "rbook",
  "serde",
  "serde_json",
+ "shiro-book-container",
+ "shiro-client-engine",
+ "shiro-domain",
  "shiro-error-catalog",
+ "shiro-protocol",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

@@ -73,9 +73,16 @@ import {
 } from "@shiro/ui-shared/lib/error-notifications"
 import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
 import { REGION_UNSUBSCRIBE_GRACE_MS } from "@shiro/ui-shared/region"
-import { makeBook, makeCommandErrorPayload } from "../../../support/builders"
+import {
+  makeBook,
+  makeCommandErrorPayload,
+  makeMultiBookmarksAtLocator,
+} from "../../../support/builders"
 import { tauriTestHost } from "../../../support/mock-tauri"
 import { renderWithProviders } from "../../../support/render"
+
+const UUID_V7_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 const BASE_CAPS: EngineCapabilities = {
   supportsReflowTypography: true,
@@ -218,17 +225,20 @@ describe("Bookmarks & Highlights UI", () => {
 
     await waitFor(() => {
       expect(createSpy).toHaveBeenCalledTimes(1)
-      expect(createSpy).toHaveBeenCalledWith({
-        id: expect.any(String),
-        bookId: "book-hl-1",
-        locator: originalSelection.locator,
-        progression: 0.25,
-        quote: "Selected text",
-        appearance: {
-          style: "highlight",
-          color: DEFAULT_HIGHLIGHT_COLOR,
+      expect(createSpy).toHaveBeenCalledWith(
+        {
+          id: expect.any(String),
+          bookId: "book-hl-1",
+          locator: originalSelection.locator,
+          progression: 0.25,
+          quote: "Selected text",
+          appearance: {
+            style: "highlight",
+            color: DEFAULT_HIGHLIGHT_COLOR,
+          },
         },
-      })
+        expect.stringMatching(UUID_V7_REGEX)
+      )
       expect(clearNativeSpy).toHaveBeenCalledTimes(1)
     })
     expect(clearSpy).not.toHaveBeenCalled()
@@ -271,10 +281,15 @@ describe("Bookmarks & Highlights UI", () => {
     fireEvent.click(swatches[1]!)
     await waitFor(() => {
       expect(changeSpy).toHaveBeenCalledTimes(1)
-      expect(changeSpy).toHaveBeenLastCalledWith("book-hl-1", createdId, {
-        style: "highlight",
-        color: HIGHLIGHT_PALETTE[1]!.hex,
-      })
+      expect(changeSpy).toHaveBeenLastCalledWith(
+        "book-hl-1",
+        createdId,
+        {
+          style: "highlight",
+          color: HIGHLIGHT_PALETTE[1]!.hex,
+        },
+        expect.stringMatching(UUID_V7_REGEX)
+      )
     })
     fireEvent.click(swatches[1]!)
     expect(changeSpy).toHaveBeenCalledTimes(1)
@@ -283,10 +298,15 @@ describe("Bookmarks & Highlights UI", () => {
       within(styleRow).getByRole("button", { name: /^(Underline|下划线)$/i })
     )
     await waitFor(() => {
-      expect(changeSpy).toHaveBeenLastCalledWith("book-hl-1", createdId, {
-        style: "underline",
-        color: HIGHLIGHT_COLOR_RED,
-      })
+      expect(changeSpy).toHaveBeenLastCalledWith(
+        "book-hl-1",
+        createdId,
+        {
+          style: "underline",
+          color: HIGHLIGHT_COLOR_RED,
+        },
+        expect.stringMatching(UUID_V7_REGEX)
+      )
     })
 
     const wavyBtn = within(styleRow).getByRole("button", {
@@ -294,10 +314,15 @@ describe("Bookmarks & Highlights UI", () => {
     })
     fireEvent.click(wavyBtn)
     await waitFor(() => {
-      expect(changeSpy).toHaveBeenLastCalledWith("book-hl-1", createdId, {
-        style: "wavy_underline",
-        color: HIGHLIGHT_COLOR_BLUE,
-      })
+      expect(changeSpy).toHaveBeenLastCalledWith(
+        "book-hl-1",
+        createdId,
+        {
+          style: "wavy_underline",
+          color: HIGHLIGHT_COLOR_BLUE,
+        },
+        expect.stringMatching(UUID_V7_REGEX)
+      )
     })
     const callsAfterWavy = changeSpy.mock.calls.length
     fireEvent.click(wavyBtn)
@@ -309,10 +334,15 @@ describe("Bookmarks & Highlights UI", () => {
       })
     )
     await waitFor(() => {
-      expect(changeSpy).toHaveBeenLastCalledWith("book-hl-1", createdId, {
-        style: "strikethrough",
-        color: HIGHLIGHT_COLOR_BLACK,
-      })
+      expect(changeSpy).toHaveBeenLastCalledWith(
+        "book-hl-1",
+        createdId,
+        {
+          style: "strikethrough",
+          color: HIGHLIGHT_COLOR_BLACK,
+        },
+        expect.stringMatching(UUID_V7_REGEX)
+      )
     })
     expect(blackSwatch).toHaveAttribute("aria-pressed", "true")
     expect(activeToggleBtn.querySelector("svg")).toHaveClass("lucide-trash")
@@ -320,7 +350,11 @@ describe("Bookmarks & Highlights UI", () => {
     // 4. Re-clicking top Highlight toggle deletes highlight and collapses panel
     fireEvent.click(activeToggleBtn)
     await waitFor(() => {
-      expect(deleteSpy).toHaveBeenCalledWith("book-hl-1", createdId)
+      expect(deleteSpy).toHaveBeenCalledWith(
+        "book-hl-1",
+        createdId,
+        expect.stringMatching(UUID_V7_REGEX)
+      )
       expect(
         bookAnnotationStore.getSnapshot("book-hl-1").highlights
       ).toHaveLength(0)
@@ -340,17 +374,20 @@ describe("Bookmarks & Highlights UI", () => {
     fireEvent.click(revertedHighlightBtn)
     await waitFor(() => {
       expect(createSpy).toHaveBeenCalledTimes(2)
-      expect(createSpy).toHaveBeenLastCalledWith({
-        id: expect.any(String),
-        bookId: "book-hl-1",
-        locator: originalSelection.locator,
-        progression: 0.25,
-        quote: "Selected text",
-        appearance: {
-          style: "highlight",
-          color: HIGHLIGHT_PALETTE[1]!.hex,
+      expect(createSpy).toHaveBeenLastCalledWith(
+        {
+          id: expect.any(String),
+          bookId: "book-hl-1",
+          locator: originalSelection.locator,
+          progression: 0.25,
+          quote: "Selected text",
+          appearance: {
+            style: "highlight",
+            color: HIGHLIGHT_PALETTE[1]!.hex,
+          },
         },
-      })
+        expect.stringMatching(UUID_V7_REGEX)
+      )
     })
 
     // 5. Selection without valid range CFI hides Highlight button and bottom panel
@@ -383,9 +420,9 @@ describe("Bookmarks & Highlights UI", () => {
     })
     const createSpy = vi
       .spyOn(bridge, "bookHighlightAdd")
-      .mockImplementation(async (input) => {
+      .mockImplementation(async (input, commandId) => {
         await createGate
-        return origCreate(input)
+        return origCreate(input, commandId)
       })
     const changeSpy = vi.spyOn(bridge, "bookHighlightRestyle")
     setReaderBridgeForTest(bridge)
@@ -444,7 +481,8 @@ describe("Bookmarks & Highlights UI", () => {
         {
           style: "underline",
           color: HIGHLIGHT_PALETTE[2]!.hex,
-        }
+        },
+        expect.stringMatching(UUID_V7_REGEX)
       )
       expect(
         bookAnnotationStore.getSnapshot("book-hl-race").highlights[0]
@@ -502,45 +540,54 @@ describe("Bookmarks & Highlights UI", () => {
     const h1Id = "00000000-0000-4000-8000-000000000101"
     const h2Id = "00000000-0000-4000-8000-000000000102"
     const hOtherSectionId = "00000000-0000-4000-8000-000000000103"
-    await bridge.bookHighlightAdd({
-      id: h1Id,
-      bookId: "book-ov-1",
-      locator: {
-        kind: "epub",
-        spine_index: 0,
-        href: "OEBPS/ch1.xhtml",
-        target: { cfi: cfi1! },
+    await bridge.bookHighlightAdd(
+      {
+        id: h1Id,
+        bookId: "book-ov-1",
+        locator: {
+          kind: "epub",
+          spine_index: 0,
+          href: "OEBPS/ch1.xhtml",
+          target: { cfi: cfi1! },
+        },
+        progression: 0.1,
+        quote: "Alpha",
+        appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
       },
-      progression: 0.1,
-      quote: "Alpha",
-      appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
-    })
-    await bridge.bookHighlightAdd({
-      id: h2Id,
-      bookId: "book-ov-1",
-      locator: {
-        kind: "epub",
-        spine_index: 0,
-        href: "OEBPS/ch1.xhtml",
-        target: { cfi: cfi2! },
+      createCommandId()
+    )
+    await bridge.bookHighlightAdd(
+      {
+        id: h2Id,
+        bookId: "book-ov-1",
+        locator: {
+          kind: "epub",
+          spine_index: 0,
+          href: "OEBPS/ch1.xhtml",
+          target: { cfi: cfi2! },
+        },
+        progression: 0.2,
+        quote: "beta",
+        appearance: { style: "underline", color: "#5896D2" },
       },
-      progression: 0.2,
-      quote: "beta",
-      appearance: { style: "underline", color: "#5896D2" },
-    })
-    await bridge.bookHighlightAdd({
-      id: hOtherSectionId,
-      bookId: "book-ov-1",
-      locator: {
-        kind: "epub",
-        spine_index: 1,
-        href: "OEBPS/ch2.xhtml",
-        target: { cfi: "epubcfi(/6/4[ch2]!/4/2,/1:0,/1:4)" },
+      createCommandId()
+    )
+    await bridge.bookHighlightAdd(
+      {
+        id: hOtherSectionId,
+        bookId: "book-ov-1",
+        locator: {
+          kind: "epub",
+          spine_index: 1,
+          href: "OEBPS/ch2.xhtml",
+          target: { cfi: "epubcfi(/6/4[ch2]!/4/2,/1:0,/1:4)" },
+        },
+        progression: 0.6,
+        quote: "other",
+        appearance: { style: "highlight", color: HIGHLIGHT_COLOR_GREEN },
       },
-      progression: 0.6,
-      quote: "other",
-      appearance: { style: "highlight", color: HIGHLIGHT_COLOR_GREEN },
-    })
+      createCommandId()
+    )
     expect(textNode.textContent).toContain("Alpha")
 
     const goToTargets: Array<{
@@ -788,31 +835,37 @@ describe("Bookmarks & Highlights UI", () => {
 
     const bookmarkId = "00000000-0000-4000-8000-000000000201"
     const highlightId = "00000000-0000-4000-8000-000000000202"
-    await bridge.bookBookmarkAdd({
-      id: bookmarkId,
-      bookId: "nav-book-1",
-      locator: {
-        kind: "epub",
-        spine_index: 1,
-        href: "OEBPS/ch2.xhtml",
-        target: { kind: "cfi", cfi: "epubcfi(/6/4[ch2]!/4/2/1:0)" },
+    await bridge.bookBookmarkAdd(
+      {
+        id: bookmarkId,
+        bookId: "nav-book-1",
+        locator: {
+          kind: "epub",
+          spine_index: 1,
+          href: "OEBPS/ch2.xhtml",
+          target: { kind: "cfi", cfi: "epubcfi(/6/4[ch2]!/4/2/1:0)" },
+        },
+        progression: 0.35,
+        label: null,
       },
-      progression: 0.35,
-      label: null,
-    })
-    await bridge.bookHighlightAdd({
-      id: highlightId,
-      bookId: "nav-book-1",
-      locator: {
-        kind: "epub",
-        spine_index: 1,
-        href: "OEBPS/ch2.xhtml",
-        target: { cfi: "epubcfi(/6/4[ch2]!/4/2,/1:0,/1:12)" },
+      createCommandId()
+    )
+    await bridge.bookHighlightAdd(
+      {
+        id: highlightId,
+        bookId: "nav-book-1",
+        locator: {
+          kind: "epub",
+          spine_index: 1,
+          href: "OEBPS/ch2.xhtml",
+          target: { cfi: "epubcfi(/6/4[ch2]!/4/2,/1:0,/1:12)" },
+        },
+        progression: 0.48,
+        quote: "Notable quote from chapter two",
+        appearance: { style: "wavy_underline", color: "#5896D2" },
       },
-      progression: 0.48,
-      quote: "Notable quote from chapter two",
-      appearance: { style: "wavy_underline", color: "#5896D2" },
-    })
+      createCommandId()
+    )
 
     const toc: readonly ReaderTocNode[] = [
       {
@@ -888,7 +941,11 @@ describe("Bookmarks & Highlights UI", () => {
     fireEvent.change(clearInput, { target: { value: "   " } })
     fireEvent.click(screen.getByRole("button", { name: /Save|保存/i }))
     await waitFor(() => {
-      expect(clearLabelSpy).toHaveBeenCalledWith("nav-book-1", bookmarkId)
+      expect(clearLabelSpy).toHaveBeenCalledWith(
+        "nav-book-1",
+        bookmarkId,
+        expect.stringMatching(UUID_V7_REGEX)
+      )
       expect(screen.queryByText("Key Turning Point")).not.toBeInTheDocument()
       expect(screen.getByRole("button", { name: /Chapter Two/i })).toBeInTheDocument()
     })
@@ -1010,31 +1067,37 @@ describe("Bookmarks & Highlights UI", () => {
     })
 
     // Jumping from Mobile TOC / Bookmarks / Highlights closes sheet and hides mobile chrome
-    await bridge.bookBookmarkAdd({
-      id: createCommandId(),
-      bookId: "mob-bm-1",
-      locator: {
-        kind: "epub",
-        spine_index: 0,
-        href: "OEBPS/ch1.xhtml",
-        target: { kind: "cfi", cfi: "epubcfi(/6/2[ch1]!/4/2/1:2)" },
+    await bridge.bookBookmarkAdd(
+      {
+        id: createCommandId(),
+        bookId: "mob-bm-1",
+        locator: {
+          kind: "epub",
+          spine_index: 0,
+          href: "OEBPS/ch1.xhtml",
+          target: { kind: "cfi", cfi: "epubcfi(/6/2[ch1]!/4/2/1:2)" },
+        },
+        progression: 0.2,
+        label: "Mobile Bookmark",
       },
-      progression: 0.2,
-      label: "Mobile Bookmark",
-    })
-    await bridge.bookHighlightAdd({
-      id: createCommandId(),
-      bookId: "mob-bm-1",
-      locator: {
-        kind: "epub",
-        spine_index: 0,
-        href: "OEBPS/ch1.xhtml",
-        target: { cfi: "epubcfi(/6/2[ch1]!/4/2,/1:0,/1:8)" },
+      createCommandId()
+    )
+    await bridge.bookHighlightAdd(
+      {
+        id: createCommandId(),
+        bookId: "mob-bm-1",
+        locator: {
+          kind: "epub",
+          spine_index: 0,
+          href: "OEBPS/ch1.xhtml",
+          target: { cfi: "epubcfi(/6/2[ch1]!/4/2,/1:0,/1:8)" },
+        },
+        progression: 0.3,
+        quote: "Mobile highlight quote",
+        appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
       },
-      progression: 0.3,
-      quote: "Mobile highlight quote",
-      appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
-    })
+      createCommandId()
+    )
 
     fireEvent.click(screen.getByRole("button", { name: /Contents|目录/i }))
     const switcher = await screen.findByTestId("reader-nav-bottom-switcher")
@@ -1134,19 +1197,22 @@ describe("Bookmarks & Highlights UI", () => {
     setReaderBridgeForTest(bridge)
 
     const hlId = "00000000-0000-4000-8000-000000000301"
-    await bridge.bookHighlightAdd({
-      id: hlId,
-      bookId: "noop-reloc-book",
-      locator: {
-        kind: "epub",
-        spine_index: 0,
-        href: "OEBPS/ch1.xhtml",
-        target: { cfi: "epubcfi(/6/2[ch1]!/4/2,/1:0,/1:5)" },
+    await bridge.bookHighlightAdd(
+      {
+        id: hlId,
+        bookId: "noop-reloc-book",
+        locator: {
+          kind: "epub",
+          spine_index: 0,
+          href: "OEBPS/ch1.xhtml",
+          target: { cfi: "epubcfi(/6/2[ch1]!/4/2,/1:0,/1:5)" },
+        },
+        progression: 0.2,
+        quote: "Persistent popover text",
+        appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
       },
-      progression: 0.2,
-      quote: "Persistent popover text",
-      appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
-    })
+      createCommandId()
+    )
 
     let capturedEvents!: OpenDocumentParams["events"]
     vi.spyOn(readerEngineRegistry, "open").mockImplementation(
@@ -1416,7 +1482,8 @@ describe("Bookmarks & Highlights UI", () => {
         {
           style: "highlight",
           color: HIGHLIGHT_COLOR_GREEN,
-        }
+        },
+        expect.stringMatching(UUID_V7_REGEX)
       )
     })
     fireEvent.click(
@@ -1431,7 +1498,8 @@ describe("Bookmarks & Highlights UI", () => {
         {
           style: "wavy_underline",
           color: HIGHLIGHT_COLOR_BLUE,
-        }
+        },
+        expect.stringMatching(UUID_V7_REGEX)
       )
     })
 
@@ -1450,7 +1518,8 @@ describe("Bookmarks & Highlights UI", () => {
             style: "highlight",
             color: HIGHLIGHT_COLOR_GREEN,
           },
-        })
+        }),
+        expect.stringMatching(UUID_V7_REGEX)
       )
     })
     fireEvent.click(
@@ -1466,7 +1535,8 @@ describe("Bookmarks & Highlights UI", () => {
         {
           style: "underline",
           color: HIGHLIGHT_COLOR_BLACK,
-        }
+        },
+        expect.stringMatching(UUID_V7_REGEX)
       )
     })
 
@@ -1533,7 +1603,8 @@ describe("Bookmarks & Highlights UI", () => {
         {
           style: "strikethrough",
           color: HIGHLIGHT_COLOR_RED,
-        }
+        },
+        expect.stringMatching(UUID_V7_REGEX)
       )
     })
 
@@ -1544,7 +1615,8 @@ describe("Bookmarks & Highlights UI", () => {
     await waitFor(() => {
       expect(deleteSpy).toHaveBeenCalledWith(
         "book-mem-1",
-        existingBlueUnderline.id
+        existingBlueUnderline.id,
+        expect.stringMatching(UUID_V7_REGEX)
       )
     })
     expect(
@@ -1631,7 +1703,8 @@ describe("Bookmarks & Highlights UI", () => {
             style: "highlight",
             color: DEFAULT_HIGHLIGHT_COLOR,
           },
-        })
+        }),
+        expect.stringMatching(UUID_V7_REGEX)
       )
     })
     unmount()
@@ -2056,20 +2129,31 @@ describe("Bookmarks & Highlights UI", () => {
 
     // 1. Server already has the bookmark while client store is still empty -> 2355 ALREADY_EXISTS syncs & returns server bookmark
     const serverBookmarkId = "00000000-0000-4000-8000-000000000401"
-    await bridge.bookBookmarkAdd({
-      id: serverBookmarkId,
-      bookId,
-      locator: {
-        kind: "epub",
-        spine_index: 0,
-        href: "OEBPS/ch1.xhtml",
-        target: { kind: "cfi", cfi: "epubcfi(/6/2[ch1]!/4/2/1:0)" },
+    await bridge.bookBookmarkAdd(
+      {
+        id: serverBookmarkId,
+        bookId,
+        locator: {
+          kind: "epub",
+          spine_index: 0,
+          href: "OEBPS/ch1.xhtml",
+          target: { kind: "cfi", cfi: "epubcfi(/6/2[ch1]!/4/2/1:0)" },
+        },
+        progression: 0.25,
+        label: "Synced From Server",
       },
-      progression: 0.25,
-      label: "Synced From Server",
-    })
+      createCommandId()
+    )
     expect(bookAnnotationStore.getSnapshot(bookId).bookmarks).toHaveLength(0)
 
+    vi.spyOn(bridge, "bookBookmarkAdd").mockRejectedValueOnce(
+      new CommandError(
+        makeCommandErrorPayload({
+          code: BOOKMARK_ERROR_CODES.ALREADY_EXISTS,
+          key: "library.bookmark.already_exists",
+        })
+      )
+    )
     const recovered = await bookAnnotationStore.toggleBookmark(
       bookId,
       reloc,
@@ -2471,9 +2555,9 @@ describe("Bookmarks & Highlights UI", () => {
     const origAdd = bridge.bookHighlightAdd.bind(bridge)
     const addSpy = vi
       .spyOn(bridge, "bookHighlightAdd")
-      .mockImplementation(async (input) => {
+      .mockImplementation(async (input, commandId) => {
         try {
-          return await origAdd(input)
+          return await origAdd(input, commandId)
         } catch (err) {
           if (err instanceof CommandError) {
             notifyRustError({
@@ -2503,34 +2587,40 @@ describe("Bookmarks & Highlights UI", () => {
 
     // 1. Pre-seed an authoritative yellow highlight on the backend
     const existingYellowId = "00000000-0000-4000-8000-000000000501"
-    await bridge.bookHighlightAdd({
-      id: existingYellowId,
-      bookId,
-      locator: sharedLocator,
-      progression: 0.2,
-      quote: "Idempotent target",
-      appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
-    })
-    await bridge.bookHighlightAdd({
-      id: "00000000-0000-4000-8000-000000000599",
-      bookId,
-      locator: {
-        kind: "pdf",
-        page_index: 2,
-        target: {
-          rects: [{ left: 0.1, top: 0.2, width: 0.5, height: 0.05 }],
-          extra_pages: [
-            {
-              page_index: 3,
-              rects: [{ left: 0.1, top: 0.1, width: 0.4, height: 0.05 }],
-            },
-          ],
-        },
+    await bridge.bookHighlightAdd(
+      {
+        id: existingYellowId,
+        bookId,
+        locator: sharedLocator,
+        progression: 0.2,
+        quote: "Idempotent target",
+        appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
       },
-      progression: 0.5,
-      quote: "PDF multi-page highlight",
-      appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
-    })
+      createCommandId()
+    )
+    await bridge.bookHighlightAdd(
+      {
+        id: "00000000-0000-4000-8000-000000000599",
+        bookId,
+        locator: {
+          kind: "pdf",
+          page_index: 2,
+          target: {
+            rects: [{ left: 0.1, top: 0.2, width: 0.5, height: 0.05 }],
+            extra_pages: [
+              {
+                page_index: 3,
+                rects: [{ left: 0.1, top: 0.1, width: 0.4, height: 0.05 }],
+              },
+            ],
+          },
+        },
+        progression: 0.5,
+        quote: "PDF multi-page highlight",
+        appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
+      },
+      createCommandId()
+    )
 
     const selection: SelectionContext = {
       tabId: "tab-idempotent-1",
@@ -2606,10 +2696,15 @@ describe("Bookmarks & Highlights UI", () => {
     const colorRow = screen.getByTestId("selection-toolbar-color-row")
     fireEvent.click(within(colorRow).getAllByRole("button")[1]!)
     await waitFor(() => {
-      expect(restyleSpy).toHaveBeenCalledWith(bookId, existingYellowId, {
-        style: "highlight",
-        color: HIGHLIGHT_PALETTE[1]!.hex,
-      })
+      expect(restyleSpy).toHaveBeenCalledWith(
+        bookId,
+        existingYellowId,
+        {
+          style: "highlight",
+          color: HIGHLIGHT_PALETTE[1]!.hex,
+        },
+        expect.stringMatching(UUID_V7_REGEX)
+      )
     })
     highlightColorMemory.clearTab("tab-idempotent-1")
 
@@ -2617,14 +2712,17 @@ describe("Bookmarks & Highlights UI", () => {
     // deletes the sibling and retains caller's highlightId across continuous subsequent edits & deletion!
     const callerUnderlineId = "00000000-0000-4000-8000-000000000502"
     await act(async () => {
-      await bridge.bookHighlightAdd({
-        id: callerUnderlineId,
-        bookId,
-        locator: sharedLocator,
-        progression: 0.2,
-        quote: "Idempotent target",
-        appearance: { style: "underline", color: HIGHLIGHT_COLOR_BLUE },
-      })
+      await bridge.bookHighlightAdd(
+        {
+          id: callerUnderlineId,
+          bookId,
+          locator: sharedLocator,
+          progression: 0.2,
+          quote: "Idempotent target",
+          appearance: { style: "underline", color: HIGHLIGHT_COLOR_BLUE },
+        },
+        createCommandId()
+      )
     })
     const callerInitial = bookAnnotationStore
       .getSnapshot(bookId)
@@ -2658,10 +2756,15 @@ describe("Bookmarks & Highlights UI", () => {
       within(styleRow).getByRole("button", { name: /^(Highlight|高亮)$/i })
     )
     await waitFor(() => {
-      expect(restyleSpy).toHaveBeenCalledWith(bookId, callerUnderlineId, {
-        style: "highlight",
-        color: HIGHLIGHT_PALETTE[1]!.hex,
-      })
+      expect(restyleSpy).toHaveBeenCalledWith(
+        bookId,
+        callerUnderlineId,
+        {
+          style: "highlight",
+          color: HIGHLIGHT_PALETTE[1]!.hex,
+        },
+        expect.stringMatching(UUID_V7_REGEX)
+      )
       // Sibling existingYellowId was merged & deleted; callerUnderlineId is retained!
       expect(
         bookAnnotationStore
@@ -2674,17 +2777,26 @@ describe("Bookmarks & Highlights UI", () => {
     const mergedColorRow = screen.getByTestId("selection-toolbar-color-row")
     fireEvent.click(within(mergedColorRow).getAllByRole("button")[3]!)
     await waitFor(() => {
-      expect(restyleSpy).toHaveBeenLastCalledWith(bookId, callerUnderlineId, {
-        style: "highlight",
-        color: HIGHLIGHT_COLOR_GREEN,
-      })
+      expect(restyleSpy).toHaveBeenLastCalledWith(
+        bookId,
+        callerUnderlineId,
+        {
+          style: "highlight",
+          color: HIGHLIGHT_COLOR_GREEN,
+        },
+        expect.stringMatching(UUID_V7_REGEX)
+      )
     })
 
     fireEvent.click(
       screen.getByRole("button", { name: /^(Remove highlight|取消高亮)$/i })
     )
     await waitFor(() => {
-      expect(removeSpy).toHaveBeenCalledWith(bookId, callerUnderlineId)
+      expect(removeSpy).toHaveBeenCalledWith(
+        bookId,
+        callerUnderlineId,
+        expect.stringMatching(UUID_V7_REGEX)
+      )
       expect(
         bookAnnotationStore.getSectionHighlights(bookId, {
           href: "OEBPS/ch1.xhtml",
@@ -2719,14 +2831,17 @@ describe("Bookmarks & Highlights UI", () => {
     const bridge = createMockReaderBridge()
     setReaderBridgeForTest(bridge)
 
-    await bridge.bookHighlightAdd({
-      id: highlightId,
-      bookId,
-      locator,
-      progression: 0.25,
-      quote: "Eviction and rapid restyle target",
-      appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
-    })
+    await bridge.bookHighlightAdd(
+      {
+        id: highlightId,
+        bookId,
+        locator,
+        progression: 0.25,
+        quote: "Eviction and rapid restyle target",
+        appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
+      },
+      createCommandId()
+    )
 
     // 1. Subscribe, observe initial highlight, unsubscribe, and verify eviction after 50ms grace period
     const unsubscribe1 = bookAnnotationStore.subscribe(bookId, () => {})
@@ -2747,7 +2862,7 @@ describe("Bookmarks & Highlights UI", () => {
     ).toBe(false)
 
     // Delete on server while unsubscribed, then reopen -> must not flash deleted highlight
-    await bridge.bookHighlightRemove(bookId, highlightId)
+    await bridge.bookHighlightRemove(bookId, highlightId, createCommandId())
     const observedOnReopen: number[] = []
     const unsubscribe2 = bookAnnotationStore.subscribe(bookId, () => {
       observedOnReopen.push(
@@ -2770,14 +2885,17 @@ describe("Bookmarks & Highlights UI", () => {
     vi.useRealTimers()
 
     // 2. Rapid overlapping restyles across an intermediate keyed_diff frame do not flicker back
-    await bridge.bookHighlightAdd({
-      id: highlightId,
-      bookId,
-      locator,
-      progression: 0.25,
-      quote: "Eviction and rapid restyle target",
-      appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
-    })
+    await bridge.bookHighlightAdd(
+      {
+        id: highlightId,
+        bookId,
+        locator,
+        progression: 0.25,
+        quote: "Eviction and rapid restyle target",
+        appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
+      },
+      createCommandId()
+    )
 
     const colorsSeen: (string | null)[] = []
     const unsubscribe3 = bookAnnotationStore.subscribe(bookId, () => {
@@ -3012,5 +3130,164 @@ describe("Bookmarks & Highlights UI", () => {
     expect(
       getErrorNotifications().map((item) => item.errorId)
     ).toContain(toolbarDupPayload.errorId)
+  })
+
+  it("renders concurrent Rule D-13(1) multi-bookmarks at the same locator and removes all with distinct commandIds on toggleBookmark", async () => {
+    const bridge = createMockReaderBridge()
+    const removeBookmarkSpy = vi.spyOn(bridge, "bookBookmarkRemove")
+    setReaderBridgeForTest(bridge)
+
+    const bookId = "book-multi-bm-d13"
+    const sharedLocator = {
+      kind: "epub" as const,
+      spine_index: 0,
+      href: "OEBPS/ch1.xhtml",
+      target: { kind: "cfi" as const, cfi: "epubcfi(/6/2[ch1]!/4/2/1:0)" },
+    }
+    const concurrentBookmarks = makeMultiBookmarksAtLocator(
+      bookId,
+      sharedLocator,
+      2,
+      {
+        labels: ["Concurrent Bookmark A", "Concurrent Bookmark B"],
+        progression: 0.25,
+      }
+    )
+    expect(concurrentBookmarks).toHaveLength(2)
+    expect(concurrentBookmarks[0]!.id).not.toBe(concurrentBookmarks[1]!.id)
+    expect(concurrentBookmarks[0]!.id).toMatch(UUID_V7_REGEX)
+    expect(concurrentBookmarks[1]!.id).toMatch(UUID_V7_REGEX)
+
+    for (const bookmark of concurrentBookmarks) {
+      await bridge.bookBookmarkAdd(
+        {
+          id: bookmark.id,
+          bookId: bookmark.book_id,
+          locator: bookmark.locator,
+          progression: bookmark.progression,
+          label: bookmark.label,
+        },
+        createCommandId()
+      )
+    }
+
+    const openedDesktop: OpenDocumentParams[] = []
+    vi.spyOn(readerEngineRegistry, "open").mockImplementation(
+      async (_format, params) => {
+        openedDesktop.push(params)
+        return {
+          format: "EPUB",
+          capabilities: BASE_CAPS,
+          metadata: {
+            title: params.fallbackTitle,
+            author: null,
+            language: "en",
+            direction: "ltr",
+            isFixedLayout: false,
+          },
+          navigation: { toc: [], linear_units: [], total_weight: 100 },
+          applyStyle: vi.fn(),
+          goLeft: vi.fn().mockResolvedValue(undefined),
+          goRight: vi.fn().mockResolvedValue(undefined),
+          goPrev: vi.fn().mockResolvedValue(undefined),
+          goNext: vi.fn().mockResolvedValue(undefined),
+          goToLocator: vi.fn().mockResolvedValue(undefined),
+          goToFraction: vi.fn().mockResolvedValue(undefined),
+          clearSelection: vi.fn(),
+          destroy: vi.fn().mockResolvedValue(undefined),
+        }
+      }
+    )
+
+    const win = await bridge.readerOpenBook({
+      bookId,
+      bookHash: "d".repeat(64),
+      title: "Multi Bookmark D13 Book",
+      format: "EPUB",
+      newWindow: true,
+    })
+
+    render(<DesktopReaderChrome windowId={win.windowId} />)
+
+    await waitFor(() => {
+      expect(openedDesktop.length).toBeGreaterThanOrEqual(1)
+    })
+
+    const reloc: RelocationSnapshot = {
+      locator: sharedLocator,
+      fraction: 0.25,
+      unitOffset: 0.25,
+      sectionIndex: 0,
+      sectionTotal: 2,
+      activeTocIndex: null,
+      pageStats: null,
+    }
+    act(() => {
+      openedDesktop[openedDesktop.length - 1]!.events.onRelocate(reloc)
+    })
+
+    // Open navigation panel and verify both same-locator bookmarks render simultaneously
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Contents|目录/i })
+    )
+    const switcher = await screen.findByTestId("reader-nav-bottom-switcher")
+    fireEvent.click(
+      within(switcher).getByRole("button", { name: /Bookmarks|书签/i })
+    )
+
+    const bookmarksList = await screen.findByTestId("reader-bookmarks-list")
+    expect(
+      await within(bookmarksList).findByText("Concurrent Bookmark A")
+    ).toBeInTheDocument()
+    expect(
+      await within(bookmarksList).findByText("Concurrent Bookmark B")
+    ).toBeInTheDocument()
+
+    // Toolbar toggleBookmark clears every bookmark at the current logical locator with independent commandIds
+    const removeBtn = await waitFor(() => {
+      const btn = screen
+        .getAllByRole("button", { name: /Remove bookmark|移除书签/i })
+        .find((candidate) => candidate.getAttribute("aria-pressed") === "true")
+      expect(btn).toBeDefined()
+      return btn!
+    })
+    fireEvent.click(removeBtn)
+
+    await waitFor(() => {
+      expect(removeBookmarkSpy).toHaveBeenCalledTimes(2)
+      expect(bookAnnotationStore.getSnapshot(bookId).bookmarks).toHaveLength(0)
+    })
+
+    const removedIds = removeBookmarkSpy.mock.calls.map((call) => call[1])
+    const commandIds = removeBookmarkSpy.mock.calls.map((call) => call[2])
+    expect(removedIds).toEqual(
+      expect.arrayContaining([
+        concurrentBookmarks[0]!.id,
+        concurrentBookmarks[1]!.id,
+      ])
+    )
+    expect(commandIds[0]).toMatch(UUID_V7_REGEX)
+    expect(commandIds[1]).toMatch(UUID_V7_REGEX)
+    expect(commandIds[0]).not.toBe(commandIds[1])
+
+    for (const bookmark of concurrentBookmarks) {
+      expect(removeBookmarkSpy).toHaveBeenCalledWith(
+        bookId,
+        bookmark.id,
+        expect.stringMatching(UUID_V7_REGEX)
+      )
+    }
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText("Concurrent Bookmark A")
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByText("Concurrent Bookmark B")
+      ).not.toBeInTheDocument()
+      expect(
+        screen.getByRole("button", { name: /Add bookmark|添加书签/i })
+      ).toBeInTheDocument()
+    })
   })
 })

@@ -13,6 +13,7 @@ import {
   validateGroupName,
 } from "@shiro/ui-shared/lib/group-tree"
 import { translateLocal } from "@shiro/ui-shared/lib/i18n"
+import { RESERVED_TEMP_NAME_PREFIX } from "@shiro/ui-shared/lib/types"
 import { makeBook, makeGroupTreeNode } from "../../support/builders"
 
 describe("group-tree helpers", () => {
@@ -24,9 +25,13 @@ describe("group-tree helpers", () => {
     expect(validateGroupName("Sci\nFi")).toBe("invalid_format")
     expect(validateGroupName("Sci/Fi")).toBe("invalid_format")
     expect(validateGroupName("Sci\\Fi")).toBe("invalid_format")
+    expect(validateGroupName("__shiro_tmp_abc")).toBe("reserved_prefix")
+    expect(validateGroupName(RESERVED_TEMP_NAME_PREFIX)).toBe("reserved_prefix")
 
     expect(validateGroupName("Science Fiction")).toBeNull()
     expect(validateGroupName("2026·科幻 (精选)")).toBeNull()
+    expect(validateGroupName("Sci-Fi (1)")).toBeNull()
+    expect(validateGroupName("archive__shiro_tmp_abc")).toBeNull()
   })
 
   it("finds groups, builds ancestor paths, and resolves subtree/scope ids", () => {

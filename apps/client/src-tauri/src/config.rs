@@ -1,9 +1,11 @@
 use std::{fs, io::Write, path::PathBuf};
 
-use anyhow::Context;
 use serde::{Deserialize, Serialize};
-use shiro_error_catalog::AppLocale;
+use shiro_domain::{DeviceId, ServerId, SessionId, UserId};
+use shiro_error_catalog::{AppLocale, CatalogMappedError, ErrorCode};
 use tempfile::NamedTempFile;
+use thiserror::Error;
+use uuid::Uuid;
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
@@ -12,6 +14,10 @@ pub const MAX_IMPORT_CONCURRENCY: usize = 16;
 
 pub const fn default_import_concurrency() -> usize {
     DEFAULT_IMPORT_CONCURRENCY
+}
+
+pub fn default_device_id() -> DeviceId {
+    DeviceId::from_uuid(Uuid::now_v7())
 }
 
 pub fn clamp_import_concurrency(value: usize) -> usize {
@@ -147,6 +153,32 @@ impl PlatformCapabilities {
     }
 }
 
+/// Host-local active workspace binding anchored strictly by `(server_id, user_id)`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum PersistedWorkspaceSelection {
+    #[default]
+    UnboundLocal,
+    BoundRemote {
+        server_id: ServerId,
+        user_id: UserId,
+    },
+}
+
+/// Host-local server profile mapping a stable `(server_id, user_id)` anchor to a mutable endpoint URL and session credentials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostServerProfile {
+    pub server_id: ServerId,
+    pub user_id: UserId,
+    pub session_id: SessionId,
+    pub server_url: String,
+    #[serde(default)]
+    pub access_token: Option<String>,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+}
+
 /// Persistent local client configuration kept strictly separate from library data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -160,6 +192,12 @@ pub struct ClientConfig {
     pub log_level: Option<ClientLogLevel>,
     #[serde(default = "default_import_concurrency")]
     pub import_concurrency: usize,
+    #[serde(default = "default_device_id")]
+    pub device_id: DeviceId,
+    #[serde(default)]
+    pub active_workspace: PersistedWorkspaceSelection,
+    #[serde(default)]
+    pub server_profiles: Vec<HostServerProfile>,
 }
 
 impl ClientConfig {
@@ -171,6 +209,29 @@ impl ClientConfig {
             local_library_root: None,
             log_level: None,
             import_concurrency: DEFAULT_IMPORT_CONCURRENCY,
+            device_id: default_device_id(),
+            active_workspace: PersistedWorkspaceSelection::UnboundLocal,
+            server_profiles: Vec::new(),
+        }
+    }
+
+    pub fn find_server_profile(
+        &self,
+        server_id: ServerId,
+        user_id: UserId,
+    ) -> Option<&HostServerProfile> {
+        self.server_profiles
+            .iter()
+            .find(|profile| profile.server_id == server_id && profile.user_id == user_id)
+    }
+
+    pub fn upsert_server_profile(&mut self, profile: HostServerProfile) {
+        if let Some(existing) = self.server_profiles.iter_mut().find(|existing| {
+            existing.server_id == profile.server_id && existing.user_id == profile.user_id
+        }) {
+            *existing = profile;
+        } else {
+            self.server_profiles.push(profile);
         }
     }
 
@@ -195,6 +256,28 @@ impl ClientConfig {
         }
         self.log_level
             .unwrap_or_else(ClientLogLevel::compile_default)
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum ConfigStoreError {
+    #[error("failed to serialize client config: {source}")]
+    Serialize {
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("failed to {stage} client config at {path}: {source}")]
+    Io {
+        stage: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+impl CatalogMappedError for ConfigStoreError {
+    fn error_code(&self) -> ErrorCode {
+        ErrorCode::ConfigSaveFailed
     }
 }
 
@@ -264,37 +347,43 @@ impl ConfigStore {
     }
 
     /// Atomically writes settings via a temporary file in the same directory + rename.
-    pub fn save_atomic(&self, config: &ClientConfig) -> anyhow::Result<()> {
-        fs::create_dir_all(&self.config_dir).with_context(|| {
-            format!(
-                "failed to create config directory {}",
-                self.config_dir.display()
-            )
+    pub fn save_atomic(&self, config: &ClientConfig) -> Result<(), ConfigStoreError> {
+        fs::create_dir_all(&self.config_dir).map_err(|source| ConfigStoreError::Io {
+            stage: "create directory for",
+            path: self.config_dir.clone(),
+            source,
         })?;
 
         let mut normalized = config.clone();
         normalized.import_concurrency = clamp_import_concurrency(normalized.import_concurrency);
         let serialized = serde_json::to_vec_pretty(&normalized)
-            .context("failed to serialize client configuration")?;
+            .map_err(|source| ConfigStoreError::Serialize { source })?;
 
-        let mut temp = NamedTempFile::new_in(&self.config_dir).with_context(|| {
-            format!(
-                "failed to create temp config file in {}",
-                self.config_dir.display()
-            )
-        })?;
+        let mut temp =
+            NamedTempFile::new_in(&self.config_dir).map_err(|source| ConfigStoreError::Io {
+                stage: "create temp file for",
+                path: self.config_dir.clone(),
+                source,
+            })?;
         temp.write_all(&serialized)
-            .context("failed to write temporary config file")?;
+            .map_err(|source| ConfigStoreError::Io {
+                stage: "write temp file for",
+                path: temp.path().to_path_buf(),
+                source,
+            })?;
         temp.as_file()
             .sync_all()
-            .context("failed to sync temporary config file")?;
-        temp.persist(&self.settings_path).map_err(|err| {
-            anyhow::anyhow!(
-                "failed to persist config file {}: {}",
-                self.settings_path.display(),
-                err.error
-            )
-        })?;
+            .map_err(|source| ConfigStoreError::Io {
+                stage: "sync temp file for",
+                path: temp.path().to_path_buf(),
+                source,
+            })?;
+        temp.persist(&self.settings_path)
+            .map_err(|err| ConfigStoreError::Io {
+                stage: "persist",
+                path: self.settings_path.clone(),
+                source: err.error,
+            })?;
         Ok(())
     }
 }
@@ -409,5 +498,96 @@ mod tests {
             store.load().unwrap().unwrap().import_concurrency,
             MAX_IMPORT_CONCURRENCY
         );
+    }
+
+    #[test]
+    fn workspace_selection_device_id_and_server_profiles_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(dir.path());
+        let mut cfg = ClientConfig::initial(AppLocale::En);
+        assert_eq!(cfg.device_id.as_uuid().get_version_num(), 7);
+        assert_eq!(
+            cfg.active_workspace,
+            PersistedWorkspaceSelection::UnboundLocal
+        );
+        assert!(cfg.server_profiles.is_empty());
+
+        let server_id = ServerId::from_uuid(Uuid::now_v7());
+        let user_id = UserId::from_uuid(Uuid::now_v7());
+        let other_user_id = UserId::from_uuid(Uuid::now_v7());
+        let session_id = SessionId::from_uuid(Uuid::now_v7());
+        let updated_session_id = SessionId::from_uuid(Uuid::now_v7());
+
+        cfg.upsert_server_profile(HostServerProfile {
+            server_id,
+            user_id,
+            session_id,
+            server_url: "https://old.example.com".to_owned(),
+            access_token: Some("old-access".to_owned()),
+            refresh_token: None,
+        });
+        cfg.upsert_server_profile(HostServerProfile {
+            server_id,
+            user_id,
+            session_id: updated_session_id,
+            server_url: "https://new.example.com:8443".to_owned(),
+            access_token: Some("new-access".to_owned()),
+            refresh_token: Some("new-refresh".to_owned()),
+        });
+        cfg.upsert_server_profile(HostServerProfile {
+            server_id,
+            user_id: other_user_id,
+            session_id,
+            server_url: "https://new.example.com:8443".to_owned(),
+            access_token: None,
+            refresh_token: None,
+        });
+
+        assert_eq!(cfg.server_profiles.len(), 2);
+        let found = cfg
+            .find_server_profile(server_id, user_id)
+            .expect("profile for primary user");
+        assert_eq!(found.server_url, "https://new.example.com:8443");
+        assert_eq!(found.session_id, updated_session_id);
+        assert_eq!(found.refresh_token.as_deref(), Some("new-refresh"));
+        assert!(cfg.find_server_profile(server_id, other_user_id).is_some());
+
+        cfg.active_workspace = PersistedWorkspaceSelection::BoundRemote { server_id, user_id };
+        store.save_atomic(&cfg).unwrap();
+
+        let loaded = store.load().unwrap().expect("reloaded config");
+        assert_eq!(loaded, cfg);
+
+        let unbound_json =
+            serde_json::to_string(&PersistedWorkspaceSelection::UnboundLocal).unwrap();
+        assert_eq!(unbound_json, r#"{"mode":"unbound_local"}"#);
+        let bound_json = serde_json::to_string(&cfg.active_workspace).unwrap();
+        assert!(bound_json.contains(r#""mode":"bound_remote""#));
+    }
+
+    #[test]
+    fn legacy_settings_default_workspace_fields_and_save_error_maps_to_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConfigStore::new(dir.path());
+        fs::write(
+            dir.path().join(SETTINGS_FILE_NAME),
+            r#"{"schemaVersion":1,"locale":"en","localLibraryRoot":null}"#,
+        )
+        .unwrap();
+
+        let loaded = store.load().unwrap().expect("loaded legacy config");
+        assert_eq!(loaded.device_id.as_uuid().get_version_num(), 7);
+        assert_eq!(
+            loaded.active_workspace,
+            PersistedWorkspaceSelection::UnboundLocal
+        );
+        assert!(loaded.server_profiles.is_empty());
+
+        let blocking_file = dir.path().join("not-a-dir");
+        fs::write(&blocking_file, b"occupied").unwrap();
+        let bad_store = ConfigStore::new(&blocking_file);
+        let err = bad_store.save_atomic(&loaded).unwrap_err();
+        assert_eq!(err.error_code(), ErrorCode::ConfigSaveFailed);
+        assert!(matches!(err, ConfigStoreError::Io { .. }));
     }
 }

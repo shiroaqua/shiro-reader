@@ -110,6 +110,15 @@ export function bookmarkLocatorsEqual(
   return false
 }
 
+export function findMatchingBookmarks(
+  bookmarks: readonly BookmarkItem[],
+  target: BookmarkLocator
+): readonly BookmarkItem[] {
+  return bookmarks.filter((item) =>
+    bookmarkLocatorsEqual(item.locator, target)
+  )
+}
+
 export function findMatchingBookmark(
   bookmarks: readonly BookmarkItem[],
   relocation: RelocationSnapshot | null | undefined
@@ -117,10 +126,7 @@ export function findMatchingBookmark(
   if (!relocation) return null
   const candidate = relocationToBookmarkLocator(relocation)
   if (!candidate) return null
-  return (
-    bookmarks.find((item) => bookmarkLocatorsEqual(item.locator, candidate)) ??
-    null
-  )
+  return findMatchingBookmarks(bookmarks, candidate)[0] ?? null
 }
 
 export function isSameRelocationPosition(
@@ -313,6 +319,24 @@ export function findMatchingHighlight(
         highlightAppearancesEqual(item.appearance, appearance)
     ) ?? null
   )
+}
+
+export function aggregateOverlappingSpansByStyle(
+  highlights: readonly HighlightItem[]
+): readonly HighlightItem[] {
+  const aggregated: HighlightItem[] = []
+  for (const item of highlights) {
+    const alreadyRepresented = aggregated.some(
+      (existing) =>
+        existing.id === item.id ||
+        (highlightLocatorsEqual(existing.locator, item.locator) &&
+          highlightAppearancesEqual(existing.appearance, item.appearance))
+    )
+    if (!alreadyRepresented) {
+      aggregated.push(item)
+    }
+  }
+  return aggregated
 }
 
 export function filterSectionHighlights(

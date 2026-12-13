@@ -17,11 +17,13 @@ import {
 } from "@shiro/ui-shared/features/tags/tag-dialog-parts"
 import { TagManageDialog } from "@shiro/ui-shared/features/tags/tag-manage-dialog"
 import { TagValueInput } from "@shiro/ui-shared/features/tags/tag-value-input"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { formatCountMessage, translateTagName, useTranslation } from "@shiro/ui-shared/lib/i18n"
 import { collectSubtreeIds, findTag } from "@shiro/ui-shared/lib/tag-tree"
 import {
   isValueValid,
-  presetTagValueRegex,
+  resolveTagValueRule,
+  tagHasValue,
 } from "@shiro/ui-shared/lib/tag-value-patterns"
 import type {
   Book,
@@ -78,10 +80,18 @@ export function BookTagDialog({
     let failed = false
     try {
       for (const tagId of changes.unbind) {
-        await library.bookshelf.book.unbindTag(book.id, tagId)
+        await library.bookshelf.book.unbindTag(
+          book.id,
+          tagId,
+          createCommandId()
+        )
       }
       for (const binding of changes.bind) {
-        await library.bookshelf.book.bindTag(book.id, binding)
+        await library.bookshelf.book.bindTag(
+          book.id,
+          binding,
+          createCommandId()
+        )
       }
     } catch (error) {
       failed = true
@@ -170,7 +180,10 @@ function BookTagForm({
     () =>
       [...selected].some(([id, value]) => {
         const node = findTag(tree, id)
-        return node !== undefined && !isValueValid(node, value)
+        return (
+          node !== undefined &&
+          !isValueValid(resolveTagValueRule(node), value)
+        )
       }),
     [selected, tree]
   )
@@ -330,7 +343,11 @@ export function BatchBookTagDialog({
             cursor += 1
             if (!task) continue
             try {
-              await library.bookshelf.book.bindTag(task.bookId, task.binding)
+              await library.bookshelf.book.bindTag(
+                task.bookId,
+                task.binding,
+                createCommandId()
+              )
             } catch (error) {
               if (firstError === undefined) firstError = error
               aborted = true
@@ -400,7 +417,10 @@ function BatchBookTagForm({
     () =>
       [...selected].some(([id, value]) => {
         const node = findTag(tree, id)
-        return node !== undefined && !isValueValid(node, value)
+        return (
+          node !== undefined &&
+          !isValueValid(resolveTagValueRule(node), value)
+        )
       }),
     [selected, tree]
   )
@@ -559,8 +579,7 @@ function usePendingCreatedTags() {
       name: definition.name,
       parent_id: definition.parent_id,
       color: definition.color,
-      value_type: definition.value_type,
-      value_regex: presetTagValueRegex(definition.value_type),
+      value_rule: definition.value_rule ?? { kind: "flag_only" },
       created_at: now,
       updated_at: now,
       children: [],
@@ -640,7 +659,7 @@ function useTagRecolor(
       new Map(current).set(node.id, { color, opId, settled: false })
     )
     void library.tag
-      .recolor(node.id, color)
+      .recolor(node.id, color, createCommandId())
       .then(() => {
         const snapshotTree = getRegionSnapshot({ kind: "tag_tree" })
         const rawNode = snapshotTree ? findTag(snapshotTree, node.id) : undefined
@@ -728,9 +747,9 @@ function BindTreeRow({
           onSelect={(color) => onRecolor(node, color)}
         />
       </div>
-      {checked && node.value_type !== "none" && (
+      {checked && tagHasValue(node) && (
         <TagValueInput
-          tag={node}
+          tag={{ value_rule: resolveTagValueRule(node) }}
           value={value}
           disabled={disabled}
           onChange={(next) => onChangeValue(node.id, next)}

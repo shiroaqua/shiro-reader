@@ -13,15 +13,17 @@ import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
 import { getRegionSnapshot, subscribeRegion } from "@shiro/ui-shared/region"
 import {
   makeBook,
+  makeConflictInboxItem,
   makeImportSnapshot,
   makeImportTask,
   makeRustErrorEvent,
   makeStartupDiagnostic,
+  makeSyncStatus,
   readyLocalState,
   startupFailedState,
 } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
-import { tauriTestHost } from "../support/mock-tauri"
+import { extractInvokeCommandId, tauriTestHost } from "../support/mock-tauri"
 import {
   renderDesktopApp,
   renderMobileApp,
@@ -479,6 +481,350 @@ describe("App runtime routing and event synchronization", () => {
       )
       const { result } = renderHook(() => useOptionalAppRuntime())
       expect(result.current).toBeNull()
+    })
+  })
+
+  describe("workspace binding, sync status broadcasts, and workspace switching", () => {
+    it("exposes UnboundLocal defaults and BoundRemote bootstrap state with live sync and conflict inbox broadcasts", async () => {
+      function SyncProbe() {
+        const runtime = useAppRuntime()
+        return (
+          <div>
+            <span data-testid="workspace-mode">
+              {runtime.workspaceBinding.mode}
+            </span>
+            <span data-testid="workspace-server">
+              {runtime.workspaceBinding.mode === "bound_remote"
+                ? runtime.workspaceBinding.server_url
+                : "local"}
+            </span>
+            <span data-testid="sync-state">
+              {runtime.syncStatus.connection.state}
+            </span>
+            <span data-testid="conflict-count">
+              {String(runtime.conflictInboxCount)}
+            </span>
+          </div>
+        )
+      }
+
+      const localRender = renderWithProviders(<SyncProbe />, {
+        withRuntime: true,
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId("workspace-mode")).toHaveTextContent(
+          "unbound_local"
+        )
+      })
+      expect(screen.getByTestId("workspace-server")).toHaveTextContent("local")
+      expect(screen.getByTestId("sync-state")).toHaveTextContent(
+        "offline_local_only"
+      )
+      expect(screen.getByTestId("conflict-count")).toHaveTextContent("0")
+      localRender.unmount()
+
+      renderWithProviders(<SyncProbe />, {
+        withRuntime: true,
+        workspaceBinding: {
+          mode: "bound_remote",
+          server_id: "srv-1",
+          user_id: "usr-1",
+          server_url: "https://sync.shiro.test",
+        },
+        syncStatus: makeSyncStatus({
+          connection: {
+            state: "online_full_duplex",
+            active_reading: false,
+            clock_drift_paused: false,
+          },
+        }),
+        conflictInboxCount: 2,
+      })
+
+      await waitFor(() => {
+        expect(screen.getByTestId("workspace-mode")).toHaveTextContent(
+          "bound_remote"
+        )
+      })
+      expect(screen.getByTestId("workspace-server")).toHaveTextContent(
+        "https://sync.shiro.test"
+      )
+      expect(screen.getByTestId("sync-state")).toHaveTextContent(
+        "online_full_duplex"
+      )
+      expect(screen.getByTestId("conflict-count")).toHaveTextContent("2")
+
+      act(() => {
+        tauriTestHost.emitClientNotification({
+          event: "sync_status_updated",
+          payload: {
+            connection: { state: "catching_up", target_seq: 42 },
+          },
+        })
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId("sync-state")).toHaveTextContent(
+          "catching_up"
+        )
+      })
+
+      act(() => {
+        tauriTestHost.emitClientNotification({
+          event: "sync_status_updated",
+          payload: { connection: { state: "offline_local_only" } },
+        })
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId("sync-state")).toHaveTextContent(
+          "offline_local_only"
+        )
+      })
+
+      act(() => {
+        tauriTestHost.emitSyncState({
+          connection: { state: "local_rebasing", target_seq: 55 },
+        })
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId("sync-state")).toHaveTextContent(
+          "local_rebasing"
+        )
+      })
+
+      act(() => {
+        tauriTestHost.emitClientNotification({
+          event: "conflict_inbox_updated",
+          payload: [makeConflictInboxItem()],
+        })
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId("conflict-count")).toHaveTextContent("1")
+      })
+
+      act(() => {
+        tauriTestHost.emitClientNotification({
+          event: "conflict_inbox_updated",
+          payload: [],
+        })
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId("conflict-count")).toHaveTextContent("0")
+      })
+    })
+
+    it("proxies discoverServer, loginAndBind, triggerSync, switchWorkspace, and logoutToLocal with commandId and resets RegionStore on workspace switch", async () => {
+      const localLib = new FakeLibrary().seedBooks([
+        makeBook({ id: "local-1", title: "Local Workspace Book" }),
+      ])
+      localLib.setServerDiscovery("https://remote.shiro.test", {
+        serverUrl: "https://remote.shiro.test",
+        systemInfo: { server_id: "srv-remote", protocol_version: 1 },
+      })
+
+      let discoveredServerId = ""
+      function ActionProbe() {
+        const runtime = useAppRuntime()
+        return (
+          <div>
+            <span data-testid="mode">{runtime.workspaceBinding.mode}</span>
+            <span data-testid="server-id">
+              {runtime.workspaceBinding.mode === "bound_remote"
+                ? runtime.workspaceBinding.server_id
+                : "none"}
+            </span>
+            <span data-testid="sync">
+              {runtime.syncStatus.connection.state}
+            </span>
+            <span data-testid="conflicts">
+              {String(runtime.conflictInboxCount)}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                void runtime
+                  .discoverServer("https://remote.shiro.test")
+                  .then((info) => {
+                    discoveredServerId = info.systemInfo.server_id
+                  })
+              }}
+            >
+              Discover
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void runtime.loginAndBind({
+                  serverUrl: "https://remote.shiro.test",
+                  username: "alice",
+                  password: "secret",
+                  upgradeLocalWorkspace: true,
+                })
+              }}
+            >
+              Login
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void runtime.triggerSync()
+              }}
+            >
+              Trigger Sync
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void runtime.switchWorkspace({
+                  mode: "bound_remote",
+                  server_id: "srv-second",
+                  user_id: "usr-bob",
+                  server_url: "https://second.shiro.test",
+                })
+              }}
+            >
+              Switch Remote
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void runtime.logoutToLocal()
+              }}
+            >
+              Logout
+            </button>
+          </div>
+        )
+      }
+
+      const { user } = renderWithProviders(<ActionProbe />, {
+        withRuntime: true,
+        library: localLib,
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId("mode")).toHaveTextContent("unbound_local")
+      })
+
+      const unsubscribe = subscribeRegion({ kind: "bookshelf" }, () => {})
+      await waitFor(() => {
+        expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe(
+          "local-1"
+        )
+      })
+      act(() => {
+        tauriTestHost.emitClientNotification({
+          event: "conflict_inbox_updated",
+          payload: [makeConflictInboxItem()],
+        })
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId("conflicts")).toHaveTextContent("1")
+      })
+
+      await user.click(screen.getByRole("button", { name: "Discover" }))
+      await waitFor(() => {
+        expect(discoveredServerId).toBe("srv-remote")
+      })
+
+      const connectsBeforeLogin = tauriTestHost.invokeCalls(
+        "library_session_connect"
+      ).length
+      await user.click(screen.getByRole("button", { name: "Login" }))
+      await waitFor(() => {
+        expect(screen.getByTestId("mode")).toHaveTextContent("bound_remote")
+        expect(screen.getByTestId("server-id")).toHaveTextContent("srv-remote")
+        expect(screen.getByTestId("sync")).toHaveTextContent(
+          "online_full_duplex"
+        )
+        expect(screen.getByTestId("conflicts")).toHaveTextContent("0")
+      })
+      expect(
+        extractInvokeCommandId(tauriTestHost.invokeCalls("sync_login")[0]?.args)
+      ).toBeTruthy()
+      expect(
+        tauriTestHost.invokeCalls("library_session_connect").length
+      ).toBeGreaterThan(connectsBeforeLogin)
+
+      await user.click(screen.getByRole("button", { name: "Trigger Sync" }))
+      await waitFor(() => {
+        expect(tauriTestHost.invokeCalls("sync_trigger_now")).toHaveLength(1)
+      })
+
+      const secondLib = new FakeLibrary().seedBooks([
+        makeBook({ id: "remote-2", title: "Second Workspace Book" }),
+      ])
+      tauriTestHost.attachLibrary(secondLib)
+      await user.click(screen.getByRole("button", { name: "Switch Remote" }))
+      await waitFor(() => {
+        expect(screen.getByTestId("server-id")).toHaveTextContent("srv-second")
+        expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe(
+          "remote-2"
+        )
+      })
+      expect(
+        extractInvokeCommandId(
+          tauriTestHost.invokeCalls("sync_switch_workspace")[0]?.args
+        )
+      ).toBeTruthy()
+
+      const connectsBeforeLogout = tauriTestHost.invokeCalls(
+        "library_session_connect"
+      ).length
+      await user.click(screen.getByRole("button", { name: "Logout" }))
+      await waitFor(() => {
+        expect(screen.getByTestId("mode")).toHaveTextContent("unbound_local")
+        expect(screen.getByTestId("sync")).toHaveTextContent(
+          "offline_local_only"
+        )
+      })
+      expect(
+        extractInvokeCommandId(
+          tauriTestHost.invokeCalls("sync_logout")[0]?.args
+        )
+      ).toBeTruthy()
+      expect(
+        tauriTestHost.invokeCalls("library_session_connect").length
+      ).toBeGreaterThan(connectsBeforeLogout)
+
+      unsubscribe()
+    })
+
+    it("resets RegionStore and notification state when live shiro://runtime-state switches workspace binding", async () => {
+      const localLib = new FakeLibrary().seedBooks([
+        makeBook({ id: "b-local", title: "Before Switch" }),
+      ])
+      renderDesktopApp({
+        bootstrap: readyLocalState(),
+        library: localLib,
+      })
+
+      expect(await screen.findByText("Before Switch")).toBeInTheDocument()
+
+      const remoteLib = new FakeLibrary().seedBooks([
+        makeBook({ id: "b-remote", title: "After Remote Switch" }),
+      ])
+      tauriTestHost.attachLibrary(remoteLib)
+      act(() => {
+        tauriTestHost.emitRuntimeState(
+          readyLocalState({
+            workspaceBinding: {
+              mode: "bound_remote",
+              server_id: "srv-live",
+              user_id: "usr-live",
+              server_url: "https://live.shiro.test",
+            },
+            syncStatus: makeSyncStatus({
+              connection: {
+                state: "online_full_duplex",
+                active_reading: false,
+                clock_drift_paused: false,
+              },
+            }),
+          })
+        )
+      })
+
+      expect(await screen.findByText("After Remote Switch")).toBeInTheDocument()
+      expect(screen.queryByText("Before Switch")).not.toBeInTheDocument()
     })
   })
 })

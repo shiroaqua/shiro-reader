@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { readerBridge } from "@shiro/ui-shared/api/reader-bridge"
+import { Button } from "@shiro/ui-shared/components/ui/button"
 import {
   Sheet,
   SheetContent,
@@ -26,6 +27,7 @@ import { ReaderViewport } from "@shiro/ui-shared/features/reader/components/read
 import { ReaderSettingsPanel } from "@shiro/ui-shared/features/reader/components/settings-panel/ReaderSettingsPanel"
 import type {
   EngineCapabilities,
+  NavigationLocator,
   ReaderDocumentInstance,
   RelocationSnapshot,
 } from "@shiro/ui-shared/features/reader/contracts/engine"
@@ -44,9 +46,74 @@ import {
 import type { ReaderTabSession } from "@shiro/ui-shared/features/reader/workspace/tab-session-store"
 import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
 import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
+import type {
+  CrossDeviceProgressPrompt,
+  DeviceBookProgress,
+  ReaderRenderMode,
+  TelemetryEventInput,
+  TelemetryPayload,
+  UUID,
+} from "@shiro/ui-shared/lib/types"
+import {
+  dismissCrossDeviceProgress,
+  useCrossDeviceProgress,
+} from "@shiro/ui-shared/region"
 import { MobileReaderChrome } from "./MobileReaderChrome"
-import { mobileReaderStore, useMobileReaderStore } from "./mobile-reader-store"
+import {
+  buildClosingFlushTelemetry,
+  mobileReaderStore,
+  useMobileReaderStore,
+} from "./mobile-reader-store"
+
+interface ShiroAndroidTelemetryBridge {
+  startReadingTelemetry(
+    sessionId: string,
+    bookId: string,
+    windowMs: number,
+    locationOptIn: boolean
+  ): void
+  stopReadingTelemetry(): void
+  isLocationPermissionGranted(): boolean
+}
+
+type AndroidTelemetryWindow = Window & {
+  ShiroAndroidTelemetry?: ShiroAndroidTelemetryBridge | undefined
+  __shiroDispatchAndroidTelemetry?:
+    | ((payload: TelemetryEventInput) => void)
+    | undefined
+}
+
+interface AndroidWireTelemetryEnvelope {
+  readonly book_id: UUID
+  readonly session_id: UUID
+  readonly monotonic_ms: number
+  readonly payload: TelemetryPayload
+}
+
+const ANDROID_TELEMETRY_WINDOW_MS = 10_000
+
+function normalizeAndroidTelemetryPayload(
+  raw: TelemetryEventInput | AndroidWireTelemetryEnvelope
+): TelemetryEventInput {
+  return "book_id" in raw && "session_id" in raw && "monotonic_ms" in raw
+    ? { bookId: raw.book_id, sessionId: raw.session_id, monotonicMs: raw.monotonic_ms, payload: raw.payload }
+    : raw
+}
+
+function pickNewestRemoteDevice(
+  prompt: CrossDeviceProgressPrompt | null
+): DeviceBookProgress | null {
+  if (!prompt || prompt.newerRemoteDevices.length === 0) return null
+  return prompt.newerRemoteDevices.reduce((best, candidate) => {
+    const bestMs = Date.parse(best.updatedAt)
+    const candMs = Date.parse(candidate.updatedAt)
+    return Number.isFinite(candMs) && (!Number.isFinite(bestMs) || candMs > bestMs)
+      ? candidate
+      : best
+  })
+}
 
 const MOBILE_FALLBACK_CAPS: EngineCapabilities = {
   supportsReflowTypography: true,
@@ -121,6 +188,10 @@ function syncAndroidReaderSystemUi(
 export function MobileReaderOverlay() {
   const readerState = useMobileReaderStore()
 
+  useEffect(() => {
+    mobileReaderStore.bindBookEvictionListener()
+  }, [])
+
   const activeTab = useMemo(() => {
     if (!readerState.isOpen || readerState.tabs.length === 0) return null
     return (
@@ -178,6 +249,19 @@ function MobileReaderOverlayContent({
     bottom: 0,
     left: 0,
   })
+  const [localResume, setLocalResume] = useState<{
+    readonly tabId: string
+    readonly resolved: boolean
+    readonly locator: NavigationLocator | undefined
+  } | null>(null)
+  const storeCrossDevicePrompt = useCrossDeviceProgress(activeTab.bookId)
+  const [queriedPromptState, setQueriedPromptState] = useState<{
+    readonly bookId: UUID
+    readonly prompt: CrossDeviceProgressPrompt | null
+  } | null>(null)
+  const [dismissedPromptKey, setDismissedPromptKey] = useState<string | null>(
+    null
+  )
 
   const { snapshot: settingsSnapshot, effectiveProfile } =
     useEffectiveReaderProfile(activeTab.bookHash, true)
@@ -243,13 +327,196 @@ function MobileReaderOverlayContent({
     }
   }, [])
 
+  const hasTabRelocation = activeTab.lastRelocation !== null
+  const needsLocalResume =
+    !hasTabRelocation &&
+    readerBridge.readerGetLocalResume !== undefined &&
+    (localResume?.tabId !== activeTab.tabId || !localResume.resolved)
+  const effectiveInitialLocator =
+    activeTab.lastRelocation?.locator ??
+    (localResume?.tabId === activeTab.tabId ? localResume.locator : undefined)
+
+  const renderMode: ReaderRenderMode =
+    activeTab.format === "PDF" ||
+    activeTab.lastRelocation?.locator.kind === "pdf" ||
+    instance?.metadata.isFixedLayout === true
+      ? "fixed_page"
+      : compiledStyle.paginatorAttributes.flow === "scrolled"
+        ? "continuous_scroll"
+        : "paginated"
+  const latestTabRef = useRef(activeTab)
+  const latestRenderModeRef = useRef<ReaderRenderMode>(renderMode)
+  const telemetrySessionIdRef = useRef<UUID | null>(null)
+  const stopTelemetryRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    latestTabRef.current = activeTab
+    latestRenderModeRef.current = renderMode
+  }, [activeTab, renderMode])
+
+  const flushTabClose = useCallback(
+    (tab: ReaderTabSession, sessionId?: UUID | null) => {
+      const resolvedSessionId = sessionId ?? createCommandId()
+      if (!mobileReaderStore.markTelemetrySessionFlushed(resolvedSessionId)) {
+        return
+      }
+      const tail = buildClosingFlushTelemetry(tab, {
+        sessionId: resolvedSessionId,
+        renderMode: latestRenderModeRef.current,
+      })
+      void readerBridge
+        .readerFlushBookClose?.(tab.bookId, tail)
+        ?.catch(() => {})
+    },
+    []
+  )
+
+  useEffect(() => {
+    if (hasTabRelocation) return
+    const getLocalResume = readerBridge.readerGetLocalResume
+    if (!getLocalResume) return
+    let cancelled = false
+    void getLocalResume(activeTab.bookId)
+      .then((position) => {
+        if (cancelled) return
+        setLocalResume({
+          tabId: activeTab.tabId,
+          resolved: true,
+          locator: position?.locator,
+        })
+      })
+      .catch(() => {
+        if (cancelled) return
+        setLocalResume({
+          tabId: activeTab.tabId,
+          resolved: true,
+          locator: undefined,
+        })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeTab.tabId, activeTab.bookId, hasTabRelocation])
+
+  useEffect(() => {
+    const queryCrossDevice = readerBridge.readerQueryCrossDeviceProgress
+    if (!queryCrossDevice) return
+    let cancelled = false
+    void queryCrossDevice(activeTab.bookId)
+      .then((prompt) => {
+        if (cancelled) return
+        setQueriedPromptState({ bookId: activeTab.bookId, prompt })
+      })
+      .catch(() => {
+        if (cancelled) return
+        setQueriedPromptState({ bookId: activeTab.bookId, prompt: null })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeTab.bookId])
+
+  useEffect(() => {
+    const sessionId = createCommandId()
+    telemetrySessionIdRef.current = sessionId
+    mobileReaderStore.setTelemetrySessionId(activeTab.tabId, sessionId)
+
+    const dispatchAndroidTelemetry = (
+      raw: TelemetryEventInput | AndroidWireTelemetryEnvelope
+    ): void => {
+      const normalized = normalizeAndroidTelemetryPayload(raw)
+      void readerBridge.readerRecordTelemetry?.(normalized)?.catch(() => {
+        // Objective telemetry is strictly best-effort and must not disrupt reading.
+      })
+    }
+    const boundDispatch: (payload: TelemetryEventInput) => void =
+      dispatchAndroidTelemetry
+
+    const startTelemetry = (): void => {
+      if (typeof window === "undefined") return
+      const telemetryWin: AndroidTelemetryWindow = window
+      telemetryWin.__shiroDispatchAndroidTelemetry = boundDispatch
+      const bridge = telemetryWin.ShiroAndroidTelemetry
+      if (!bridge) return
+      try {
+        const locationOptIn = bridge.isLocationPermissionGranted() === true
+        bridge.startReadingTelemetry(
+          sessionId,
+          activeTab.bookId,
+          ANDROID_TELEMETRY_WINDOW_MS,
+          locationOptIn
+        )
+      } catch {
+        // Ignore native bridge failures outside Android WebView.
+      }
+    }
+
+    const stopTelemetry = (): void => {
+      if (typeof window === "undefined") return
+      const telemetryWin: AndroidTelemetryWindow = window
+      try {
+        telemetryWin.ShiroAndroidTelemetry?.stopReadingTelemetry()
+      } catch {
+        // Ignore native bridge failures outside Android WebView.
+      }
+      if (telemetryWin.__shiroDispatchAndroidTelemetry === boundDispatch) {
+        telemetryWin.__shiroDispatchAndroidTelemetry = undefined
+      }
+    }
+
+    stopTelemetryRef.current = stopTelemetry
+
+    const handleVisibilityChange = (): void => {
+      if (document.visibilityState === "hidden") {
+        stopTelemetry()
+      } else {
+        startTelemetry()
+      }
+    }
+
+    if (
+      typeof document === "undefined" ||
+      document.visibilityState !== "hidden"
+    ) {
+      startTelemetry()
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange)
+    window.addEventListener("pagehide", stopTelemetry)
+
+    const tabId = activeTab.tabId
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange)
+      window.removeEventListener("pagehide", stopTelemetry)
+      stopTelemetry()
+      if (stopTelemetryRef.current === stopTelemetry) {
+        stopTelemetryRef.current = null
+      }
+      const latestTab =
+        mobileReaderStore
+          .getSnapshot()
+          .tabs.find((tab) => tab.tabId === tabId) ?? latestTabRef.current
+      flushTabClose(latestTab, sessionId)
+      mobileReaderStore.setTelemetrySessionId(tabId, null)
+      if (telemetrySessionIdRef.current === sessionId) {
+        telemetrySessionIdRef.current = null
+      }
+    }
+  }, [activeTab.tabId, activeTab.bookId, flushTabClose])
+
   const closeOverlayAndResetDrawers = useCallback(() => {
+    stopTelemetryRef.current?.()
+    const currentTab =
+      mobileReaderStore
+        .getSnapshot()
+        .tabs.find((tab) => tab.tabId === latestTabRef.current.tabId) ??
+      latestTabRef.current
+    flushTabClose(currentTab, telemetrySessionIdRef.current)
     setTocOpen(false)
     setSettingsOpen(false)
     setChromeVisible(false)
     setActiveSelection(null)
     mobileReaderStore.closeOverlay()
-  }, [])
+  }, [flushTabClose])
 
   useBackHandler(activeSelection !== null, BACK_PRIORITY.readerSelection, () => {
     if (!activeSelection) return false
@@ -313,6 +580,47 @@ function MobileReaderOverlayContent({
     }
   }, [activeTab.tabId, instance])
 
+  const queriedCrossDevicePrompt =
+    queriedPromptState?.bookId === activeTab.bookId
+      ? queriedPromptState.prompt
+      : null
+  const activeCrossDevicePrompt =
+    storeCrossDevicePrompt ?? queriedCrossDevicePrompt
+  const remoteDevice = useMemo(
+    () => pickNewestRemoteDevice(activeCrossDevicePrompt),
+    [activeCrossDevicePrompt]
+  )
+  const promptKey = remoteDevice
+    ? `${activeTab.bookId}:${remoteDevice.deviceId}:${remoteDevice.updatedAt}`
+    : null
+  const visibleRemoteDevice =
+    remoteDevice && promptKey !== dismissedPromptKey ? remoteDevice : null
+
+  const handleDismissCrossDevice = useCallback(() => {
+    if (promptKey) setDismissedPromptKey(promptKey)
+    setQueriedPromptState({ bookId: activeTab.bookId, prompt: null })
+    dismissCrossDeviceProgress(activeTab.bookId)
+  }, [activeTab.bookId, promptKey])
+
+  const handleJumpCrossDevice = useCallback(() => {
+    if (!visibleRemoteDevice || !instance) return
+    pushActiveHistory()
+    void instance.goToLocator(visibleRemoteDevice.locator)
+    handleDismissCrossDevice()
+  }, [
+    handleDismissCrossDevice,
+    instance,
+    pushActiveHistory,
+    visibleRemoteDevice,
+  ])
+
+  const remoteProgressText = visibleRemoteDevice
+    ? `${Math.round(Math.min(1, Math.max(0, visibleRemoteDevice.progression)) * 100)}%`
+    : ""
+  const remoteDeviceLabel = visibleRemoteDevice
+    ? visibleRemoteDevice.deviceAlias?.trim() || visibleRemoteDevice.deviceModel
+    : ""
+
   return (
     <div
       data-mobile-reader-overlay=""
@@ -342,50 +650,85 @@ function MobileReaderOverlayContent({
         }}
         className="relative min-h-0 min-w-0 flex-1 overflow-hidden"
       >
-        <ReaderViewport
-          key={activeTab.tabId}
-          tabId={activeTab.tabId}
-          bookId={activeTab.bookId}
-          bookHash={activeTab.bookHash}
-          format={activeTab.format}
-          title={activeTab.title}
-          reattachSessionId={activeTab.sessionId}
-          manageSessionLifecycleInFrontend={true}
-          keepBackendSessionOnUnmount={true}
-          initialLocator={activeTab.lastRelocation?.locator}
-          compiledStyle={compiledStyle}
-          inheritOuterSurfaceBackground={true}
-          tapZonesEnabled={effectiveProfile.behavior.tapZonesEnabled}
-          safeInsets={safeInsets}
-          onDocumentSurfaceChange={(surface) =>
-            setDetectedSurfaceState({ tabId: activeTab.tabId, surface })
-          }
-          onViewportSizeChange={handleViewportSizeChange}
-          onInstanceReady={setInstance}
-          onSessionChange={(sid) => {
-            const exists = mobileReaderStore
-              .getSnapshot()
-              .tabs.some((tab) => tab.tabId === activeTab.tabId)
-            if (!exists) {
-              void readerBridge.epubClose(sid).catch(() => {})
-              return
+        {!needsLocalResume && (
+          <ReaderViewport
+            key={activeTab.tabId}
+            tabId={activeTab.tabId}
+            bookId={activeTab.bookId}
+            bookHash={activeTab.bookHash}
+            format={activeTab.format}
+            title={activeTab.title}
+            reattachSessionId={activeTab.sessionId}
+            manageSessionLifecycleInFrontend={true}
+            keepBackendSessionOnUnmount={true}
+            initialLocator={effectiveInitialLocator}
+            compiledStyle={compiledStyle}
+            inheritOuterSurfaceBackground={true}
+            tapZonesEnabled={effectiveProfile.behavior.tapZonesEnabled}
+            safeInsets={safeInsets}
+            onDocumentSurfaceChange={(surface) =>
+              setDetectedSurfaceState({ tabId: activeTab.tabId, surface })
             }
-            mobileReaderStore.updateSessionId(activeTab.tabId, sid)
-          }}
-          onRelocate={(reloc) =>
-            mobileReaderStore.updateRelocation(activeTab.tabId, reloc)
-          }
-          onExternalLink={(url) => setPendingExternalLink({ url })}
-          onInternalLink={(_href, before) => {
-            pushHistoryEntry(before)
-          }}
-          onUnsupportedFormat={() => {
-            mobileReaderStore.closeTab(activeTab.tabId)
-          }}
-          onSelectionChange={setActiveSelection}
-          onToggleChrome={() => setChromeVisible((prev) => !prev)}
-        />
+            onViewportSizeChange={handleViewportSizeChange}
+            onInstanceReady={setInstance}
+            onSessionChange={(sid) => {
+              const exists = mobileReaderStore
+                .getSnapshot()
+                .tabs.some((tab) => tab.tabId === activeTab.tabId)
+              if (!exists) {
+                void readerBridge.epubClose(sid).catch(() => {})
+                return
+              }
+              mobileReaderStore.updateSessionId(activeTab.tabId, sid)
+            }}
+            onRelocate={(reloc) =>
+              mobileReaderStore.updateRelocation(activeTab.tabId, reloc)
+            }
+            onExternalLink={(url) => setPendingExternalLink({ url })}
+            onInternalLink={(_href, before) => {
+              pushHistoryEntry(before)
+            }}
+            onUnsupportedFormat={() => {
+              mobileReaderStore.closeTab(activeTab.tabId)
+            }}
+            onSelectionChange={setActiveSelection}
+            onToggleChrome={() => setChromeVisible((prev) => !prev)}
+          />
+        )}
       </div>
+
+      {visibleRemoteDevice && (
+        <div
+          data-cross-device-progress-banner=""
+          role="status"
+          aria-live="polite"
+          className="absolute inset-x-3 top-[calc(var(--shiro-safe-top,env(safe-area-inset-top,0px))+0.75rem)] z-30 mx-auto flex max-w-md flex-col gap-2 rounded-xl border bg-popover/95 p-3 text-popover-foreground shadow-overlay backdrop-blur-sm"
+        >
+          <p className="text-xs leading-snug font-medium">
+            {t("local.reader.cross_device_progress.banner")
+              .replace("{progress}", remoteProgressText)
+              .replace("{device}", remoteDeviceLabel)}
+          </p>
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleDismissCrossDevice}
+            >
+              {t("local.reader.cross_device_progress.dismiss")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={!instance}
+              onClick={handleJumpCrossDevice}
+            >
+              {t("local.reader.cross_device_progress.jump")}
+            </Button>
+          </div>
+        </div>
+      )}
 
       <MobileReaderChrome
         visible={chromeVisible}
@@ -404,6 +747,17 @@ function MobileReaderOverlayContent({
           mobileReaderStore.activateTab(tabId)
         }}
         onCloseTab={(tabId) => {
+          const targetTab = mobileReaderStore
+            .getSnapshot()
+            .tabs.find((tab) => tab.tabId === tabId)
+          if (tabId === activeTab.tabId) {
+            stopTelemetryRef.current?.()
+            if (targetTab) {
+              flushTabClose(targetTab, telemetrySessionIdRef.current)
+            }
+          } else if (targetTab) {
+            flushTabClose(targetTab)
+          }
           mobileReaderStore.closeTab(tabId)
         }}
         onToggleBookmark={() => {

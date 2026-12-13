@@ -599,12 +599,12 @@ async fn shutdown_drains_active_imports_and_checkpoints_sqlite_wal_cleanly() {
         .await
         .expect("worker entered stalled read");
 
-    // Shutdown must abort & drain the stalled worker, drop Arc<LocalLibrary>, and checkpoint WAL.
+    // Shutdown must abort & drain the stalled worker, drop workspace pools, and checkpoint WAL via DrainedSqlitePath.
     tokio::time::timeout(Duration::from_secs(3), runtime.shutdown())
         .await
         .expect("shutdown completes promptly");
 
-    let wal_path = lib_root.join("library.db-wal");
+    let wal_path = lib_root.join("workspaces/local/client.db-wal");
     if wal_path.exists() {
         assert_eq!(
             fs::metadata(&wal_path).unwrap().len(),
@@ -612,7 +612,7 @@ async fn shutdown_drains_active_imports_and_checkpoints_sqlite_wal_cleanly() {
             "SQLite WAL must be cleanly truncated after shutdown"
         );
     }
-    let temp_dir = lib_root.join("books").join(".temp");
+    let temp_dir = lib_root.join("staging");
     if temp_dir.exists() {
         assert_eq!(
             fs::read_dir(&temp_dir).unwrap().count(),

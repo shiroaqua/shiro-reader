@@ -1,9 +1,11 @@
 import type { ReactNode } from "react"
 import { useState } from "react"
 import {
+  AlertTriangle,
   ArrowLeft,
   ChartNoAxesCombined,
   Clock,
+  Cloud,
   EllipsisVertical,
   LibraryBig,
   ListTodo,
@@ -31,16 +33,81 @@ import {
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
 import { BookshelfHeaderTitle } from "@shiro/ui-shared/features/books/bookshelf-header-title"
 import { ArchivedBookList } from "@shiro/ui-shared/features/books/archived-book-list"
-import { SettingsDialog } from "@shiro/ui-shared/features/settings/settings-dialog"
+import {
+  SettingsDialog,
+  type SettingsSection,
+} from "@shiro/ui-shared/features/settings/settings-dialog"
 import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
 import { BACK_PRIORITY } from "@shiro/ui-shared/lib/back-navigation"
 import { useTranslation } from "@shiro/ui-shared/lib/i18n"
+import type {
+  SyncConnectionState,
+  WorkspaceBindingInfo,
+} from "@shiro/ui-shared/lib/types"
+import { useConflictInbox, useSyncStatus } from "@shiro/ui-shared/region"
 import { mobileReaderStore } from "../reader/mobile-reader-store"
 import { cn } from "cn"
 
+type SyncIndicatorTone = "primary" | "warning" | "destructive"
+
+function getSyncStatusLabelKey(connection: SyncConnectionState) {
+  switch (connection.state) {
+    case "offline_local_only":
+      return "local.sync.status.offline_local_only" as const
+    case "connecting":
+      return "local.sync.status.connecting" as const
+    case "authenticating":
+      return "local.sync.status.authenticating" as const
+    case "catching_up":
+      return "local.sync.status.catching_up" as const
+    case "local_rebasing":
+      return "local.sync.status.local_rebasing" as const
+    case "online_full_duplex":
+      return connection.clock_drift_paused
+        ? ("local.sync.clock_drift_paused" as const)
+        : ("local.sync.status.online_full_duplex" as const)
+  }
+}
+
+function getSyncDotTone(
+  connection: SyncConnectionState,
+  workspaceBinding: WorkspaceBindingInfo
+): SyncIndicatorTone | null {
+  switch (connection.state) {
+    case "online_full_duplex":
+      return connection.clock_drift_paused ? "warning" : "primary"
+    case "connecting":
+    case "authenticating":
+    case "catching_up":
+    case "local_rebasing":
+      return "warning"
+    case "offline_local_only":
+      return workspaceBinding.mode === "bound_remote" ? "warning" : null
+  }
+}
+
+function formatWorkspaceTitle(
+  workspaceBinding: WorkspaceBindingInfo,
+  localLabel: string
+): string {
+  if (workspaceBinding.mode === "unbound_local") return localLabel
+  try {
+    return new URL(workspaceBinding.server_url).host || workspaceBinding.server_url
+  } catch {
+    return workspaceBinding.server_url
+  }
+}
+
 export function MobileDashboardScreen() {
   const { t } = useTranslation()
-  const { bootstrap } = useAppRuntime()
+  const {
+    bootstrap,
+    workspaceBinding,
+    syncStatus: runtimeSyncStatus,
+    conflictInboxCount: runtimeConflictCount,
+  } = useAppRuntime()
+  const liveSyncStatus = useSyncStatus()
+  const conflictInbox = useConflictInbox()
   const { importQueue } = useBookImportState()
   const [activeMenu, setActiveMenu] = useState<string>("bookshelf")
   const [headerOverlay, setHeaderOverlay] = useState<HTMLDivElement | null>(
@@ -49,7 +116,29 @@ export function MobileDashboardScreen() {
   const [bookSearch, setBookSearch] = useState("")
   const [currentGroupId, setCurrentGroupId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsSection, setSettingsSection] =
+    useState<SettingsSection>("general")
   const [searchOpen, setSearchOpen] = useState(false)
+
+  const effectiveSyncStatus =
+    liveSyncStatus.connection.state !== "offline_local_only"
+      ? liveSyncStatus
+      : runtimeSyncStatus
+  const conflictCount =
+    conflictInbox.length > 0 ? conflictInbox.length : runtimeConflictCount
+  const syncStatusLabel = t(getSyncStatusLabelKey(effectiveSyncStatus.connection))
+  const syncDotTone = getSyncDotTone(
+    effectiveSyncStatus.connection,
+    workspaceBinding
+  )
+  const workspaceTitle = formatWorkspaceTitle(
+    workspaceBinding,
+    t("local.sync.workspace.local_only")
+  )
+  const openSettings = (section: SettingsSection) => {
+    setSettingsSection(section)
+    setSettingsOpen(true)
+  }
 
   const searching = searchOpen && activeMenu === "bookshelf"
   useBackHandler(searching, BACK_PRIORITY.search, () => setSearchOpen(false))
@@ -160,14 +249,66 @@ export function MobileDashboardScreen() {
                 )}
               </Button>
             )}
+            {conflictCount > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-mobile-conflict-inbox-trigger=""
+                className="h-9 gap-1 px-2"
+                aria-label={t("local.conflict_inbox.count").replace(
+                  "{count}",
+                  String(conflictCount)
+                )}
+                onClick={() => openSettings("conflicts")}
+              >
+                <AlertTriangle
+                  aria-hidden="true"
+                  className="size-4 text-destructive"
+                />
+                <Badge variant="destructive" size="sm">
+                  {conflictCount}
+                </Badge>
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="relative"
+              data-mobile-sync-status-trigger=""
+              data-sync-state={effectiveSyncStatus.connection.state}
+              aria-label={`${t("local.sync.status.label")}: ${syncStatusLabel}`}
+              title={`${syncStatusLabel} · ${workspaceTitle}`}
+              onClick={() => openSettings("sync")}
+            >
+              <Cloud aria-hidden="true" className="size-4" />
+              {syncDotTone ? (
+                <StatusDot
+                  aria-hidden="true"
+                  tone={syncDotTone}
+                  className="absolute top-2 right-2"
+                />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-2 right-2 size-2 rounded-full bg-muted-foreground/50"
+                />
+              )}
+            </Button>
             <MobileAccountMenu
-              title={t("local.dashboard.local_library")}
+              title={workspaceTitle}
+              syncStatusLabel={syncStatusLabel}
+              syncDotTone={syncDotTone}
+              conflictCount={conflictCount}
               pendingRestart={bootstrap?.pendingRestart}
               canImportBooks={bootstrap?.canImportBooks === true}
               importRemaining={importQueue.stats.remaining}
               importFailed={importQueue.stats.failed}
               onOpenTasks={openMobileImportPanel}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenWorkspace={() => openSettings("sync")}
+              onOpenConflicts={() => openSettings("conflicts")}
+              onOpenSettings={() => openSettings("general")}
             />
           </div>
         )}
@@ -202,7 +343,11 @@ export function MobileDashboardScreen() {
         )}
       </div>
       <MobileNav menus={menus} label={t("local.dashboard.navigation")} />
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <SettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        initialSection={settingsSection}
+      />
     </div>
   )
 }
@@ -217,30 +362,42 @@ type MobileMenu = {
 
 function MobileAccountMenu({
   title,
+  syncStatusLabel,
+  syncDotTone,
+  conflictCount,
   pendingRestart,
   canImportBooks,
   importRemaining,
   importFailed,
   onOpenTasks,
+  onOpenWorkspace,
+  onOpenConflicts,
   onOpenSettings,
 }: {
   title: string
+  syncStatusLabel: string
+  syncDotTone: SyncIndicatorTone | null
+  conflictCount: number
   pendingRestart?: boolean | undefined
   canImportBooks: boolean
   importRemaining: number
   importFailed: number
   onOpenTasks: () => void
+  onOpenWorkspace: () => void
+  onOpenConflicts: () => void
   onOpenSettings: () => void
 }) {
   const { t } = useTranslation()
 
   const triggerDotTone = pendingRestart
     ? "warning"
-    : importFailed > 0
+    : conflictCount > 0 || importFailed > 0
       ? "destructive"
       : importRemaining > 0
         ? "primary"
-        : null
+        : syncDotTone === "warning"
+          ? "warning"
+          : null
 
   return (
     <DropdownMenu>
@@ -266,6 +423,17 @@ function MobileAccountMenu({
       <DropdownMenuContent className="min-w-56" align="end" sideOffset={4}>
         <div className="grid gap-0.5 px-2 py-1.5">
           <span className="truncate text-sm font-medium">{title}</span>
+          <span className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+            {syncDotTone ? (
+              <StatusDot aria-hidden="true" tone={syncDotTone} />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="size-2 shrink-0 rounded-full bg-muted-foreground/50"
+              />
+            )}
+            <span className="truncate">{syncStatusLabel}</span>
+          </span>
           {pendingRestart && (
             <span className="text-xs text-warning">
               {t("local.dashboard.restart_pending")}
@@ -274,6 +442,19 @@ function MobileAccountMenu({
         </div>
         <Separator className="my-1" />
         <DropdownMenuGroup>
+          <DropdownMenuItem onClick={onOpenWorkspace}>
+            <Cloud />
+            <span className="flex-1">{t("local.sync.workspace.title")}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={onOpenConflicts}>
+            <AlertTriangle />
+            <span className="flex-1">{t("local.conflict_inbox.title")}</span>
+            {conflictCount > 0 && (
+              <Badge variant="destructive" size="sm">
+                {conflictCount}
+              </Badge>
+            )}
+          </DropdownMenuItem>
           {canImportBooks && (
             <DropdownMenuItem onClick={onOpenTasks}>
               <ListTodo />

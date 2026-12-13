@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react"
 import {
+  Info,
   LoaderCircle,
   RotateCcw,
   Trash,
@@ -25,6 +26,7 @@ import { Label } from "@shiro/ui-shared/components/ui/label"
 import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
 import { BookCover } from "@shiro/ui-shared/features/books/book-cover"
 import { GroupCover } from "@shiro/ui-shared/features/books/group-cover"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { formatBookDate } from "@shiro/ui-shared/lib/format"
 import { formatGroupContentsSummary } from "@shiro/ui-shared/lib/group-tree"
 import { formatCountMessage, useTranslation } from "@shiro/ui-shared/lib/i18n"
@@ -32,6 +34,7 @@ import type {
   ArchivedBookItem,
   ArchivedGroupItem,
   ArchivedItem,
+  UUID,
 } from "@shiro/ui-shared/lib/types"
 import { getRegionItemKey, useLibraryRegion } from "@shiro/ui-shared/region"
 import { cn } from "cn"
@@ -70,11 +73,11 @@ function sortArchivedItems(
 }
 
 function partitionArchivedItems(items: readonly ArchivedItem[]): {
-  bookIds: string[]
-  groupIds: string[]
+  bookIds: UUID[]
+  groupIds: UUID[]
 } {
-  const bookIds: string[] = []
-  const groupIds: string[] = []
+  const bookIds: UUID[] = []
+  const groupIds: UUID[] = []
   for (const item of items) {
     if (item.kind === "book") bookIds.push(item.id)
     else groupIds.push(item.id)
@@ -84,10 +87,14 @@ function partitionArchivedItems(items: readonly ArchivedItem[]): {
 
 export interface ArchivedBookListProps {
   readonly onBooksPurged?: ((ids: string[]) => void) | undefined
+  readonly onBeforePurge?: ((bookIds: readonly UUID[]) => void | Promise<void>) | undefined
+  readonly onPurgeBookIds?: ((bookIds: readonly UUID[]) => void) | undefined
 }
 
 export function ArchivedBookList({
   onBooksPurged,
+  onBeforePurge,
+  onPurgeBookIds,
 }: ArchivedBookListProps = {}) {
   const { t, locale } = useTranslation()
   const [selectedDraft, setSelectedDraft] = useState<ReadonlySet<string>>(
@@ -133,10 +140,17 @@ export function ArchivedBookList({
     try {
       const operations: Promise<void>[] = []
       if (bookIds.length > 0) {
-        operations.push(library.bookshelf.archive.restoreBatch(bookIds))
+        operations.push(
+          library.bookshelf.archive.restoreBatch(bookIds, createCommandId())
+        )
       }
       if (groupIds.length > 0) {
-        operations.push(library.bookshelf.archive.restoreGroupsBatch(groupIds))
+        operations.push(
+          library.bookshelf.archive.restoreGroupsBatch(
+            groupIds,
+            createCommandId()
+          )
+        )
       }
       await Promise.allSettled(operations)
     } finally {
@@ -155,27 +169,34 @@ export function ArchivedBookList({
       const tasks: Promise<void>[] = []
       if (bookIds.length > 0) {
         tasks.push(
-          library.bookshelf.archive.purgeBatch(bookIds).then(
-            () => {
+          (async () => {
+            try {
+              await onBeforePurge?.(bookIds)
+              await library.bookshelf.archive.purgeBatch(
+                bookIds,
+                createCommandId()
+              )
               onBooksPurged?.(bookIds)
+              onPurgeBookIds?.(bookIds)
               for (const id of bookIds) purgedKeys.add(`book:${id}`)
-            },
-            () => {
+            } catch {
               anyFailed = true
             }
-          )
+          })()
         )
       }
       if (groupIds.length > 0) {
         tasks.push(
-          library.bookshelf.archive.purgeGroupsBatch(groupIds).then(
-            () => {
-              for (const id of groupIds) purgedKeys.add(`group:${id}`)
-            },
-            () => {
-              anyFailed = true
-            }
-          )
+          library.bookshelf.archive
+            .purgeGroupsBatch(groupIds, createCommandId())
+            .then(
+              () => {
+                for (const id of groupIds) purgedKeys.add(`group:${id}`)
+              },
+              () => {
+                anyFailed = true
+              }
+            )
         )
       }
 
@@ -363,6 +384,14 @@ export function ArchivedBookList({
           </>
         }
       />
+
+      <div
+        role="note"
+        className="flex items-start gap-2 rounded-xl border border-border/60 bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
+      >
+        <Info aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+        <p>{t("local.archive.visibility_only_hint")}</p>
+      </div>
 
       {isPending ? (
         <div

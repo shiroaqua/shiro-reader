@@ -5,10 +5,12 @@ import { BookPropertiesDialog } from "@shiro/ui-shared/features/books/book-prope
 import { BookSearch } from "@shiro/ui-shared/features/books/book-search"
 import { BookshelfBooks } from "@shiro/ui-shared/features/books/bookshelf-books"
 import { MAX_BOOK_AUTHORS } from "@shiro/ui-shared/lib/book-metadata"
+import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import {
   formatBookDateTime,
   formatBookPublishedDate,
 } from "@shiro/ui-shared/lib/format"
+import type { DirtyBookMetadataPatch } from "@shiro/ui-shared/lib/types"
 import {
   makeBook,
   makeBookMetadata,
@@ -46,6 +48,7 @@ describe("BookPropertiesDialog integration", () => {
       id: "b-epub",
       title: "Twelve Kingdoms",
       book_type: "EPUB",
+      page_count: 0,
       created_at: "2026-11-23T08:00:00.000Z",
       updated_at: "2026-11-27T08:00:00.000Z",
     })
@@ -53,6 +56,7 @@ describe("BookPropertiesDialog integration", () => {
       id: "b-pdf",
       title: "Sample PDF",
       book_type: "PDF",
+      page_count: 320,
       created_at: "2026-11-20T08:00:00.000Z",
       updated_at: "2026-11-21T08:00:00.000Z",
     })
@@ -67,7 +71,6 @@ describe("BookPropertiesDialog integration", () => {
       identifier: null,
       book_type: "EPUB",
       file_size: 10_905_190,
-      page_count: null,
       created_at: book.created_at,
       updated_at: book.updated_at,
     })
@@ -75,7 +78,6 @@ describe("BookPropertiesDialog integration", () => {
       book_id: pdfBook.id,
       book_type: "PDF",
       file_size: 2_097_152,
-      page_count: 320,
       created_at: pdfBook.created_at,
       updated_at: pdfBook.updated_at,
     })
@@ -275,20 +277,20 @@ describe("BookPropertiesDialog integration", () => {
       ).toBeInTheDocument()
     })
 
-    // Title stays on its separate command; all editable metadata is sent together.
+    // Title stays on its separate command; only dirty metadata fields are sent in patch.
     expect(tauriTestHost.invokeCalls("book_rename").map((c) => c.args)).toEqual(
-      [{ id: book.id, title: "Twelve Kingdoms Revised" }]
+      [{ commandId: expect.any(String), id: book.id, title: "Twelve Kingdoms Revised" }]
     )
     expect(tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)).toEqual([
       {
+        commandId: expect.any(String),
         id: book.id,
-        metadata: {
+        patch: {
           subtitle: "Sea of Wind",
           authors: ["Fuyumi Ono", "Natsumi"],
-          publisher: "",
+          publisher: null,
           published_date: "2025-12-01",
           language: "ja",
-          description: "Classic fantasy epic",
           identifier: "9780306406157",
         },
       },
@@ -326,15 +328,13 @@ describe("BookPropertiesDialog integration", () => {
     })
     expect(tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)).toEqual([
       {
+        commandId: expect.any(String),
         id: book.id,
-        metadata: {
-          subtitle: "",
+        patch: {
+          subtitle: null,
           authors: [],
-          publisher: "",
-          published_date: "",
-          language: "",
-          description: "Classic fantasy epic",
-          identifier: "9780306406157",
+          published_date: null,
+          language: null,
         },
       },
     ])
@@ -431,7 +431,7 @@ describe("BookPropertiesDialog integration", () => {
 
     let failIdentifier = true
     const originalMetadataEdit = library.bookMetadataEdit
-    library.bookMetadataEdit = async (id, metadata) => {
+    library.bookMetadataEdit = async (id, patch, commandId) => {
       if (failIdentifier) {
         throw library.dispatchCommandError({
           code: 2015,
@@ -439,7 +439,7 @@ describe("BookPropertiesDialog integration", () => {
           itemId: book.id,
         })
       }
-      return originalMetadataEdit(id, metadata)
+      return originalMetadataEdit(id, patch, commandId)
     }
     tauriTestHost.attachLibrary(library)
 
@@ -474,7 +474,7 @@ describe("BookPropertiesDialog integration", () => {
       expect(tauriTestHost.invokeCalls("book_metadata_edit")).toHaveLength(1)
     })
     expect(tauriTestHost.invokeCalls("book_rename").map((c) => c.args)).toEqual(
-      [{ id: book.id, title: "Renamed Title" }]
+      [{ commandId: expect.any(String), id: book.id, title: "Renamed Title" }]
     )
     expect(await screen.findByText("Invalid book identifier.")).toBeInTheDocument()
     expect(
@@ -509,14 +509,12 @@ describe("BookPropertiesDialog integration", () => {
       tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)
     ).toEqual([
       {
+        commandId: expect.any(String),
         id: book.id,
-        metadata: {
+        patch: {
           subtitle: "Part I",
           authors: ["Alice"],
           publisher: "Shiro Press",
-          published_date: "",
-          language: "",
-          description: "",
           identifier: "9780306406157",
         },
       },
@@ -626,7 +624,7 @@ describe("BookPropertiesDialog integration", () => {
     expect(within(dialog).getByLabelText("Language")).toHaveValue("tlh")
     expect(within(dialog).getByRole("button", { name: "Save" })).toBeDisabled()
 
-    // Editing publisher sends the full form and preserves partial dates and unmatched languages.
+    // Editing publisher sends only the dirty publisher field in patch and preserves partial dates and unmatched languages.
     await user.type(within(dialog).getByLabelText("Publisher"), "Press")
     tauriTestHost.clearInvokeCalls()
     await user.click(within(dialog).getByRole("button", { name: "Save" }))
@@ -637,15 +635,10 @@ describe("BookPropertiesDialog integration", () => {
     })
     expect(tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)).toEqual([
       {
+        commandId: expect.any(String),
         id: book.id,
-        metadata: {
-          subtitle: "",
-          authors: [],
+        patch: {
           publisher: "Press",
-          published_date: "2024-05",
-          language: "tlh",
-          description: "",
-          identifier: "",
         },
       },
     ])
@@ -668,15 +661,10 @@ describe("BookPropertiesDialog integration", () => {
     })
     expect(tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)).toEqual([
       {
+        commandId: expect.any(String),
         id: book.id,
-        metadata: {
-          subtitle: "",
-          authors: [],
-          publisher: "Press",
+        patch: {
           published_date: "2023",
-          language: "tlh",
-          description: "",
-          identifier: "",
         },
       },
     ])
@@ -692,15 +680,10 @@ describe("BookPropertiesDialog integration", () => {
     })
     expect(tauriTestHost.invokeCalls("book_metadata_edit").map((c) => c.args)).toEqual([
       {
+        commandId: expect.any(String),
         id: book.id,
-        metadata: {
-          subtitle: "",
-          authors: [],
-          publisher: "Press",
-          published_date: "",
-          language: "tlh",
-          description: "",
-          identifier: "",
+        patch: {
+          published_date: null,
         },
       },
     ])
@@ -712,7 +695,7 @@ describe("BookPropertiesDialog integration", () => {
       id: "t-author",
       name: "Author",
       color: "#a4bd69",
-      value_type: "text",
+      value_rule: { kind: "free_text" },
     })
     const dune = makeBook({ id: "b-dune", title: "Dune" })
     const tea = makeBook({ id: "b-tea", title: "The Book of Tea" })
@@ -886,7 +869,7 @@ describe("BookPropertiesDialog integration", () => {
     ).toBeInTheDocument()
 
     await act(async () => {
-      await library.booksArchive([activeThenArchived.id])
+      await library.booksArchive([activeThenArchived.id], createCommandId())
     })
 
     await waitFor(() => {
@@ -914,7 +897,7 @@ describe("BookPropertiesDialog integration", () => {
     await user.type(within(dialog).getByLabelText("Publisher"), "Archive Press")
 
     library.bookMetadataEdit = async () => {
-      await library.booksArchive([archivedOnSave.id])
+      await library.booksArchive([archivedOnSave.id], createCommandId())
       throw library.dispatchCommandError({
         code: 2009,
         key: "library.book.already_archived",
@@ -1034,5 +1017,61 @@ describe("BookPropertiesDialog integration", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     })
+  })
+
+  it("submits minimal DirtyBookMetadataPatch with commandId and displays top-level Book.page_count", async () => {
+    const book = makeBook({ id: "b-dirty-patch", title: "Patch Target", book_type: "PDF", page_count: 256 })
+    const meta = makeBookMetadata({
+      book_id: book.id,
+      subtitle: "Existing Subtitle",
+      authors: ["Existing Author"],
+      publisher: "Old Press",
+      published_date: "2020-01-01",
+      language: "en",
+      description: "Untouched description",
+      identifier: "9780306406157",
+      book_type: "PDF",
+    })
+    const library = new FakeLibrary().seedBooks([book]).seedMetadata([meta])
+    const receivedPatches: { readonly id: string; readonly patch: DirtyBookMetadataPatch; readonly commandId: string | undefined }[] = []
+    const originalMetadataEdit = library.bookMetadataEdit
+    library.bookMetadataEdit = async (id, patch, commandId) => {
+      receivedPatches.push({ id, patch, commandId })
+      return originalMetadataEdit(id, patch, commandId)
+    }
+    tauriTestHost.attachLibrary(library)
+
+    const { user } = renderWithProviders(<BookshelfHarness />)
+    const card = (await screen.findByRole("heading", { name: "Patch Target" })).closest("li")!
+    fireEvent.contextMenu(card)
+    await user.click(await screen.findByRole("menuitem", { name: "Properties" }))
+
+    const dialog = await screen.findByRole("dialog", { name: "Book Details" })
+    expect(within(dialog.querySelector("dl")!).getByText("Pages").nextElementSibling).toHaveTextContent("256")
+
+    await user.click(within(dialog).getByRole("button", { name: "Edit" }))
+    const publisherInput = within(dialog).getByLabelText("Publisher")
+    await user.clear(publisherInput)
+    await user.type(publisherInput, "New Press")
+    tauriTestHost.clearInvokeCalls()
+    await user.click(within(dialog).getByRole("button", { name: "Save" }))
+    await waitFor(() => expect(screen.getByRole("dialog", { name: "Book Details" })).toBeInTheDocument())
+
+    expect(tauriTestHost.invokeCalls("book_rename")).toHaveLength(0)
+    expect(receivedPatches).toHaveLength(1)
+    const delivered = receivedPatches[0]!
+    expect(delivered.id).toBe(book.id)
+    expect(delivered.patch).toEqual({ publisher: "New Press" })
+    expect(Object.keys(delivered.patch)).toEqual(["publisher"])
+    expect("authors" in delivered.patch).toBe(false)
+    expect("subtitle" in delivered.patch).toBe(false)
+    expect(delivered.commandId).toBeTruthy()
+    expect(library.hasAppliedCommandId(delivered.commandId!)).toBe(true)
+
+    const persisted = library.getBookMetadata(book.id)
+    expect(persisted?.publisher).toBe("New Press")
+    expect(persisted?.subtitle).toBe("Existing Subtitle")
+    expect(persisted?.authors).toEqual(["Existing Author"])
+    expect(persisted?.description).toBe("Untouched description")
   })
 })
