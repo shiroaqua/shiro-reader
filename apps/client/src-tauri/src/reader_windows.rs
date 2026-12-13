@@ -4,10 +4,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use shiro_core::{
-    application::library::book::dto::NavigationLocatorDto,
-    domain::library::book::value_objects::BookType,
-};
+use crate::dto::compat::{BookType, NavigationLocatorDto};
 use shiro_error_catalog::{CommandErrorPayload, ErrorCode};
 use tauri::{AppHandle, Emitter};
 #[cfg(desktop)]
@@ -2156,7 +2153,7 @@ impl ReaderWindowCoordinator {
 mod tests {
     use std::collections::HashMap;
 
-    use shiro_core::application::library::book::dto::{EpubNavTargetDto, NavigationLocatorDto};
+    use crate::dto::compat::{EpubNavTargetDto, NavigationLocatorDto};
 
     use crate::epub_reader::EpubSessionId;
 

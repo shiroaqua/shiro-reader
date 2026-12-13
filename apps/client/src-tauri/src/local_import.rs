@@ -10,17 +10,6 @@ use std::{
     task::{Context, Poll},
 };
 
-use shiro_core::{
-    application::library::{
-        book::{commands::BookCommand, file::errors::BookFileApplicationError},
-        errors::LibraryApplicationError,
-        ports::InvalidationSink,
-    },
-    infrastructure::{
-        library_runtime::LocalLibrary,
-        storage::book_file_storage::{detect_book_type, extract_book_file_metadata_title},
-    },
-};
 use shiro_error_catalog::ErrorCode;
 use tokio::{
     fs::File,
@@ -29,7 +18,15 @@ use tokio::{
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use uuid::Uuid;
 
-use crate::library_scheduler::ClientLocalLibrary;
+#[cfg(test)]
+use crate::dto::compat::GetBookFileDescriptorQuery;
+use crate::{
+    dto::compat::{
+        BookCommand, BookTitle, LocalLibrary, Phase1BridgeError, detect_book_type,
+        extract_book_file_metadata_title,
+    },
+    library_scheduler::ClientLocalLibrary,
+};
 
 pub(crate) const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -59,9 +56,7 @@ impl ImportTarget {
     pub(crate) async fn probe_file(&self, hash: &str) -> Result<FileProbeStatus, ErrorCode> {
         match self.0.book_file_service().probe_book_file(hash) {
             Ok(_) => Ok(FileProbeStatus::Exists),
-            Err(LibraryApplicationError::BookFile(BookFileApplicationError::NotFound)) => {
-                Ok(FileProbeStatus::Missing)
-            }
+            Err(Phase1BridgeError::BookFileNotFound) => Ok(FileProbeStatus::Missing),
             Err(err) => Err(ErrorCode::from(&err)),
         }
     }
@@ -90,10 +85,7 @@ impl ImportTarget {
             .upload_book_file(hash.to_owned(), size, reader)
             .await
         {
-            Ok(())
-            | Err(LibraryApplicationError::BookFile(BookFileApplicationError::AlreadyExists)) => {
-                Ok(())
-            }
+            Ok(()) | Err(Phase1BridgeError::BookFileAlreadyExists) => Ok(()),
             Err(_) if cancelled_flag.load(Ordering::Relaxed) || cancel.is_cancelled() => {
                 Err(ErrorCode::ImportCancelled)
             }
@@ -262,7 +254,6 @@ pub(crate) fn sanitize_embedded_book_title(raw: &str) -> Option<String> {
     if normalized.ends_with(' ') {
         normalized.pop();
     }
-    use shiro_core::domain::library::book::value_objects::BookTitle;
     BookTitle::parse(normalized).ok().map(BookTitle::into_inner)
 }
 
@@ -385,8 +376,8 @@ where
     })
 }
 
-pub async fn import_reader_into_local<R, S>(
-    library: &LocalLibrary<S>,
+pub async fn import_reader_into_local<R>(
+    library: &LocalLibrary,
     file_name: &str,
     reader: R,
     cancel: Option<&CancellationToken>,
@@ -394,7 +385,6 @@ pub async fn import_reader_into_local<R, S>(
 ) -> Result<ImportedBookInfo, ErrorCode>
 where
     R: AsyncRead + Unpin + Send,
-    S: InvalidationSink,
 {
     let uncancelled = CancellationToken::new();
     let cancel = cancel.unwrap_or(&uncancelled);
@@ -422,7 +412,7 @@ where
         {
             Ok(())
             // Expected dedup race: another concurrent import already stored the exact hash.
-            | Err(LibraryApplicationError::BookFile(BookFileApplicationError::AlreadyExists)) => {}
+            | Err(Phase1BridgeError::BookFileAlreadyExists) => {}
             Err(err) => return Err(ErrorCode::from(&err)),
         }
     }
@@ -488,11 +478,7 @@ mod tests {
         assert_eq!(created.title, "MultiChunkLocalBook");
         let desc = library
             .book_query_service()
-            .get_book_file_descriptor(
-                shiro_core::application::library::book::queries::GetBookFileDescriptorQuery {
-                    id: created.id,
-                },
-            )
+            .get_book_file_descriptor(GetBookFileDescriptorQuery { id: created.id })
             .await
             .unwrap();
         assert_eq!(desc.book_type.as_str(), "PDF");

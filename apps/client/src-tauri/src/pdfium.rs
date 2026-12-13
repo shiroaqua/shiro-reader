@@ -108,14 +108,14 @@ pub fn resolve_desktop_candidates(
     #[cfg(all(target_os = "windows", any(debug_assertions, test)))]
     {
         let staging = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../apps/client/src-tauri/staging/windows-x64/native/pdfium.dll");
+            .join("staging/windows-x64/native/pdfium.dll");
         candidates.push(("dev_staging", staging));
     }
 
     #[cfg(all(target_os = "linux", any(debug_assertions, test)))]
     {
         let staging = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../apps/client/src-tauri/staging/linux-x64/native/libpdfium.so");
+            .join("staging/linux-x64/native/libpdfium.so");
         candidates.push(("dev_staging", staging));
     }
 
@@ -151,5 +151,24 @@ mod tests {
         let candidates = resolve_desktop_candidates(Some(Path::new("/app/resources")), Some("   "));
         assert_eq!(candidates[0].0, "bundled_resource_dir");
         assert!(candidates[0].1.starts_with("/app/resources/native"));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn desktop_candidates_resolve_dev_staging_relative_to_client_manifest() {
+        let candidates = resolve_desktop_candidates(None, None);
+        let staging = candidates
+            .iter()
+            .find(|(strategy, _)| *strategy == "dev_staging")
+            .map(|(_, path)| path);
+
+        #[cfg(target_os = "linux")]
+        let expected = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("staging/linux-x64/native/libpdfium.so");
+        #[cfg(target_os = "windows")]
+        let expected = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("staging/windows-x64/native/pdfium.dll");
+
+        assert_eq!(staging, Some(&expected));
     }
 }

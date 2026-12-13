@@ -2,23 +2,11 @@ mod support;
 
 use std::{io::Cursor, sync::Arc, time::Duration};
 
-use shiro_core::{
-    application::library::{
-        book::{
-            commands::BookCommand,
-            dto::{
-                ArchivedItemDto, BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto,
-                HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
-            },
-        },
-        group::commands::GroupCommand,
-        tag::commands::TagCommand,
-    },
-    domain::library::{
-        book::value_objects::BookId,
-        tag::value_objects::TagUndefineStrategy,
-    },
-    infrastructure::{db::pool::checkpoint_library_wal, library_runtime::LocalLibrary},
+use shiro_reader_client_lib::dto::compat::{
+    ArchivedItemDto, BookCommand, BookId, BookmarkLocatorDto, EpubPointTargetDto,
+    EpubRangeTargetDto, GroupCommand, HighlightAppearanceDto, HighlightLocatorDto,
+    HighlightStyleDto, LocalLibrary, TagCommand, TagUndefineStrategy,
+    checkpoint_library_wal,
 };
 use shiro_reader_client_lib::library_scheduler::{
     ClientLocalLibrary, LibraryRegion, LibrarySchedulerHandle, SharedWireFrame, WireDiffUpserts,

@@ -1,18 +1,16 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize, Serializer};
-use shiro_core::{
-    application::library::{
-        book::dto::{ArchivedItemDto, BookDetailDto, BookSummaryDto, BookmarkOutput, HighlightOutput},
-        group::dto::GroupTreeNodeOutput,
-        tag::dto::BookTagIndexEntryDto,
-    },
-    domain::library::book::value_objects::BookId,
-};
 use shiro_error_catalog::ErrorCode;
 use uuid::Uuid;
 
-use crate::dto::TagTreeNodeDto;
+use crate::dto::{
+    TagTreeNodeDto,
+    compat::{
+        ArchivedItemDto, BookDetailDto, BookId, BookSummaryDto, BookTagIndexEntryDto,
+        BookmarkOutput, GroupTreeNodeOutput, HighlightOutput,
+    },
+};
 
 /// Strongly-typed library subscription region.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -214,17 +212,15 @@ pub struct SchedulerDiagnostics {
 
 #[cfg(test)]
 mod tests {
-    use shiro_core::application::library::{
-        book::dto::{
-            ArchivedBookDto, BookMetadataOutput, BookmarkLocatorDto, EpubPointTargetDto,
-            EpubRangeTargetDto, HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
-        },
-        group::dto::{ArchivedGroupDto, GroupOutput},
-        tag::dto::{BookTagOutput, TagDefinitionOutput, TagTreeNodeOutput},
-    };
     use uuid::Uuid;
 
     use super::*;
+    use crate::dto::compat::{
+        ArchivedBookDto, ArchivedGroupDto, BookMetadataOutput, BookTagOutput,
+        BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto, GroupOutput,
+        HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
+        TagDefinitionOutput, TagTreeNodeOutput,
+    };
     use crate::tag_value::TagValueType;
 
     #[test]

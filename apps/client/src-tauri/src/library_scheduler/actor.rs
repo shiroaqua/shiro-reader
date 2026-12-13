@@ -7,26 +7,16 @@ use std::{
 };
 
 use pdfium_render::prelude::Pdfium;
-use shiro_core::{
-    application::library::{
-        book::service::BookQueryService,
-        group::service::GroupQueryService,
-        ports::{BookFileStore, InvalidationSink, LibraryInvalidation},
-        tag::service::TagQueryService,
-    },
-    domain::library::book::value_objects::BookId,
-    infrastructure::{
-        library_runtime::LocalLibrary,
-        storage::book_file_storage::LocalBookFileStorage,
-    },
-};
 use tokio::{
     sync::{mpsc, oneshot},
     time::Instant,
 };
 
 use crate::{
-    dto::TagTreeNodeDto,
+    dto::{
+        TagTreeNodeDto,
+        compat::{BookId, LibraryInvalidation, Phase1BridgeError},
+    },
     library_scheduler::{
         cache::{KeyedCollectionCache, KeyedItem, RegionCacheStore, SnapshotRegionCache},
         protocol::{
@@ -39,41 +29,41 @@ use crate::{
 /// Default micro-batch coalescing window for dirty region invalidations (`15ms`).
 pub const DEFAULT_COALESCE_WINDOW: Duration = Duration::from_millis(15);
 
-/// Cloneable static [`InvalidationSink`] forwarding post-commit notifications
+const INVALIDATION_CHANNEL_CAPACITY: usize = 256;
+
+/// Cloneable bounded sender forwarding post-commit notifications
 /// to the client-side [`LibrarySchedulerActor`].
 #[derive(Debug, Clone)]
 pub struct LibraryInvalidationSender {
-    tx: mpsc::UnboundedSender<LibraryInvalidation>,
+    tx: mpsc::Sender<LibraryInvalidation>,
 }
 
 impl LibraryInvalidationSender {
-    pub fn channel() -> (Self, mpsc::UnboundedReceiver<LibraryInvalidation>) {
-        let (tx, rx) = mpsc::unbounded_channel();
+    pub fn channel() -> (Self, mpsc::Receiver<LibraryInvalidation>) {
+        let (tx, rx) = mpsc::channel(INVALIDATION_CHANNEL_CAPACITY);
         (Self { tx }, rx)
     }
-}
 
-impl InvalidationSink for LibraryInvalidationSender {
     #[inline]
-    fn invalidate(&self, invalidation: LibraryInvalidation) {
-        let _ = self.tx.send(invalidation);
+    pub fn send_invalidation(&self, invalidation: LibraryInvalidation) {
+        let _ = self.tx.try_send(invalidation);
     }
 }
 
 /// Read-side query services and invalidation stream attached to [`LibrarySchedulerActor`].
-pub struct AttachedLibrary<F = LocalBookFileStorage> {
-    book_queries: BookQueryService<F>,
-    group_queries: GroupQueryService,
-    tag_queries: TagQueryService,
-    invalidation_rx: Option<mpsc::UnboundedReceiver<LibraryInvalidation>>,
+pub struct AttachedLibrary {
+    book_queries: stub_engine::StubBookQueryService,
+    group_queries: stub_engine::StubGroupQueryService,
+    tag_queries: stub_engine::StubTagQueryService,
+    invalidation_rx: Option<mpsc::Receiver<LibraryInvalidation>>,
 }
 
-impl<F> AttachedLibrary<F> {
+impl AttachedLibrary {
     pub fn new(
-        book_queries: BookQueryService<F>,
-        group_queries: GroupQueryService,
-        tag_queries: TagQueryService,
-        invalidation_rx: mpsc::UnboundedReceiver<LibraryInvalidation>,
+        book_queries: stub_engine::StubBookQueryService,
+        group_queries: stub_engine::StubGroupQueryService,
+        tag_queries: stub_engine::StubTagQueryService,
+        invalidation_rx: mpsc::Receiver<LibraryInvalidation>,
     ) -> Self {
         Self {
             book_queries,
@@ -84,17 +74,17 @@ impl<F> AttachedLibrary<F> {
     }
 }
 
-pub type ClientLocalLibrary = LocalLibrary<LibraryInvalidationSender>;
+pub type ClientLocalLibrary = stub_engine::StubLocalLibrary;
 
 /// Opens a local library wired with a fresh [`LibraryInvalidationSender`] and returns the
 /// matching [`AttachedLibrary`] bundle for [`LibrarySchedulerHandle`].
 pub async fn open_client_local_library(
     root_dir: impl Into<PathBuf>,
     pdfium: Option<Arc<Mutex<Pdfium>>>,
-) -> anyhow::Result<(ClientLocalLibrary, AttachedLibrary)> {
-    let (invalidation_tx, invalidation_rx) = LibraryInvalidationSender::channel();
+) -> Result<(ClientLocalLibrary, AttachedLibrary), Phase1BridgeError> {
+    let (_invalidation_tx, invalidation_rx) = LibraryInvalidationSender::channel();
     let library =
-        LocalLibrary::open_with_invalidation_sink(root_dir, pdfium, invalidation_tx).await?;
+        stub_engine::StubLocalLibrary::open_with_invalidation_sender(root_dir, pdfium).await?;
     let attached = AttachedLibrary::new(
         library.book_query_service(),
         library.group_query_service(),
@@ -132,7 +122,7 @@ struct WindowSession {
 
 type BookEvictionHandler = Box<dyn Fn(&[String]) + Send + Sync>;
 
-enum SchedulerCommand<F> {
+enum SchedulerCommand {
     Connect {
         window_label: String,
         sink: FrameSink,
@@ -160,7 +150,7 @@ enum SchedulerCommand<F> {
         ack: oneshot::Sender<()>,
     },
     AttachLibrary {
-        library: AttachedLibrary<F>,
+        library: AttachedLibrary,
         ack: oneshot::Sender<()>,
     },
     DetachLibrary {
@@ -176,11 +166,11 @@ enum SchedulerCommand<F> {
 
 /// Cloneable handle to the single-owner [`LibrarySchedulerActor`].
 #[derive(Clone, Debug)]
-pub struct LibrarySchedulerHandle<F = LocalBookFileStorage> {
-    cmd_tx: mpsc::UnboundedSender<SchedulerCommand<F>>,
+pub struct LibrarySchedulerHandle {
+    cmd_tx: mpsc::UnboundedSender<SchedulerCommand>,
 }
 
-impl LibrarySchedulerHandle<LocalBookFileStorage> {
+impl LibrarySchedulerHandle {
     pub fn new(initial_library: Option<AttachedLibrary>) -> Self {
         Self::with_coalesce_window(initial_library, DEFAULT_COALESCE_WINDOW)
     }
@@ -193,12 +183,9 @@ impl LibrarySchedulerHandle<LocalBookFileStorage> {
     }
 }
 
-impl<F> LibrarySchedulerHandle<F>
-where
-    F: BookFileStore + Send + Sync + 'static,
-{
+impl LibrarySchedulerHandle {
     pub fn spawn_generic(
-        initial_library: Option<AttachedLibrary<F>>,
+        initial_library: Option<AttachedLibrary>,
         coalesce_window: Duration,
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -303,7 +290,7 @@ where
 
     /// Attaches a ready library's query services and replays initial snapshots for all active
     /// window subscriptions.
-    pub async fn attach_library(&self, library: AttachedLibrary<F>) {
+    pub async fn attach_library(&self, library: AttachedLibrary) {
         let (ack_tx, ack_rx) = oneshot::channel();
         if self
             .cmd_tx
@@ -393,9 +380,9 @@ where
 ///
 /// Exclusively owns window sessions, monomorphized region caches, dirty-region coalescing
 /// state, and attached read-side query services by value via `&mut self` without any locks.
-struct LibrarySchedulerActor<F> {
-    cmd_rx: mpsc::UnboundedReceiver<SchedulerCommand<F>>,
-    attached: Option<AttachedLibrary<F>>,
+struct LibrarySchedulerActor {
+    cmd_rx: mpsc::UnboundedReceiver<SchedulerCommand>,
+    attached: Option<AttachedLibrary>,
     sessions: HashMap<String, WindowSession>,
     region_subscribers: HashMap<LibraryRegion, HashSet<String>>,
     caches: RegionCacheStore,
@@ -406,13 +393,10 @@ struct LibrarySchedulerActor<F> {
     book_eviction_handlers: Vec<BookEvictionHandler>,
 }
 
-impl<F> LibrarySchedulerActor<F>
-where
-    F: BookFileStore + Send + Sync + 'static,
-{
+impl LibrarySchedulerActor {
     fn new(
-        cmd_rx: mpsc::UnboundedReceiver<SchedulerCommand<F>>,
-        initial_library: Option<AttachedLibrary<F>>,
+        cmd_rx: mpsc::UnboundedReceiver<SchedulerCommand>,
+        initial_library: Option<AttachedLibrary>,
         coalesce_window: Duration,
     ) -> Self {
         Self {
@@ -467,7 +451,7 @@ where
         }
     }
 
-    async fn handle_command(&mut self, command: SchedulerCommand<F>) -> ControlFlow<()> {
+    async fn handle_command(&mut self, command: SchedulerCommand) -> ControlFlow<()> {
         match command {
             SchedulerCommand::Connect {
                 window_label,
@@ -578,7 +562,7 @@ where
         }
     }
 
-    async fn handle_attach_library(&mut self, library: AttachedLibrary<F>) {
+    async fn handle_attach_library(&mut self, library: AttachedLibrary) {
         self.prune_closed_sessions();
         self.attached = None;
         self.caches.clear();
@@ -1406,7 +1390,7 @@ fn build_snapshot_flush_frames<T: Clone + PartialEq>(
     (update, requester)
 }
 
-async fn recv_invalidation<F>(attached: &mut Option<AttachedLibrary<F>>) -> LibraryInvalidation {
+async fn recv_invalidation(attached: &mut Option<AttachedLibrary>) -> LibraryInvalidation {
     let Some(lib) = attached.as_mut() else {
         return std::future::pending().await;
     };
@@ -1419,5 +1403,251 @@ async fn recv_invalidation<F>(attached: &mut Option<AttachedLibrary<F>>) -> Libr
             lib.invalidation_rx = None;
             std::future::pending().await
         }
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) mod stub_engine {
+    use std::{
+        path::{Path, PathBuf},
+        sync::{Arc, Mutex},
+    };
+
+    use bytes::Bytes;
+    use pdfium_render::prelude::Pdfium;
+    use tokio::io::AsyncRead;
+
+    use crate::dto::{
+        stub_domain_cmds::{
+            BookCommand, BookFileDescriptor, BookId, BookType, CoverByteStream, GetBookCoverQuery,
+            GetBookFileDescriptorQuery, GetBookNavigationQuery, GroupCommand, Phase1BridgeError,
+            TagCommand,
+        },
+        stub_dtos::{
+            ArchivedItemDto, BookDetailDto, BookNavigationOutput, BookSummaryDto,
+            BookTagIndexEntryDto, BookmarkOutput, GroupTreeNodeOutput, HighlightOutput,
+            TagTreeNodeOutput,
+        },
+    };
+
+    #[derive(Debug, Default)]
+    pub struct StubBookFileService;
+
+    impl StubBookFileService {
+        pub fn probe_book_file(&self, _hash: &str) -> Result<blake3::Hash, Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+
+        pub fn parse_existing_hash(&self, _hash: &str) -> Result<blake3::Hash, Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+
+        pub fn has_book_file(&self, _hash: &blake3::Hash) -> bool {
+            false
+        }
+
+        pub async fn upload_book_file<R>(
+            &self,
+            _hash: String,
+            _declared_size: u64,
+            _reader: R,
+        ) -> Result<(), Phase1BridgeError>
+        where
+            R: AsyncRead + Unpin + Send,
+        {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+
+        pub async fn read_book_file_exact_at(
+            &self,
+            _hash: &blake3::Hash,
+            _offset: u64,
+            _len: usize,
+        ) -> Result<Bytes, Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct StubBookCommandService;
+
+    impl StubBookCommandService {
+        pub async fn execute(&self, _cmd: BookCommand) -> Result<(), Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct StubGroupCommandService;
+
+    impl StubGroupCommandService {
+        pub async fn execute(&self, _cmd: GroupCommand) -> Result<(), Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct StubTagCommandService;
+
+    impl StubTagCommandService {
+        pub async fn execute(&self, _cmd: TagCommand) -> Result<(), Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct StubBookQueryService;
+
+    impl StubBookQueryService {
+        pub async fn project_bookshelf(&self) -> Result<Vec<BookSummaryDto>, Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+
+        pub async fn project_archived_items(
+            &self,
+        ) -> Result<Vec<ArchivedItemDto>, Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+
+        pub async fn project_book_detail(
+            &self,
+            _id: BookId,
+        ) -> Result<Option<BookDetailDto>, Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+
+        pub async fn project_book_bookmarks(
+            &self,
+            _id: BookId,
+        ) -> Result<Vec<BookmarkOutput>, Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+
+        pub async fn project_book_highlights(
+            &self,
+            _id: BookId,
+        ) -> Result<Vec<HighlightOutput>, Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+
+        pub async fn get_book_navigation(
+            &self,
+            _q: GetBookNavigationQuery,
+        ) -> Result<BookNavigationOutput, Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+
+        pub async fn get_book_file_descriptor(
+            &self,
+            _q: GetBookFileDescriptorQuery,
+        ) -> Result<BookFileDescriptor, Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+
+        pub async fn get_cover(
+            &self,
+            _q: GetBookCoverQuery,
+        ) -> Result<(CoverByteStream, String), Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct StubGroupQueryService;
+
+    impl StubGroupQueryService {
+        pub async fn project_group_tree(
+            &self,
+        ) -> Result<Vec<GroupTreeNodeOutput>, Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct StubTagQueryService;
+
+    impl StubTagQueryService {
+        pub async fn project_tag_tree(&self) -> Result<Vec<TagTreeNodeOutput>, Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+
+        pub async fn project_bookshelf_tag_index(
+            &self,
+        ) -> Result<Vec<BookTagIndexEntryDto>, Phase1BridgeError> {
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+    }
+
+    #[derive(Debug)]
+    pub struct StubLocalLibrary {
+        root_dir: PathBuf,
+        db_path: PathBuf,
+        book_files: Arc<StubBookFileService>,
+    }
+
+    impl StubLocalLibrary {
+        pub async fn open(
+            root_dir: impl Into<PathBuf>,
+            _pdfium: Option<Arc<Mutex<Pdfium>>>,
+        ) -> Result<Self, Phase1BridgeError> {
+            let _ = root_dir.into();
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+
+        pub async fn open_with_invalidation_sender(
+            root_dir: impl Into<PathBuf>,
+            _pdfium: Option<Arc<Mutex<Pdfium>>>,
+        ) -> Result<Self, Phase1BridgeError> {
+            let _ = root_dir.into();
+            Err(Phase1BridgeError::RuntimeNotReady)
+        }
+
+        pub fn root_dir(&self) -> &Path {
+            &self.root_dir
+        }
+
+        pub fn db_path(&self) -> &Path {
+            &self.db_path
+        }
+
+        pub fn book_file_service(&self) -> &Arc<StubBookFileService> {
+            &self.book_files
+        }
+
+        pub fn book_command_service(&self) -> StubBookCommandService {
+            StubBookCommandService
+        }
+
+        pub fn group_command_service(&self) -> StubGroupCommandService {
+            StubGroupCommandService
+        }
+
+        pub fn tag_command_service(&self) -> StubTagCommandService {
+            StubTagCommandService
+        }
+
+        pub fn book_query_service(&self) -> StubBookQueryService {
+            StubBookQueryService
+        }
+
+        pub fn group_query_service(&self) -> StubGroupQueryService {
+            StubGroupQueryService
+        }
+
+        pub fn tag_query_service(&self) -> StubTagQueryService {
+            StubTagQueryService
+        }
+    }
+
+    pub async fn stub_checkpoint_library_wal(_db_path: &Path) -> Result<(), Phase1BridgeError> {
+        Ok(())
+    }
+
+    pub fn stub_detect_book_type(_file: &mut std::fs::File) -> Result<BookType, Phase1BridgeError> {
+        Err(Phase1BridgeError::UnsupportedBookFile)
+    }
+
+    pub fn stub_extract_book_file_metadata_title(_file: &mut std::fs::File) -> Option<String> {
+        None
     }
 }

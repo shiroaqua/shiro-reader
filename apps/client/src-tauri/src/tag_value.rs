@@ -95,10 +95,34 @@ impl TagValueType {
     }
 }
 
+/// Phase 1 transitional ADT mirroring `shiro_domain::TagValueRule` (`VETO-1.1`).
+/// Eliminates illegal `(allows_value = false, value_regex = Some(_))` states at compile time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagValueRuleStub {
+    FlagOnly,
+    FreeText,
+    RegexConstrained(String),
+}
+
+impl TagValueRuleStub {
+    pub fn try_from_parts(
+        allows_value: bool,
+        value_regex: Option<String>,
+    ) -> Result<Self, &'static str> {
+        match (allows_value, value_regex) {
+            (false, None) => Ok(Self::FlagOnly),
+            (false, Some(_)) => Err("flag-only tag cannot carry a value regex"),
+            (true, None) => Ok(Self::FreeText),
+            (true, Some(pattern)) if pattern.trim().is_empty() => {
+                Err("regex-constrained tag pattern must not be empty")
+            }
+            (true, Some(pattern)) => Ok(Self::RegexConstrained(pattern)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use shiro_core::domain::library::tag::value_objects::TagValueRule;
-
     use super::*;
 
     const ALL_TYPES: [TagValueType; 9] = [
@@ -180,10 +204,14 @@ mod tests {
         for value_type in ALL_TYPES {
             let (allows_value, value_regex) = value_type.to_value_rule();
             assert!(
-                TagValueRule::new(allows_value, value_regex).is_ok(),
-                "preset {value_type:?} must construct a domain TagValueRule"
+                TagValueRuleStub::try_from_parts(allows_value, value_regex).is_ok(),
+                "preset {value_type:?} must construct a domain TagValueRuleStub"
             );
         }
+        assert!(
+            TagValueRuleStub::try_from_parts(false, Some("^[0-9]+$".to_owned())).is_err(),
+            "flag-only rule with regex must be rejected"
+        );
     }
 
     #[test]

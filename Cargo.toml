@@ -1,8 +1,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/entity-derive",
-    "crates/core",
     "crates/error-catalog",
     "apps/client/src-tauri",
 ]
@@ -20,7 +18,6 @@ blake3 = "1.8.9"
 bytes = "1.12.2"
 dashmap = "6.2.1"
 derive_more = { version = "2.1.1", features = ["as_ref", "deref", "display", "from", "into"] }
-entity-derive = { path = "crates/entity-derive" }
 flate2 = "1.1.11"
 fontdb = "0.24.0"
 futures-util = "0.3.34"

@@ -3,11 +3,11 @@ mod support;
 use std::{fs, io::Cursor, sync::Arc};
 
 use futures_util::TryStreamExt;
-use shiro_core::application::library::book::dto::{
+use shiro_error_catalog::{AppLocale, ErrorCode};
+use shiro_reader_client_lib::dto::compat::{
     ArchivedItemDto, BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto,
     HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
 };
-use shiro_error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{
     config::{AppTheme, ConfigStore},
     dto::{StartupPhase, UpdateSettingsRequest},

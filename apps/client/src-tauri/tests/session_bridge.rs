@@ -2,15 +2,10 @@ mod support;
 
 use std::{fs, io::Cursor, sync::Arc, time::Duration};
 
-use shiro_core::{
-    application::library::book::{
-        commands::BookCommand,
-        dto::{
-            BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto, HighlightAppearanceDto,
-            HighlightLocatorDto, HighlightStyleDto,
-        },
-    },
-    infrastructure::{db::pool::checkpoint_library_wal, library_runtime::LocalLibrary},
+use shiro_reader_client_lib::dto::compat::{
+    BookCommand, BookmarkLocatorDto, EpubPointTargetDto, EpubRangeTargetDto,
+    HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto, LocalLibrary,
+    checkpoint_library_wal,
 };
 use shiro_error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{

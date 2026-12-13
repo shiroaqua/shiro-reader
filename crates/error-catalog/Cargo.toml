@@ -5,11 +5,6 @@ edition.workspace = true
 authors.workspace = true
 description = "Single source of truth for ShiroReader error codes and zh/en localized messages"
 
-[features]
-default = []
-application = ["dep:shiro-core"]
-
 [dependencies]
 serde.workspace = true
-shiro-core = { path = "../core", optional = true }
 uuid.workspace = true

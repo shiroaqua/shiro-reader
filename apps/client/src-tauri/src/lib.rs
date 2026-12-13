@@ -8,6 +8,7 @@ mod font_protocol;
 pub mod import_manager;
 pub mod library_scheduler;
 pub mod local_import;
+pub mod pdfium;
 pub mod reader_config;
 pub mod reader_fonts;
 pub mod reader_windows;
@@ -27,7 +28,6 @@ use std::{
     sync::Arc,
 };
 
-use shiro_core::infrastructure::pdfium::load_bundled_pdfium;
 use shiro_error_catalog::{AppLocale, ErrorCode, ErrorEventPayload};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use tauri_plugin_dialog::FilePath;
@@ -37,6 +37,7 @@ use crate::{
     dto::{BootstrapStateDto, ImportPanelSnapshotDto, StartupPhase},
     error_sink::ErrorSink,
     import_manager::{ImportSourceLocator, ImportSourceOpener, OpenImportSourceFuture},
+    pdfium::load_bundled_pdfium,
     runtime::ClientRuntime,
 };
 

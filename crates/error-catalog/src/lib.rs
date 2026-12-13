@@ -1,6 +1,4 @@
 pub mod catalog;
-#[cfg(feature = "application")]
-pub mod mapping;
 
 use std::collections::VecDeque;
 
@@ -8,6 +6,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub use catalog::{CatalogEntry, ErrorCode};
+
+/// Implemented by structured `thiserror` error enums in L1~L6 crates to map
+/// domain/infrastructure failures losslessly onto the L0 error catalog.
+pub trait CatalogMappedError: std::error::Error {
+    fn error_code(&self) -> ErrorCode;
+}
 
 /// Supported application UI & error-message locales.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

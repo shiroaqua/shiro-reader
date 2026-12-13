@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use blake3::Hash;
 use bytes::Bytes;
-use shiro_core::infrastructure::library_runtime::SqliteBookFileService;
 use shiro_error_catalog::ErrorCode;
+
+use crate::dto::compat::SqliteBookFileService;
 
 /// Immutable random-access byte source backed by local book file storage.
 #[derive(Clone)]

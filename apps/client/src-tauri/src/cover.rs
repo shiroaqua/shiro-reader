@@ -1,5 +1,5 @@
 use futures_util::TryStreamExt;
-use shiro_core::application::library::ports::CoverByteStream;
+use crate::dto::compat::CoverByteStream;
 use shiro_error_catalog::ErrorCode;
 use tauri::http::Response;
 use tracing::warn;

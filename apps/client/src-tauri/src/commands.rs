@@ -1,6 +1,6 @@
 use std::{io, path::PathBuf};
 
-use shiro_core::application::library::book::dto::{
+use crate::dto::compat::{
     BookNavigationOutput, BookmarkLocatorDto, HighlightAppearanceDto, HighlightLocatorDto,
     NavigationLocatorDto,
 };

@@ -14,8 +14,8 @@ use std::{
 };
 
 use pdfium_render::prelude::Pdfium;
-use shiro_core::application::library::book::dto::{BookAnchorDto, PdfDestDto};
 use shiro_error_catalog::AppLocale;
+use shiro_reader_client_lib::dto::compat::{BookAnchorDto, PdfDestDto};
 use shiro_reader_client_lib::{
     config::PlatformCapabilities, cover::handle_cover_request, error_sink::NoopErrorSink,
     local_import::ImportedBookInfo, runtime::ClientRuntime,
@@ -53,7 +53,7 @@ fn load_staged_pdfium(test_name: &str) -> Option<Arc<Mutex<Pdfium>>> {
         );
         return None;
     };
-    let pdfium = shiro_core::infrastructure::pdfium::load_bundled_pdfium(Some(&staging_dir));
+    let pdfium = shiro_reader_client_lib::pdfium::load_bundled_pdfium(Some(&staging_dir));
     assert!(
         pdfium.is_some(),
         "load_bundled_pdfium must succeed for staged dir {}",
@@ -386,7 +386,7 @@ async fn sample_document_pdf_exposes_real_metadata_cover_and_outline() {
     let runtime = &harness.runtime;
     let (book, size) = import_fixture(
         runtime,
-        "crates/core/tests/samples/sample_document.pdf",
+        "apps/client/src-tauri/tests/samples/sample_document.pdf",
         "sample_document.pdf",
     )
     .await;

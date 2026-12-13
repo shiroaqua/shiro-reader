@@ -4,19 +4,14 @@ use std::{
     sync::Arc,
 };
 
-use shiro_core::{
-    application::library::{
-        book::dto::{
-            ArchivedItemDto, BookDetailDto, BookSummaryDto, BookmarkOutput, HighlightOutput,
-        },
-        group::dto::GroupTreeNodeOutput,
-        tag::dto::BookTagIndexEntryDto,
-    },
-    domain::library::book::value_objects::BookId,
-};
-
 use crate::{
-    dto::TagTreeNodeDto,
+    dto::{
+        TagTreeNodeDto,
+        compat::{
+            ArchivedItemDto, BookDetailDto, BookId, BookSummaryDto, BookTagIndexEntryDto,
+            BookmarkOutput, GroupTreeNodeOutput, HighlightOutput,
+        },
+    },
     library_scheduler::protocol::{
         LibraryRegion, SharedWireFrame, WireLibraryRegion, WireLibraryRegionFrame, WireSnapshotData,
     },
@@ -457,10 +452,7 @@ mod tests {
 
     #[test]
     fn archived_item_keyed_collection_cache_disambiguates_book_and_group_with_same_uuid() {
-        use shiro_core::application::library::{
-            book::dto::ArchivedBookDto,
-            group::dto::ArchivedGroupDto,
-        };
+        use crate::dto::compat::{ArchivedBookDto, ArchivedGroupDto};
 
         let shared_uuid = uuid::Uuid::now_v7().to_string();
         let book_item = ArchivedItemDto::Book(ArchivedBookDto {

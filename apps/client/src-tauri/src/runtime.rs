@@ -6,28 +6,18 @@ use std::{
 use bytes::Bytes;
 use pdfium_render::prelude::Pdfium;
 use serde::{Deserialize, Serialize};
-use shiro_core::{
-    application::library::{
-        book::{
-            commands::BookCommand,
-            dto::{
-                BookFileDescriptor, BookNavigationOutput, BookmarkLocatorDto,
-                HighlightAppearanceDto, HighlightLocatorDto,
-            },
-            queries::{GetBookCoverQuery, GetBookFileDescriptorQuery, GetBookNavigationQuery},
-        },
-        group::commands::GroupCommand,
-        ports::CoverByteStream,
-        tag::commands::TagCommand,
-    },
-    domain::library::book::value_objects::{BookId, BookType},
-    infrastructure::db::pool::checkpoint_library_wal,
-};
 use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorCode, PairedClientError};
 use tokio::{io::AsyncRead, sync::Mutex as AsyncMutex};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 use uuid::Uuid;
+
+use crate::dto::compat::{
+    BookCommand, BookFileDescriptor, BookId, BookNavigationOutput, BookType,
+    BookmarkLocatorDto, CoverByteStream, GetBookCoverQuery, GetBookFileDescriptorQuery,
+    GetBookNavigationQuery, GroupCommand, HighlightAppearanceDto, HighlightLocatorDto,
+    TagCommand, checkpoint_library_wal,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1775,7 +1765,7 @@ fn relocalize_diagnostic(diagnostic: &mut StartupDiagnostic, locale: AppLocale) 
     }
 }
 
-fn classify_local_startup_error(err: &anyhow::Error) -> ErrorCode {
+fn classify_local_startup_error(err: &impl std::fmt::Display) -> ErrorCode {
     let text = format!("{err:#}").to_ascii_lowercase();
     if text.contains("corrupted")
         || text.contains("not a valid sqlite")

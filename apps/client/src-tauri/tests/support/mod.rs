@@ -13,13 +13,11 @@ use std::{
 };
 
 use flate2::{Compression, Crc, write::DeflateEncoder};
-use shiro_core::application::library::{
-    book::dto::{
-        ArchivedItemDto, BookDetailDto, BookSummaryDto, BookmarkOutput, HighlightOutput,
-    },
-    group::dto::GroupTreeNodeOutput,
-};
 use shiro_error_catalog::ErrorEventPayload;
+use shiro_reader_client_lib::dto::compat::{
+    ArchivedItemDto, BookDetailDto, BookSummaryDto, BookmarkOutput, GroupTreeNodeOutput,
+    HighlightOutput,
+};
 use shiro_reader_client_lib::{
     config::PlatformCapabilities,
     dto::{BootstrapStateDto, ImportPanelSnapshotDto, TagTreeNodeDto},
@@ -62,7 +60,7 @@ pub fn smoke_pattern_pdf() -> Vec<u8> {
 }
 
 pub fn sample_document_epub() -> Vec<u8> {
-    fixture_bytes("crates/core/tests/samples/sample_document.epub")
+    fixture_bytes("apps/client/src-tauri/tests/samples/sample_document.epub")
 }
 
 pub fn desktop_caps(default_root: PathBuf) -> PlatformCapabilities {
