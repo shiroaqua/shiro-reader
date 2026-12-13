@@ -1,0 +1,14 @@
+[package]
+name = "shiro-sync-kernel"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Isomorphic zero-I/O pure-function sync adjudication kernel for ShiroReader"
+
+[dependencies]
+shiro-domain.workspace = true
+shiro-error-catalog.workspace = true
+shiro-protocol.workspace = true
+
+[lints]
+workspace = true

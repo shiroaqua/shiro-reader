@@ -73,6 +73,32 @@ macro_rules! define_error_catalog {
                 }
             }
         }
+
+        impl serde::Serialize for ErrorCode {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.key())
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for ErrorCode {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct ErrorCodeVisitor;
+
+                impl serde::de::Visitor<'_> for ErrorCodeVisitor {
+                    type Value = ErrorCode;
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("a dotted shiro error catalog key string")
+                    }
+
+                    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        ErrorCode::from_key(v).ok_or_else(|| E::unknown_variant(v, &[]))
+                    }
+                }
+
+                deserializer.deserialize_str(ErrorCodeVisitor)
+            }
+        }
     };
 }
 
@@ -190,7 +216,117 @@ define_error_catalog! {
     ReaderFontTooLarge => (3107, "client.reader.font_too_large", "字体文件体积超过大小限制（最大 64 MiB）。", "The font file exceeds the maximum size limit (64 MiB)."),
     ReaderFontNotFound => (3108, "client.reader.font_not_found", "找不到指定的自定义字体。", "The specified custom font was not found."),
 
+    // Sync adjudication & namespace reservation (4001..4008)
+    ReservedNamePrefix => (4001, "sync.adjudication.reserved_name_prefix", "名称不能以系统保留前缀开头。", "Name cannot start with the reserved system prefix."),
+    AssetNotInCas => (4002, "sync.adjudication.asset_not_in_cas", "书籍容器资源尚未入池或与声明元数据不匹配。", "The book container asset is not present in CAS or does not match declared metadata."),
+    EntityAlreadyExists => (4003, "sync.adjudication.entity_already_exists", "目标实体已存在或曾被永久删除。", "The target entity already exists or was permanently deleted."),
+    EntityNotFound => (4004, "sync.adjudication.entity_not_found", "目标实体不存在。", "The target entity does not exist."),
+    CycleDetected => (4005, "sync.adjudication.cycle_detected", "非法自指或层级环路操作。", "Invalid self-reference or hierarchy cycle detected."),
+    BookPurged => (4006, "sync.adjudication.book_purged", "所属书籍已被永久删除。", "The target book has been permanently purged."),
+    TagDeleted => (4007, "sync.adjudication.tag_deleted", "目标标签已被删除。", "The target tag has been deleted."),
+    TagRuleViolation => (4008, "sync.adjudication.tag_rule_violation", "标签值不符合该标签的值规则。", "The tag value violates the tag's immutable value rule."),
+
+    // Sync protocol, CAS ingestion & storage lifecycle (4101..4109)
+    ClockDriftPaused => (4101, "sync.protocol.clock_drift_paused", "设备时钟偏移超出允许范围，同步上行已暂停。", "Sync push is paused because the device clock drift exceeds the allowed threshold."),
+    TimelineDiverged => (4102, "sync.protocol.timeline_diverged", "同步时间线锚点校验失败，请重新核对书库。", "Sync timeline prefix-chain verification failed."),
+    SubscribeBudgetExceeded => (4103, "sync.protocol.subscribe_budget_exceeded", "未确认在途指令数量超过服务端预算上限。", "Unacknowledged in-flight command count exceeds server subscribe budget."),
+    DeviceFenced => (4104, "sync.protocol.device_fenced", "该设备连接已被更新会话接管。", "This device connection was fenced by a newer session."),
+    CasCorruptBook => (4105, "cas.corrupt_book", "书籍文件结构损坏，未能通过校验。", "The book file structure is corrupted and failed validation."),
+    CasPolicyRejected => (4106, "cas.policy_rejected", "书籍文件触发安全准入限制而被拒收。", "The book file was rejected by CAS ingestion safety policy."),
+    SandboxTimeout => (4107, "cas.sandbox_timeout", "PDF 沙箱解析超时。", "PDF sandbox parsing timed out."),
+    WalCheckpointBusy => (4108, "storage.wal_checkpoint_busy", "数据库仍有活跃连接占用，无法截断 WAL 日志。", "Database WAL checkpoint could not complete because connections are still busy."),
+    PersistedDataCorrupted => (4109, "storage.persisted_data_corrupted", "持久化数据格式损坏或跨户归属异常。", "Persisted data is corrupted or failed ownership integrity checks."),
+
     // Common (9002, 9999)
     CommonInternalServerError => (9002, "common.internal_server_error", "内部处理失败，请稍后重试。", "Internal error. Please try again later."),
     Unknown => (9999, "common.unknown_error", "发生未知错误，请重试。", "An unknown error occurred. Please try again."),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::ErrorCode;
+
+    #[test]
+    fn all_variants_have_unique_codes_keys_and_json_roundtrip() -> Result<(), serde_json::Error> {
+        assert_eq!(ErrorCode::ALL.len(), 114);
+
+        let mut codes = HashSet::with_capacity(ErrorCode::ALL.len());
+        let mut keys = HashSet::with_capacity(ErrorCode::ALL.len());
+
+        for &code in ErrorCode::ALL {
+            let entry = code.entry();
+            assert!(
+                codes.insert(entry.code),
+                "duplicate numeric error code: {}",
+                entry.code
+            );
+            assert!(keys.insert(entry.key), "duplicate error key: {}", entry.key);
+            assert!(!entry.zh.trim().is_empty(), "empty zh for {}", entry.key);
+            assert!(!entry.en.trim().is_empty(), "empty en for {}", entry.key);
+            assert_eq!(ErrorCode::from_code(entry.code), Some(code));
+            assert_eq!(ErrorCode::from_key(entry.key), Some(code));
+
+            let serialized = serde_json::to_string(&code)?;
+            assert_eq!(serialized, serde_json::to_string(code.key())?);
+
+            let decoded: ErrorCode = serde_json::from_str(&serialized)?;
+            assert_eq!(decoded, code);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn v21_error_codes_and_keys_are_registered() {
+        let expected_v21 = [
+            (4001, ErrorCode::ReservedNamePrefix, "sync.adjudication.reserved_name_prefix"),
+            (4002, ErrorCode::AssetNotInCas, "sync.adjudication.asset_not_in_cas"),
+            (4003, ErrorCode::EntityAlreadyExists, "sync.adjudication.entity_already_exists"),
+            (4004, ErrorCode::EntityNotFound, "sync.adjudication.entity_not_found"),
+            (4005, ErrorCode::CycleDetected, "sync.adjudication.cycle_detected"),
+            (4006, ErrorCode::BookPurged, "sync.adjudication.book_purged"),
+            (4007, ErrorCode::TagDeleted, "sync.adjudication.tag_deleted"),
+            (4008, ErrorCode::TagRuleViolation, "sync.adjudication.tag_rule_violation"),
+            (4101, ErrorCode::ClockDriftPaused, "sync.protocol.clock_drift_paused"),
+            (4102, ErrorCode::TimelineDiverged, "sync.protocol.timeline_diverged"),
+            (4103, ErrorCode::SubscribeBudgetExceeded, "sync.protocol.subscribe_budget_exceeded"),
+            (4104, ErrorCode::DeviceFenced, "sync.protocol.device_fenced"),
+            (4105, ErrorCode::CasCorruptBook, "cas.corrupt_book"),
+            (4106, ErrorCode::CasPolicyRejected, "cas.policy_rejected"),
+            (4107, ErrorCode::SandboxTimeout, "cas.sandbox_timeout"),
+            (4108, ErrorCode::WalCheckpointBusy, "storage.wal_checkpoint_busy"),
+            (4109, ErrorCode::PersistedDataCorrupted, "storage.persisted_data_corrupted"),
+        ];
+
+        assert_eq!(expected_v21.len(), 17);
+        for (numeric, variant, key) in expected_v21 {
+            assert_eq!(variant.code(), numeric);
+            assert_eq!(variant.key(), key);
+            assert_eq!(ErrorCode::from_code(numeric), Some(variant));
+            assert_eq!(ErrorCode::from_key(key), Some(variant));
+        }
+    }
+
+    #[test]
+    fn deserialize_rejects_unknown_and_disallowed_keys() -> Result<(), serde_json::Error> {
+        for invalid_key in [
+            "unknown.nonexistent.key",
+            "sync.adjudication.asset_header_mismatch",
+            "",
+            "ReservedNamePrefix",
+            "4001",
+        ] {
+            let json = serde_json::to_string(invalid_key)?;
+            let result = serde_json::from_str::<ErrorCode>(&json);
+            assert!(
+                result.is_err(),
+                "expected deserialization error for {invalid_key:?}, got {result:?}"
+            );
+        }
+
+        assert!(serde_json::from_str::<ErrorCode>("4001").is_err());
+        Ok(())
+    }
 }

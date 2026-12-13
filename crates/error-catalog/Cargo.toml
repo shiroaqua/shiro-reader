@@ -8,3 +8,9 @@ description = "Single source of truth for ShiroReader error codes and zh/en loca
 [dependencies]
 serde.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

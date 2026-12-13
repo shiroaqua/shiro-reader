@@ -1,0 +1,18 @@
+[package]
+name = "shiro-protocol"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Wire protocol contracts, HLC, 14 command families, WS/HTTP DTOs, telemetry records, and Tier P-1 runtime config for ShiroReader"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+shiro-crypto.workspace = true
+shiro-domain.workspace = true
+shiro-error-catalog.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

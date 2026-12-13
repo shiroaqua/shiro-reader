@@ -1,0 +1,14 @@
+//! Single-owner per-user library actor, three-gate catch-up, and multi-tenant manager subsystem
+//! (`§1.2.2`, `§1.5.2`, `Rule D-7(3)`, `Rule D-8(1)-(3)`, `Rule D-9(1)-(4)`).
+
+pub(crate) mod catchup;
+pub mod manager;
+pub mod types;
+pub mod user_actor;
+
+pub use catchup::CatchUpPlan;
+pub use manager::{ActorManagerActor, ActorManagerHandle};
+pub use types::{
+    ActiveDeviceSession, ActorLifecycleState, SessionDriftLatch, SubscribeSessionInput,
+};
+pub use user_actor::{UserLibraryActor, UserLibraryHandle};

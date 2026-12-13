@@ -1,0 +1,20 @@
+[package]
+name = "shiro-telemetry"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Client and server fjall LSM keyspace storage engines for telemetry streams and authoritative event logs"
+
+[dependencies]
+fjall.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shiro-crypto.workspace = true
+shiro-domain.workspace = true
+shiro-error-catalog.workspace = true
+shiro-protocol.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
