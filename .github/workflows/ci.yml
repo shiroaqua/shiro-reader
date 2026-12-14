@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   arch-gates:
-    name: Architecture & signature freeze gates
+    name: Architecture, signature freeze & test lock gates
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +22,8 @@ jobs:
         run: python3 scripts/check-arch-redlines.py --strict-client
       - name: Public signature freeze verification
         run: python3 scripts/check-signature-freeze.py --verify
+      - name: Phase 4 test lock verification
+        run: python3 scripts/check-test-lock.py --verify --skip-mode-check
       - name: Architecture checker self-tests
         run: python3 -m unittest discover -s scripts/tests
 
@@ -30,6 +32,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Phase 4 test lock verification
+        run: python3 scripts/check-test-lock.py --verify --skip-mode-check
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo check -q --workspace --exclude shiro-reader-client --all-targets --message-format=short
@@ -60,8 +64,9 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm prepare:linux
-      - run: cargo test -q --no-run -p shiro-reader-client --lib --tests
       - run: cargo check -q --workspace --all-targets --message-format=short
+      - run: cargo test -q -p shiro-reader-client --all-targets --no-run
+      - run: cargo test -q --workspace --all-targets --no-run
       - run: cargo clippy -q --workspace --lib --bins --message-format=short -- -D warnings
       - run: cargo clippy -q --workspace --all-targets --message-format=short -- -D warnings
 

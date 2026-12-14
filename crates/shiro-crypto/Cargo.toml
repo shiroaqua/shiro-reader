@@ -14,5 +14,9 @@ shiro-domain.workspace = true
 shiro-error-catalog.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+uuid.workspace = true
+
 [lints]
 workspace = true

@@ -9,3 +9,4 @@ pub(crate) mod projection_db;
 pub(crate) mod projection_writeback;
 
 pub use identity_actor::{IdentityAuthActor, IdentityAuthHandle};
+#[cfg(test)] mod identity_db_tests;

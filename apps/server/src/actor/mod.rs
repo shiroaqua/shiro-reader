@@ -12,3 +12,6 @@ pub use types::{
     ActiveDeviceSession, ActorLifecycleState, SessionDriftLatch, SubscribeSessionInput,
 };
 pub use user_actor::{UserLibraryActor, UserLibraryHandle};
+#[cfg(test)] mod user_actor_heal_tests;
+#[cfg(test)] mod catchup_gates_tests;
+#[cfg(test)] mod catchup_path_ab_proptest_tests;

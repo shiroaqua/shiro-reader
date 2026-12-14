@@ -10,5 +10,10 @@ shiro-domain.workspace = true
 shiro-error-catalog.workspace = true
 shiro-protocol.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
 [lints]
 workspace = true

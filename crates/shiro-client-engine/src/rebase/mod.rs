@@ -14,3 +14,6 @@ pub use scoped_rebase::{
     InMemoryTopologyView, InboundServerDelta, RebaseOutcome, RebasePath, StagedCheckpointBundle,
     execute_local_work_replay,
 };
+#[cfg(test)] mod scoped_rebase_paths_tests;
+#[cfg(test)] mod scoped_rebase_proptest_tests;
+#[cfg(test)] mod clock_heal_fence_tests;

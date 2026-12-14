@@ -6,16 +6,19 @@ cd "$ROOT_DIR"
 
 export PYTHONDONTWRITEBYTECODE=1
 
-echo "[gate 1/9] Running automated architecture & Rust philosophy redlines (strict client)..."
+echo "[gate 1/10] Running automated architecture & Rust philosophy redlines (strict client)..."
 python3 scripts/check-arch-redlines.py --strict-client "$@"
 
-echo "[gate 2/9] Verifying L0-L6 Rust & shared TS public signature freeze baseline..."
+echo "[gate 2/10] Verifying L0-L6 Rust & shared TS public signature freeze baseline..."
 python3 scripts/check-signature-freeze.py --verify
 
-echo "[gate 3/9] Running architecture & signature-freeze checker self-tests..."
+echo "[gate 3/10] Verifying Phase 4 test suite read-only lock & SHA-256 baseline..."
+python3 scripts/check-test-lock.py --verify
+
+echo "[gate 4/10] Running architecture, signature-freeze & test-lock checker self-tests..."
 python3 -m unittest discover -s scripts/tests
 
-echo "[gate 4/9] Verifying 11-member topology, L5/L6 boundaries, client manifest & Phase 1 stub removal..."
+echo "[gate 5/10] Verifying 11-member topology, L5/L6 boundaries, client manifest & Phase 1 stub removal..."
 for m in \
   crates/error-catalog \
   crates/shiro-domain \
@@ -121,21 +124,22 @@ for root in ("crates", "apps/server", "apps/client/src-tauri/src"):
 assert not hits, f"forbidden allow(clippy::large_enum_variant) in: {hits}"
 PY
 
-echo "[gate 5/9] Checking all 11 workspace members and all targets..."
+echo "[gate 6/10] Checking all 11 workspace members and compiling all test targets (--no-run)..."
 cargo check -q --workspace --all-targets --message-format=short
+cargo test -q --workspace --all-targets --no-run
 
-echo "[gate 6/9] Clippy strict check on all 11 workspace production targets..."
+echo "[gate 7/10] Clippy strict check on all 11 workspace production targets..."
 cargo clippy -q --workspace --lib --bins --message-format=short -- -D warnings
 
-echo "[gate 7/9] Clippy full-target check on all 11 workspace members..."
+echo "[gate 8/10] Clippy full-target check on all 11 workspace members..."
 cargo clippy -q --workspace --all-targets --message-format=short -- -D warnings
 
-echo "[gate 8/9] Running frontend UI typecheck, lint & tests..."
+echo "[gate 9/10] Running frontend UI typecheck, lint & tests..."
 pnpm --dir apps/client/ui typecheck
 pnpm --dir apps/client/ui lint
 pnpm --dir apps/client/ui test
 
-echo "[gate 9/9] Running L0 error-catalog contract tests..."
+echo "[gate 10/10] Running L0 error-catalog contract tests..."
 cargo test -q -p shiro-error-catalog -- --nocapture | tail -n 30
 
-echo "ALL PHASE 3 FULL-WORKSPACE DUAL-END ARCH, FREEZE & CLIPPY GATES PASSED."
+echo "ALL PHASE 4 FULL-WORKSPACE DUAL-END ARCH, FREEZE, TEST-LOCK & CLIPPY GATES PASSED."

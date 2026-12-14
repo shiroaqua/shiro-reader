@@ -103,3 +103,4 @@ pub fn run_pdfium_worker_process() -> Result<(), ServerError> {
     let _ = (apply_os_sandbox_isolation, execute_sandboxed_pdf_task);
     todo!()
 }
+#[cfg(test)] mod pdfium_worker_tests;
