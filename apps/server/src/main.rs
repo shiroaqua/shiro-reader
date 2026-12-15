@@ -51,8 +51,9 @@ fn parse_cli_mode(args: impl IntoIterator<Item = String>) -> Result<ServerCliMod
 }
 
 fn init_tracing() {
-    let _ = tracing_subscriber::EnvFilter::try_from_default_env();
-    todo!()
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
 }
 
 fn run_main() -> Result<(), ServerError> {

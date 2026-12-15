@@ -195,3 +195,56 @@ pub async fn query_pending_historical_cas(
     tx.finish().await?;
     Ok(rows)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, time::Duration};
+
+    use shiro_protocol::NonZeroDuration;
+    use shiro_sqlite_models::{ConnectionDrainBarrier, SqliteDriverConfig};
+
+    use super::*;
+    use crate::db::write_db::ClientWriteDb;
+
+    #[tokio::test]
+    async fn all_ten_projection_queries_execute_in_single_read_tx() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let db_path = dir.path().join("client_proj.db");
+        let cfg = SqliteDriverConfig {
+            busy_timeout: NonZeroDuration::try_new(Duration::from_secs(2))?,
+            read_pool_max_connections: NonZeroUsize::new(2).ok_or("non-zero pool")?,
+        };
+        let mut write_db = ClientWriteDb::open(&db_path, &cfg).await?;
+        let read_drain = ConnectionDrainBarrier::new();
+        let pool = ClientReadPool::open(&db_path, &cfg, Arc::clone(&read_drain)).await?;
+        let book_id = BookId::from_uuid(uuid::Uuid::from_u128(42));
+        let limit = NonZeroUsize::new(10).ok_or("non-zero limit")?;
+
+        let mut h1 = pool.checkout();
+        let rtx1 = h1.begin_read_tx().await?;
+        write_db.begin_local_write_tx().await?.commit().await?;
+        let mut h2 = pool.checkout();
+        let rtx2 = h2.begin_read_tx().await?;
+        rtx1.finish().await?;
+        rtx2.finish().await?;
+
+        assert!(query_bookshelf_cards(&pool).await?.is_empty());
+        assert!(query_archived_books(&pool).await?.is_empty());
+        assert!(query_group_tree(&pool).await?.is_empty());
+        assert!(query_tag_tree(&pool).await?.is_empty());
+        assert!(query_book_detail(&pool, book_id).await?.is_none());
+        assert!(query_book_tag_index(&pool).await?.is_empty());
+        assert!(query_book_bookmarks(&pool, book_id).await?.is_empty());
+        assert!(query_book_spans(&pool, book_id).await?.is_empty());
+        assert!(query_conflict_inbox(&pool).await?.is_empty());
+        assert!(query_pending_historical_cas(&pool, limit).await?.is_empty());
+
+        drop((h1, h2, pool));
+        read_drain.wait_zero().await;
+        let (_path, write_drain) = write_db.into_drain_barrier();
+        write_drain.wait_zero().await;
+        assert_eq!(read_drain.active_count(), 0);
+        assert_eq!(write_drain.active_count(), 0);
+        Ok(())
+    }
+}

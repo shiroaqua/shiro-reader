@@ -3,7 +3,7 @@
 //! Uses flat `BTreeMap` node storage and parent-to-children adjacency lists instead of
 //! pointer trees (`VETO-6.1`, `VETO-6.5`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::{GroupId, TagId};
 
@@ -24,8 +24,18 @@ pub struct FlatGroupTree {
 
 impl FlatGroupTree {
     pub fn from_nodes(nodes: impl IntoIterator<Item = GroupTopoNode>) -> Self {
-        let _ = nodes;
-        todo!()
+        let mut node_map = BTreeMap::new();
+        for node in nodes {
+            node_map.insert(node.id, node);
+        }
+        let mut children: HashMap<Option<GroupId>, Vec<GroupId>> = HashMap::new();
+        for node in node_map.values() {
+            children.entry(node.parent_id).or_default().push(node.id);
+        }
+        Self {
+            nodes: node_map,
+            children,
+        }
     }
 
     pub fn get(&self, id: GroupId) -> Option<&GroupTopoNode> {
@@ -41,18 +51,59 @@ impl FlatGroupTree {
         start_group: Option<GroupId>,
         book_archived: bool,
     ) -> bool {
-        let _ = (start_group, book_archived);
-        todo!()
+        if book_archived {
+            return true;
+        }
+        let mut visited = HashSet::new();
+        let mut cursor = start_group;
+        while let Some(id) = cursor {
+            if !visited.insert(id) {
+                break;
+            }
+            let Some(node) = self.nodes.get(&id) else {
+                break;
+            };
+            if node.archived {
+                return true;
+            }
+            cursor = node.parent_id;
+        }
+        false
     }
 
     pub fn would_create_cycle(&self, group_id: GroupId, new_parent: Option<GroupId>) -> bool {
-        let _ = (group_id, new_parent);
-        todo!()
+        let mut visited = HashSet::new();
+        let mut cursor = new_parent;
+        while let Some(current) = cursor {
+            if current == group_id {
+                return true;
+            }
+            if !visited.insert(current) {
+                break;
+            }
+            let Some(node) = self.nodes.get(&current) else {
+                break;
+            };
+            cursor = node.parent_id;
+        }
+        false
     }
 
     pub fn ancestors_with_guard(&self, start: Option<GroupId>) -> Vec<GroupId> {
-        let _ = start;
-        todo!()
+        let mut ancestors = Vec::new();
+        let mut visited = HashSet::new();
+        let mut cursor = start;
+        while let Some(id) = cursor {
+            if !visited.insert(id) {
+                break;
+            }
+            let Some(node) = self.nodes.get(&id) else {
+                break;
+            };
+            ancestors.push(id);
+            cursor = node.parent_id;
+        }
+        ancestors
     }
 }
 
@@ -72,8 +123,18 @@ pub struct FlatTagTree {
 
 impl FlatTagTree {
     pub fn from_nodes(nodes: impl IntoIterator<Item = TagTopoNode>) -> Self {
-        let _ = nodes;
-        todo!()
+        let mut node_map = BTreeMap::new();
+        for node in nodes {
+            node_map.insert(node.id, node);
+        }
+        let mut children: HashMap<Option<TagId>, Vec<TagId>> = HashMap::new();
+        for node in node_map.values() {
+            children.entry(node.parent_id).or_default().push(node.id);
+        }
+        Self {
+            nodes: node_map,
+            children,
+        }
     }
 
     pub fn get(&self, id: TagId) -> Option<&TagTopoNode> {
@@ -85,12 +146,37 @@ impl FlatTagTree {
     }
 
     pub fn would_create_cycle(&self, tag_id: TagId, new_parent: Option<TagId>) -> bool {
-        let _ = (tag_id, new_parent);
-        todo!()
+        let mut visited = HashSet::new();
+        let mut cursor = new_parent;
+        while let Some(current) = cursor {
+            if current == tag_id {
+                return true;
+            }
+            if !visited.insert(current) {
+                break;
+            }
+            let Some(node) = self.nodes.get(&current) else {
+                break;
+            };
+            cursor = node.parent_id;
+        }
+        false
     }
 
     pub fn ancestors_with_guard(&self, start: Option<TagId>) -> Vec<TagId> {
-        let _ = start;
-        todo!()
+        let mut ancestors = Vec::new();
+        let mut visited = HashSet::new();
+        let mut cursor = start;
+        while let Some(id) = cursor {
+            if !visited.insert(id) {
+                break;
+            }
+            let Some(node) = self.nodes.get(&id) else {
+                break;
+            };
+            ancestors.push(id);
+            cursor = node.parent_id;
+        }
+        ancestors
     }
 }

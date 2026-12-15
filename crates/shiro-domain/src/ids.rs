@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::DomainError;
+use crate::{DomainError, constants::RESERVED_TEMP_NAME_PREFIX};
 
 macro_rules! define_uuid_id {
     ($(#[$meta:meta])* $name:ident) => {
@@ -18,8 +18,9 @@ macro_rules! define_uuid_id {
         impl $name {
             pub const fn from_uuid(uuid: Uuid) -> Self { Self(uuid) }
             pub fn parse(raw: &str) -> Result<Self, DomainError> {
-                let _ = raw;
-                todo!()
+                Uuid::parse_str(raw)
+                    .map(Self)
+                    .map_err(|_| DomainError::InvalidId(raw.to_owned()))
             }
             pub const fn as_uuid(self) -> Uuid { self.0 }
         }
@@ -94,6 +95,44 @@ pub enum EntityRef {
 /// Four-stage sentinel writeback stage 1 strongly-typed temporary name entry point
 /// (fixed as `RESERVED_TEMP_NAME_PREFIX` + entity id).
 pub fn temp_sentinel_name(entity: EntityRef) -> String {
-    let _ = entity;
-    todo!()
+    let uuid = match entity {
+        EntityRef::Book(id) => id.as_uuid(),
+        EntityRef::Group(id) => id.as_uuid(),
+        EntityRef::Tag(id) => id.as_uuid(),
+        EntityRef::Bookmark(id) => id.as_uuid(),
+        EntityRef::Span(id) => id.as_uuid(),
+    };
+    format!("{RESERVED_TEMP_NAME_PREFIX}{uuid}")
+}
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    use super::{
+        BookId, BookmarkId, CommandId, DeviceId, EntityRef, GroupId, RecordId, ServerId, SessionId,
+        SpanId, TagId, UserId, temp_sentinel_name,
+    };
+    use crate::{DomainError, constants::RESERVED_TEMP_NAME_PREFIX};
+
+    #[test]
+    fn ids_parse_and_sentinel_names() -> Result<(), DomainError> {
+        let sample = Uuid::from_u128(0x0195_0000_0000_7000_8000_0000_0000_0042);
+        let raw = sample.to_string();
+        for id in [
+            BookId::parse(&raw)?.as_uuid(), GroupId::parse(&raw)?.as_uuid(),
+            TagId::parse(&raw)?.as_uuid(), BookmarkId::parse(&raw)?.as_uuid(),
+            SpanId::parse(&raw)?.as_uuid(), CommandId::parse(&raw)?.as_uuid(),
+            ServerId::parse(&raw)?.as_uuid(), UserId::parse(&raw)?.as_uuid(),
+            DeviceId::parse(&raw)?.as_uuid(), SessionId::parse(&raw)?.as_uuid(),
+            RecordId::parse(&raw)?.as_uuid(),
+        ] {
+            assert_eq!(id, sample);
+        }
+        assert_eq!(BookId::parse("bad"), Err(DomainError::InvalidId("bad".to_owned())));
+        let bid = BookId::from_uuid(sample);
+        assert_eq!(bid.temp_sentinel_name(), temp_sentinel_name(EntityRef::Book(bid)));
+        assert!(bid.temp_sentinel_name().starts_with(RESERVED_TEMP_NAME_PREFIX));
+        Ok(())
+    }
 }

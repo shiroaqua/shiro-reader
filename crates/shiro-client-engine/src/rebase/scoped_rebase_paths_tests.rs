@@ -244,17 +244,16 @@ mod tests {
         let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
         let cfg = default_client_runtime_config().unwrap();
         let cas = LocalCasRegistry::new();
-        for b in 10u8..=19 { register_mem_cas(&cas, b); } // Note: hash_b(99) intentionally NOT registered!
+        for b in 10u8..=20 { register_mem_cas(&cas, b); } // Note: hash_b(99) intentionally NOT registered!
 
-        // 1) Seed base_*: B10("Dune (1)"), B11("Victim"), T10("HopTag"), B16("Hop1"), B17("Hop2").
+        // 1) Seed base_*: B11("Victim"), T10("HopTag"), B16("Hop1"), B17("Hop2") (B10 arrives at seq 5 with HLC 6_000 > B12's 5_000 so Rule G-7(2) cascades 2_000 < 5_000 < 6_000).
         {
             let mut stx = ws.write_db_mut().begin_sync_write_tx().await.unwrap();
             for (s, cid, cmd) in [
-                (1u64, 10u128, add_book_cmd(10, 10, "Dune (1)", None)),
-                (2, 11, add_book_cmd(11, 11, "Victim", None)),
-                (3, 12, LibraryCommand::CreateTag { tag_id: tag_id(10), name: tname("HopTag"), parent_id: None, color: tcolor("#112233"), value_rule: TagValueRule::FlagOnly }),
-                (4, 13, add_book_cmd(16, 16, "Hop1", None)),
-                (5, 14, add_book_cmd(17, 17, "Hop2", None)),
+                (1u64, 11u128, add_book_cmd(11, 11, "Victim", None)),
+                (2, 12, LibraryCommand::CreateTag { tag_id: tag_id(10), name: tname("HopTag"), parent_id: None, color: tcolor("#112233"), value_rule: TagValueRule::FlagOnly }),
+                (3, 13, add_book_cmd(16, 16, "Hop1", None)),
+                (4, 14, add_book_cmd(17, 17, "Hop2", None)),
             ] {
                 let env = CommandEnvelope { command_id: cmd_id(cid), precondition_cmd_ids: vec![], occurred_at: ts(1_000), hlc: hlc(1_000 + s, 0, 2), command: cmd };
                 execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
@@ -285,9 +284,16 @@ mod tests {
             tx.commit().await.unwrap();
         }
 
-        // 3) Path ③ bystander cascade (zero disk I/O): remote AddBook(B13, "Dune", HLC 2_000) shifts B10 -> "Dune (2)" preserving timestamps.
+        // 3) Path ③ bystander cascade (zero disk I/O): remote B10("Dune (1)", HLC 6_000) + remote AddBook(B13, "Dune", HLC 2_000) shifts B10 -> "Dune (2)" preserving timestamps.
         {
             let mut stx = ws.write_db_mut().begin_sync_write_tx().await.unwrap();
+            let env_b10 = CommandEnvelope {
+                command_id: cmd_id(10), precondition_cmd_ids: vec![], occurred_at: ts(1_000), hlc: hlc(6_000, 0, 2),
+                command: add_book_cmd(10, 10, "Dune (1)", None),
+            };
+            execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
+                server_seq: seq(5), event_id: cmd_id(10), chain_hash: chain_b(5), envelope: env_b10,
+            }).await.unwrap();
             let env_rem = CommandEnvelope {
                 command_id: cmd_id(30), precondition_cmd_ids: vec![], occurred_at: ts(2_000), hlc: hlc(2_000, 0, 2),
                 command: add_book_cmd(13, 13, "Dune", None),
@@ -309,7 +315,7 @@ mod tests {
             let mut stx = ws.write_db_mut().begin_sync_write_tx().await.unwrap();
             let env_dup = CommandEnvelope {
                 command_id: cmd_id(31), precondition_cmd_ids: vec![], occurred_at: ts(2_500), hlc: hlc(2_500, 0, 2),
-                command: add_book_cmd(14, 14, "RemoteSolaris", None),
+                command: add_book_cmd(14, 20, "RemoteSolaris", None),
             };
             let out = execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
                 server_seq: seq(7), event_id: cmd_id(31), chain_hash: chain_b(31), envelope: env_dup,

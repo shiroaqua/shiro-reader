@@ -16,10 +16,10 @@
 //!    static cover, and return [`CasIngestionOutcome::NewlyCommitted`] (`201 Created`) or
 //!    [`CasIngestionOutcome::AlreadyExisted`] (`200 OK`).
 
-use std::sync::Arc;
+use std::{io, sync::Arc};
 
 use shiro_book_container::{StagedCasFile, Unfsynced, VerifiedContainerHeader};
-use shiro_domain::{ContentHash, PageCount};
+use shiro_domain::{BookType, ContentHash, PageCount};
 use shiro_protocol::CasUploadResponseDto;
 
 use crate::{
@@ -113,14 +113,70 @@ impl CasIngestionGate {
         expected_hash: ContentHash,
         staged: StagedCasFile<Unfsynced>,
     ) -> Result<(CasIngestionOutcome, CasIngestionReport), ServerError> {
-        let _ = (
-            &self.store,
-            &self.epub_pool,
-            &self.pdf_pool,
-            expected_hash,
-            staged,
-        );
-        todo!()
+        let header = *staged.header();
+        if header.content_hash() != expected_hash {
+            drop(staged);
+            return Err(ServerError::BadRequest {
+                detail: "staged container hash does not match URL hash".to_owned(),
+            });
+        }
+
+        let staged_path = staged.temp_path().to_path_buf();
+        let (page_count, cover_bytes) = match header.book_type() {
+            BookType::Epub => {
+                let validated = self.epub_pool.validate_and_extract(&staged_path).await?;
+                if validated.header != header {
+                    drop(staged);
+                    return Err(ServerError::CasCorruptBook {
+                        detail: "staged EPUB container header changed during validation".to_owned(),
+                    });
+                }
+                (validated.page_count, validated.cover_bytes)
+            }
+            BookType::Pdf => {
+                let validated = self.pdf_pool.render_cover(staged_path, 480, 720).await?;
+                (validated.page_count, validated.cover_bytes)
+            }
+        };
+
+        let store = Arc::clone(&self.store);
+        let (already_existed, token, cover_bytes) = tokio::task::spawn_blocking(move || {
+            let (token, already_existed) = store.promote_staged_fsync_checked(staged)?;
+            if let Some((ref bytes, mime_type)) = cover_bytes
+                && let Err(err) = store.write_derived_cover_atomic(expected_hash, bytes, mime_type)
+            {
+                tracing::warn!(
+                    hash = %expected_hash.to_hex(),
+                    mime_type,
+                    error = %err,
+                    "derived cover write failed after formal CAS promotion; degrading gracefully"
+                );
+            }
+            Ok::<_, ServerError>((already_existed, token, cover_bytes))
+        })
+        .await
+        .map_err(|err| ServerError::Io {
+            stage: "cas_ingestion_promote_join",
+            source: io::Error::other(format!("CAS promotion task failed: {err}")),
+        })??;
+
+        let dto = CasUploadResponseDto {
+            file_hash: token.content_hash(),
+            book_type: token.book_type(),
+            payload_size: token.payload_size(),
+            page_count,
+        };
+        let outcome = if already_existed {
+            CasIngestionOutcome::AlreadyExisted(dto)
+        } else {
+            CasIngestionOutcome::NewlyCommitted(dto)
+        };
+        let report = CasIngestionReport {
+            header,
+            page_count,
+            cover_bytes,
+        };
+        Ok((outcome, report))
     }
 }
 

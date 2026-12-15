@@ -31,7 +31,14 @@ pub enum CryptoError {
 
 impl CatalogMappedError for CryptoError {
     fn error_code(&self) -> ErrorCode {
-        let _ = self;
-        todo!()
+        match self {
+            Self::InvalidKeyLength { .. } => ErrorCode::ConfigInvalid,
+            Self::InvalidPasswordHashFormat => ErrorCode::PersistedDataCorrupted,
+            Self::PasswordHashFailed { .. } => ErrorCode::CommonInternalServerError,
+            Self::PasswordVerificationFailed => ErrorCode::CommonInternalServerError,
+            Self::JwtSignFailed { .. } => ErrorCode::CommonInternalServerError,
+            Self::JwtInvalid => ErrorCode::CommonInternalServerError,
+            Self::JwtExpired => ErrorCode::CommonInternalServerError,
+        }
     }
 }

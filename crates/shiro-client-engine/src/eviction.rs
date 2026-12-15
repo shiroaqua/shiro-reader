@@ -49,21 +49,29 @@ impl BookEvictionHandler {
 
     /// Sends a book eviction notice asynchronously with backpressure.
     pub async fn notify(&self, notice: BookEvictionNotice) -> Result<(), ClientEngineError> {
-        let _ = (&self.tx, notice);
-        todo!()
+        self.tx.send(notice).await.map_err(|_| {
+            ClientEngineError::ActorChannelClosed {
+                actor: "book_eviction_handler",
+            }
+        })
     }
 
     /// Attempts to enqueue a book eviction notice without awaiting.
     pub fn try_notify(&self, notice: BookEvictionNotice) -> Result<(), ClientEngineError> {
-        let _ = (&self.tx, notice);
-        todo!()
+        match self.tx.try_send(notice) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_) | mpsc::error::TrySendError::Closed(_)) => {
+                Err(ClientEngineError::ActorChannelClosed {
+                    actor: "book_eviction_handler",
+                })
+            }
+        }
     }
 }
 
 impl BookEvictionReceiver {
     /// Receives the next book eviction notice, or `None` once all senders are dropped.
     pub async fn recv(&mut self) -> Option<BookEvictionNotice> {
-        let _ = &mut self.rx;
-        todo!()
+        self.rx.recv().await
     }
 }

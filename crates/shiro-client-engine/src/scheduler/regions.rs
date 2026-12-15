@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use shiro_domain::{BookId, BookmarkId, NonEmptyVec, SpanId, TagId};
 use shiro_protocol::DeviceBookProgressDto;
-use shiro_sync_kernel::Footprint;
+use shiro_sync_kernel::{Footprint, StateSliceId};
 
 use crate::db::{
     BookDetailView, BookSpanItemView, BookTagBindingView, BookmarkItemView, BookshelfCardView,
@@ -91,6 +91,33 @@ pub enum ClientNotificationEvent {
 /// Pure mapping from a sync/write [`Footprint`] to the affected [`RegionKind`] entries.
 #[must_use]
 pub fn map_footprint_to_regions(footprint: &Footprint) -> Vec<RegionKind> {
-    let _ = footprint;
-    todo!()
+    let mut out = Vec::new();
+    for slice in &footprint.slices {
+        match *slice {
+            StateSliceId::GroupTree => {
+                push_unique(&mut out, RegionKind::GroupTree);
+                push_unique(&mut out, RegionKind::Bookshelf);
+                push_unique(&mut out, RegionKind::ArchivedBooks);
+            }
+            StateSliceId::TagTree => {
+                push_unique(&mut out, RegionKind::TagTree);
+                push_unique(&mut out, RegionKind::BookTagIndex);
+            }
+            StateSliceId::BookSlice(book_id) => {
+                push_unique(&mut out, RegionKind::Bookshelf);
+                push_unique(&mut out, RegionKind::ArchivedBooks);
+                push_unique(&mut out, RegionKind::BookTagIndex);
+                push_unique(&mut out, RegionKind::Bookmarks(book_id));
+                push_unique(&mut out, RegionKind::BookSpans(book_id));
+                push_unique(&mut out, RegionKind::BookDetail(book_id));
+            }
+        }
+    }
+    out
+}
+
+fn push_unique(out: &mut Vec<RegionKind>, kind: RegionKind) {
+    if !out.contains(&kind) {
+        out.push(kind);
+    }
 }

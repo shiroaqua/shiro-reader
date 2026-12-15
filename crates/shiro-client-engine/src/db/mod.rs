@@ -1,6 +1,11 @@
 pub mod projections;
 pub mod read_pool;
+pub(crate) mod read_pool_queries;
 pub mod views;
+pub(crate) mod views_checkpoint_reset;
+pub(crate) mod views_four_phase_exec;
+pub(crate) mod views_meta_crud;
+pub(crate) mod views_slice_loaders;
 pub(crate) mod write_db;
 
 pub use projections::{

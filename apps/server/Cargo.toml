@@ -9,6 +9,7 @@ description = "Self-hosted single-binary sync, CAS, and telemetry server for Shi
 axum.workspace = true
 bytes.workspace = true
 dashmap.workspace = true
+futures-util.workspace = true
 rbook.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -33,7 +34,6 @@ uuid.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
-futures-util.workspace = true
 proptest.workspace = true
 reqwest.workspace = true
 tokio-tungstenite.workspace = true

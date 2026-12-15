@@ -12,6 +12,11 @@ use shiro_error_catalog::ErrorCode;
 
 use crate::{ClientPlatform, ProtocolVersion};
 
+/// Rule G-3(4) / Rule D-8(4): fixed 42-byte `.book` container header length
+/// (`1B version + 1B book_type + 32B content_hash + 8B big-endian payload_size`),
+/// defined locally to avoid a reverse dependency on `shiro-book-container`.
+const CONTAINER_HEADER_LEN_BYTES: u64 = 42;
+
 /// `Rule D-8(4)`: Content Plane instant-dedup and download header for book type.
 pub const HEADER_SHIRO_BOOK_TYPE: &str = "x-shiro-book-type";
 /// `Rule D-8(4)`: Content Plane instant-dedup and download header for raw payload size.
@@ -97,8 +102,14 @@ impl CasHeadMetadata {
     /// Verifies before instant-dedup unlock that `(content_length, book_type, payload_size)`
     /// matches local `AddBook`'s `(file_size + 42, book_type, file_size)` using `checked_add`.
     pub fn matches_expected(&self, expected_type: BookType, expected_size: FileSize) -> bool {
-        let _ = (self, expected_type, expected_size);
-        todo!()
+        let Some(expected_total_len) =
+            expected_size.as_u64().checked_add(CONTAINER_HEADER_LEN_BYTES)
+        else {
+            return false;
+        };
+        self.content_length == expected_total_len
+            && self.book_type == expected_type
+            && self.payload_size == expected_size
     }
 }
 

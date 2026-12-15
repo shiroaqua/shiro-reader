@@ -268,7 +268,11 @@ async fn sync_engine_head_instant_hit_unlocks_with_zero_put_and_triple_mismatch_
             ).await.unwrap();
             submit_local_command(
                 &mut tx, cas.registry(), &cfg, clock_in(1, 11_000), cmd_id(102),
-                LibraryCommand::SetBookTitle { book_id: b_dedup, title: title("InstantDedupRenamed") },
+                LibraryCommand::AddBookmark {
+                    bookmark_id: bookmark_id(102), book_id: b_dedup,
+                    locator: epub_bm_loc("OEBPS/ch1.xhtml", "/6/2!/4/2/1:0"),
+                    progression: None, label: None,
+                },
             ).await.unwrap();
             tx.commit().await.unwrap();
         }

@@ -30,7 +30,21 @@ pub enum ContainerIoError {
 
 impl CatalogMappedError for ContainerIoError {
     fn error_code(&self) -> ErrorCode {
-        let _ = self;
-        todo!()
+        match self {
+            Self::HeaderTruncated { .. }
+            | Self::UnsupportedVersion { .. }
+            | Self::UnsupportedBookType { .. }
+            | Self::LengthMismatch { .. }
+            | Self::HashMismatch
+            | Self::PayloadSizeOutOfRange(_) => ErrorCode::CasCorruptBook,
+            Self::OutOfBoundsSeek => ErrorCode::BookFileRangeNotSatisfiable,
+            Self::Io { source, .. } => {
+                if source.kind() == std::io::ErrorKind::NotFound {
+                    ErrorCode::BookFileNotFound
+                } else {
+                    ErrorCode::CommonInternalServerError
+                }
+            }
+        }
     }
 }

@@ -452,7 +452,7 @@ async fn all_eight_regions_emit_initial_snapshots_and_coalesced_updates() {
         other => panic!("unexpected book detail snapshot after tag unbind: {other:?}"),
     }
 
-    // 3. SetBookMetadata updates BookDetail without disturbing Bookshelf.
+    // 3. SetBookMetadata updates BookDetail and advances Book.updated_at on Bookshelf (Rule G-5(3) / Row 3).
     ctx.execute_fanout(
         &scheduler,
         vec![
@@ -484,6 +484,20 @@ async fn all_eight_regions_emit_initial_snapshots_and_coalesced_updates() {
             ..
         } => assert_eq!(detail.metadata.subtitle.as_deref(), Some("Revised Edition")),
         other => panic!("unexpected book detail metadata snapshot: {other:?}"),
+    }
+    match &*recv_frame_timeout(&mut rx_shelf).await.0 {
+        WireLibraryRegionFrame::KeyedDiff {
+            base_rev: 1,
+            rev: 2,
+            upserts: WireDiffUpserts::Bookshelf(upserts),
+            removed,
+            ..
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].id, book_id_str);
+        }
+        other => panic!("unexpected bookshelf metadata updated_at diff: {other:?}"),
     }
     assert_no_frame(&mut rx_shelf, Duration::from_millis(30)).await;
 
@@ -649,8 +663,8 @@ async fn all_eight_regions_emit_initial_snapshots_and_coalesced_updates() {
     let pdf_book_id_str = pdf_book_id.as_uuid().to_string();
     match &*recv_frame_timeout(&mut rx_shelf).await.0 {
         WireLibraryRegionFrame::KeyedDiff {
-            base_rev: 1,
-            rev: 2,
+            base_rev: 2,
+            rev: 3,
             upserts: WireDiffUpserts::Bookshelf(upserts),
             removed,
             ..
@@ -672,8 +686,8 @@ async fn all_eight_regions_emit_initial_snapshots_and_coalesced_updates() {
     .await;
     match &*recv_frame_timeout(&mut rx_shelf).await.0 {
         WireLibraryRegionFrame::KeyedDiff {
-            base_rev: 2,
-            rev: 3,
+            base_rev: 3,
+            rev: 4,
             upserts: WireDiffUpserts::Bookshelf(upserts),
             removed,
             ..
@@ -1505,7 +1519,7 @@ async fn scheduler_book_eviction_notice_fires_only_on_archive_and_delete() {
         archive_notice.book_ids.iter().copied().collect::<Vec<_>>(),
         vec![book_a]
     );
-    assert_eq!(delete_notice.reason, BookEvictionReason::Deleted);
+    assert_eq!(delete_notice.reason, BookEvictionReason::UnsentCompacted);
     assert_eq!(
         delete_notice.book_ids.iter().copied().collect::<Vec<_>>(),
         vec![book_a]
@@ -1594,7 +1608,10 @@ async fn scheduler_book_eviction_notice_fires_only_on_archive_and_delete() {
         group_rearchive_notice.book_ids.iter().copied().collect::<Vec<_>>(),
         vec![book_b]
     );
-    assert_eq!(group_delete_notice.reason, BookEvictionReason::Deleted);
+    assert_eq!(
+        group_delete_notice.reason,
+        BookEvictionReason::UnsentCompacted
+    );
     assert_eq!(
         group_delete_notice.book_ids.iter().copied().collect::<Vec<_>>(),
         vec![book_b]

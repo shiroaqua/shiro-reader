@@ -15,7 +15,7 @@
     },
     "apps/client/src-tauri/tests/library_scheduler.rs": {
       "mode": "0444",
-      "sha256": "a3b4b2777f6092f3f9617d73b3a28cd2cf6e3d338432565fc285c1a5e9ff7dac"
+      "sha256": "3681572a7f722bd3f22faeaeb84c08a5da68dd8c5837699db92959536262e5bf"
     },
     "apps/client/src-tauri/tests/pdfium_integration.rs": {
       "mode": "0444",
@@ -107,7 +107,7 @@
     },
     "crates/shiro-client-engine/src/rebase/scoped_rebase_paths_tests.rs": {
       "mode": "0444",
-      "sha256": "0bffd277d6a3dbf1f65aadbee4215e76129e9b379bf80f5993f7d01f45ecb5ad"
+      "sha256": "ee28e192b653a77fefd507688937ff72ebd22144253cd33b209ee736a0f8c86f"
     },
     "crates/shiro-client-engine/src/rebase/scoped_rebase_proptest_tests.rs": {
       "mode": "0444",
@@ -191,7 +191,7 @@
     },
     "crates/shiro-client-engine/tests/s4_content_plane_auth_and_sync_eviction.rs": {
       "mode": "0444",
-      "sha256": "da2dd1ed085a0ae4d6c625b0e8b2b45e9a19f85b8f5a0e4727ea88d02b7b15ab"
+      "sha256": "89ebf3c905b6061d1139a5091e3db06e0f7d9d05202b86de4078491d4988a213"
     },
     "crates/shiro-client-engine/tests/s4_e2e_path_b_dual_track_sync.rs": {
       "mode": "0444",
@@ -370,6 +370,6 @@
       "sha256": "bca586010a11dd9fd4c6b3ccc0d9ba6ed14154427ab55a386a03895b78a2d06e"
     }
   },
-  "global_sha256": "16cc3df71c11e196f83d259b415331945657c91a4ec21208184e834d8f31b1c1",
+  "global_sha256": "e2cdd18b0f107726b4618b928f8c5a7c65981c5bf5da72e5af426c08d0e7b25c",
   "schema_version": 1
 }

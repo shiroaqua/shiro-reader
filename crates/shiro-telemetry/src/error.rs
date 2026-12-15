@@ -28,7 +28,14 @@ pub enum TelemetryStoreError {
 
 impl CatalogMappedError for TelemetryStoreError {
     fn error_code(&self) -> ErrorCode {
-        let _ = self;
-        todo!()
+        match self {
+            Self::Fjall(_) | Self::LocalSeqOverflow => ErrorCode::CommonInternalServerError,
+            Self::Json(_)
+            | Self::CorruptedEntry { .. }
+            | Self::UserOwnershipMismatch { .. }
+            | Self::DeviceOwnershipMismatch { .. }
+            | Self::InvalidProjectedWatermark => ErrorCode::PersistedDataCorrupted,
+            Self::Protocol(err) => err.error_code(),
+        }
     }
 }

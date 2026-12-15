@@ -18,8 +18,10 @@ pub struct NonZeroDuration(Duration);
 impl NonZeroDuration {
     /// Validates that `d` is strictly greater than [`Duration::ZERO`].
     pub fn try_new(d: Duration) -> Result<Self, ConfigError> {
-        let _ = d;
-        todo!()
+        if d.is_zero() {
+            return Err(ConfigError::ZeroPositiveDuration);
+        }
+        Ok(Self(d))
     }
 
     /// Returns the underlying strictly positive [`Duration`].
@@ -38,8 +40,15 @@ pub struct DurationRange {
 impl DurationRange {
     /// Validates that both bounds are strictly positive and `min <= max`.
     pub fn try_new(min: Duration, max: Duration) -> Result<Self, ConfigError> {
-        let _ = (min, max);
-        todo!()
+        let min = NonZeroDuration::try_new(min)?;
+        let max = NonZeroDuration::try_new(max)?;
+        if min > max {
+            return Err(ConfigError::InvalidDurationRange {
+                min: min.get(),
+                max: max.get(),
+            });
+        }
+        Ok(Self { min, max })
     }
 
     /// Returns the inclusive lower bound of the duration range.
@@ -112,14 +121,108 @@ impl ValidatedRuntimeConfig {
         raw: RawRuntimeConfig,
         max_cols_per_model: NonZeroUsize,
     ) -> Result<Self, ConfigError> {
-        let _ = (raw, max_cols_per_model);
-        todo!()
+        let idle_keepalive_interval = DurationRange::try_new(
+            Duration::from_millis(raw.idle_keepalive_min_ms),
+            Duration::from_millis(raw.idle_keepalive_max_ms),
+        )?;
+        let active_reading_pulse_interval = DurationRange::try_new(
+            Duration::from_millis(raw.active_reading_pulse_min_ms),
+            Duration::from_millis(raw.active_reading_pulse_max_ms),
+        )?;
+        let ws_inbound_idle_timeout =
+            NonZeroDuration::try_new(Duration::from_millis(raw.ws_inbound_idle_timeout_ms))?;
+        let required_gt = idle_keepalive_interval
+            .max()
+            .max(active_reading_pulse_interval.max());
+        if ws_inbound_idle_timeout <= required_gt {
+            return Err(ConfigError::WsTimeoutTooShort {
+                timeout: ws_inbound_idle_timeout.get(),
+                required_gt: required_gt.get(),
+            });
+        }
+
+        let cross_device_progress_query_timeout = NonZeroDuration::try_new(
+            Duration::from_millis(raw.cross_device_progress_query_timeout_ms),
+        )?;
+        let progress_sample_debounce = DurationRange::try_new(
+            Duration::from_millis(raw.progress_sample_debounce_min_ms),
+            Duration::from_millis(raw.progress_sample_debounce_max_ms),
+        )?;
+        let sensor_aggregation_window = DurationRange::try_new(
+            Duration::from_millis(raw.sensor_aggregation_window_min_ms),
+            Duration::from_millis(raw.sensor_aggregation_window_max_ms),
+        )?;
+
+        let relational_batch_chunk_size = NonZeroUsize::new(raw.relational_batch_chunk_size)
+            .ok_or(ConfigError::ZeroBatchChunkSize)?;
+        let db_max_bind_params =
+            NonZeroUsize::new(raw.db_max_bind_params).ok_or(ConfigError::ZeroDbMaxBindParams)?;
+        let total_params = relational_batch_chunk_size
+            .get()
+            .checked_mul(max_cols_per_model.get())
+            .ok_or(ConfigError::BatchBindParamsOverflow)?;
+        if total_params > db_max_bind_params.get() {
+            return Err(ConfigError::BatchExceedsBindParams {
+                total_params,
+                db_max: db_max_bind_params.get(),
+            });
+        }
+
+        let max_unacked_ever_sent =
+            NonZeroUsize::new(raw.max_unacked_ever_sent).ok_or(ConfigError::ZeroMaxUnacked)?;
+        let max_clock_drift =
+            NonZeroDuration::try_new(Duration::from_millis(raw.max_clock_drift_ms))?;
+        let actor_idle_hibernation_timeout = NonZeroDuration::try_new(Duration::from_millis(
+            raw.actor_idle_hibernation_timeout_ms,
+        ))?;
+        let sandbox_task_timeout =
+            NonZeroDuration::try_new(Duration::from_millis(raw.sandbox_task_timeout_ms))?;
+        let sandbox_rotation_quota =
+            NonZeroUsize::new(raw.sandbox_rotation_quota).ok_or(ConfigError::ZeroSandboxQuota)?;
+
+        Ok(Self {
+            ui_diff_coalesce_window: Duration::from_millis(raw.ui_diff_coalesce_window_ms),
+            idle_keepalive_interval,
+            active_reading_pulse_interval,
+            ws_inbound_idle_timeout,
+            cross_device_progress_query_timeout,
+            progress_sample_debounce,
+            sensor_aggregation_window,
+            relational_batch_chunk_size,
+            db_max_bind_params,
+            max_unacked_ever_sent,
+            checkpoint_lag_threshold: raw.checkpoint_lag_threshold,
+            max_clock_drift,
+            actor_idle_hibernation_timeout,
+            sandbox_task_timeout,
+            sandbox_rotation_quota,
+        })
     }
 
     /// Builds a valid runtime configuration from Appendix C.1 recommended defaults.
     pub fn recommended_defaults(max_cols_per_model: NonZeroUsize) -> Result<Self, ConfigError> {
-        let _ = max_cols_per_model;
-        todo!()
+        let raw = RawRuntimeConfig {
+            ui_diff_coalesce_window_ms: 15,
+            idle_keepalive_min_ms: 25_000,
+            idle_keepalive_max_ms: 30_000,
+            active_reading_pulse_min_ms: 10_000,
+            active_reading_pulse_max_ms: 15_000,
+            ws_inbound_idle_timeout_ms: 45_000,
+            cross_device_progress_query_timeout_ms: 1_500,
+            progress_sample_debounce_min_ms: 1_000,
+            progress_sample_debounce_max_ms: 2_000,
+            sensor_aggregation_window_min_ms: 3_000,
+            sensor_aggregation_window_max_ms: 5_000,
+            relational_batch_chunk_size: 500,
+            db_max_bind_params: 32_766,
+            max_unacked_ever_sent: 512,
+            checkpoint_lag_threshold: 1_000,
+            max_clock_drift_ms: 300_000,
+            actor_idle_hibernation_timeout_ms: 300_000,
+            sandbox_task_timeout_ms: 30_000,
+            sandbox_rotation_quota: 100,
+        };
+        Self::try_from_raw(raw, max_cols_per_model)
     }
 
     /// Returns `UI_DIFF_COALESCE_WINDOW` (`>= Duration::ZERO`).

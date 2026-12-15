@@ -12,10 +12,17 @@
 //! - Parsing concurrency is bounded in-process by a [`tokio::sync::Semaphore`] sized from
 //!   [`EpubIngestionLimits::max_concurrent_parses`].
 
-use std::{num::NonZeroUsize, path::Path, sync::Arc};
+use std::{
+    collections::HashSet,
+    io::{self, Write},
+    num::NonZeroUsize,
+    path::Path,
+    sync::Arc,
+};
 
+use rbook::epub::manifest::EpubManifestEntry;
 use shiro_book_container::{ContainerPayloadReader, VerifiedContainerHeader};
-use shiro_domain::PageCount;
+use shiro_domain::{BookType, PageCount};
 use tokio::sync::Semaphore;
 
 use crate::{EpubIngestionLimits, ServerError};
@@ -149,14 +156,201 @@ impl EpubParserPool {
         &self,
         staged_container_path: &Path,
     ) -> Result<EpubValidationResult, ServerError> {
-        let _ = (
-            &self.permits,
-            self.limits,
-            staged_container_path,
-            ContainerPayloadReader::open,
-            std::marker::PhantomData::<rbook::Epub>,
-        );
-        todo!()
+        let permit = Arc::clone(&self.permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| ServerError::ActorChannelClosed {
+                actor: "epub_parser_pool",
+            })?;
+        let path = staged_container_path.to_path_buf();
+        let limits = self.limits;
+
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            validate_and_extract_blocking(&path, limits)
+        })
+        .await
+        .map_err(|err| ServerError::Io {
+            stage: "epub_parser_pool_join",
+            source: io::Error::other(format!("EPUB parser worker task failed: {err}")),
+        })?
+    }
+}
+
+/// Private [`Write`] adapter over [`BoundedSink`] so `rbook`'s streaming `copy_bytes` enforces
+/// per-entry and whole-book ceilings directly on decompressed chunks without adding a public
+/// trait impl on [`BoundedSink`].
+struct LimitTrackingWriter<'a> {
+    sink: &'a mut BoundedSink,
+    capture: Option<&'a mut Vec<u8>>,
+    policy_violation: Option<String>,
+}
+
+impl Write for LimitTrackingWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Err(err) = self.sink.write_checked(buf) {
+            let detail = match err {
+                ServerError::CasPolicyRejected { detail } => detail,
+                other => other.to_string(),
+            };
+            self.policy_violation = Some(detail.clone());
+            return Err(io::Error::new(io::ErrorKind::FileTooLarge, detail));
+        }
+        if let Some(target) = self.capture.as_deref_mut() {
+            target.extend_from_slice(buf);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn validate_and_extract_blocking(
+    staged_container_path: &Path,
+    limits: EpubIngestionLimits,
+) -> Result<EpubValidationResult, ServerError> {
+    let (header, reader) = ContainerPayloadReader::open(staged_container_path)?;
+    if header.book_type() != BookType::Epub {
+        return Err(ServerError::CasCorruptBook {
+            detail: format!(
+                "expected EPUB container header, got {:?}",
+                header.book_type()
+            ),
+        });
+    }
+
+    let epub = rbook::Epub::options()
+        .strict(false)
+        .read(reader)
+        .map_err(|err| ServerError::CasCorruptBook {
+            detail: format!("failed to parse EPUB container payload: {err}"),
+        })?;
+
+    let spine = epub.spine();
+    if spine.is_empty() {
+        return Err(ServerError::CasCorruptBook {
+            detail: "EPUB spine contains no entries".to_owned(),
+        });
+    }
+    let page_count = u32::try_from(spine.len())
+        .map(PageCount::new)
+        .map_err(|_| ServerError::CasCorruptBook {
+            detail: format!("EPUB spine length {} exceeds u32 range", spine.len()),
+        })?;
+
+    let cover_target = epub.manifest().cover_image().and_then(|cover| {
+        canonical_cover_mime(cover.media_type()).map(|mime| (cover.index(), mime))
+    });
+
+    let mut sink = BoundedSink::new(limits.max_entry_bytes, limits.max_total_bytes);
+    let mut validated_indices = HashSet::with_capacity(epub.manifest().len());
+    let mut cover_bytes: Option<(Vec<u8>, &'static str)> = None;
+
+    // 1. Eager full-spine validation in reading order (rejects dangling spine idrefs).
+    for spine_entry in spine.iter() {
+        let Some(manifest_entry) = spine_entry.manifest_entry() else {
+            return Err(ServerError::CasCorruptBook {
+                detail: format!(
+                    "missing manifest entry for spine item '{}'",
+                    spine_entry.idref()
+                ),
+            });
+        };
+        validate_entry_once(
+            &manifest_entry,
+            &mut sink,
+            &mut validated_indices,
+            cover_target,
+            &mut cover_bytes,
+        )?;
+    }
+
+    // 2. Eager validation of all remaining manifest entries (stylesheets, images, cover, etc.)
+    // without double-counting entries already validated via the spine.
+    for manifest_entry in epub.manifest().iter() {
+        validate_entry_once(
+            &manifest_entry,
+            &mut sink,
+            &mut validated_indices,
+            cover_target,
+            &mut cover_bytes,
+        )?;
+    }
+
+    Ok(EpubValidationResult {
+        header,
+        page_count,
+        cover_bytes,
+    })
+}
+
+fn validate_entry_once(
+    entry: &EpubManifestEntry<'_>,
+    sink: &mut BoundedSink,
+    validated_indices: &mut HashSet<usize>,
+    cover_target: Option<(usize, &'static str)>,
+    cover_bytes: &mut Option<(Vec<u8>, &'static str)>,
+) -> Result<(), ServerError> {
+    if !validated_indices.insert(entry.index()) {
+        return Ok(());
+    }
+    match cover_target {
+        Some((cover_idx, cover_mime)) if entry.index() == cover_idx => {
+            let mut buf = Vec::new();
+            stream_entry_through_sink(entry, sink, Some(&mut buf))?;
+            if !buf.is_empty() {
+                *cover_bytes = Some((buf, cover_mime));
+            }
+        }
+        _ => {
+            stream_entry_through_sink(entry, sink, None)?;
+        }
+    }
+    Ok(())
+}
+
+fn stream_entry_through_sink(
+    entry: &EpubManifestEntry<'_>,
+    sink: &mut BoundedSink,
+    capture: Option<&mut Vec<u8>>,
+) -> Result<(), ServerError> {
+    sink.begin_next_entry();
+    let mut writer = LimitTrackingWriter {
+        sink,
+        capture,
+        policy_violation: None,
+    };
+    let copy_result = entry.copy_bytes(&mut writer);
+    if let Some(detail) = writer.policy_violation {
+        return Err(ServerError::CasPolicyRejected { detail });
+    }
+    copy_result.map_err(|err| ServerError::CasCorruptBook {
+        detail: format!(
+            "failed to decompress or verify EPUB entry '{}' (href '{}'): {err}",
+            entry.id(),
+            entry.href()
+        ),
+    })?;
+    Ok(())
+}
+
+fn canonical_cover_mime(media_type: &str) -> Option<&'static str> {
+    let base = match media_type.split_once(';') {
+        Some((head, _)) => head.trim(),
+        None => media_type.trim(),
+    };
+    if base.eq_ignore_ascii_case("image/jpeg") || base.eq_ignore_ascii_case("image/jpg") {
+        Some("image/jpeg")
+    } else if base.eq_ignore_ascii_case("image/png") {
+        Some("image/png")
+    } else if base.eq_ignore_ascii_case("image/webp") {
+        Some("image/webp")
+    } else if base.eq_ignore_ascii_case("image/gif") {
+        Some("image/gif")
+    } else {
+        None
     }
 }
 

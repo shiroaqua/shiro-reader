@@ -16,10 +16,7 @@ use tokio::{
 
 use crate::{
     ServerError, ServerRuntimeConfig,
-    actor::{
-        UserLibraryHandle,
-        catchup::{plan_catchup_after_gate2, stream_catchup_frames},
-    },
+    actor::{UserLibraryActor, UserLibraryHandle},
     cas::CasRegistry,
 };
 
@@ -81,33 +78,133 @@ impl ActorManagerActor {
     /// Runs the serial multi-tenant supervision event loop, managing lazy wake,
     /// `ACTOR_IDLE_HIBERNATION_TIMEOUT` hibernation sweeps, and graceful shutdown draining.
     pub async fn run(mut self) {
-        let _ = (
-            &self.config,
-            &self.cas_registry,
-            plan_catchup_after_gate2,
-            stream_catchup_frames,
-        );
-        for entry in self.active_users.values() {
-            let _ = (&entry.handle, entry.active_connections, entry.last_activity);
-        }
-        if let Some(msg) = self.rx.recv().await {
+        while let Some(msg) = self.rx.recv().await {
             match msg {
                 ActorManagerMsg::AcquireUserActor { user_id, reply } => {
-                    let _ = (user_id, reply);
-                    todo!()
+                    let res = self.acquire_user_actor(user_id).await;
+                    send_reply(reply, res);
                 }
                 ActorManagerMsg::NotifyConnectionClosed { user_id } => {
-                    let _ = user_id;
-                    todo!()
+                    if let Some(entry) = self.active_users.get_mut(&user_id) {
+                        entry.active_connections = entry.active_connections.saturating_sub(1);
+                        entry.last_activity = Instant::now();
+                    }
                 }
-                ActorManagerMsg::SweepIdleHibernation => todo!(),
+                ActorManagerMsg::SweepIdleHibernation => {
+                    self.sweep_idle_users().await;
+                }
                 ActorManagerMsg::ShutdownAll { reply } => {
-                    let _ = reply;
-                    todo!()
+                    let res = self.drain_all_users().await;
+                    send_reply(reply, res);
+                    return;
                 }
             }
         }
-        todo!()
+        if let Err(err) = self.drain_all_users().await {
+            tracing::warn!(%err, "failed to drain active user actors on manager shutdown");
+        }
+    }
+
+    async fn acquire_user_actor(&mut self, user_id: UserId) -> Result<UserLibraryHandle, ServerError> {
+        if let Some(entry) = self.active_users.get_mut(&user_id) {
+            if !entry.handle.is_closed() {
+                entry.active_connections = entry.active_connections.saturating_add(1);
+                entry.last_activity = Instant::now();
+                return Ok(entry.handle.clone());
+            }
+            self.active_users.remove(&user_id);
+        }
+        let (actor, handle) = UserLibraryActor::open_and_wake(
+            user_id,
+            Arc::clone(&self.config),
+            Arc::clone(&self.cas_registry),
+        )
+        .await?;
+        tokio::spawn(async move {
+            if let Err(err) = actor.run().await {
+                tracing::warn!(
+                    user_id = %user_id.as_uuid(),
+                    %err,
+                    "user library actor terminated with error"
+                );
+            }
+        });
+        self.active_users.insert(
+            user_id,
+            ManagedUserEntry {
+                handle: handle.clone(),
+                active_connections: 1,
+                last_activity: Instant::now(),
+            },
+        );
+        Ok(handle)
+    }
+
+    async fn sweep_idle_users(&mut self) {
+        let now = Instant::now();
+        let timeout = self.config.runtime.actor_idle_hibernation_timeout().get();
+        let idle_ids: Vec<UserId> = self
+            .active_users
+            .iter()
+            .filter_map(|(&user_id, entry)| {
+                if entry.handle.is_closed()
+                    || (entry.active_connections == 0
+                        && now.saturating_duration_since(entry.last_activity) >= timeout)
+                {
+                    Some(user_id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for user_id in idle_ids {
+            if let Some(entry) = self.active_users.remove(&user_id) {
+                if entry.handle.is_closed() {
+                    continue;
+                }
+                match entry.handle.hibernate_and_drain().await {
+                    Ok(report) if report.busy > 0 => {
+                        tracing::warn!(
+                            user_id = %user_id.as_uuid(),
+                            busy = report.busy,
+                            "idle hibernation WAL checkpoint reported busy frames"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            user_id = %user_id.as_uuid(),
+                            %err,
+                            "idle hibernation drain failed for user actor"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    async fn drain_all_users(&mut self) -> Result<(), ServerError> {
+        let entries: Vec<(UserId, ManagedUserEntry)> = self.active_users.drain().collect();
+        let mut first_err: Option<ServerError> = None;
+        for (user_id, entry) in entries {
+            if entry.handle.is_closed() {
+                continue;
+            }
+            if let Err(err) = entry.handle.hibernate_and_drain().await {
+                tracing::warn!(
+                    user_id = %user_id.as_uuid(),
+                    %err,
+                    "shutdown drain failed for user actor"
+                );
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 }
 
@@ -117,28 +214,44 @@ impl ActorManagerHandle {
         &self,
         user_id: UserId,
     ) -> Result<UserLibraryHandle, ServerError> {
-        let (reply, _rx) = oneshot::channel();
-        let _ = (&self.tx, ActorManagerMsg::AcquireUserActor { user_id, reply });
-        todo!()
+        call_manager(&self.tx, |reply| ActorManagerMsg::AcquireUserActor { user_id, reply }).await
     }
 
     /// Records a WebSocket disconnect for `user_id` to track idle hibernation eligibility.
     pub async fn notify_connection_closed(&self, user_id: UserId) -> Result<(), ServerError> {
-        let _ = (&self.tx, ActorManagerMsg::NotifyConnectionClosed { user_id });
-        todo!()
+        self.tx
+            .send(ActorManagerMsg::NotifyConnectionClosed { user_id })
+            .await
+            .map_err(|_| ServerError::ActorChannelClosed { actor: "actor_manager_actor" })
     }
 
     /// Triggers an idle-hibernation sweep for user actors exceeding
     /// `ACTOR_IDLE_HIBERNATION_TIMEOUT`.
     pub async fn sweep_idle_hibernation(&self) -> Result<(), ServerError> {
-        let _ = (&self.tx, ActorManagerMsg::SweepIdleHibernation);
-        todo!()
+        self.tx
+            .send(ActorManagerMsg::SweepIdleHibernation)
+            .await
+            .map_err(|_| ServerError::ActorChannelClosed { actor: "actor_manager_actor" })
     }
 
     /// Drains and hibernates all active user actors during server shutdown.
     pub async fn shutdown_all(&self) -> Result<(), ServerError> {
-        let (reply, _rx) = oneshot::channel();
-        let _ = (&self.tx, ActorManagerMsg::ShutdownAll { reply });
-        todo!()
+        call_manager(&self.tx, |reply| ActorManagerMsg::ShutdownAll { reply }).await
     }
+}
+
+async fn call_manager<T>(
+    tx: &mpsc::Sender<ActorManagerMsg>,
+    build: impl FnOnce(oneshot::Sender<Result<T, ServerError>>) -> ActorManagerMsg,
+) -> Result<T, ServerError> {
+    let (reply, rx) = oneshot::channel();
+    tx.send(build(reply))
+        .await
+        .map_err(|_| ServerError::ActorChannelClosed { actor: "actor_manager_actor" })?;
+    rx.await
+        .map_err(|_| ServerError::ActorChannelClosed { actor: "actor_manager_actor" })?
+}
+
+fn send_reply<T>(reply: oneshot::Sender<T>, value: T) {
+    if reply.send(value).is_err() {}
 }

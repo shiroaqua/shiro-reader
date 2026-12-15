@@ -7,13 +7,13 @@ use std::{
 
 use flate2::{Compression, Crc, write::ZlibEncoder};
 use pdfium_render::prelude::{
-    PdfAction, PdfBookmark, PdfDocument, PdfDocumentMetadataTagType, PdfRenderConfig, Pdfium,
-    PdfiumError as PdfiumLibError,
+    PdfAction, PdfBookmark, PdfDestinationViewSettings, PdfDocument, PdfDocumentMetadataTagType,
+    PdfRenderConfig, Pdfium, PdfiumError as PdfiumLibError,
 };
 use shiro_book_container::{ContainerIoError, ContainerPayloadReader};
 use shiro_domain::{
-    BookAuthor, BookDescription, BookMetadataSnapshot, BookTitle, BookType, NavigationLocator,
-    PageCount, PdfDestination as DomainPdfDestination,
+    BookAuthor, BookDescription, BookMetadataSnapshot, BookPublishedDate, BookTitle, BookType,
+    NavigationLocator, PageCount, PdfDestination as DomainPdfDestination,
 };
 use shiro_error_catalog::{CatalogMappedError, ErrorCode};
 use thiserror::Error;
@@ -230,12 +230,46 @@ fn extract_metadata_blocking(pdfium: &Pdfium, container_path: &Path) -> Result<P
         })
         .unwrap_or_default();
     let description = read_tag(PdfDocumentMetadataTagType::Subject).and_then(|raw| BookDescription::parse(raw).ok());
+    let published_date = read_tag(PdfDocumentMetadataTagType::CreationDate)
+        .and_then(|raw| parse_pdf_published_date(&raw));
 
     Ok(PdfContainerMetadata {
         title,
         page_count,
-        metadata: BookMetadataSnapshot { authors, description, ..BookMetadataSnapshot::default() },
+        metadata: BookMetadataSnapshot {
+            authors,
+            published_date,
+            description,
+            ..BookMetadataSnapshot::default()
+        },
     })
+}
+
+fn parse_pdf_published_date(raw: &str) -> Option<BookPublishedDate> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix("D:")
+        .or_else(|| trimmed.strip_prefix("d:"))
+        .unwrap_or(trimmed);
+    let digits: String = stripped
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .take(8)
+        .map(char::from)
+        .collect();
+    if let (Some(year), Some(month), Some(day)) = (digits.get(0..4), digits.get(4..6), digits.get(6..8))
+        && let Ok(parsed) = BookPublishedDate::parse(&format!("{year}-{month}-{day}"))
+    {
+        return Some(parsed);
+    }
+    if let (Some(year), Some(month)) = (digits.get(0..4), digits.get(4..6))
+        && let Ok(parsed) = BookPublishedDate::parse(&format!("{year}-{month}"))
+    {
+        return Some(parsed);
+    }
+    digits
+        .get(0..4)
+        .and_then(|year| BookPublishedDate::parse(year).ok())
 }
 
 fn extract_navigation_blocking(pdfium: &Pdfium, container_path: &Path) -> Result<PdfContainerNavigation, PdfiumError> {
@@ -262,18 +296,16 @@ fn collect_bookmark_siblings(mut current: Option<PdfBookmark<'_>>, page_count: u
         visited += 1;
 
         let title = bookmark.title().unwrap_or_default().trim().to_owned();
-        let page_index = bookmark
+        let locator = bookmark
             .destination()
-            .and_then(|dest| dest.page_index().ok())
+            .and_then(|dest| map_pdf_destination(&dest, page_count))
             .or_else(|| match bookmark.action()? {
-                PdfAction::LocalDestination(local) => local.destination().ok().and_then(|d| d.page_index().ok()),
+                PdfAction::LocalDestination(local) => local
+                    .destination()
+                    .ok()
+                    .and_then(|dest| map_pdf_destination(&dest, page_count)),
                 _ => None,
-            })
-            .and_then(|idx| u32::try_from(idx).ok())
-            .filter(|&idx| idx < page_count);
-        let locator = page_index.map(|page_index| NavigationLocator::Pdf {
-            destination: DomainPdfDestination::PageOnly { page_index },
-        });
+            });
         let children = collect_bookmark_siblings(bookmark.first_child(), page_count, depth + 1);
         if !title.is_empty() || locator.is_some() || !children.is_empty() {
             nodes.push(PdfTocNode { title, locator, children });
@@ -281,6 +313,40 @@ fn collect_bookmark_siblings(mut current: Option<PdfBookmark<'_>>, page_count: u
         current = bookmark.next_sibling();
     }
     nodes
+}
+
+fn map_pdf_destination(
+    dest: &pdfium_render::prelude::PdfDestination<'_>,
+    page_count: u32,
+) -> Option<NavigationLocator> {
+    let page_index = dest
+        .page_index()
+        .ok()
+        .and_then(|idx| u32::try_from(idx).ok())
+        .filter(|&idx| idx < page_count)?;
+    let destination = match dest.view_settings().ok() {
+        Some(
+            PdfDestinationViewSettings::FitPageToWindow
+            | PdfDestinationViewSettings::FitBoundsToWindow,
+        ) => DomainPdfDestination::FitPage { page_index },
+        Some(
+            PdfDestinationViewSettings::FitPageHorizontallyToWindow(top)
+            | PdfDestinationViewSettings::FitBoundsHorizontallyToWindow(top),
+        ) => DomainPdfDestination::FitH {
+            page_index,
+            top: top.map(|p| p.value),
+        },
+        Some(PdfDestinationViewSettings::SpecificCoordinatesAndZoom(left, top, zoom)) => {
+            DomainPdfDestination::Xyz {
+                page_index,
+                left: left.map(|p| p.value),
+                top: top.map(|p| p.value),
+                zoom,
+            }
+        }
+        _ => DomainPdfDestination::PageOnly { page_index },
+    };
+    Some(NavigationLocator::Pdf { destination })
 }
 
 fn render_cover_blocking(
@@ -297,9 +363,12 @@ fn render_cover_blocking(
         return Ok(None);
     }
     let page = document.pages().get(0).map_err(|err| PdfiumError::ParseFailed { detail: err.to_string() })?;
+    let max_width_i32 = i32::try_from(max_width).unwrap_or(i32::MAX);
+    let max_height_i32 = i32::try_from(max_height).unwrap_or(i32::MAX);
     let render_config = PdfRenderConfig::new()
-        .set_maximum_width(i32::try_from(max_width).unwrap_or(i32::MAX))
-        .set_maximum_height(i32::try_from(max_height).unwrap_or(i32::MAX));
+        .set_target_width(max_width_i32)
+        .set_maximum_width(max_width_i32)
+        .set_maximum_height(max_height_i32);
     let bitmap = page
         .render_with_config(&render_config)
         .map_err(|err| PdfiumError::ParseFailed { detail: err.to_string() })?;

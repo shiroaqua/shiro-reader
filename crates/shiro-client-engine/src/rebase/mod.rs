@@ -3,6 +3,7 @@
 
 pub mod clock_heal;
 pub mod four_phase;
+pub(crate) mod scoped_paths;
 pub mod scoped_rebase;
 
 pub use clock_heal::{

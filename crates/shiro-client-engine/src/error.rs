@@ -52,7 +52,21 @@ pub enum ClientEngineError {
 
 impl CatalogMappedError for ClientEngineError {
     fn error_code(&self) -> ErrorCode {
-        let _ = self;
-        todo!()
+        match self {
+            Self::Domain(err) => err.error_code(),
+            Self::Container(err) => err.error_code(),
+            Self::Protocol(err) => err.error_code(),
+            Self::Config(err) => err.error_code(),
+            Self::Db(err) => err.error_code(),
+            Self::Telemetry(err) => err.error_code(),
+            Self::PreWriteRejected { code, .. } | Self::RemoteProtocol { code } => *code,
+            Self::WorkspaceNotBound => ErrorCode::RuntimeNotReady,
+            Self::ServerIdMismatch { .. } => ErrorCode::TimelineDiverged,
+            Self::CasPolicyRejected => ErrorCode::CasPolicyRejected,
+            Self::CasCorruptBook => ErrorCode::CasCorruptBook,
+            Self::Transport { .. }
+            | Self::Io { .. }
+            | Self::ActorChannelClosed { .. } => ErrorCode::CommonInternalServerError,
+        }
     }
 }

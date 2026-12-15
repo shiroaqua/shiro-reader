@@ -1,5 +1,5 @@
 use std::{
-    io::{self, ErrorKind, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -8,7 +8,7 @@ use std::{
 };
 
 use shiro_book_container::{CommittedCasToken, compute_header_bound_hash};
-use shiro_client_engine::{LocalCasStore, SyncEngineHandle};
+use shiro_client_engine::{LocalCasStore, RegionKind, SyncEngineHandle, map_footprint_to_regions};
 use shiro_domain::{
     BookId, BookMetadataSnapshot, BookTitle, BookType, CommandId, ContentHash, FileSize, PageCount,
 };
@@ -17,7 +17,7 @@ use shiro_protocol::{BookMetadataFieldPatch, LibraryCommand};
 use tokio::{
     fs::File,
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
-    sync::watch,
+    sync::{mpsc, watch},
 };
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
@@ -33,6 +33,7 @@ const ZIP_CD_HEADER_LEN: usize = 46;
 const ZIP_MAX_CD_BYTES: u32 = 32 * 1024 * 1024;
 const PDF_COVER_MAX_WIDTH: u32 = 480;
 const PDF_COVER_MAX_HEIGHT: u32 = 720;
+const PDF_FALLBACK_MAX_SCAN_BYTES: u64 = 4 * 1024 * 1024;
 
 pub type ImportProgressCallback<'a> = &'a mut (dyn FnMut(u64) + Send);
 
@@ -55,6 +56,7 @@ pub(crate) struct ImportTarget {
     pub(crate) sync_engine: SyncEngineHandle,
     pub(crate) pdfium: Option<PdfiumHandle>,
     pub(crate) staging_dir: PathBuf,
+    pub(crate) dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
 }
 
 struct ExtractedContainerInfo {
@@ -183,9 +185,15 @@ impl ImportTarget {
             }
             BookType::Pdf => {
                 let Some(pdfium) = self.pdfium.clone() else {
+                    let cas_store = Arc::clone(&self.cas_store);
+                    let fallback_pages = tokio::task::spawn_blocking(move || {
+                        extract_pdf_page_count_fallback(&cas_store, content_hash)
+                    })
+                    .await
+                    .unwrap_or_else(|_| PageCount::new(0));
                     return Ok(ExtractedContainerInfo {
                         title: None,
-                        page_count: PageCount::new(0),
+                        page_count: fallback_pages,
                         metadata: BookMetadataSnapshot::default(),
                     });
                 };
@@ -204,14 +212,17 @@ impl ImportTarget {
                     .await
                 {
                     let cas_for_cover = Arc::clone(&self.cas_store);
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if let Err(err) =
+                    if let Err(err) = tokio::task::spawn_blocking(move || {
+                        if let Err(write_err) =
                             cas_for_cover.write_cover_cache_atomic(content_hash, &cover_bytes)
                         {
-                            warn!(error = %err, "failed to write pdf cover cache");
+                            warn!(error = %write_err, "failed to write pdf cover cache");
                         }
                     })
-                    .await;
+                    .await
+                    {
+                        warn!(error = %err, "pdf cover cache write task failed");
+                    }
                 }
                 Ok(ExtractedContainerInfo {
                     title: meta.title,
@@ -250,11 +261,11 @@ impl ImportTarget {
         };
 
         let metadata_cmds = build_metadata_fanout_commands(book_id, extracted.metadata);
-        if metadata_cmds.is_empty() {
+        let outcome = if metadata_cmds.is_empty() {
             self.sync_engine
                 .submit_local_command(add_command_id, add_cmd)
                 .await
-                .map_err(|err| err.error_code())?;
+                .map_err(|err| err.error_code())?
         } else {
             let mut fanout = Vec::with_capacity(1 + metadata_cmds.len());
             fanout.push((add_command_id, add_cmd));
@@ -262,7 +273,20 @@ impl ImportTarget {
             self.sync_engine
                 .submit_fanout_commands(fanout)
                 .await
-                .map_err(|err| err.error_code())?;
+                .map_err(|err| err.error_code())?
+        };
+        let mut dirty_regions = vec![
+            RegionKind::Bookshelf,
+            RegionKind::ArchivedBooks,
+            RegionKind::BookDetail(book_id),
+        ];
+        for kind in map_footprint_to_regions(&outcome.affected_footprint) {
+            if matches!(kind, RegionKind::BookDetail(_)) && !dirty_regions.contains(&kind) {
+                dirty_regions.push(kind);
+            }
+        }
+        if let Err(err) = self.dirty_regions_tx.send(dirty_regions).await {
+            warn!(error = %err, "failed to enqueue dirty regions after book import");
         }
 
         Ok(ImportedBookInfo {
@@ -285,7 +309,7 @@ impl<R: Read> Read for SyncCancellableProgressReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.cancel.is_cancelled() {
             self.cancelled_flag.store(true, Ordering::Relaxed);
-            return Err(io::Error::new(ErrorKind::Interrupted, "import cancelled"));
+            return Err(io::Error::other("import cancelled"));
         }
 
         let n = self.inner.read(buf)?;
@@ -295,6 +319,92 @@ impl<R: Read> Read for SyncCancellableProgressReader<R> {
         }
         Ok(n)
     }
+}
+
+fn extract_pdf_page_count_fallback(cas_store: &LocalCasStore, hash: ContentHash) -> PageCount {
+    let Ok((_header, mut reader)) = cas_store.open_payload_reader_lazy(hash) else {
+        return PageCount::new(0);
+    };
+    let scan_len = usize::try_from(
+        reader
+            .payload_size()
+            .as_u64()
+            .min(PDF_FALLBACK_MAX_SCAN_BYTES),
+    )
+    .unwrap_or(0);
+    if scan_len == 0 {
+        return PageCount::new(0);
+    }
+    let mut bytes = vec![0u8; scan_len];
+    if reader.read_exact_at(0, &mut bytes).is_err() {
+        return PageCount::new(0);
+    }
+    PageCount::new(scan_pdf_page_count_bytes(&bytes))
+}
+
+fn scan_pdf_page_count_bytes(bytes: &[u8]) -> u32 {
+    let mut max_pages_count = 0u32;
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        if bytes.get(idx..idx.saturating_add(6)) == Some(b"/Pages")
+            && !bytes
+                .get(idx.saturating_add(6))
+                .is_some_and(u8::is_ascii_alphanumeric)
+        {
+            let window_start = idx.saturating_sub(128);
+            let window_end = idx.saturating_add(256).min(bytes.len());
+            if let Some(window) = bytes.get(window_start..window_end)
+                && let Some(count) = find_pdf_count_in_window(window)
+            {
+                max_pages_count = max_pages_count.max(count);
+            }
+        }
+        idx = idx.saturating_add(1);
+    }
+    if max_pages_count > 0 {
+        return max_pages_count;
+    }
+
+    // Fallback: count leaf `/Type /Page` dictionaries (excluding `/Pages`).
+    let mut leaf_pages = 0u32;
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        if bytes.get(pos..pos.saturating_add(5)) == Some(b"/Page")
+            && !bytes
+                .get(pos.saturating_add(5))
+                .is_some_and(u8::is_ascii_alphanumeric)
+        {
+            leaf_pages = leaf_pages.saturating_add(1);
+        }
+        pos = pos.saturating_add(1);
+    }
+    leaf_pages
+}
+
+fn find_pdf_count_in_window(window: &[u8]) -> Option<u32> {
+    let mut i = 0usize;
+    while i < window.len() {
+        if window.get(i..i.saturating_add(6)) == Some(b"/Count") {
+            let mut j = i.saturating_add(6);
+            while window.get(j).is_some_and(u8::is_ascii_whitespace) {
+                j = j.saturating_add(1);
+            }
+            let start = j;
+            while window.get(j).is_some_and(u8::is_ascii_digit) {
+                j = j.saturating_add(1);
+            }
+            if j > start
+                && let Some(raw_digits) = window.get(start..j)
+                && let Ok(text) = std::str::from_utf8(raw_digits)
+                && let Ok(parsed) = text.parse::<u32>()
+                && parsed > 0
+            {
+                return Some(parsed);
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    None
 }
 
 fn build_metadata_fanout_commands(
@@ -757,7 +867,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "phase5: awaits L1/L2/L5 todo!() implementation"]
     fn resolve_imported_book_title_handles_embedded_metadata_and_hash_fallback() {
         assert_eq!(
             sanitize_embedded_book_title("  Social\tPsychology,\n10/e  ").as_deref(),
@@ -839,7 +948,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "phase5: awaits L2/L5 todo!() implementation"]
     async fn staging_streams_multi_chunk_books_and_cleans_up_temp_files() {
         const MULTI_CHUNK_BYTES: u64 = 128 * 1024 + 1;
         assert!(MULTI_CHUNK_BYTES > STREAM_CHUNK_BYTES as u64);
@@ -864,7 +972,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "phase5: awaits L2/L5 todo!() implementation"]
     async fn cas_store_container_path_uses_42b_book_container_layout() {
         let dir = tempfile::tempdir().unwrap();
         let cas_store = Arc::new(

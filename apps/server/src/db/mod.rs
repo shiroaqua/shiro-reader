@@ -5,7 +5,9 @@
 
 pub mod identity_actor;
 pub(crate) mod identity_db;
+pub(crate) mod projection_clear;
 pub(crate) mod projection_db;
+pub(crate) mod projection_write_exec;
 pub(crate) mod projection_writeback;
 
 pub use identity_actor::{IdentityAuthActor, IdentityAuthHandle};

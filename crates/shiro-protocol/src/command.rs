@@ -210,7 +210,6 @@ impl CommandEnvelope {
     /// Deterministic canonical byte encoding for `Rule G-5(1)` timeline chain hashing
     /// and persistent attestation.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, ProtocolError> {
-        let _ = self;
-        todo!()
+        serde_json::to_vec(self).map_err(ProtocolError::from)
     }
 }

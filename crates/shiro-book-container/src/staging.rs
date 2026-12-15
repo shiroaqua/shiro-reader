@@ -1,14 +1,22 @@
 //! Power-safe 4-step non-overwriting `fsync` CAS staging typestate (`Rule G-4(1)` / `VETO-2.6`).
 
 use std::{
-    io::Read,
+    fs::{self, File},
+    io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
     marker::PhantomData,
     path::{Path, PathBuf},
 };
 
 use shiro_domain::{BookType, ContentHash, FileSize};
 
-use crate::{ContainerIoError, VerifiedContainerHeader};
+use crate::{
+    BOOK_CONTAINER_HASH_DOMAIN, BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1,
+    ContainerIoError, VerifiedContainerHeader, encode_container_header, parse_container_header,
+};
+
+const STREAM_COPY_CHUNK_LEN: usize = 16 * 1024;
+const STAGING_FILE_PREFIX: &str = ".stage-";
+const STAGING_FILE_SUFFIX: &str = ".tmp";
 
 /// Physical directory layout for committed CAS `.book` containers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,8 +37,9 @@ pub struct CasDir {
 impl CasDir {
     /// Opens or creates the CAS root directory with the requested physical layout.
     pub fn open_or_create(root: PathBuf, layout: CasLayout) -> Result<Self, ContainerIoError> {
-        let _ = (root, layout);
-        todo!()
+        fs::create_dir_all(&root).map_err(io_err("create_cas_root"))?;
+        sync_dir(&root, "sync_cas_root")?;
+        Ok(Self { root, layout })
     }
 
     /// Returns the root path of this CAS directory.
@@ -45,8 +54,11 @@ impl CasDir {
 
     /// Computes the target `.book` container path for `hash` under this layout.
     pub fn container_path(&self, hash: ContentHash) -> PathBuf {
-        let _ = hash;
-        todo!()
+        let filename = format!("{}.book", hash.to_hex());
+        match self.layout {
+            CasLayout::Flat => self.root.join(filename),
+            CasLayout::Sharded => self.root.join(hash.shard_prefix()).join(filename),
+        }
     }
 }
 
@@ -115,14 +127,28 @@ impl StagedCasFile<Unfsynced> {
         payload_size: FileSize,
         payload: &mut impl Read,
     ) -> Result<Self, ContainerIoError> {
-        let _ = (
-            staging_dir,
-            book_type,
-            payload_size,
+        let mut named_tmp = create_staging_tempfile(staging_dir)?;
+        named_tmp
+            .as_file_mut()
+            .write_all(&[0u8; BOOK_CONTAINER_HEADER_LEN])
+            .map_err(io_err("write_placeholder_header"))?;
+
+        let mut hasher = init_header_bound_hasher(book_type, payload_size);
+        stream_payload_into_file(
             payload,
-            tempfile::Builder::new,
-        );
-        todo!()
+            named_tmp.as_file_mut(),
+            &mut hasher,
+            payload_size.as_u64(),
+            "read_raw_payload",
+        )?;
+
+        let content_hash = ContentHash::from_bytes(*hasher.finalize().as_bytes());
+        let header = VerifiedContainerHeader::new_verified(book_type, content_hash, payload_size);
+        let file = named_tmp.as_file_mut();
+        file.seek(SeekFrom::Start(0)).map_err(io_err("seek_staging_header"))?;
+        file.write_all(&encode_container_header(&header))
+            .map_err(io_err("write_staging_header"))?;
+        persist_staged_file(named_tmp, header)
     }
 
     /// Verifies and writes an already-encapsulated 42-byte `.book` container stream into
@@ -132,14 +158,49 @@ impl StagedCasFile<Unfsynced> {
         expected_hash: ContentHash,
         stream: &mut impl Read,
     ) -> Result<Self, ContainerIoError> {
-        let _ = (staging_dir, expected_hash, stream);
-        todo!()
+        let header_buf = read_header_bytes(stream, "read_container_stream_header")?;
+        let [.., s0, s1, s2, s3, s4, s5, s6, s7] = header_buf;
+        let declared_total_len =
+            u64::from_be_bytes([s0, s1, s2, s3, s4, s5, s6, s7])
+                .saturating_add(BOOK_CONTAINER_HEADER_LEN as u64);
+        let header = parse_container_header(&header_buf, declared_total_len)?;
+        if header.content_hash() != expected_hash {
+            return Err(ContainerIoError::HashMismatch);
+        }
+
+        let mut named_tmp = create_staging_tempfile(staging_dir)?;
+        named_tmp
+            .as_file_mut()
+            .write_all(&header_buf)
+            .map_err(io_err("write_staging_header"))?;
+
+        let mut hasher = init_header_bound_hasher(header.book_type(), header.payload_size());
+        stream_payload_into_file(
+            stream,
+            named_tmp.as_file_mut(),
+            &mut hasher,
+            header.payload_size().as_u64(),
+            "read_container_stream_payload",
+        )?;
+        if ContentHash::from_bytes(*hasher.finalize().as_bytes()) != expected_hash {
+            return Err(ContainerIoError::HashMismatch);
+        }
+        persist_staged_file(named_tmp, header)
     }
 
     /// Step 1: flushes staged container data to stable storage (`file.sync_all()`).
     pub fn fsync_data(self) -> Result<StagedCasFile<DataFsynced>, ContainerIoError> {
-        let _ = (self.temp_path, self.header, self._state);
-        todo!()
+        match open_for_fsync(&self.temp_path).and_then(|file| file.sync_all()) {
+            Ok(()) => Ok(StagedCasFile {
+                temp_path: self.temp_path,
+                header: self.header,
+                _state: PhantomData,
+            }),
+            Err(source) => {
+                cleanup_staging_on_error(&self.temp_path);
+                Err(io_err("fsync_data")(source))
+            }
+        }
     }
 }
 
@@ -150,8 +211,16 @@ impl StagedCasFile<DataFsynced> {
         self,
         cas_dir: &CasDir,
     ) -> Result<CommittedCasToken, ContainerIoError> {
-        let _ = (self.temp_path, self.header, self._state, cas_dir);
-        todo!()
+        match promote_verified_inner(&self.temp_path, &self.header, cas_dir) {
+            Ok(token) => {
+                remove_staging_file_ignoring_missing(&self.temp_path)?;
+                Ok(token)
+            }
+            Err(err) => {
+                cleanup_staging_on_error(&self.temp_path);
+                Err(err)
+            }
+        }
     }
 }
 
@@ -159,4 +228,209 @@ impl StagedCasFile<DataFsynced> {
 pub trait CasRegistryInsert {
     /// Registers a container proven durable by [`CommittedCasToken`].
     fn register_committed(&self, token: &CommittedCasToken);
+}
+
+fn io_err(stage: &'static str) -> impl FnOnce(io::Error) -> ContainerIoError {
+    move |source| ContainerIoError::Io { stage, source }
+}
+
+fn invalid_data(stage: &'static str, msg: &'static str) -> ContainerIoError {
+    io_err(stage)(io::Error::new(ErrorKind::InvalidData, msg))
+}
+
+const fn length_mismatch(declared: u64, actual: u64) -> ContainerIoError {
+    ContainerIoError::LengthMismatch { declared, actual }
+}
+
+const fn committed_token(header: &VerifiedContainerHeader) -> CommittedCasToken {
+    CommittedCasToken {
+        content_hash: header.content_hash(),
+        book_type: header.book_type(),
+        payload_size: header.payload_size(),
+    }
+}
+
+fn create_staging_tempfile(staging_dir: &Path) -> Result<tempfile::NamedTempFile, ContainerIoError> {
+    fs::create_dir_all(staging_dir).map_err(io_err("create_staging_dir"))?;
+    tempfile::Builder::new()
+        .prefix(STAGING_FILE_PREFIX)
+        .suffix(STAGING_FILE_SUFFIX)
+        .tempfile_in(staging_dir)
+        .map_err(io_err("create_staging_file"))
+}
+
+fn persist_staged_file(
+    mut named_tmp: tempfile::NamedTempFile,
+    header: VerifiedContainerHeader,
+) -> Result<StagedCasFile<Unfsynced>, ContainerIoError> {
+    named_tmp.as_file_mut().flush().map_err(io_err("flush_staging_file"))?;
+    let (_file, temp_path) = named_tmp
+        .keep()
+        .map_err(|err| io_err("persist_staging_file")(err.error))?;
+    Ok(StagedCasFile { temp_path, header, _state: PhantomData })
+}
+
+fn init_header_bound_hasher(book_type: BookType, payload_size: FileSize) -> blake3::Hasher {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(BOOK_CONTAINER_HASH_DOMAIN);
+    hasher.update(&[BOOK_CONTAINER_VERSION_V1, book_type.to_container_byte()]);
+    hasher.update(&payload_size.as_u64().to_be_bytes());
+    hasher
+}
+
+fn read_header_bytes(
+    reader: &mut impl Read,
+    stage: &'static str,
+) -> Result<[u8; BOOK_CONTAINER_HEADER_LEN], ContainerIoError> {
+    let mut buf = [0u8; BOOK_CONTAINER_HEADER_LEN];
+    let mut filled = 0usize;
+    while filled < BOOK_CONTAINER_HEADER_LEN {
+        let Some(dst) = buf.get_mut(filled..) else {
+            return Err(invalid_data(stage, "header buffer offset exceeded header length"));
+        };
+        match reader.read(dst) {
+            Ok(0) => {
+                return Err(ContainerIoError::HeaderTruncated {
+                    expected: BOOK_CONTAINER_HEADER_LEN,
+                    actual: filled,
+                });
+            }
+            Ok(n) if n <= dst.len() => {
+                filled = filled
+                    .checked_add(n)
+                    .ok_or_else(|| invalid_data(stage, "header byte counter overflow"))?;
+            }
+            Ok(_) => return Err(invalid_data(stage, "reader returned byte count exceeding buffer")),
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(source) => return Err(io_err(stage)(source)),
+        }
+    }
+    Ok(buf)
+}
+
+fn stream_payload_into_file(
+    reader: &mut impl Read,
+    dest: &mut File,
+    hasher: &mut blake3::Hasher,
+    declared: u64,
+    read_stage: &'static str,
+) -> Result<(), ContainerIoError> {
+    let mut buf = [0u8; STREAM_COPY_CHUNK_LEN];
+    let mut total_read = 0u64;
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(source) => return Err(io_err(read_stage)(source)),
+        };
+        let Some(chunk) = buf.get(..n) else {
+            return Err(invalid_data(read_stage, "reader returned byte count exceeding buffer"));
+        };
+        let n_u64 = u64::try_from(n).map_err(|_| length_mismatch(declared, u64::MAX))?;
+        total_read = total_read.checked_add(n_u64).ok_or_else(|| length_mismatch(declared, u64::MAX))?;
+        if total_read > declared {
+            return Err(length_mismatch(declared, total_read));
+        }
+        hasher.update(chunk);
+        dest.write_all(chunk).map_err(io_err("write_staging_payload"))?;
+    }
+    if total_read != declared {
+        return Err(length_mismatch(declared, total_read));
+    }
+    Ok(())
+}
+
+fn promote_verified_inner(
+    temp_path: &Path,
+    header: &VerifiedContainerHeader,
+    cas_dir: &CasDir,
+) -> Result<CommittedCasToken, ContainerIoError> {
+    let target_path = cas_dir.container_path(header.content_hash());
+    let Some(target_parent) = target_path.parent() else {
+        return Err(io_err("resolve_target_parent")(io::Error::new(
+            ErrorKind::InvalidInput,
+            "CAS path has no parent directory",
+        )));
+    };
+    ensure_target_parent(cas_dir, target_parent)?;
+
+    match fs::hard_link(temp_path, &target_path) {
+        Ok(()) => {
+            sync_dir(target_parent, "sync_target_dir")?;
+            Ok(committed_token(header))
+        }
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+            verify_and_sync_existing_target(&target_path, target_parent, header)
+        }
+        Err(source) => Err(io_err("promote_hard_link")(source)),
+    }
+}
+
+fn verify_and_sync_existing_target(
+    target_path: &Path,
+    target_parent: &Path,
+    expected_header: &VerifiedContainerHeader,
+) -> Result<CommittedCasToken, ContainerIoError> {
+    let mut existing = open_for_fsync(target_path).map_err(io_err("open_existing_target"))?;
+    existing.sync_all().map_err(io_err("fsync_existing_target"))?;
+    let existing_len = existing.metadata().map_err(io_err("stat_existing_target"))?.len();
+    let hdr_buf = read_header_bytes(&mut existing, "read_existing_target_header")?;
+    let existing_header = parse_container_header(&hdr_buf, existing_len)?;
+    if existing_header != *expected_header {
+        return Err(ContainerIoError::HashMismatch);
+    }
+    sync_dir(target_parent, "sync_target_dir")?;
+    Ok(committed_token(expected_header))
+}
+
+fn ensure_target_parent(cas_dir: &CasDir, target_parent: &Path) -> Result<(), ContainerIoError> {
+    match cas_dir.layout() {
+        CasLayout::Sharded => match fs::create_dir(target_parent) {
+            Ok(()) => sync_dir(cas_dir.root(), "sync_cas_root_dir"),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                fs::create_dir_all(target_parent).map_err(io_err("create_shard_dir"))?;
+                sync_dir(cas_dir.root(), "sync_cas_root_dir")
+            }
+            Err(source) => Err(io_err("create_shard_dir")(source)),
+        },
+        CasLayout::Flat if !target_parent.exists() => {
+            fs::create_dir_all(target_parent).map_err(io_err("create_cas_root"))?;
+            sync_dir(target_parent, "sync_cas_root")
+        }
+        CasLayout::Flat => Ok(()),
+    }
+}
+
+#[cfg(windows)]
+fn open_for_fsync(path: &Path) -> io::Result<File> {
+    fs::OpenOptions::new().read(true).write(true).open(path)
+}
+#[cfg(not(windows))]
+fn open_for_fsync(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+#[cfg(unix)]
+fn sync_dir(dir: &Path, stage: &'static str) -> Result<(), ContainerIoError> {
+    File::open(dir).and_then(|f| f.sync_all()).map_err(io_err(stage))
+}
+#[cfg(not(unix))]
+fn sync_dir(_dir: &Path, _stage: &'static str) -> Result<(), ContainerIoError> {
+    Ok(())
+}
+
+fn remove_staging_file_ignoring_missing(path: &Path) -> Result<(), ContainerIoError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(io_err("cleanup_staging_temp")(source)),
+    }
+}
+
+fn cleanup_staging_on_error(path: &Path) {
+    if let Err(_cleanup_err) = fs::remove_file(path) {
+        // Best-effort staging cleanup while preserving the primary error.
+    }
 }

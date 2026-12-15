@@ -8,6 +8,7 @@ description = "Headless client storage, Causal DAG, Scoped Rebase, Clock-Heal, s
 [dependencies]
 bytes.workspace = true
 dashmap.workspace = true
+futures-util.workspace = true
 rbook.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -29,7 +30,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-futures-util.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }

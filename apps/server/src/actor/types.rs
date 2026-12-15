@@ -1,6 +1,8 @@
 //! Lifecycle states, drift latch, active sessions, and internal mailbox messages for
 //! [`crate::actor::UserLibraryActor`] (`§1.5.2`, `Rule D-7(3)`, `Rule D-9(1)-(4)`).
 
+use std::collections::VecDeque;
+
 use shiro_domain::{BookId, ChainHash, CommandId, DeviceId, DeviceModel, SessionId, Timestamp};
 use shiro_protocol::{
     BookLatestPosition, ClientPlatform, CommandEnvelope, DeviceBookProgressDto, PauseEpoch,
@@ -54,6 +56,38 @@ pub struct SubscribeSessionInput {
     pub outbound_tx: mpsc::Sender<ServerWsFrame>,
 }
 
+/// Crate-private catch-up vs. live broadcast sequencing state for a subscribed device session.
+#[derive(Debug)]
+pub(crate) enum SessionDeliveryState {
+    /// Catch-up frames up to `head_seq` plus `CaughtUp` are still streaming asynchronously;
+    /// live `ServerDelta`s with `seq > head_seq` are queued here until `CaughtUp` is enqueued.
+    CatchingUp {
+        head_seq: ServerSeq,
+        buffered_live: VecDeque<ServerWsFrame>,
+    },
+    /// Catch-up finished and all buffered live deltas have been handed off; live broadcasts
+    /// deliver directly to `outbound_tx`.
+    Live,
+}
+
+/// Crate-private tracked session wrapper keeping the frozen `ActiveDeviceSession` layout intact.
+#[derive(Debug)]
+pub(crate) struct ManagedSession {
+    pub(crate) info: ActiveDeviceSession,
+    pub(crate) delivery: SessionDeliveryState,
+}
+
+/// Crate-private push outcome allowing `/sync/ws` to emit `ClockDriftPaused` synchronously on
+/// the socket without risking `outbound_tx` full-channel drops or write deadlocks.
+#[derive(Debug)]
+pub(crate) enum PushBatchOutcome {
+    Acks(Vec<PushCommandAck>),
+    DriftPaused {
+        pause_epoch: PauseEpoch,
+        server_now_ms: Timestamp,
+    },
+}
+
 /// Crate-private bounded mailbox commands handled serially by [`crate::actor::UserLibraryActor`].
 #[derive(Debug)]
 pub(crate) enum UserLibraryMsg {
@@ -68,12 +102,28 @@ pub(crate) enum UserLibraryMsg {
         input: SubscribeSessionInput,
         reply: oneshot::Sender<Result<(), ServerError>>,
     },
+    DrainCatchUpBuffer {
+        device_id: DeviceId,
+        session_id: SessionId,
+        reply: oneshot::Sender<Option<VecDeque<ServerWsFrame>>>,
+    },
+    AbortCatchUp {
+        device_id: DeviceId,
+        session_id: SessionId,
+    },
     PushBatch {
         session_id: SessionId,
         device_id: DeviceId,
         batch_id: PushBatchId,
         envelopes: Vec<CommandEnvelope>,
         reply: oneshot::Sender<Result<Vec<PushCommandAck>, ServerError>>,
+    },
+    PushBatchWs {
+        session_id: SessionId,
+        device_id: DeviceId,
+        batch_id: PushBatchId,
+        envelopes: Vec<CommandEnvelope>,
+        reply: oneshot::Sender<Result<PushBatchOutcome, ServerError>>,
     },
     ResumePush {
         session_id: SessionId,
@@ -82,6 +132,7 @@ pub(crate) enum UserLibraryMsg {
         reply: oneshot::Sender<Result<bool, ServerError>>,
     },
     IngestTelemetry {
+        session_check: Option<(SessionId, DeviceId)>,
         device_id: DeviceId,
         received_at: Timestamp,
         latest_positions: Vec<BookLatestPosition>,
@@ -89,6 +140,7 @@ pub(crate) enum UserLibraryMsg {
         reply: oneshot::Sender<Result<ServerWsFrame, ServerError>>,
     },
     QueryBookProgress {
+        session_check: Option<(SessionId, DeviceId)>,
         query_id: QueryId,
         book_id: BookId,
         reply: oneshot::Sender<Result<Vec<DeviceBookProgressDto>, ServerError>>,

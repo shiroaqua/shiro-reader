@@ -1,19 +1,20 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    io::Write,
     num::NonZeroUsize,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
-        Arc, RwLock,
+        Arc, OnceLock, RwLock, Weak,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use bytes::Bytes;
+use serde::{Deserialize, Serialize};
 use shiro_client_engine::db::{
-    ClientReadPool, query_archived_books, query_book_bookmarks, query_book_detail,
-    query_book_spans, query_book_tag_index, query_bookshelf_cards, query_conflict_inbox,
-    query_group_tree, query_tag_tree,
+    ClientReadPool, query_book_detail, query_book_spans, query_conflict_inbox, query_group_tree,
+    query_tag_tree,
 };
 use shiro_client_engine::{
     BookEvictionHandler, BookEvictionNotice, BookEvictionReason, ClientEngineError, ClientLsmStore,
@@ -21,7 +22,8 @@ use shiro_client_engine::{
     LibrarySchedulerActor as EngineLibrarySchedulerActor,
     LibrarySchedulerHandle as EngineLibrarySchedulerHandle, LocalCasStore, RegionKind,
     SqliteDriverConfig, SyncConnectionSnapshot, SyncEngineActor, SyncEngineBootstrap,
-    SyncEngineHandle, WorkspaceHandle, WorkspaceState, default_client_runtime_config,
+    SyncEngineHandle, WorkspaceHandle, WorkspaceState, dag::LocalWriteOutcome,
+    default_client_runtime_config, map_footprint_to_regions,
 };
 use shiro_domain::{
     BookId, BookProgression, BookTitle, BookType, BookmarkId, BookmarkLabel, BookmarkLocator,
@@ -36,9 +38,9 @@ use shiro_error_catalog::{
     AppLocale, CatalogMappedError, CommandErrorPayload, ErrorCode, PairedClientError,
 };
 use shiro_protocol::{
-    BookMetadataFieldPatch, ClientPlatform, LibraryCommand,
-    LocalTelemetryHeader, LoginRequestDto, LogoutRequestDto, MonotonicMillis, NonZeroDuration,
-    TelemetryPayload, TzOffsetMinutes, ValidatedRuntimeConfig,
+    BookMetadataFieldPatch, ClientPlatform, LibraryCommand, LocalTelemetryHeader, LoginRequestDto,
+    LogoutRequestDto, MonotonicMillis, NonZeroDuration, RefreshTokenRequestDto, TelemetryPayload,
+    TzOffsetMinutes, ValidatedRuntimeConfig,
 };
 use tokio::{
     io::AsyncRead,
@@ -79,7 +81,7 @@ use crate::{
     },
     library_scheduler::{
         AttachedEnginePool, LibraryRegion, LibrarySchedulerHandle, SharedWireFrame,
-        WireLibraryRegion,
+        WireClientNotificationEvent, WireLibraryRegion,
     },
     local_import::{
         ImportProgressCallback, ImportTarget, ImportedBookInfo, import_reader_into_target,
@@ -123,6 +125,21 @@ const DEFAULT_SQLITE_BUSY_TIMEOUT_SECS: u64 = 5;
 const DEFAULT_CONTENT_PLANE_TIMEOUT_SECS: u64 = 30;
 const PDF_COVER_MAX_WIDTH: u32 = 480;
 const PDF_COVER_MAX_HEIGHT: u32 = 720;
+const MAX_EPUB_NAV_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_EPUB_NAV_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
+const ACCESS_TOKEN_REFRESH_LEAD_MS: i64 = 60_000;
+const MIN_POST_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
+const WORKSPACE_LOCAL_META_FILENAME: &str = "workspace_local_meta.json";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct WorkspaceLocalMeta {
+    #[serde(default)]
+    dismissed_conflicts: BTreeSet<CommandId>,
+    #[serde(default)]
+    device_model: Option<String>,
+    #[serde(default)]
+    access_expires_at_ms: Option<i64>,
+}
 
 /// Host-local value object describing a book open target using domain primitives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +154,7 @@ pub struct ReaderBookOpenInfo {
 struct ReadyEngineState {
     library_root: PathBuf,
     workspace_state: WorkspaceState,
+    workspace_meta_path: PathBuf,
     sync_engine: SyncEngineHandle,
     sync_status_rx: watch::Receiver<SyncConnectionSnapshot>,
     read_pool: ClientReadPool,
@@ -147,10 +165,13 @@ struct ReadyEngineState {
     dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
     active_server_url: Option<String>,
     active_session_id: Option<SessionId>,
+    dismissed_conflicts_tx: watch::Sender<BTreeSet<CommandId>>,
+    access_expires_at_ms: Option<i64>,
     conflict_inbox_count: Arc<AtomicUsize>,
     sync_task: Option<JoinHandle<()>>,
     scheduler_task: Option<JoinHandle<()>>,
     notification_task: Option<JoinHandle<()>>,
+    status_refresh_task: Option<JoinHandle<()>>,
 }
 
 struct OpenedEngineWorkspace {
@@ -172,7 +193,7 @@ enum ActiveRuntimeState {
 struct RuntimeInner {
     config: ClientConfig,
     state: ActiveRuntimeState,
-    dismissed_conflicts: HashSet<CommandId>,
+    latest_book_locators: HashMap<BookId, NavigationLocator>,
     attached_cas_store: Option<Arc<LocalCasStore>>,
     attached_content_plane: Option<ContentPlaneClient>,
     attached_sync_engine: Option<SyncEngineHandle>,
@@ -194,6 +215,7 @@ pub struct ClientRuntime {
     library_scheduler: LibrarySchedulerHandle,
     epub_sessions: Arc<EpubSessionManager>,
     remote_bearer_token: RwLock<Option<String>>,
+    self_weak: OnceLock<Weak<Self>>,
     started_at: Instant,
 }
 
@@ -252,7 +274,7 @@ impl ClientRuntime {
                                 diagnostic,
                                 config_corrupted: true,
                             },
-                            dismissed_conflicts: HashSet::new(),
+                            latest_book_locators: HashMap::new(),
                             attached_cas_store: None,
                             attached_content_plane: None,
                             attached_sync_engine: None,
@@ -274,19 +296,22 @@ impl ClientRuntime {
                         &config,
                         pdfium.clone(),
                         eviction_handler,
+                        library_scheduler.clone(),
                     )
                     .await
                     {
                         Ok(opened) => {
-                            if is_first_launch {
-                                let _ = config_store.save_atomic(&config);
+                            if is_first_launch
+                                && let Err(err) = config_store.save_atomic(&config)
+                            {
+                                warn!(error = %err, "failed to persist initial client config");
                             }
                             info!(root = %effective_root.display(), "client engine workspace initialized");
                             (
                                 RuntimeInner {
                                     config,
                                     state: ActiveRuntimeState::Ready(Box::new(opened.ready)),
-                                    dismissed_conflicts: HashSet::new(),
+                                    latest_book_locators: HashMap::new(),
                                     attached_cas_store: None,
                                     attached_content_plane: None,
                                     attached_sync_engine: None,
@@ -313,7 +338,7 @@ impl ClientRuntime {
                                         diagnostic,
                                         config_corrupted: false,
                                     },
-                                    dismissed_conflicts: HashSet::new(),
+                                    latest_book_locators: HashMap::new(),
                                     attached_cas_store: None,
                                     attached_content_plane: None,
                                     attached_sync_engine: None,
@@ -328,8 +353,23 @@ impl ClientRuntime {
                 }
             };
 
+        let initial_bridge = match &inner.state {
+            ActiveRuntimeState::Ready(ready)
+                if ready.workspace_state.bound_identity().is_some() =>
+            {
+                Some((ready.engine_scheduler.clone(), ready.dirty_regions_tx.clone()))
+            }
+            ActiveRuntimeState::Ready(_)
+            | ActiveRuntimeState::StartupFailed { .. }
+            | ActiveRuntimeState::ShutDown => None,
+        };
         if let Some(pool) = initial_pool {
             library_scheduler.attach_engine_pool(pool).await;
+        }
+        if let Some((engine_scheduler, dirty_regions_tx)) = initial_bridge {
+            library_scheduler
+                .bind_engine_scheduler(engine_scheduler, dirty_regions_tx)
+                .await;
         }
 
         let initial_concurrency = inner.config.import_concurrency;
@@ -356,7 +396,7 @@ impl ClientRuntime {
             ImportTargetHandle::new(import_target_rx),
         );
 
-        Arc::new(Self {
+        let runtime = Arc::new(Self {
             config_store,
             reader_config,
             capabilities,
@@ -369,8 +409,14 @@ impl ClientRuntime {
             library_scheduler,
             epub_sessions,
             remote_bearer_token: RwLock::new(initial_bearer_token),
+            self_weak: OnceLock::new(),
             started_at: Instant::now(),
-        })
+        });
+        if runtime.self_weak.set(Arc::downgrade(&runtime)).is_err() {
+            warn!("ClientRuntime self_weak already initialized");
+        }
+        runtime.start_status_and_auth_task_for_ready();
+        runtime
     }
 
     pub fn import_manager(&self) -> &ImportManager {
@@ -519,20 +565,24 @@ impl ClientRuntime {
                     .await
                     {
                         Ok(Ok(Some(latest))) => latest.locator,
-                        _ => return,
+                        _ => {
+                            self.remove_cached_book_locator(book_id);
+                            return;
+                        }
                     }
                 } else {
-                    match sync_engine.on_book_opened(book_id).await {
-                        Ok(Some(latest)) => latest.locator,
-                        _ => return,
+                    match self.take_cached_book_locator(book_id) {
+                        Some(loc) => loc,
+                        None => return,
                     }
                 }
             }
         };
+        self.remove_cached_book_locator(book_id);
         let wall_time_ms = current_wall_timestamp();
         let mono_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let monotonic_ms = MonotonicMillis::new(mono_ms);
-        let Ok(tz_offset_min) = TzOffsetMinutes::try_new(0) else {
+        let Ok(tz_offset_min) = current_local_tz_offset() else {
             return;
         };
         let device_id = self.device_id();
@@ -615,6 +665,9 @@ impl ClientRuntime {
             .on_book_opened(book_id)
             .await
             .map_err(|err| self.dispatch_engine_error(err))?;
+        if let Some(pos) = latest.as_ref() {
+            self.cache_book_locator(book_id, pos.locator.clone());
+        }
         Ok(latest.as_ref().map(BookLatestPositionDto::from))
     }
 
@@ -673,10 +726,13 @@ impl ClientRuntime {
         let sync_engine = self.require_sync_engine()?;
         let book_id = parse_book_id(&self.error_dispatcher, &input.book_id)?;
         let session_id = parse_session_id(&self.error_dispatcher, &input.session_id)?;
-        let tz_offset_min = TzOffsetMinutes::try_new(0).map_err(|err| {
+        let tz_offset_min = current_local_tz_offset().map_err(|err| {
             self.error_dispatcher
                 .dispatch_operation(err.error_code())
         })?;
+        if let TelemetryPayload::ProgressSample { locator, .. } = &input.payload {
+            self.cache_book_locator(book_id, locator.clone());
+        }
         let header = LocalTelemetryHeader {
             record_id: RecordId::from_uuid(Uuid::now_v7()),
             device_id: self.device_id(),
@@ -699,10 +755,11 @@ impl ClientRuntime {
     ) -> Result<(), CommandErrorPayload> {
         let sync_engine = self.require_sync_engine()?;
         let session_id = parse_session_id(&self.error_dispatcher, &tail.session_id)?;
-        let tz_offset_min = TzOffsetMinutes::try_new(0).map_err(|err| {
+        let tz_offset_min = current_local_tz_offset().map_err(|err| {
             self.error_dispatcher
                 .dispatch_operation(err.error_code())
         })?;
+        self.remove_cached_book_locator(book_id);
         let wall_time_ms = current_wall_timestamp();
         let monotonic_ms = MonotonicMillis::new(tail.monotonic_ms);
         let device_id = self.device_id();
@@ -879,6 +936,7 @@ impl ClientRuntime {
 
     pub async fn trigger_sync_now(&self) -> Result<(), CommandErrorPayload> {
         let sync_engine = self.require_sync_engine()?;
+        self.maybe_refresh_expiring_bound_token().await;
         sync_engine
             .trigger_sync_cycle()
             .await
@@ -894,17 +952,20 @@ impl ClientRuntime {
             .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
         let items: Vec<ConflictInboxItemDto> = {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-            let filtered: Vec<ConflictInboxItemDto> = rows
-                .iter()
-                .filter(|row| !guard.dismissed_conflicts.contains(&row.command_id))
-                .map(ConflictInboxItemDto::from)
-                .collect();
             if let ActiveRuntimeState::Ready(ready) = &guard.state {
+                let dismissed = ready.dismissed_conflicts_tx.borrow();
+                let filtered: Vec<ConflictInboxItemDto> = rows
+                    .iter()
+                    .filter(|row| !dismissed.contains(&row.command_id))
+                    .map(ConflictInboxItemDto::from)
+                    .collect();
                 ready
                     .conflict_inbox_count
                     .store(filtered.len(), Ordering::Relaxed);
+                filtered
+            } else {
+                rows.iter().map(ConflictInboxItemDto::from).collect()
             }
-            filtered
         };
         Ok(items)
     }
@@ -919,19 +980,46 @@ impl ClientRuntime {
         let rows = query_conflict_inbox(&read_pool)
             .await
             .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
-        {
-            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-            guard.dismissed_conflicts.insert(target_cmd_id);
-            let remaining = rows
+        let (filtered, meta_path, dismissed_snapshot) = {
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            let ActiveRuntimeState::Ready(ready) = &guard.state else {
+                return Err(self
+                    .error_dispatcher
+                    .dispatch_operation(ErrorCode::RuntimeNotReady));
+            };
+            ready.dismissed_conflicts_tx.send_modify(|dismissed| {
+                dismissed.insert(target_cmd_id);
+            });
+            let dismissed = ready.dismissed_conflicts_tx.borrow();
+            let filtered: Vec<ConflictInboxItemDto> = rows
                 .iter()
-                .filter(|row| !guard.dismissed_conflicts.contains(&row.command_id))
-                .count();
-            if let ActiveRuntimeState::Ready(ready) = &guard.state {
-                ready
-                    .conflict_inbox_count
-                    .store(remaining, Ordering::Relaxed);
-            }
+                .filter(|row| !dismissed.contains(&row.command_id))
+                .map(ConflictInboxItemDto::from)
+                .collect();
+            ready
+                .conflict_inbox_count
+                .store(filtered.len(), Ordering::Relaxed);
+            (
+                filtered,
+                ready.workspace_meta_path.clone(),
+                dismissed.clone(),
+            )
+        };
+        if let Err(err) = update_workspace_local_meta(&meta_path, |meta| {
+            meta.dismissed_conflicts = dismissed_snapshot;
+        }) {
+            warn!(
+                path = %meta_path.display(),
+                error = %err,
+                "failed to persist dismissed conflict inbox entry"
+            );
+            return Err(self
+                .error_dispatcher
+                .dispatch_operation(ErrorCode::ConfigSaveFailed));
         }
+        self.library_scheduler
+            .publish_notification(WireClientNotificationEvent::ConflictInboxUpdated(filtered))
+            .await;
         let state = self.bootstrap_state();
         self.error_dispatcher.emit_runtime_state(&state);
         Ok(())
@@ -1006,7 +1094,7 @@ impl ClientRuntime {
             username,
             password: input.password,
             device_id: next_config.device_id,
-            device_model,
+            device_model: device_model.clone(),
             platform: current_client_platform(),
         };
         let auth = probe_client
@@ -1019,6 +1107,11 @@ impl ClientRuntime {
                 actual: auth.server_id,
             }));
         }
+        let login_client_exp_ms = resolve_client_token_expires_at_ms(
+            &auth.access_token,
+            auth.access_expires_at,
+            current_wall_timestamp().as_millis(),
+        );
 
         next_config.upsert_server_profile(HostServerProfile {
             server_id: auth.server_id,
@@ -1071,17 +1164,22 @@ impl ClientRuntime {
                 .dispatch_operation(ErrorCode::ConfigSaveFailed));
         }
 
-        let opened = assemble_engine_workspace(
-            effective_root,
-            bound_workspace,
-            &next_config,
-            self.pdfium.clone(),
-            self.library_scheduler.eviction_handler(),
-        )
+        let opened = assemble_engine_workspace(WorkspaceAssemblyInput {
+            library_root: effective_root,
+            workspace: bound_workspace,
+            config: &next_config,
+            pdfium: self.pdfium.clone(),
+            eviction_handler: self.library_scheduler.eviction_handler(),
+            library_scheduler: self.library_scheduler.clone(),
+            explicit_device_model: Some(device_model),
+            explicit_access_expires_at: Some(Timestamp::from_millis(login_client_exp_ms)),
+        })
         .await
         .map_err(|err| self.dispatch_engine_error(err))?;
 
-        let _ = opened.ready.sync_engine.trigger_sync_cycle().await;
+        if let Err(err) = opened.ready.sync_engine.trigger_sync_cycle().await {
+            warn!(error = %err, "failed to trigger initial sync cycle after login");
+        }
         self.install_opened_workspace(next_config, opened).await;
 
         let state = self.bootstrap_state();
@@ -1154,6 +1252,7 @@ impl ClientRuntime {
             &next_config,
             self.pdfium.clone(),
             self.library_scheduler.eviction_handler(),
+            self.library_scheduler.clone(),
         )
         .await
         .map_err(|err| self.dispatch_engine_error(err))?;
@@ -1190,6 +1289,7 @@ impl ClientRuntime {
             &next_config,
             self.pdfium.clone(),
             self.library_scheduler.eviction_handler(),
+            self.library_scheduler.clone(),
         )
         .await
         .map_err(|err| self.dispatch_engine_error(err))?;
@@ -1372,6 +1472,7 @@ impl ClientRuntime {
             &next_config,
             self.pdfium.clone(),
             self.library_scheduler.eviction_handler(),
+            self.library_scheduler.clone(),
         )
         .await
         {
@@ -1441,6 +1542,7 @@ impl ClientRuntime {
             &next_config,
             self.pdfium.clone(),
             self.library_scheduler.eviction_handler(),
+            self.library_scheduler.clone(),
         )
         .await
         {
@@ -1526,12 +1628,15 @@ impl ClientRuntime {
             &config_snapshot,
             self.pdfium.clone(),
             self.library_scheduler.eviction_handler(),
+            self.library_scheduler.clone(),
         )
         .await
         {
             Ok(opened) => {
-                if persist_recovered_default || !self.config_store.exists() {
-                    let _ = self.config_store.save_atomic(&config_snapshot);
+                if (persist_recovered_default || !self.config_store.exists())
+                    && let Err(err) = self.config_store.save_atomic(&config_snapshot)
+                {
+                    warn!(error = %err, "failed to persist recovered client config");
                 }
                 let prev_ready = self.take_ready_state();
                 if let Some(old_ready) = prev_ready {
@@ -1594,11 +1699,22 @@ impl ClientRuntime {
         next_config: ClientConfig,
         opened: OpenedEngineWorkspace,
     ) {
+        let remote_bridge = opened
+            .ready
+            .workspace_state
+            .bound_identity()
+            .is_some()
+            .then(|| {
+                (
+                    opened.ready.engine_scheduler.clone(),
+                    opened.ready.dirty_regions_tx.clone(),
+                )
+            });
         self.set_remote_bearer_token(opened.bearer_token);
         {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.config = next_config;
-            guard.dismissed_conflicts.clear();
+            guard.latest_book_locators.clear();
             guard.state = ActiveRuntimeState::Ready(Box::new(opened.ready));
         }
         self.import_target_tx
@@ -1606,17 +1722,30 @@ impl ClientRuntime {
         self.library_scheduler
             .attach_engine_pool(opened.attached_pool)
             .await;
+        if let Some((engine_scheduler, dirty_regions_tx)) = remote_bridge {
+            self.library_scheduler
+                .bind_engine_scheduler(engine_scheduler, dirty_regions_tx)
+                .await;
+        }
+        self.start_status_and_auth_task_for_ready();
     }
 
     async fn drain_and_shutdown_ready_state(&self, mut old_ready: ReadyEngineState) {
         self.import_target_tx.send_replace(None);
         self.library_scheduler.detach_engine_pool().await;
-        let _ = old_ready.engine_scheduler.shutdown().await;
+        if let Some(task) = old_ready.status_refresh_task.take() {
+            task.abort();
+        }
+        if let Err(err) = old_ready.engine_scheduler.shutdown().await {
+            warn!(error = %err, "engine scheduler shutdown failed");
+        }
         if let Some(task) = old_ready.notification_task.take() {
             task.abort();
         }
-        if let Some(task) = old_ready.scheduler_task.take() {
-            let _ = task.await;
+        if let Some(task) = old_ready.scheduler_task.take()
+            && let Err(err) = task.await
+        {
+            warn!(error = %err, "engine scheduler task join failed");
         }
         drop(old_ready.dirty_regions_tx);
         drop(old_ready.read_pool);
@@ -1627,8 +1756,202 @@ impl ClientRuntime {
             warn!(error = %err, "sync engine shutdown and WAL checkpoint failed");
         }
         drop(old_ready.sync_engine);
-        if let Some(task) = old_ready.sync_task.take() {
-            let _ = task.await;
+        if let Some(task) = old_ready.sync_task.take()
+            && let Err(err) = task.await
+        {
+            warn!(error = %err, "sync engine task join failed");
+        }
+    }
+
+    fn cache_book_locator(&self, book_id: BookId, locator: NavigationLocator) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.latest_book_locators.insert(book_id, locator);
+    }
+
+    fn take_cached_book_locator(&self, book_id: BookId) -> Option<NavigationLocator> {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.latest_book_locators.remove(&book_id)
+    }
+
+    fn remove_cached_book_locator(&self, book_id: BookId) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.latest_book_locators.remove(&book_id);
+    }
+
+    fn start_status_and_auth_task_for_ready(&self) {
+        let Some(runtime_weak) = self.self_weak.get().cloned() else {
+            return;
+        };
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let ActiveRuntimeState::Ready(ready) = &mut guard.state else {
+            return;
+        };
+        if let Some(old) = ready.status_refresh_task.take() {
+            old.abort();
+        }
+        let ctx = StatusAuthTaskCtx {
+            runtime_weak,
+            library_scheduler: self.library_scheduler.clone(),
+            sync_status_rx: ready.sync_status_rx.clone(),
+            sync_engine: ready.sync_engine.clone(),
+            content_client: ready.content_client.clone(),
+            workspace_state: ready.workspace_state.clone(),
+            workspace_meta_path: ready.workspace_meta_path.clone(),
+            initial_expires_at_ms: ready.access_expires_at_ms,
+        };
+        ready.status_refresh_task = Some(tokio::spawn(run_status_and_auth_refresh_loop(ctx)));
+    }
+
+    fn read_bound_profile_flags(
+        &self,
+        workspace_state: &WorkspaceState,
+    ) -> Option<(bool, bool)> {
+        let (server_id, user_id) = workspace_state.bound_identity()?;
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let profile = guard.config.find_server_profile(server_id, user_id)?;
+        Some((profile.access_token.is_some(), profile.refresh_token.is_some()))
+    }
+
+    fn read_ready_access_expires_at_ms(
+        &self,
+        workspace_state: &WorkspaceState,
+    ) -> Option<i64> {
+        let (server_id, user_id) = workspace_state.bound_identity()?;
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        match &guard.state {
+            ActiveRuntimeState::Ready(ready)
+                if ready.workspace_state.bound_identity() == Some((server_id, user_id)) =>
+            {
+                ready.access_expires_at_ms
+            }
+            ActiveRuntimeState::Ready(_)
+            | ActiveRuntimeState::StartupFailed { .. }
+            | ActiveRuntimeState::ShutDown => None,
+        }
+    }
+
+    fn read_bound_refresh_target(
+        &self,
+        workspace_state: &WorkspaceState,
+    ) -> Option<BoundRefreshTarget> {
+        let (server_id, user_id) = workspace_state.bound_identity()?;
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard
+            .config
+            .find_server_profile(server_id, user_id)
+            .and_then(|p| p.refresh_token.clone())
+            .map(|refresh_token| BoundRefreshTarget {
+                server_id,
+                user_id,
+                device_id: guard.config.device_id,
+                refresh_token,
+            })
+    }
+
+    async fn rotate_and_persist_bound_tokens(
+        &self,
+        content_client: &ContentPlaneClient,
+        sync_engine: &SyncEngineHandle,
+        workspace_meta_path: &Path,
+        target: BoundRefreshTarget,
+    ) -> Result<i64, ClientEngineError> {
+        let req = RefreshTokenRequestDto {
+            refresh_token: target.refresh_token,
+            device_id: target.device_id,
+        };
+        let pair = content_client.refresh_token(&req).await?;
+        let next_exp_ms = resolve_client_token_expires_at_ms(
+            &pair.access_token,
+            pair.access_expires_at,
+            current_wall_timestamp().as_millis(),
+        );
+        let config_to_save = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = guard
+                .config
+                .find_server_profile(target.server_id, target.user_id)
+                .cloned()
+            {
+                guard.config.upsert_server_profile(HostServerProfile {
+                    server_id: pair.server_id,
+                    user_id: pair.user_id,
+                    session_id: pair.session_id,
+                    server_url: existing.server_url,
+                    access_token: Some(pair.access_token.clone()),
+                    refresh_token: Some(pair.refresh_token.clone()),
+                });
+            }
+            if let ActiveRuntimeState::Ready(ready) = &mut guard.state
+                && ready.workspace_state.bound_identity() == Some((target.server_id, target.user_id))
+            {
+                ready.active_session_id = Some(pair.session_id);
+                ready.access_expires_at_ms = Some(next_exp_ms);
+            }
+            guard.config.clone()
+        };
+        if let Err(err) = self.config_store.save_atomic(&config_to_save) {
+            warn!(error = %err, "failed to persist rotated refresh/access tokens");
+        }
+        if let Err(err) = update_workspace_local_meta(workspace_meta_path, |meta| {
+            meta.access_expires_at_ms = Some(next_exp_ms);
+        }) {
+            warn!(error = %err, "failed to persist rotated access token expiry");
+        }
+        self.set_remote_bearer_token(Some(pair.access_token.clone()));
+        sync_engine.update_bearer_token(pair.access_token).await?;
+        Ok(next_exp_ms)
+    }
+
+    async fn maybe_refresh_expiring_bound_token(&self) {
+        let maybe_req = {
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            let ActiveRuntimeState::Ready(ready) = &guard.state else {
+                return;
+            };
+            let Some((server_id, user_id)) = ready.workspace_state.bound_identity() else {
+                return;
+            };
+            let Some(client) = ready.content_client.clone() else {
+                return;
+            };
+            let Some(profile) = guard.config.find_server_profile(server_id, user_id) else {
+                return;
+            };
+            let now_ms = current_wall_timestamp().as_millis();
+            let resolved_expires_at_ms = ready.access_expires_at_ms.or_else(|| {
+                profile
+                    .access_token
+                    .as_deref()
+                    .and_then(extract_jwt_expires_at_ms)
+            });
+            let needs_refresh = profile.access_token.is_none()
+                || resolved_expires_at_ms.is_none_or(|exp| {
+                    now_ms.saturating_add(ACCESS_TOKEN_REFRESH_LEAD_MS) >= exp
+                });
+            if !needs_refresh {
+                return;
+            }
+            let Some(refresh_token) = profile.refresh_token.clone() else {
+                return;
+            };
+            Some((
+                client,
+                BoundRefreshTarget {
+                    server_id,
+                    user_id,
+                    device_id: guard.config.device_id,
+                    refresh_token,
+                },
+                ready.sync_engine.clone(),
+                ready.workspace_meta_path.clone(),
+            ))
+        };
+        if let Some((client, target, sync_engine, meta_path)) = maybe_req
+            && let Err(err) = self
+                .rotate_and_persist_bound_tokens(&client, &sync_engine, &meta_path, target)
+                .await
+        {
+            warn!(error = %err, "proactive bound token refresh before sync failed");
         }
     }
 
@@ -1683,17 +2006,45 @@ impl ClientRuntime {
         self.error_dispatcher.dispatch_operation(err.error_code())
     }
 
+    fn ready_dirty_regions_tx(&self) -> Option<mpsc::Sender<Vec<RegionKind>>> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        match &guard.state {
+            ActiveRuntimeState::Ready(ready) => Some(ready.dirty_regions_tx.clone()),
+            ActiveRuntimeState::StartupFailed { .. } | ActiveRuntimeState::ShutDown => None,
+        }
+    }
+
+    async fn apply_local_write_side_effects(
+        &self,
+        commands: &[LibraryCommand],
+        outcome: &LocalWriteOutcome,
+    ) {
+        if let Some(notice) = outcome.eviction_notice.as_ref() {
+            self.epub_sessions.evict_notice(notice);
+        }
+        let regions = dirty_regions_for_commands(commands, outcome);
+        if !regions.is_empty()
+            && let Some(tx) = self.ready_dirty_regions_tx()
+            && let Err(err) = tx.send(regions).await
+        {
+            warn!(error = %err, "failed to enqueue dirty regions after local write");
+        }
+    }
+
     async fn submit_single_command(
         &self,
         command_id: CommandId,
         command: LibraryCommand,
     ) -> Result<(), CommandErrorPayload> {
         let sync_engine = self.require_sync_engine()?;
-        sync_engine
+        let cmd_for_regions = command.clone();
+        let outcome = sync_engine
             .submit_local_command(command_id, command)
             .await
-            .map(|_| ())
-            .map_err(|err| self.dispatch_engine_error(err))
+            .map_err(|err| self.dispatch_engine_error(err))?;
+        self.apply_local_write_side_effects(&[cmd_for_regions], &outcome)
+            .await;
+        Ok(())
     }
 
     async fn submit_fanout_batch(
@@ -1710,16 +2061,21 @@ impl ClientRuntime {
             return self.submit_single_command(command_id, first).await;
         }
         let mut batch = Vec::with_capacity(rest.len().saturating_add(1));
+        let mut cmds_for_regions = Vec::with_capacity(rest.len().saturating_add(1));
+        cmds_for_regions.push(first.clone());
         batch.push((command_id, first));
         for cmd in rest {
+            cmds_for_regions.push(cmd.clone());
             batch.push((CommandId::from_uuid(Uuid::now_v7()), cmd));
         }
         let sync_engine = self.require_sync_engine()?;
-        sync_engine
+        let outcome = sync_engine
             .submit_fanout_commands(batch)
             .await
-            .map(|_| ())
-            .map_err(|err| self.dispatch_engine_error(err))
+            .map_err(|err| self.dispatch_engine_error(err))?;
+        self.apply_local_write_side_effects(&cmds_for_regions, &outcome)
+            .await;
+        Ok(())
     }
 
     pub fn ensure_ready(&self) -> Result<(), ErrorCode> {
@@ -1835,11 +2191,58 @@ impl ClientRuntime {
         book_ids: Vec<BookId>,
         archived: bool,
     ) -> Result<(), CommandErrorPayload> {
-        let commands = book_ids
-            .into_iter()
-            .map(|book_id| LibraryCommand::ArchiveBook { book_id, archived })
-            .collect();
-        self.submit_fanout_batch(command_id, commands).await
+        if book_ids.is_empty() {
+            return Ok(());
+        }
+        let read_pool = self.ready_read_pool()?;
+        let existing_ids: HashSet<BookId> = {
+            let mut handle = read_pool.checkout();
+            let mut tx = handle
+                .begin_read_tx()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let active = tx
+                .select_bookshelf_cards(false)
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let archived_cards = tx
+                .select_bookshelf_cards(true)
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            tx.finish()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            active
+                .into_iter()
+                .chain(archived_cards)
+                .map(|card| card.id)
+                .collect()
+        };
+
+        let operation_id = Uuid::new_v4().to_string();
+        let mut valid_commands = Vec::with_capacity(book_ids.len());
+        let mut first_missing_err: Option<CommandErrorPayload> = None;
+        for book_id in book_ids {
+            if existing_ids.contains(&book_id) {
+                valid_commands.push(LibraryCommand::ArchiveBook { book_id, archived });
+            } else {
+                let paired = self.error_dispatcher.dispatch(
+                    ErrorCode::BookNotFound,
+                    operation_id.clone(),
+                    Some(book_id.as_uuid().to_string()),
+                );
+                if first_missing_err.is_none() {
+                    first_missing_err = Some(paired.command);
+                }
+            }
+        }
+        if valid_commands.is_empty() {
+            if let Some(err) = first_missing_err {
+                return Err(err);
+            }
+            return Ok(());
+        }
+        self.submit_fanout_batch(command_id, valid_commands).await
     }
 
     pub async fn purge_books_with_cmd(
@@ -1958,6 +2361,18 @@ impl ClientRuntime {
             .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
         let domain_appearance = highlight_appearance_from_dto(&appearance)
             .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+        let read_pool = self.ready_read_pool()?;
+        let existing_spans = query_book_spans(&read_pool, book_id)
+            .await
+            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+        if existing_spans
+            .iter()
+            .any(|existing| existing.locator == domain_locator)
+        {
+            return Err(self
+                .error_dispatcher
+                .dispatch_operation(ErrorCode::HighlightAlreadyExists));
+        }
         self.submit_single_command(
             command_id,
             LibraryCommand::AddBookSpan {
@@ -2020,38 +2435,58 @@ impl ClientRuntime {
             return Ok(());
         }
         let read_pool = self.ready_read_pool()?;
-        let source_detail = query_book_detail(&read_pool, source_book_id)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
-        let target_detail = query_book_detail(&read_pool, target_book_id)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
-        let source_bookmarks = query_book_bookmarks(&read_pool, source_book_id)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
-        let source_spans = query_book_spans(&read_pool, source_book_id)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+        let (source_detail, target_detail, source_bookmarks, source_spans) = {
+            let mut handle = read_pool.checkout();
+            let mut tx = handle
+                .begin_read_tx()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let source_detail = tx
+                .select_book_detail(source_book_id)
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let target_detail = tx
+                .select_book_detail(target_book_id)
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let source_bookmarks = tx
+                .select_book_bookmarks(source_book_id)
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let source_spans = tx
+                .select_book_spans(source_book_id)
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            tx.finish()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            (source_detail, target_detail, source_bookmarks, source_spans)
+        };
+        let (Some(source_detail), Some(target_detail)) = (source_detail, target_detail) else {
+            return Err(self
+                .error_dispatcher
+                .dispatch_operation(ErrorCode::BookNotFound));
+        };
 
         let target_tag_ids: HashSet<TagId> = target_detail
-            .map(|d| d.tags.into_iter().map(|t| t.tag_id).collect())
-            .unwrap_or_default();
+            .tags
+            .into_iter()
+            .map(|t| t.tag_id)
+            .collect();
 
         let mut commands = Vec::new();
-        if let Some(detail) = source_detail {
-            for binding in detail.tags {
-                if !target_tag_ids.contains(&binding.tag_id) {
-                    let parsed_val = binding
-                        .value
-                        .map(TagValue::parse)
-                        .transpose()
-                        .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
-                    commands.push(LibraryCommand::AttachBookTag {
-                        book_id: target_book_id,
-                        tag_id: binding.tag_id,
-                        value: parsed_val,
-                    });
-                }
+        for binding in source_detail.tags {
+            if !target_tag_ids.contains(&binding.tag_id) {
+                let parsed_val = binding
+                    .value
+                    .map(TagValue::parse)
+                    .transpose()
+                    .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+                commands.push(LibraryCommand::AttachBookTag {
+                    book_id: target_book_id,
+                    tag_id: binding.tag_id,
+                    value: parsed_val,
+                });
             }
         }
         for bm in source_bookmarks {
@@ -2097,15 +2532,29 @@ impl ClientRuntime {
             return Ok(());
         }
         let read_pool = self.ready_read_pool()?;
-        let groups = query_group_tree(&read_pool)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
-        let active_books = query_bookshelf_cards(&read_pool)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
-        let archived_books = query_archived_books(&read_pool)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+        let (groups, active_books, archived_books) = {
+            let mut handle = read_pool.checkout();
+            let mut tx = handle
+                .begin_read_tx()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let groups = tx
+                .select_group_tree()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let active_books = tx
+                .select_bookshelf_cards(false)
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let archived_books = tx
+                .select_bookshelf_cards(true)
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            tx.finish()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            (groups, active_books, archived_books)
+        };
 
         let mut commands = Vec::new();
         for group in groups {
@@ -2141,12 +2590,36 @@ impl ClientRuntime {
             return Ok(());
         }
         let read_pool = self.ready_read_pool()?;
-        let tags = query_tag_tree(&read_pool)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
-        let bindings = query_book_tag_index(&read_pool)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+        let (tags, bindings) = {
+            let mut handle = read_pool.checkout();
+            let mut tx = handle
+                .begin_read_tx()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let tags = tx
+                .select_tag_tree()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let bindings = tx
+                .select_book_tag_index()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            tx.finish()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            (tags, bindings)
+        };
+        let Some(target_tag) = tags.iter().find(|t| t.id == target_tag_id) else {
+            return Err(self
+                .error_dispatcher
+                .dispatch_operation(ErrorCode::TagNotFound));
+        };
+        if !tags.iter().any(|t| t.id == source_tag_id) {
+            return Err(self
+                .error_dispatcher
+                .dispatch_operation(ErrorCode::TagNotFound));
+        }
+        let target_value_rule = target_tag.value_rule.clone();
 
         let target_bound_books: HashSet<BookId> = bindings
             .iter()
@@ -2171,10 +2644,21 @@ impl ClientRuntime {
                         .map(TagValue::parse)
                         .transpose()
                         .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+                    let adapted_val = match &target_value_rule {
+                        TagValueRule::FlagOnly => None,
+                        TagValueRule::FreeText | TagValueRule::RegexConstrained(_) => {
+                            target_value_rule
+                                .validate_value(parsed_val.as_ref())
+                                .map_err(|err| {
+                                    self.error_dispatcher.dispatch_operation(err.error_code())
+                                })?;
+                            parsed_val
+                        }
+                    };
                     commands.push(LibraryCommand::AttachBookTag {
                         book_id: binding.book_id,
                         tag_id: target_tag_id,
-                        value: parsed_val,
+                        value: adapted_val,
                     });
                 }
                 commands.push(LibraryCommand::DetachBookTag {
@@ -2627,9 +3111,11 @@ impl ClientRuntime {
                         if let Some((raw_bytes, mime)) = info.cover_bytes
                             && !raw_bytes.is_empty()
                         {
-                            if raw_bytes.len() <= MAX_COVER_BYTES {
-                                let _ = cas_for_extract
-                                    .write_cover_cache_atomic(file_hash, &raw_bytes);
+                            if raw_bytes.len() <= MAX_COVER_BYTES
+                                && let Err(err) = cas_for_extract
+                                    .write_cover_cache_atomic(file_hash, &raw_bytes)
+                            {
+                                warn!(error = %err, "failed to write derived EPUB cover cache");
                             }
                             return Ok(Some((raw_bytes, mime)));
                         }
@@ -2668,10 +3154,19 @@ impl ClientRuntime {
                         if raw_bytes.len() <= MAX_COVER_BYTES {
                             let cas_for_write = Arc::clone(&cas_store);
                             let bytes_for_write = raw_bytes.clone();
-                            let _ = tokio::task::spawn_blocking(move || {
+                            match tokio::task::spawn_blocking(move || {
                                 cas_for_write.write_cover_cache_atomic(file_hash, &bytes_for_write)
                             })
-                            .await;
+                            .await
+                            {
+                                Ok(Ok(_path)) => {}
+                                Ok(Err(err)) => {
+                                    warn!(error = %err, "failed to write derived PDF cover cache");
+                                }
+                                Err(err) => {
+                                    warn!(error = %err, "PDF cover cache write task join failed");
+                                }
+                            }
                         }
                         Ok(CoverAssetPayload {
                             bytes: Bytes::from(raw_bytes),
@@ -2927,6 +3422,19 @@ impl ClientRuntime {
             .map(TagValue::parse)
             .transpose()
             .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+        let read_pool = self.ready_read_pool()?;
+        let tags = query_tag_tree(&read_pool)
+            .await
+            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+        if let Some(tag) = tags.iter().find(|t| t.id == tag_id)
+            && let TagValueRule::RegexConstrained(ref compiled) = tag.value_rule
+            && let Some(ref val) = parsed_value
+            && !compiled.is_match(val.as_str())
+        {
+            return Err(self
+                .error_dispatcher
+                .dispatch_operation(ErrorCode::TagValueRegexMismatch));
+        }
         self.submit_single_command(
             command_id,
             LibraryCommand::AttachBookTag {
@@ -3015,6 +3523,15 @@ impl ClientRuntime {
         group_id: GroupId,
         archived: bool,
     ) -> Result<(), CommandErrorPayload> {
+        let read_pool = self.ready_read_pool()?;
+        let groups = query_group_tree(&read_pool)
+            .await
+            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+        if !groups.iter().any(|g| g.id == group_id) {
+            return Err(self
+                .error_dispatcher
+                .dispatch_operation(ErrorCode::GroupNotFound));
+        }
         self.submit_single_command(
             command_id,
             LibraryCommand::ArchiveGroup { group_id, archived },
@@ -3028,15 +3545,29 @@ impl ClientRuntime {
         group_id: GroupId,
     ) -> Result<(), CommandErrorPayload> {
         let read_pool = self.ready_read_pool()?;
-        let groups = query_group_tree(&read_pool)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
-        let active_books = query_bookshelf_cards(&read_pool)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
-        let archived_books = query_archived_books(&read_pool)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+        let (groups, active_books, archived_books) = {
+            let mut handle = read_pool.checkout();
+            let mut tx = handle
+                .begin_read_tx()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let groups = tx
+                .select_group_tree()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let active_books = tx
+                .select_bookshelf_cards(false)
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let archived_books = tx
+                .select_bookshelf_cards(true)
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            tx.finish()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            (groups, active_books, archived_books)
+        };
 
         let promoted_parent = groups
             .iter()
@@ -3073,15 +3604,29 @@ impl ClientRuntime {
             return Ok(());
         }
         let read_pool = self.ready_read_pool()?;
-        let groups = query_group_tree(&read_pool)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
-        let active_books = query_bookshelf_cards(&read_pool)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
-        let archived_books = query_archived_books(&read_pool)
-            .await
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+        let (groups, active_books, archived_books) = {
+            let mut handle = read_pool.checkout();
+            let mut tx = handle
+                .begin_read_tx()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let groups = tx
+                .select_group_tree()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let active_books = tx
+                .select_bookshelf_cards(false)
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            let archived_books = tx
+                .select_bookshelf_cards(true)
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            tx.finish()
+                .await
+                .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
+            (groups, active_books, archived_books)
+        };
 
         let (post_order_groups, group_set) = collect_postorder_group_subtrees(&groups, &group_ids);
         let mut commands = Vec::new();
@@ -3161,12 +3706,24 @@ fn default_device_model_label() -> &'static str {
     }
 }
 
+struct WorkspaceAssemblyInput<'a> {
+    library_root: PathBuf,
+    workspace: WorkspaceHandle,
+    config: &'a ClientConfig,
+    pdfium: Option<PdfiumHandle>,
+    eviction_handler: BookEvictionHandler,
+    library_scheduler: LibrarySchedulerHandle,
+    explicit_device_model: Option<DeviceModel>,
+    explicit_access_expires_at: Option<Timestamp>,
+}
+
 async fn open_engine_workspace(
     library_root: PathBuf,
     selection: PersistedWorkspaceSelection,
     config: &ClientConfig,
     pdfium: Option<PdfiumHandle>,
     eviction_handler: BookEvictionHandler,
+    library_scheduler: LibrarySchedulerHandle,
 ) -> Result<OpenedEngineWorkspace, ClientEngineError> {
     let driver_cfg = default_sqlite_driver_config()?;
     let workspaces_root = library_root.join("workspaces");
@@ -3178,16 +3735,32 @@ async fn open_engine_workspace(
             WorkspaceHandle::open_bound(&workspaces_root, server_id, user_id, &driver_cfg).await?
         }
     };
-    assemble_engine_workspace(library_root, workspace, config, pdfium, eviction_handler).await
+    assemble_engine_workspace(WorkspaceAssemblyInput {
+        library_root,
+        workspace,
+        config,
+        pdfium,
+        eviction_handler,
+        library_scheduler,
+        explicit_device_model: None,
+        explicit_access_expires_at: None,
+    })
+    .await
 }
 
 async fn assemble_engine_workspace(
-    library_root: PathBuf,
-    workspace: WorkspaceHandle,
-    config: &ClientConfig,
-    pdfium: Option<PdfiumHandle>,
-    eviction_handler: BookEvictionHandler,
+    input: WorkspaceAssemblyInput<'_>,
 ) -> Result<OpenedEngineWorkspace, ClientEngineError> {
+    let WorkspaceAssemblyInput {
+        library_root,
+        workspace,
+        config,
+        pdfium,
+        eviction_handler,
+        library_scheduler,
+        explicit_device_model,
+        explicit_access_expires_at,
+    } = input;
     let runtime_cfg = default_client_runtime_config()?;
     let cas_root = library_root.join("cas");
     let staging_dir = library_root.join("staging");
@@ -3199,9 +3772,10 @@ async fn assemble_engine_workspace(
     )?);
 
     let workspace_state = workspace.state().clone();
-    let read_pool = workspace.read_pool().clone();
-
-    let (active_server_url, active_session_id, bearer_token) =
+    let workspace_meta_path = workspace_state
+        .root_dir()
+        .join(WORKSPACE_LOCAL_META_FILENAME);
+    let (active_server_url, active_session_id, bearer_token, has_refresh_token) =
         match workspace_state.bound_identity() {
             Some((server_id, user_id)) => {
                 let profile = config.find_server_profile(server_id, user_id);
@@ -3209,10 +3783,51 @@ async fn assemble_engine_workspace(
                     profile.map(|p| p.server_url.clone()),
                     profile.map(|p| p.session_id),
                     profile.and_then(|p| p.access_token.clone()),
+                    profile.and_then(|p| p.refresh_token.as_ref()).is_some(),
                 )
             }
-            None => (None, None, None),
+            None => (None, None, None, false),
         };
+
+    let mut local_meta = load_workspace_local_meta(&workspace_meta_path);
+    let mut meta_dirty = false;
+    if let Some(ref explicit_model) = explicit_device_model {
+        local_meta.device_model = Some(explicit_model.as_str().to_owned());
+        meta_dirty = true;
+    }
+    let resolved_expires_at_ms = explicit_access_expires_at
+        .map(Timestamp::as_millis)
+        .or(local_meta.access_expires_at_ms)
+        .or_else(|| bearer_token.as_deref().and_then(extract_jwt_expires_at_ms));
+    if explicit_access_expires_at.is_some()
+        || (local_meta.access_expires_at_ms.is_none() && resolved_expires_at_ms.is_some())
+    {
+        local_meta.access_expires_at_ms = resolved_expires_at_ms;
+        meta_dirty = true;
+    }
+    if meta_dirty
+        && let Err(err) = save_workspace_local_meta_atomic(&workspace_meta_path, &local_meta)
+    {
+        warn!(
+            path = %workspace_meta_path.display(),
+            error = %err,
+            "failed to persist workspace local metadata"
+        );
+    }
+
+    let now_ms = current_wall_timestamp().as_millis();
+    let effective_initial_bearer = if should_defer_initial_bearer_for_refresh(
+        has_refresh_token,
+        bearer_token.is_some(),
+        resolved_expires_at_ms,
+        now_ms,
+    ) {
+        None
+    } else {
+        bearer_token
+    };
+
+    let read_pool = workspace.read_pool().clone();
 
     let content_client = match active_server_url.as_ref() {
         Some(url) => {
@@ -3236,22 +3851,73 @@ async fn assemble_engine_workspace(
         );
     let scheduler_task = tokio::spawn(engine_scheduler_actor.run());
 
-    let conflict_inbox_count = Arc::new(AtomicUsize::new(
-        query_conflict_inbox(&read_pool)
-            .await
-            .map(|items| items.len())
-            .unwrap_or(0),
-    ));
+    let (dismissed_conflicts_tx, mut dismissed_for_task) =
+        watch::channel(local_meta.dismissed_conflicts.clone());
+    let initial_inbox_count = query_conflict_inbox(&read_pool)
+        .await
+        .map(|items| {
+            let dismissed = dismissed_conflicts_tx.borrow();
+            items
+                .iter()
+                .filter(|item| !dismissed.contains(&item.command_id))
+                .count()
+        })
+        .unwrap_or(0);
+    let conflict_inbox_count = Arc::new(AtomicUsize::new(initial_inbox_count));
     let inbox_count_for_task = Arc::clone(&conflict_inbox_count);
+    let scheduler_for_notify = library_scheduler;
     let notification_task = tokio::spawn(async move {
         while let Some(event) = notifications_rx.recv().await {
-            if let ClientNotificationEvent::ConflictInboxUpdated(items) = event {
-                inbox_count_for_task.store(items.len(), Ordering::Relaxed);
+            match event {
+                ClientNotificationEvent::ConflictInboxUpdated(items) => {
+                    let filtered: Vec<ConflictInboxItemDto> = {
+                        let dismissed = dismissed_for_task.borrow_and_update();
+                        items
+                            .iter()
+                            .filter(|item| !dismissed.contains(&item.command_id))
+                            .map(ConflictInboxItemDto::from)
+                            .collect()
+                    };
+                    inbox_count_for_task.store(filtered.len(), Ordering::Relaxed);
+                    scheduler_for_notify
+                        .publish_notification(WireClientNotificationEvent::ConflictInboxUpdated(
+                            filtered,
+                        ))
+                        .await;
+                }
+                ClientNotificationEvent::CrossDeviceProgress(prompt) => {
+                    scheduler_for_notify
+                        .publish_notification(WireClientNotificationEvent::CrossDeviceProgress(
+                            CrossDeviceProgressPromptDto::from(&prompt),
+                        ))
+                        .await;
+                }
+                ClientNotificationEvent::CasTransferProgress {
+                    total_pending,
+                    completed,
+                } => {
+                    scheduler_for_notify
+                        .publish_notification(WireClientNotificationEvent::CasTransferProgress {
+                            total_pending,
+                            completed,
+                        })
+                        .await;
+                }
             }
         }
     });
 
-    let device_model = DeviceModel::parse(default_device_model_label().to_owned())?;
+    let device_model = match explicit_device_model {
+        Some(model) => model,
+        None => match local_meta
+            .device_model
+            .as_deref()
+            .and_then(|raw| DeviceModel::parse(raw.to_owned()).ok())
+        {
+            Some(persisted) => persisted,
+            None => DeviceModel::parse(default_device_model_label().to_owned())?,
+        },
+    };
     let bootstrap = SyncEngineBootstrap {
         device_id: config.device_id,
         device_model,
@@ -3272,8 +3938,10 @@ async fn assemble_engine_workspace(
             warn!(error = %err, "sync engine actor exited with error");
         }
     });
-    if let Some(token) = bearer_token.clone() {
-        let _ = sync_engine.update_bearer_token(token).await;
+    if let Some(token) = effective_initial_bearer.clone()
+        && let Err(err) = sync_engine.update_bearer_token(token).await
+    {
+        warn!(error = %err, "failed to seed initial bearer token into sync engine");
     }
 
     let (dirty_regions_tx, dirty_regions_rx) = mpsc::channel(DIRTY_REGIONS_CHANNEL_CAPACITY);
@@ -3288,12 +3956,14 @@ async fn assemble_engine_workspace(
         sync_engine: sync_engine.clone(),
         pdfium,
         staging_dir,
+        dirty_regions_tx: dirty_regions_tx.clone(),
     };
 
     Ok(OpenedEngineWorkspace {
         ready: ReadyEngineState {
             library_root,
             workspace_state,
+            workspace_meta_path,
             sync_engine,
             sync_status_rx,
             read_pool,
@@ -3304,15 +3974,500 @@ async fn assemble_engine_workspace(
             dirty_regions_tx,
             active_server_url,
             active_session_id,
+            dismissed_conflicts_tx,
+            access_expires_at_ms: resolved_expires_at_ms,
             conflict_inbox_count,
             sync_task: Some(sync_task),
             scheduler_task: Some(scheduler_task),
             notification_task: Some(notification_task),
+            status_refresh_task: None,
         },
         attached_pool,
         import_target,
-        bearer_token,
+        bearer_token: effective_initial_bearer,
     })
+}
+
+struct StatusAuthTaskCtx {
+    runtime_weak: Weak<ClientRuntime>,
+    library_scheduler: LibrarySchedulerHandle,
+    sync_status_rx: watch::Receiver<SyncConnectionSnapshot>,
+    sync_engine: SyncEngineHandle,
+    content_client: Option<ContentPlaneClient>,
+    workspace_state: WorkspaceState,
+    workspace_meta_path: PathBuf,
+    initial_expires_at_ms: Option<i64>,
+}
+
+struct BoundRefreshTarget {
+    server_id: shiro_domain::ServerId,
+    user_id: shiro_domain::UserId,
+    device_id: DeviceId,
+    refresh_token: String,
+}
+
+#[derive(Deserialize)]
+struct JwtClaimsProbe {
+    #[serde(default)]
+    issued_at: Option<i64>,
+    expires_at: i64,
+}
+
+fn decode_base64_char(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' | b'-' => Some(62),
+        b'/' | b'_' => Some(63),
+        _ => None,
+    }
+}
+
+fn decode_base64_segment(input: &str) -> Option<Vec<u8>> {
+    let pad = input.bytes().rev().take_while(|&b| b == b'=').count();
+    if pad > 2 || (pad > 0 && !input.len().is_multiple_of(4)) {
+        return None;
+    }
+    let raw = input.get(..input.len().saturating_sub(pad))?;
+    let (chunks, rem) = raw.as_bytes().as_chunks::<4>();
+    if rem.len() == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(chunks.len().saturating_mul(3).saturating_add(2));
+    for &[c0, c1, c2, c3] in chunks {
+        let v0 = decode_base64_char(c0)?;
+        let v1 = decode_base64_char(c1)?;
+        let v2 = decode_base64_char(c2)?;
+        let v3 = decode_base64_char(c3)?;
+        out.push((v0 << 2) | (v1 >> 4));
+        out.push((v1 << 4) | (v2 >> 2));
+        out.push((v2 << 6) | v3);
+    }
+    match rem {
+        [] => {}
+        [c0, c1] => {
+            let v0 = decode_base64_char(*c0)?;
+            let v1 = decode_base64_char(*c1)?;
+            out.push((v0 << 2) | (v1 >> 4));
+        }
+        [c0, c1, c2] => {
+            let v0 = decode_base64_char(*c0)?;
+            let v1 = decode_base64_char(*c1)?;
+            let v2 = decode_base64_char(*c2)?;
+            out.push((v0 << 2) | (v1 >> 4));
+            out.push((v1 << 4) | (v2 >> 2));
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+fn extract_jwt_claims_probe(token: &str) -> Option<JwtClaimsProbe> {
+    let mut parts = token.split('.');
+    let header = parts.next()?;
+    let payload = parts.next()?;
+    let signature = parts.next()?;
+    if parts.next().is_some()
+        || header.is_empty()
+        || payload.is_empty()
+        || signature.is_empty()
+    {
+        return None;
+    }
+    let decoded = decode_base64_segment(payload)?;
+    serde_json::from_slice::<JwtClaimsProbe>(&decoded).ok()
+}
+
+fn extract_jwt_expires_at_ms(token: &str) -> Option<i64> {
+    extract_jwt_claims_probe(token).map(|probe| probe.expires_at)
+}
+
+fn resolve_client_token_expires_at_ms(
+    token: &str,
+    server_expires_at: Timestamp,
+    client_now_ms: i64,
+) -> i64 {
+    if let Some(probe) = extract_jwt_claims_probe(token)
+        && let Some(iat_ms) = probe.issued_at
+    {
+        let ttl_ms = probe.expires_at.saturating_sub(iat_ms).max(0);
+        return client_now_ms.saturating_add(ttl_ms);
+    }
+    server_expires_at.as_millis()
+}
+
+fn should_defer_initial_bearer_for_refresh(
+    has_refresh_token: bool,
+    has_bearer_token: bool,
+    resolved_expires_at_ms: Option<i64>,
+    now_ms: i64,
+) -> bool {
+    has_refresh_token
+        && has_bearer_token
+        && resolved_expires_at_ms
+            .is_none_or(|exp_ms| now_ms.saturating_add(ACCESS_TOKEN_REFRESH_LEAD_MS) >= exp_ms)
+}
+
+fn should_arm_disconnect_refresh(
+    prev_status: &SyncConnectionSnapshot,
+    curr_status: &SyncConnectionSnapshot,
+    expires_at_ms: Option<i64>,
+    now_ms: i64,
+    refreshed_since_last_online: bool,
+) -> bool {
+    if *prev_status == SyncConnectionSnapshot::OfflineLocalOnly
+        || *curr_status != SyncConnectionSnapshot::OfflineLocalOnly
+    {
+        return false;
+    }
+    let token_expired_or_unknown = expires_at_ms
+        .is_none_or(|exp_ms| now_ms.saturating_add(ACCESS_TOKEN_REFRESH_LEAD_MS) >= exp_ms);
+    if token_expired_or_unknown {
+        return true;
+    }
+    !refreshed_since_last_online
+        && matches!(
+            prev_status,
+            SyncConnectionSnapshot::Connecting | SyncConnectionSnapshot::Authenticating
+        )
+}
+
+fn compute_disconnect_refresh_deadline(
+    now_instant: tokio::time::Instant,
+    consecutive_failures: u32,
+    disconnect_attempts_since_online: u32,
+    last_refresh_succeeded_at: Option<tokio::time::Instant>,
+) -> tokio::time::Instant {
+    let failure_rank = consecutive_failures.max(disconnect_attempts_since_online);
+    let delay = if failure_rank == 0 {
+        Duration::ZERO
+    } else {
+        Duration::from_secs(1u64.checked_shl(failure_rank.min(6)).unwrap_or(64))
+    };
+    let mut next_try = now_instant + delay;
+    if let Some(last_ok) = last_refresh_succeeded_at {
+        next_try = next_try.max(last_ok + MIN_POST_REFRESH_COOLDOWN);
+    }
+    next_try
+}
+
+fn compute_proactive_refresh_deadline(
+    has_access_token: bool,
+    has_refresh_token: bool,
+    expires_at_ms: Option<i64>,
+) -> Option<tokio::time::Instant> {
+    if !has_refresh_token {
+        return None;
+    }
+    if !has_access_token {
+        return Some(tokio::time::Instant::now());
+    }
+    let Some(exp_ms) = expires_at_ms else {
+        return Some(tokio::time::Instant::now());
+    };
+    let now_ms = current_wall_timestamp().as_millis();
+    let target_ms = exp_ms.saturating_sub(ACCESS_TOKEN_REFRESH_LEAD_MS);
+    let wait_ms = target_ms.saturating_sub(now_ms).max(0);
+    let wait_u64 = u64::try_from(wait_ms).unwrap_or(u64::MAX);
+    Some(tokio::time::Instant::now() + Duration::from_millis(wait_u64))
+}
+
+fn compute_post_refresh_deadline(
+    now_instant: tokio::time::Instant,
+    expires_at_ms: Option<i64>,
+) -> Option<tokio::time::Instant> {
+    let min_next = now_instant + MIN_POST_REFRESH_COOLDOWN;
+    compute_proactive_refresh_deadline(true, true, expires_at_ms).map(|d| d.max(min_next))
+}
+
+async fn run_status_and_auth_refresh_loop(mut ctx: StatusAuthTaskCtx) {
+    let mut prev_status = ctx.sync_status_rx.borrow().clone();
+    let mut expires_at_ms = ctx.initial_expires_at_ms;
+    let mut consecutive_failures: u32 = 0;
+    let mut disconnect_attempts_since_online: u32 = 0;
+    let mut refreshed_since_last_online = false;
+    let mut last_refresh_succeeded_at: Option<tokio::time::Instant> = None;
+    let mut permanent_refresh_failure = false;
+
+    let mut refresh_deadline = ctx
+        .runtime_weak
+        .upgrade()
+        .and_then(|rt| rt.read_bound_profile_flags(&ctx.workspace_state))
+        .and_then(|(has_access, has_refresh)| {
+            compute_proactive_refresh_deadline(has_access, has_refresh, expires_at_ms)
+        });
+
+    loop {
+        tokio::select! {
+            changed = ctx.sync_status_rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                let curr = ctx.sync_status_rx.borrow_and_update().clone();
+                ctx.library_scheduler
+                    .publish_notification(WireClientNotificationEvent::SyncStatusUpdated(
+                        SyncStatusDto::from(curr.clone()),
+                    ))
+                    .await;
+                if matches!(curr, SyncConnectionSnapshot::OnlineFullDuplex { .. }) {
+                    consecutive_failures = 0;
+                    refreshed_since_last_online = false;
+                    disconnect_attempts_since_online = 0;
+                }
+                expires_at_ms = ctx
+                    .runtime_weak
+                    .upgrade()
+                    .and_then(|rt| rt.read_ready_access_expires_at_ms(&ctx.workspace_state))
+                    .or(expires_at_ms);
+                let now_ms = current_wall_timestamp().as_millis();
+                let should_arm_refresh = should_arm_disconnect_refresh(
+                    &prev_status,
+                    &curr,
+                    expires_at_ms,
+                    now_ms,
+                    refreshed_since_last_online,
+                );
+                prev_status = curr;
+                if should_arm_refresh && !permanent_refresh_failure {
+                    let next_try = compute_disconnect_refresh_deadline(
+                        tokio::time::Instant::now(),
+                        consecutive_failures,
+                        disconnect_attempts_since_online,
+                        last_refresh_succeeded_at,
+                    );
+                    disconnect_attempts_since_online =
+                        disconnect_attempts_since_online.saturating_add(1);
+                    refresh_deadline = Some(match refresh_deadline {
+                        Some(existing) => existing.min(next_try),
+                        None => next_try,
+                    });
+                }
+            }
+            () = async {
+                match refresh_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                refresh_deadline = None;
+                let Some(rt) = ctx.runtime_weak.upgrade() else {
+                    break;
+                };
+                let Some(client) = ctx.content_client.as_ref() else {
+                    continue;
+                };
+                let Some(target) = rt.read_bound_refresh_target(&ctx.workspace_state) else {
+                    continue;
+                };
+                match rt
+                    .rotate_and_persist_bound_tokens(
+                        client,
+                        &ctx.sync_engine,
+                        &ctx.workspace_meta_path,
+                        target,
+                    )
+                    .await
+                {
+                    Ok(new_exp_ms) => {
+                        let now_instant = tokio::time::Instant::now();
+                        consecutive_failures = 0;
+                        refreshed_since_last_online = true;
+                        last_refresh_succeeded_at = Some(now_instant);
+                        expires_at_ms = Some(new_exp_ms);
+                        refresh_deadline =
+                            compute_post_refresh_deadline(now_instant, expires_at_ms);
+                        if let Err(err) = ctx.sync_engine.trigger_sync_cycle().await {
+                            warn!(error = %err, "failed to trigger sync cycle after token refresh");
+                        }
+                    }
+                    Err(err) => {
+                        let code = err.error_code();
+                        warn!(code = code.code(), error = %err, "automatic refresh_token rotation failed");
+                        if matches!(err, ClientEngineError::RemoteProtocol { .. }) {
+                            permanent_refresh_failure = true;
+                        } else {
+                            consecutive_failures = consecutive_failures.saturating_add(1);
+                            let retry_secs = 5u64
+                                .saturating_mul(1u64.checked_shl(consecutive_failures.min(5)).unwrap_or(32))
+                                .min(300);
+                            refresh_deadline =
+                                Some(tokio::time::Instant::now() + Duration::from_secs(retry_secs));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn load_workspace_local_meta(path: &Path) -> WorkspaceLocalMeta {
+    match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice::<WorkspaceLocalMeta>(&bytes) {
+            Ok(meta) => meta,
+            Err(err) => {
+                warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "failed to parse workspace local metadata; using defaults"
+                );
+                WorkspaceLocalMeta::default()
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => WorkspaceLocalMeta::default(),
+        Err(err) => {
+            warn!(
+                path = %path.display(),
+                error = %err,
+                "failed to read workspace local metadata; using defaults"
+            );
+            WorkspaceLocalMeta::default()
+        }
+    }
+}
+
+fn save_workspace_local_meta_atomic(
+    path: &Path,
+    meta: &WorkspaceLocalMeta,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let payload = serde_json::to_vec_pretty(meta)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    let tmp_name = format!(
+        ".{}.{}.tmp",
+        WORKSPACE_LOCAL_META_FILENAME,
+        Uuid::now_v7().as_simple()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp_path)?;
+        file.write_all(&payload)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        if let Err(rm_err) = std::fs::remove_file(&tmp_path) {
+            warn!(path = %tmp_path.display(), error = %rm_err, "failed to clean up temp workspace meta file");
+        }
+        return Err(err);
+    }
+    std::fs::rename(&tmp_path, path)
+}
+
+fn update_workspace_local_meta(
+    path: &Path,
+    mutate: impl FnOnce(&mut WorkspaceLocalMeta),
+) -> std::io::Result<()> {
+    let mut meta = load_workspace_local_meta(path);
+    mutate(&mut meta);
+    save_workspace_local_meta_atomic(path, &meta)
+}
+
+fn push_unique_region(out: &mut Vec<RegionKind>, kind: RegionKind) {
+    if !out.contains(&kind) {
+        out.push(kind);
+    }
+}
+
+fn push_footprint_book_details(out: &mut Vec<RegionKind>, footprint_regions: &[RegionKind]) {
+    for &kind in footprint_regions {
+        if matches!(kind, RegionKind::BookDetail(_)) {
+            push_unique_region(out, kind);
+        }
+    }
+}
+
+fn dirty_regions_for_commands(
+    commands: &[LibraryCommand],
+    outcome: &LocalWriteOutcome,
+) -> Vec<RegionKind> {
+    let mut regions = Vec::new();
+    let footprint_regions = map_footprint_to_regions(&outcome.affected_footprint);
+    for cmd in commands {
+        match cmd {
+            LibraryCommand::AddBook { book_id, group_id, .. } => {
+                push_unique_region(&mut regions, RegionKind::Bookshelf);
+                push_unique_region(&mut regions, RegionKind::ArchivedBooks);
+                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
+                if group_id.is_some() {
+                    push_unique_region(&mut regions, RegionKind::GroupTree);
+                }
+                push_footprint_book_details(&mut regions, &footprint_regions);
+            }
+            LibraryCommand::SetBookTitle { book_id, .. } => {
+                push_unique_region(&mut regions, RegionKind::Bookshelf);
+                push_unique_region(&mut regions, RegionKind::ArchivedBooks);
+                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
+                push_footprint_book_details(&mut regions, &footprint_regions);
+            }
+            LibraryCommand::SetBookMetadata { book_id, .. } => {
+                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
+            }
+            LibraryCommand::MoveBook { book_id, .. } => {
+                push_unique_region(&mut regions, RegionKind::Bookshelf);
+                push_unique_region(&mut regions, RegionKind::ArchivedBooks);
+                push_unique_region(&mut regions, RegionKind::GroupTree);
+                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
+                push_footprint_book_details(&mut regions, &footprint_regions);
+            }
+            LibraryCommand::ArchiveBook { book_id, .. } => {
+                push_unique_region(&mut regions, RegionKind::Bookshelf);
+                push_unique_region(&mut regions, RegionKind::ArchivedBooks);
+                push_unique_region(&mut regions, RegionKind::GroupTree);
+                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
+            }
+            LibraryCommand::DeleteBook { book_id } => {
+                push_unique_region(&mut regions, RegionKind::Bookshelf);
+                push_unique_region(&mut regions, RegionKind::ArchivedBooks);
+                push_unique_region(&mut regions, RegionKind::GroupTree);
+                push_unique_region(&mut regions, RegionKind::BookTagIndex);
+                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
+                push_unique_region(&mut regions, RegionKind::Bookmarks(*book_id));
+                push_unique_region(&mut regions, RegionKind::BookSpans(*book_id));
+            }
+            LibraryCommand::CreateGroup { .. }
+            | LibraryCommand::RenameGroup { .. }
+            | LibraryCommand::ArchiveGroup { .. }
+            | LibraryCommand::MoveGroup { .. }
+            | LibraryCommand::DeleteGroup { .. } => {
+                push_unique_region(&mut regions, RegionKind::GroupTree);
+                push_unique_region(&mut regions, RegionKind::Bookshelf);
+                push_unique_region(&mut regions, RegionKind::ArchivedBooks);
+                push_footprint_book_details(&mut regions, &footprint_regions);
+            }
+            LibraryCommand::CreateTag { .. } | LibraryCommand::MoveTag { .. } => {
+                push_unique_region(&mut regions, RegionKind::TagTree);
+            }
+            LibraryCommand::RenameTag { .. } | LibraryCommand::RecolorTag { .. } => {
+                push_unique_region(&mut regions, RegionKind::TagTree);
+                push_unique_region(&mut regions, RegionKind::BookTagIndex);
+                push_footprint_book_details(&mut regions, &footprint_regions);
+            }
+            LibraryCommand::DeleteTag { .. } => {
+                push_unique_region(&mut regions, RegionKind::TagTree);
+                push_unique_region(&mut regions, RegionKind::BookTagIndex);
+                push_footprint_book_details(&mut regions, &footprint_regions);
+            }
+            LibraryCommand::AttachBookTag { book_id, .. }
+            | LibraryCommand::DetachBookTag { book_id, .. } => {
+                push_unique_region(&mut regions, RegionKind::BookTagIndex);
+                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
+            }
+            LibraryCommand::AddBookmark { book_id, .. }
+            | LibraryCommand::UpdateBookmarkLabel { book_id, .. }
+            | LibraryCommand::DeleteBookmark { book_id, .. } => {
+                push_unique_region(&mut regions, RegionKind::Bookmarks(*book_id));
+            }
+            LibraryCommand::AddBookSpan { book_id, .. }
+            | LibraryCommand::RestyleBookSpan { book_id, .. }
+            | LibraryCommand::DeleteBookSpan { book_id, .. } => {
+                push_unique_region(&mut regions, RegionKind::BookSpans(*book_id));
+            }
+        }
+    }
+    regions
 }
 
 fn workspace_binding_from_config(config: &ClientConfig) -> WorkspaceBindingDto {
@@ -3349,6 +4504,182 @@ fn current_wall_timestamp() -> Timestamp {
         .unwrap_or_default()
         .as_millis();
     Timestamp::from_millis(i64::try_from(wall_ms).unwrap_or(i64::MAX))
+}
+
+/// Computes the host OS local UTC offset in minutes without requiring external timezone crates
+/// (`[S5-F06]`): uses standard POSIX `localtime_r`/`gmtime_r` on Unix and `GetTimeZoneInformation`
+/// on Windows, falling back to UTC `0` only if the OS query fails or is out of range.
+fn current_local_tz_offset() -> Result<TzOffsetMinutes, shiro_protocol::ProtocolError> {
+    let raw_minutes = query_host_tz_offset_minutes().unwrap_or(0);
+    TzOffsetMinutes::try_new(raw_minutes).or_else(|_| TzOffsetMinutes::try_new(0))
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct CalendarStamp {
+    year: i32,
+    yday: i32,
+    hour: i32,
+    min: i32,
+}
+
+#[cfg(unix)]
+fn compute_tz_offset_minutes_from_calendar(
+    local: CalendarStamp,
+    utc: CalendarStamp,
+) -> Option<i16> {
+    let day_diff = if local.year == utc.year {
+        local.yday.saturating_sub(utc.yday)
+    } else if local.year > utc.year {
+        1
+    } else {
+        -1
+    };
+    let minutes = day_diff
+        .saturating_mul(1440)
+        .saturating_add(local.hour.saturating_sub(utc.hour).saturating_mul(60))
+        .saturating_add(local.min.saturating_sub(utc.min));
+    i16::try_from(minutes).ok()
+}
+
+#[cfg(unix)]
+fn query_host_tz_offset_minutes() -> Option<i16> {
+    use std::ffi::c_int;
+
+    #[cfg(all(
+        target_os = "linux",
+        target_env = "musl",
+        target_pointer_width = "32"
+    ))]
+    type CTime = i64;
+    #[cfg(not(all(
+        target_os = "linux",
+        target_env = "musl",
+        target_pointer_width = "32"
+    )))]
+    type CTime = std::ffi::c_long;
+
+    #[repr(C)]
+    struct PosixTm {
+        tm_sec: c_int,
+        tm_min: c_int,
+        tm_hour: c_int,
+        tm_mday: c_int,
+        tm_mon: c_int,
+        tm_year: c_int,
+        tm_wday: c_int,
+        tm_yday: c_int,
+        tm_isdst: c_int,
+        _platform_ext_pad: [u64; 8],
+    }
+
+    unsafe extern "C" {
+        fn localtime_r(timep: *const CTime, result: *mut PosixTm) -> *mut PosixTm;
+        fn gmtime_r(timep: *const CTime, result: *mut PosixTm) -> *mut PosixTm;
+    }
+
+    let epoch_secs = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let time_val = CTime::try_from(epoch_secs).ok()?;
+    let mut local_tm = PosixTm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        _platform_ext_pad: [0; 8],
+    };
+    let mut utc_tm = PosixTm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        _platform_ext_pad: [0; 8],
+    };
+    // SAFETY: `time_val` is a valid stack `time_t` and `local_tm`/`utc_tm` are valid stack
+    // structs with trailing padding for glibc/Bionic/Darwin `tm_gmtoff`/`tm_zone` extensions.
+    let (local_ptr, utc_ptr) = unsafe {
+        (
+            localtime_r(&raw const time_val, &raw mut local_tm),
+            gmtime_r(&raw const time_val, &raw mut utc_tm),
+        )
+    };
+    if local_ptr.is_null() || utc_ptr.is_null() {
+        return None;
+    }
+    compute_tz_offset_minutes_from_calendar(
+        CalendarStamp {
+            year: local_tm.tm_year,
+            yday: local_tm.tm_yday,
+            hour: local_tm.tm_hour,
+            min: local_tm.tm_min,
+        },
+        CalendarStamp {
+            year: utc_tm.tm_year,
+            yday: utc_tm.tm_yday,
+            hour: utc_tm.tm_hour,
+            min: utc_tm.tm_min,
+        },
+    )
+}
+
+#[cfg(windows)]
+fn query_host_tz_offset_minutes() -> Option<i16> {
+    #[repr(C)]
+    struct SystemTimeWin {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+
+    #[repr(C)]
+    struct TimeZoneInformation {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: SystemTimeWin,
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: SystemTimeWin,
+        daylight_bias: i32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetTimeZoneInformation(lp_time_zone_information: *mut TimeZoneInformation) -> u32;
+    }
+
+    let mut tzi = std::mem::MaybeUninit::<TimeZoneInformation>::zeroed();
+    // SAFETY: `tzi` is a valid stack pointer for `GetTimeZoneInformation`.
+    let mode = unsafe { GetTimeZoneInformation(tzi.as_mut_ptr()) };
+    if mode == u32::MAX {
+        return None;
+    }
+    // SAFETY: `GetTimeZoneInformation` succeeded and initialized `tzi`.
+    let info = unsafe { tzi.assume_init() };
+    let total_bias = match mode {
+        1 => info.bias.saturating_add(info.standard_bias),
+        2 => info.bias.saturating_add(info.daylight_bias),
+        _ => info.bias,
+    };
+    i16::try_from(total_bias.saturating_neg()).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn query_host_tz_offset_minutes() -> Option<i16> {
+    None
 }
 
 // -----------------------------------------------------------------------------
@@ -3425,6 +4756,48 @@ fn flatten_pdf_toc(
     }
 }
 
+struct BoundedCountingWriter<'a> {
+    entry_bytes: u64,
+    total_bytes: &'a mut u64,
+    max_entry_bytes: u64,
+    max_total_bytes: u64,
+    exceeded: bool,
+}
+
+impl Write for BoundedCountingWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let len = u64::try_from(buf.len()).unwrap_or(u64::MAX);
+        let Some(next_entry) = self.entry_bytes.checked_add(len) else {
+            self.exceeded = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "epub navigation entry byte count overflow",
+            ));
+        };
+        let Some(next_total) = self.total_bytes.checked_add(len) else {
+            self.exceeded = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "epub navigation total byte count overflow",
+            ));
+        };
+        if next_entry > self.max_entry_bytes || next_total > self.max_total_bytes {
+            self.exceeded = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "epub navigation decompression ceiling exceeded",
+            ));
+        }
+        self.entry_bytes = next_entry;
+        *self.total_bytes = next_total;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn extract_epub_navigation_bounded(
     cas_store: &LocalCasStore,
     file_hash: ContentHash,
@@ -3440,16 +4813,28 @@ fn extract_epub_navigation_bounded(
     let mut linear_units = Vec::new();
     let mut href_to_unit: HashMap<String, (u32, u64)> = HashMap::new();
     let mut cumulative_weight: u64 = 0;
+    let mut total_decompressed_bytes: u64 = 0;
 
     for (raw_idx, spine_entry) in epub.spine().iter().enumerate() {
         let unit_index = u32::try_from(raw_idx).unwrap_or(u32::MAX);
         let is_linear = spine_entry.is_linear();
         let weight = if is_linear {
-            spine_entry
-                .manifest_entry()
-                .and_then(|entry| entry.read_bytes().ok())
-                .map(|bytes| u64::try_from(bytes.len()).unwrap_or(1).max(1))
-                .unwrap_or(1)
+            if let Some(entry) = spine_entry.manifest_entry() {
+                let mut counter = BoundedCountingWriter {
+                    entry_bytes: 0,
+                    total_bytes: &mut total_decompressed_bytes,
+                    max_entry_bytes: MAX_EPUB_NAV_ENTRY_BYTES,
+                    max_total_bytes: MAX_EPUB_NAV_TOTAL_BYTES,
+                    exceeded: false,
+                };
+                match entry.copy_bytes(&mut counter) {
+                    Ok(_copied) => counter.entry_bytes.max(1),
+                    Err(_) if counter.exceeded => return Err(ErrorCode::BookFileUnsupported),
+                    Err(_) => 1,
+                }
+            } else {
+                1
+            }
         } else {
             0
         };
@@ -3899,6 +5284,504 @@ mod tests {
         assert_eq!(
             classify_local_startup_error(&TestErr("unexpected startup error")),
             ErrorCode::LocalStartupFailed
+        );
+    }
+
+    #[test]
+    fn workspace_local_meta_round_trips_dismissed_conflicts_and_device_model()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(WORKSPACE_LOCAL_META_FILENAME);
+        let cmd_id = CommandId::from_uuid(Uuid::now_v7());
+        update_workspace_local_meta(&path, |meta| {
+            meta.dismissed_conflicts.insert(cmd_id);
+            meta.device_model = Some("ThinkPad X1 Carbon".to_owned());
+            meta.access_expires_at_ms = Some(1_800_000_000_000);
+        })?;
+        let loaded = load_workspace_local_meta(&path);
+        assert!(loaded.dismissed_conflicts.contains(&cmd_id));
+        assert_eq!(loaded.device_model.as_deref(), Some("ThinkPad X1 Carbon"));
+        assert_eq!(loaded.access_expires_at_ms, Some(1_800_000_000_000));
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_counting_writer_enforces_entry_and_total_ceilings() {
+        let mut total = 0u64;
+        let mut w1 = BoundedCountingWriter {
+            entry_bytes: 0,
+            total_bytes: &mut total,
+            max_entry_bytes: 16,
+            max_total_bytes: 24,
+            exceeded: false,
+        };
+        assert!(w1.write_all(&[1u8; 16]).is_ok());
+        assert_eq!(w1.entry_bytes, 16);
+        assert!(w1.write_all(&[2u8; 1]).is_err());
+        assert!(w1.exceeded);
+
+        let mut w2 = BoundedCountingWriter {
+            entry_bytes: 0,
+            total_bytes: &mut total,
+            max_entry_bytes: 16,
+            max_total_bytes: 24,
+            exceeded: false,
+        };
+        assert!(w2.write_all(&[3u8; 8]).is_ok());
+        assert!(w2.write_all(&[4u8; 1]).is_err());
+        assert!(w2.exceeded);
+    }
+
+    #[test]
+    fn local_tz_offset_handles_calendar_boundaries_and_host_query()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let host_tz = current_local_tz_offset()?;
+        assert!(
+            host_tz.as_i16() >= TzOffsetMinutes::MIN_MINUTES
+                && host_tz.as_i16() <= TzOffsetMinutes::MAX_MINUTES
+        );
+        #[cfg(unix)]
+        {
+            // Dec 31 20:00 UTC -> Jan 1 04:00 local (+8h = +480m)
+            assert_eq!(
+                compute_tz_offset_minutes_from_calendar(
+                    CalendarStamp { year: 126, yday: 0, hour: 4, min: 0 },
+                    CalendarStamp { year: 125, yday: 364, hour: 20, min: 0 },
+                ),
+                Some(480)
+            );
+            // Jan 1 02:00 UTC -> Dec 31 21:00 local (-5h = -300m)
+            assert_eq!(
+                compute_tz_offset_minutes_from_calendar(
+                    CalendarStamp { year: 125, yday: 364, hour: 21, min: 0 },
+                    CalendarStamp { year: 126, yday: 0, hour: 2, min: 0 },
+                ),
+                Some(-300)
+            );
+        }
+        Ok(())
+    }
+
+    fn encode_base64url_nopad_for_test(bytes: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        let (chunks, rem) = bytes.as_chunks::<3>();
+        for &[b0, b1, b2] in chunks {
+            out.push(char::from(*TABLE.get(usize::from(b0 >> 2)).unwrap_or(&b'A')));
+            out.push(char::from(
+                *TABLE
+                    .get(usize::from(((b0 & 0x03) << 4) | (b1 >> 4)))
+                    .unwrap_or(&b'A'),
+            ));
+            out.push(char::from(
+                *TABLE
+                    .get(usize::from(((b1 & 0x0f) << 2) | (b2 >> 6)))
+                    .unwrap_or(&b'A'),
+            ));
+            out.push(char::from(*TABLE.get(usize::from(b2 & 0x3f)).unwrap_or(&b'A')));
+        }
+        match rem {
+            [b0] => {
+                out.push(char::from(*TABLE.get(usize::from(b0 >> 2)).unwrap_or(&b'A')));
+                out.push(char::from(
+                    *TABLE.get(usize::from((b0 & 0x03) << 4)).unwrap_or(&b'A'),
+                ));
+            }
+            [b0, b1] => {
+                out.push(char::from(*TABLE.get(usize::from(b0 >> 2)).unwrap_or(&b'A')));
+                out.push(char::from(
+                    *TABLE
+                        .get(usize::from(((b0 & 0x03) << 4) | (b1 >> 4)))
+                        .unwrap_or(&b'A'),
+                ));
+                out.push(char::from(
+                    *TABLE.get(usize::from((b1 & 0x0f) << 2)).unwrap_or(&b'A'),
+                ));
+            }
+            _ => {}
+        }
+        out
+    }
+
+    #[test]
+    fn extract_jwt_expires_at_ms_decodes_base64url_payloads_and_rejects_malformed() {
+        let header = encode_base64url_nopad_for_test(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let sig = "dummysig";
+
+        // Cover all three byte-length remainders (0, 1, 2 mod 3) plus URL-safe '-' and '_' chars.
+        let p_mod0 = r#"{"x":"aa>aa?0","expires_at":1799999999001}"#;
+        let p_mod1 = r#"{"x":"aa>aa?00","expires_at":1799999999002}"#;
+        let p_mod2 = r#"{"x":"aa>aa?","expires_at":1799999999003}"#;
+        assert_eq!(p_mod0.len() % 3, 0);
+        assert_eq!(p_mod1.len() % 3, 1);
+        assert_eq!(p_mod2.len() % 3, 2);
+
+        for (raw, expected) in [
+            (p_mod0, 1_799_999_999_001i64),
+            (p_mod1, 1_799_999_999_002i64),
+            (p_mod2, 1_799_999_999_003i64),
+        ] {
+            let b64 = encode_base64url_nopad_for_test(raw.as_bytes());
+            assert!(
+                b64.contains('-') && b64.contains('_'),
+                "payload must exercise base64url '-' and '_': {b64}"
+            );
+            let jwt = format!("{header}.{b64}.{sig}");
+            assert_eq!(extract_jwt_expires_at_ms(&jwt), Some(expected));
+        }
+
+        // Also accept validly aligned padded base64url payloads ('==' and '=').
+        let padded_two = format!("{}==", encode_base64url_nopad_for_test(p_mod1.as_bytes()));
+        assert!(padded_two.len().is_multiple_of(4));
+        assert_eq!(
+            extract_jwt_expires_at_ms(&format!("{header}.{padded_two}.{sig}")),
+            Some(1_799_999_999_002)
+        );
+        let padded_one = format!("{}=", encode_base64url_nopad_for_test(p_mod2.as_bytes()));
+        assert!(padded_one.len().is_multiple_of(4));
+        assert_eq!(
+            extract_jwt_expires_at_ms(&format!("{header}.{padded_one}.{sig}")),
+            Some(1_799_999_999_003)
+        );
+
+        // Reject malformed segment counts, invalid base64 lengths/chars, bad padding, and missing claim.
+        for bad in [
+            "",
+            "onlyone",
+            "two.segments",
+            "four.segments.are.invalid",
+            ".e30.sig",
+            "hdr..sig",
+            "hdr.e30.",
+            "hdr.A.sig",
+            "hdr.e30!.sig",
+            "hdr.e30=.sig",
+            "hdr.e30===.sig",
+            "hdr.e30.sig",
+            "hdr.YWJj.sig",
+        ] {
+            assert_eq!(
+                extract_jwt_expires_at_ms(bad),
+                None,
+                "expected None for malformed token: {bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn proactive_refresh_deadline_and_disconnect_guards_handle_missing_and_expired_tokens() {
+        let now_instant = tokio::time::Instant::now();
+        let immediate_limit = now_instant + Duration::from_millis(50);
+
+        let missing_exp_deadline = compute_proactive_refresh_deadline(true, true, None);
+        assert!(
+            missing_exp_deadline.is_some_and(|d| d <= immediate_limit),
+            "missing expiry with refresh_token must arm immediate refresh"
+        );
+
+        let now_ms = current_wall_timestamp().as_millis();
+        let expired_deadline =
+            compute_proactive_refresh_deadline(true, true, Some(now_ms.saturating_sub(1_000)));
+        assert!(
+            expired_deadline.is_some_and(|d| d <= immediate_limit),
+            "expired token with refresh_token must arm immediate refresh"
+        );
+
+        let lead_deadline = compute_proactive_refresh_deadline(
+            true,
+            true,
+            Some(now_ms.saturating_add(ACCESS_TOKEN_REFRESH_LEAD_MS / 2)),
+        );
+        assert!(
+            lead_deadline.is_some_and(|d| d <= immediate_limit),
+            "expiring token inside lead window must arm immediate refresh"
+        );
+
+        let fresh_exp = now_ms.saturating_add(600_000);
+        let future_deadline = compute_proactive_refresh_deadline(true, true, Some(fresh_exp));
+        assert!(
+            future_deadline.is_some_and(|d| d > now_instant + Duration::from_secs(500)),
+            "fresh token must schedule proactive refresh in the future"
+        );
+        assert_eq!(compute_proactive_refresh_deadline(true, false, None), None);
+
+        assert!(should_defer_initial_bearer_for_refresh(true, true, None, now_ms));
+        assert!(should_defer_initial_bearer_for_refresh(
+            true,
+            true,
+            Some(now_ms.saturating_sub(1_000)),
+            now_ms
+        ));
+        assert!(!should_defer_initial_bearer_for_refresh(
+            true,
+            true,
+            Some(fresh_exp),
+            now_ms
+        ));
+        assert!(!should_defer_initial_bearer_for_refresh(
+            false,
+            true,
+            None,
+            now_ms
+        ));
+
+        let online = SyncConnectionSnapshot::OnlineFullDuplex {
+            active_reading: false,
+            clock_drift_paused: false,
+        };
+        assert!(should_arm_disconnect_refresh(
+            &SyncConnectionSnapshot::Connecting,
+            &SyncConnectionSnapshot::OfflineLocalOnly,
+            Some(fresh_exp),
+            now_ms,
+            false
+        ));
+        assert!(should_arm_disconnect_refresh(
+            &SyncConnectionSnapshot::Authenticating,
+            &SyncConnectionSnapshot::OfflineLocalOnly,
+            Some(fresh_exp),
+            now_ms,
+            false
+        ));
+        assert!(!should_arm_disconnect_refresh(
+            &SyncConnectionSnapshot::Connecting,
+            &SyncConnectionSnapshot::OfflineLocalOnly,
+            Some(fresh_exp),
+            now_ms,
+            true
+        ));
+        assert!(!should_arm_disconnect_refresh(
+            &SyncConnectionSnapshot::Authenticating,
+            &SyncConnectionSnapshot::OfflineLocalOnly,
+            Some(fresh_exp),
+            now_ms,
+            true
+        ));
+        assert!(should_arm_disconnect_refresh(
+            &SyncConnectionSnapshot::Connecting,
+            &SyncConnectionSnapshot::OfflineLocalOnly,
+            Some(now_ms.saturating_sub(1_000)),
+            now_ms,
+            true
+        ));
+        assert!(should_arm_disconnect_refresh(
+            &SyncConnectionSnapshot::Authenticating,
+            &SyncConnectionSnapshot::OfflineLocalOnly,
+            None,
+            now_ms,
+            true
+        ));
+        assert!(should_arm_disconnect_refresh(
+            &online,
+            &SyncConnectionSnapshot::OfflineLocalOnly,
+            None,
+            now_ms,
+            false
+        ));
+        assert!(should_arm_disconnect_refresh(
+            &online,
+            &SyncConnectionSnapshot::OfflineLocalOnly,
+            Some(now_ms.saturating_sub(1_000)),
+            now_ms,
+            false
+        ));
+        assert!(!should_arm_disconnect_refresh(
+            &online,
+            &SyncConnectionSnapshot::OfflineLocalOnly,
+            Some(fresh_exp),
+            now_ms,
+            false
+        ));
+        assert!(!should_arm_disconnect_refresh(
+            &SyncConnectionSnapshot::OfflineLocalOnly,
+            &SyncConnectionSnapshot::OfflineLocalOnly,
+            None,
+            now_ms,
+            false
+        ));
+        assert!(!should_arm_disconnect_refresh(
+            &SyncConnectionSnapshot::Connecting,
+            &online,
+            Some(now_ms.saturating_sub(1_000)),
+            now_ms,
+            false
+        ));
+    }
+
+    #[tokio::test]
+    async fn resolve_client_token_expires_at_ms_handles_clock_drift_and_fallbacks() {
+        let header = encode_base64url_nopad_for_test(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let sig = "dummysig";
+
+        let server_iat_ms = 1_700_000_000_000i64;
+        let ttl_ms = 900_000i64;
+        let server_exp_ms = server_iat_ms + ttl_ms;
+        let payload = format!(r#"{{"issued_at":{server_iat_ms},"expires_at":{server_exp_ms}}}"#);
+        let jwt = format!(
+            "{header}.{}.{sig}",
+            encode_base64url_nopad_for_test(payload.as_bytes())
+        );
+
+        let client_ahead_ms = server_iat_ms + 1_800_000;
+        let resolved_ahead = resolve_client_token_expires_at_ms(
+            &jwt,
+            Timestamp::from_millis(server_exp_ms),
+            client_ahead_ms,
+        );
+        assert_eq!(resolved_ahead, client_ahead_ms + ttl_ms);
+        assert!(!should_defer_initial_bearer_for_refresh(
+            true,
+            true,
+            Some(resolved_ahead),
+            client_ahead_ms
+        ));
+
+        let client_behind_ms = server_iat_ms - 1_800_000;
+        let resolved_behind = resolve_client_token_expires_at_ms(
+            &jwt,
+            Timestamp::from_millis(server_exp_ms),
+            client_behind_ms,
+        );
+        assert_eq!(resolved_behind, client_behind_ms + ttl_ms);
+        assert!(!should_defer_initial_bearer_for_refresh(
+            true,
+            true,
+            Some(resolved_behind),
+            client_behind_ms
+        ));
+
+        // Simulate real wall-clock forward drift (+30 min ahead of server clock): proactive
+        // deadline must schedule ~840s out rather than spinning at 0 ms.
+        let live_now_instant = tokio::time::Instant::now();
+        let live_now_ms = current_wall_timestamp().as_millis();
+        let drifted_server_iat = live_now_ms.saturating_sub(1_800_000);
+        let drifted_server_exp = drifted_server_iat.saturating_add(ttl_ms);
+        let drifted_payload = format!(
+            r#"{{"issued_at":{drifted_server_iat},"expires_at":{drifted_server_exp}}}"#
+        );
+        let drifted_jwt = format!(
+            "{header}.{}.{sig}",
+            encode_base64url_nopad_for_test(drifted_payload.as_bytes())
+        );
+        let resolved_live = resolve_client_token_expires_at_ms(
+            &drifted_jwt,
+            Timestamp::from_millis(drifted_server_exp),
+            live_now_ms,
+        );
+        assert_eq!(resolved_live, live_now_ms.saturating_add(ttl_ms));
+        let proactive_deadline =
+            compute_proactive_refresh_deadline(true, true, Some(resolved_live));
+        assert!(
+            proactive_deadline.is_some_and(|d| d > live_now_instant + Duration::from_secs(800)),
+            "translated token under +30 min forward clock drift must schedule ~840s ahead"
+        );
+
+        // Inverted claims clamp negative TTL to 0.
+        let inverted_payload =
+            format!(r#"{{"issued_at":{server_exp_ms},"expires_at":{server_iat_ms}}}"#);
+        let inverted_jwt = format!(
+            "{header}.{}.{sig}",
+            encode_base64url_nopad_for_test(inverted_payload.as_bytes())
+        );
+        assert_eq!(
+            resolve_client_token_expires_at_ms(
+                &inverted_jwt,
+                Timestamp::from_millis(server_exp_ms),
+                client_ahead_ms,
+            ),
+            client_ahead_ms
+        );
+
+        // Missing issued_at claim and non-JWT opaque tokens cleanly fall back to server_expires_at.
+        let no_iat_payload = format!(r#"{{"expires_at":{server_exp_ms}}}"#);
+        let no_iat_jwt = format!(
+            "{header}.{}.{sig}",
+            encode_base64url_nopad_for_test(no_iat_payload.as_bytes())
+        );
+        assert_eq!(
+            resolve_client_token_expires_at_ms(
+                &no_iat_jwt,
+                Timestamp::from_millis(server_exp_ms),
+                client_ahead_ms,
+            ),
+            server_exp_ms
+        );
+        assert_eq!(
+            resolve_client_token_expires_at_ms(
+                "opaque-non-jwt-token",
+                Timestamp::from_millis(server_exp_ms),
+                client_ahead_ms,
+            ),
+            server_exp_ms
+        );
+    }
+
+    #[tokio::test]
+    async fn post_refresh_cooldown_and_disconnect_backoff_prevent_zero_ms_spin() {
+        let now_instant = tokio::time::Instant::now();
+        let now_ms = current_wall_timestamp().as_millis();
+
+        // Short access_token_ttl <= 60s or already-past opaque fallback must still wait >= 30s.
+        let short_ttl_deadline =
+            compute_post_refresh_deadline(now_instant, Some(now_ms.saturating_add(30_000)));
+        assert!(
+            short_ttl_deadline.is_some_and(|d| d >= now_instant + MIN_POST_REFRESH_COOLDOWN),
+            "short server TTL must be floored by MIN_POST_REFRESH_COOLDOWN"
+        );
+        let past_fallback_deadline =
+            compute_post_refresh_deadline(now_instant, Some(now_ms.saturating_sub(5_000)));
+        assert!(
+            past_fallback_deadline.is_some_and(|d| d >= now_instant + MIN_POST_REFRESH_COOLDOWN),
+            "expired fallback after refresh must be floored by MIN_POST_REFRESH_COOLDOWN"
+        );
+        let normal_ttl_deadline =
+            compute_post_refresh_deadline(now_instant, Some(now_ms.saturating_add(900_000)));
+        assert!(
+            normal_ttl_deadline.is_some_and(|d| d > now_instant + Duration::from_secs(800)),
+            "900s token must keep full ~840s proactive schedule"
+        );
+
+        // Disconnect refresh backoff: 1st attempt is immediate; repeat attempts before OnlineFullDuplex
+        // back off exponentially and saturate at 64s.
+        let base = tokio::time::Instant::now();
+        assert_eq!(compute_disconnect_refresh_deadline(base, 0, 0, None), base);
+        assert_eq!(
+            compute_disconnect_refresh_deadline(base, 0, 1, None),
+            base + Duration::from_secs(2)
+        );
+        assert_eq!(
+            compute_disconnect_refresh_deadline(base, 0, 2, None),
+            base + Duration::from_secs(4)
+        );
+        assert_eq!(
+            compute_disconnect_refresh_deadline(base, 0, 3, None),
+            base + Duration::from_secs(8)
+        );
+        assert_eq!(
+            compute_disconnect_refresh_deadline(base, 0, 6, None),
+            base + Duration::from_secs(64)
+        );
+        assert_eq!(
+            compute_disconnect_refresh_deadline(base, 0, 10, None),
+            base + Duration::from_secs(64)
+        );
+        assert_eq!(
+            compute_disconnect_refresh_deadline(base, 4, 1, None),
+            base + Duration::from_secs(16)
+        );
+
+        // Recent successful refresh enforces MIN_POST_REFRESH_COOLDOWN even when failure_rank == 0.
+        let shortly_after = base + Duration::from_secs(5);
+        assert_eq!(
+            compute_disconnect_refresh_deadline(shortly_after, 0, 0, Some(base)),
+            base + MIN_POST_REFRESH_COOLDOWN
+        );
+        // Once cooldown has elapsed, immediate 1st recovery attempt is allowed again.
+        let well_after = base + Duration::from_secs(60);
+        assert_eq!(
+            compute_disconnect_refresh_deadline(well_after, 0, 0, Some(base)),
+            well_after
         );
     }
 }

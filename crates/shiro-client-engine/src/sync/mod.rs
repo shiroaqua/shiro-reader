@@ -2,7 +2,9 @@
 
 pub mod content_plane;
 pub mod engine;
+pub(crate) mod full_duplex;
 pub mod state;
+pub(crate) mod ws_session;
 
 pub use content_plane::{
     CasHeadProbeOutcome, CasUploadOutcome, ContentPlaneClient, ContentPlaneLimits,

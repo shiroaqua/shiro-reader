@@ -62,15 +62,42 @@ pub enum DbError {
 
 impl CatalogMappedError for PersistedScalarError {
     fn error_code(&self) -> ErrorCode {
-        let _ = self;
-        todo!()
+        match self {
+            Self::InvalidContentHashLen { .. }
+            | Self::InvalidChainHashLen { .. }
+            | Self::InvalidHlcLen { .. }
+            | Self::InvalidBookType { .. }
+            | Self::InvalidDepKind { .. }
+            | Self::InvalidOutboxStatusTag { .. }
+            | Self::InvalidTombstoneKind { .. }
+            | Self::IntegerOutOfBounds { .. }
+            | Self::InvalidJsonPayload { .. }
+            | Self::InvalidCanonicalEnvelope { .. }
+            | Self::InvalidDomainValue { .. } => ErrorCode::PersistedDataCorrupted,
+        }
     }
 }
 
 impl CatalogMappedError for DbError {
     fn error_code(&self) -> ErrorCode {
-        let _ = self;
-        todo!()
+        match self {
+            Self::PersistedScalar(err) => err.error_code(),
+            Self::WalCheckpointBusy { .. } => ErrorCode::WalCheckpointBusy,
+            Self::ReadOnlyViolation => ErrorCode::LocalRootInvalid,
+            Self::Toasty(err) if err.is_read_only_transaction() => ErrorCode::LocalRootInvalid,
+            Self::Toasty(_) => ErrorCode::CommonInternalServerError,
+            Self::Sqlite(err)
+                if matches!(
+                    err.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+                ) => ErrorCode::LocalDatabaseCorrupted,
+            Self::Sqlite(err) if err.sqlite_error_code() == Some(rusqlite::ErrorCode::ReadOnly) => {
+                ErrorCode::LocalRootInvalid
+            }
+            Self::Sqlite(_) => ErrorCode::CommonInternalServerError,
+            Self::MigrationFailed { .. } => ErrorCode::LocalStartupFailed,
+            Self::DriverChannelClosed => ErrorCode::CommonInternalServerError,
+        }
     }
 }
 
@@ -100,5 +127,10 @@ mod tests {
         fn assert_catalog_mapped<E: CatalogMappedError>() {}
         assert_catalog_mapped::<PersistedScalarError>();
         assert_catalog_mapped::<DbError>();
+        assert_eq!(PersistedScalarError::InvalidHlcLen { expected: 26, actual: 1 }.error_code(), ErrorCode::PersistedDataCorrupted);
+        assert_eq!(DbError::ReadOnlyViolation.error_code(), ErrorCode::LocalRootInvalid);
+        assert_eq!(DbError::WalCheckpointBusy { busy: 1, log_frames: 2, checkpointed_frames: 0 }.error_code(), ErrorCode::WalCheckpointBusy);
+        assert_eq!(DbError::MigrationFailed { name: "0001", reason: "err".into() }.error_code(), ErrorCode::LocalStartupFailed);
+        assert_eq!(DbError::DriverChannelClosed.error_code(), ErrorCode::CommonInternalServerError);
     }
 }

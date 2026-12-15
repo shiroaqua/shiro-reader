@@ -45,9 +45,30 @@ pub enum ProtocolError {
 }
 
 impl CatalogMappedError for ConfigError {
-    fn error_code(&self) -> ErrorCode { let _ = self; todo!() }
+    fn error_code(&self) -> ErrorCode {
+        match self {
+            Self::ZeroPositiveDuration
+            | Self::InvalidDurationRange { .. }
+            | Self::WsTimeoutTooShort { .. }
+            | Self::ZeroBatchChunkSize
+            | Self::ZeroDbMaxBindParams
+            | Self::BatchBindParamsOverflow
+            | Self::BatchExceedsBindParams { .. }
+            | Self::ZeroMaxUnacked
+            | Self::ZeroSandboxQuota => ErrorCode::ConfigInvalid,
+        }
+    }
 }
 
 impl CatalogMappedError for ProtocolError {
-    fn error_code(&self) -> ErrorCode { let _ = self; todo!() }
+    fn error_code(&self) -> ErrorCode {
+        match self {
+            Self::HlcOverflow => ErrorCode::ClockDriftPaused,
+            Self::InvalidHlcBytes { .. }
+            | Self::InvalidTzOffset(_)
+            | Self::InvalidUuid(_)
+            | Self::TelemetryUserMismatch { .. } => ErrorCode::PersistedDataCorrupted,
+            Self::EnvelopeEncode(_) => ErrorCode::CommonInternalServerError,
+        }
+    }
 }

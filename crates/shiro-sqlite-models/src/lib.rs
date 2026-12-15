@@ -14,6 +14,7 @@
 pub mod client_meta_models;
 pub mod drain;
 pub mod driver;
+pub(crate) mod driver_codec;
 pub mod error;
 pub mod families;
 pub mod family_macro;

@@ -1232,7 +1232,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "phase5: awaits L1 todo!() implementation"]
     fn domain_conversions_compile_for_phase5_activation() {
         let rule_dto = TagValueRuleDto::RegexConstrained {
             pattern: "^[0-9]+$".to_owned(),

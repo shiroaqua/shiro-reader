@@ -58,19 +58,48 @@ impl Hlc {
         local_wall_ms: u64,
         local_node: DeviceId,
     ) -> Result<Hlc, ProtocolError> {
-        let _ = (watermark, local_wall_ms, local_node);
-        todo!()
+        match watermark {
+            None => Ok(Self::new(local_wall_ms, 0, local_node)),
+            Some(wm) if local_wall_ms > wm.wall_ms => Ok(Self::new(local_wall_ms, 0, local_node)),
+            Some(wm) if wm.logical_u16 < Self::LOGICAL_MAX => {
+                let next_logical = wm
+                    .logical_u16
+                    .checked_add(1)
+                    .ok_or(ProtocolError::HlcOverflow)?;
+                Ok(Self::new(wm.wall_ms, next_logical, local_node))
+            }
+            Some(wm) => {
+                let next_wall = wm
+                    .wall_ms
+                    .checked_add(1)
+                    .ok_or(ProtocolError::HlcOverflow)?;
+                Ok(Self::new(next_wall, 0, local_node))
+            }
+        }
     }
 
     /// Encodes the HLC into a fixed 26-byte big-endian representation preserving total order.
     pub fn to_be_bytes(self) -> [u8; 26] {
-        let _ = self;
-        todo!()
+        let [w0, w1, w2, w3, w4, w5, w6, w7] = self.wall_ms.to_be_bytes();
+        let [l0, l1] = self.logical_u16.to_be_bytes();
+        let [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15] =
+            self.node_id.to_be_bytes();
+        [
+            w0, w1, w2, w3, w4, w5, w6, w7, l0, l1, n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10,
+            n11, n12, n13, n14, n15,
+        ]
     }
 
     /// Decodes an HLC from its 26-byte big-endian representation.
     pub fn try_from_be_bytes(bytes: &[u8]) -> Result<Self, ProtocolError> {
-        let _ = bytes;
-        todo!()
+        let arr: &[u8; 26] = bytes.try_into().map_err(|_| ProtocolError::InvalidHlcBytes {
+            actual: bytes.len(),
+        })?;
+        let [w0, w1, w2, w3, w4, w5, w6, w7, l0, l1, node_bytes @ ..] = *arr;
+        Ok(Self {
+            wall_ms: u64::from_be_bytes([w0, w1, w2, w3, w4, w5, w6, w7]),
+            logical_u16: u16::from_be_bytes([l0, l1]),
+            node_id: u128::from_be_bytes(node_bytes),
+        })
     }
 }

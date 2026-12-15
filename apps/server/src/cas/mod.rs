@@ -3,6 +3,7 @@
 
 pub mod epub_pool;
 pub mod ingestion_gate;
+pub(crate) mod pdfium_ipc;
 pub mod pdfium_pool;
 pub mod pdfium_worker;
 pub mod store;

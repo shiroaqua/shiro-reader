@@ -53,8 +53,22 @@ impl TimelineCursor {
         after_event_id: Option<CommandId>,
         after_chain_hash: Option<ChainHash>,
     ) -> Result<Self, ErrorCode> {
-        let _ = (after_seq, after_event_id, after_chain_hash);
-        todo!()
+        match (
+            after_seq.try_into_non_zero(),
+            after_event_id,
+            after_chain_hash,
+        ) {
+            (None, None, None) => Ok(Self::Genesis),
+            (Some(server_seq), Some(event_id), Some(chain_hash)) => Ok(Self::At {
+                server_seq,
+                event_id,
+                chain_hash,
+            }),
+            (None, Some(_), _)
+            | (None, None, Some(_))
+            | (Some(_), None, _)
+            | (Some(_), Some(_), None) => Err(ErrorCode::TimelineDiverged),
+        }
     }
 }
 

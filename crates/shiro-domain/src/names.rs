@@ -5,7 +5,25 @@ use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DomainError, RESERVED_TEMP_NAME_PREFIX};
+use crate::DomainError;
+use crate::constants::RESERVED_TEMP_NAME_PREFIX;
+
+fn validate_domain_name(
+    raw: &str,
+    reject_path_seps: bool,
+    invalid_err: DomainError,
+) -> Result<(), DomainError> {
+    if raw.trim().starts_with(RESERVED_TEMP_NAME_PREFIX) {
+        return Err(DomainError::ReservedNamePrefix);
+    }
+    if raw.is_empty() || raw.trim() != raw || raw.chars().any(char::is_control) {
+        return Err(invalid_err);
+    }
+    if reject_path_seps && raw.contains(['/', '\\']) {
+        return Err(invalid_err);
+    }
+    Ok(())
+}
 
 /// Constrained book title: non-empty, trimmed, no control characters, and
 /// must not start with [`RESERVED_TEMP_NAME_PREFIX`]. Permits ` (k)` split suffixes.
@@ -15,10 +33,8 @@ pub struct BookTitle(String);
 
 impl BookTitle {
     pub fn parse(raw: String) -> Result<Self, DomainError> {
-        if raw.starts_with(RESERVED_TEMP_NAME_PREFIX) {
-            return Err(DomainError::ReservedNamePrefix);
-        }
-        todo!()
+        validate_domain_name(&raw, false, DomainError::InvalidBookTitle)?;
+        Ok(Self(raw))
     }
     pub fn as_str(&self) -> &str { &self.0 }
     pub fn into_inner(self) -> String { self.0 }
@@ -39,10 +55,8 @@ pub struct GroupName(String);
 
 impl GroupName {
     pub fn parse(raw: String) -> Result<Self, DomainError> {
-        if raw.starts_with(RESERVED_TEMP_NAME_PREFIX) {
-            return Err(DomainError::ReservedNamePrefix);
-        }
-        todo!()
+        validate_domain_name(&raw, true, DomainError::InvalidGroupName)?;
+        Ok(Self(raw))
     }
     pub fn as_str(&self) -> &str { &self.0 }
     pub fn into_inner(self) -> String { self.0 }
@@ -63,10 +77,8 @@ pub struct TagName(String);
 
 impl TagName {
     pub fn parse(raw: String) -> Result<Self, DomainError> {
-        if raw.starts_with(RESERVED_TEMP_NAME_PREFIX) {
-            return Err(DomainError::ReservedNamePrefix);
-        }
-        todo!()
+        validate_domain_name(&raw, false, DomainError::InvalidTagName)?;
+        Ok(Self(raw))
     }
     pub fn as_str(&self) -> &str { &self.0 }
     pub fn into_inner(self) -> String { self.0 }
@@ -89,8 +101,40 @@ pub struct CanonicalStem {
 }
 
 impl CanonicalStem {
-    pub fn parse_from_name(name: &str) -> Self { let _ = name; todo!() }
+    pub fn parse_from_name(name: &str) -> Self {
+        let literal = || Self {
+            base: name.to_owned(),
+            suffix: None,
+        };
+        let Some((prefix, digits)) = name
+            .strip_suffix(')')
+            .and_then(|without_rparen| without_rparen.rsplit_once(" ("))
+        else {
+            return literal();
+        };
+
+        let valid_canonical_decimal = !prefix.is_empty()
+            && !digits.is_empty()
+            && !digits.starts_with('0')
+            && digits.bytes().all(|b| b.is_ascii_digit());
+        if !valid_canonical_decimal {
+            return literal();
+        }
+
+        match digits.parse::<NonZeroU64>() {
+            Ok(nz) => Self {
+                base: prefix.to_owned(),
+                suffix: Some(nz),
+            },
+            Err(_overflow) => literal(),
+        }
+    }
     pub fn base(&self) -> &str { &self.base }
     pub const fn suffix(&self) -> Option<NonZeroU64> { self.suffix }
-    pub fn format_with_suffix(&self, k: Option<NonZeroU64>) -> String { let _ = k; todo!() }
+    pub fn format_with_suffix(&self, k: Option<NonZeroU64>) -> String {
+        match k {
+            None => self.base.clone(),
+            Some(nz) => format!("{} ({})", self.base, nz.get()),
+        }
+    }
 }

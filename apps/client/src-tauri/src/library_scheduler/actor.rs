@@ -8,14 +8,15 @@ use std::{
 
 use shiro_client_engine::db::{
     BookTagBindingView, BookshelfCardView, ClientReadPool, GroupTreeNodeView, TagTreeNodeView,
-    query_archived_books, query_book_bookmarks, query_book_detail, query_book_spans,
-    query_book_tag_index, query_bookshelf_cards, query_group_tree, query_tag_tree,
+    query_book_bookmarks, query_book_detail, query_book_spans, query_book_tag_index,
+    query_bookshelf_cards, query_group_tree, query_tag_tree,
 };
 use shiro_client_engine::{
     BookEvictionHandler as EngineBookEvictionHandler, BookEvictionNotice, BookEvictionReceiver,
-    RegionKind,
+    LibrarySchedulerHandle as EngineLibrarySchedulerHandle, RegionFrame, RegionKind,
+    RegionSubscriptionId,
 };
-use shiro_domain::BookId;
+use shiro_domain::{BookId, GroupId};
 use shiro_protocol::ValidatedRuntimeConfig;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -24,8 +25,9 @@ use tokio::{
 
 use crate::{
     dto::{
-        ArchivedBookDto, ArchivedItemDto, BookDetailDto, BookSpanItemDto, BookSummaryDto,
-        BookTagIndexEntryDto, BookTagOutput, BookmarkItemDto, GroupTreeNodeDto, TagTreeNodeDto,
+        ArchivedBookDto, ArchivedGroupDto, ArchivedItemDto, BookDetailDto, BookSpanItemDto,
+        BookSummaryDto, BookTagIndexEntryDto, BookTagOutput, BookmarkItemDto, GroupTreeNodeDto,
+        TagTreeNodeDto,
     },
     library_scheduler::{
         cache::{KeyedCollectionCache, KeyedItem, RegionCacheStore, SnapshotRegionCache},
@@ -76,6 +78,13 @@ impl From<AttachedEnginePool> for EnginePoolState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SinkSendStatus {
+    Delivered,
+    Full,
+    Closed,
+}
+
 enum FrameSink {
     Tauri(tauri::ipc::Channel<SharedWireFrame>),
     Memory(mpsc::Sender<SharedWireFrame>),
@@ -89,12 +98,19 @@ impl FrameSink {
         }
     }
 
-    fn send(&self, frame: SharedWireFrame) -> bool {
+    fn send(&self, frame: SharedWireFrame) -> SinkSendStatus {
         match self {
-            Self::Tauri(channel) => channel.send(frame).is_ok(),
+            Self::Tauri(channel) => {
+                if channel.send(frame).is_ok() {
+                    SinkSendStatus::Delivered
+                } else {
+                    SinkSendStatus::Closed
+                }
+            }
             Self::Memory(tx) => match tx.try_send(frame) {
-                Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
-                Err(mpsc::error::TrySendError::Closed(_)) => false,
+                Ok(()) => SinkSendStatus::Delivered,
+                Err(mpsc::error::TrySendError::Full(_)) => SinkSendStatus::Full,
+                Err(mpsc::error::TrySendError::Closed(_)) => SinkSendStatus::Closed,
             },
         }
     }
@@ -103,6 +119,13 @@ impl FrameSink {
 struct WindowSession {
     sink: FrameSink,
     subscriptions: HashSet<LibraryRegion>,
+    lagged_regions: HashSet<LibraryRegion>,
+}
+
+struct EngineSchedulerBridge {
+    engine_scheduler: EngineLibrarySchedulerHandle,
+    dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
+    active: HashMap<RegionKind, (RegionSubscriptionId, tokio::task::JoinHandle<()>)>,
 }
 
 enum SchedulerCommand {
@@ -130,6 +153,11 @@ enum SchedulerCommand {
     },
     AttachEnginePool {
         pool: AttachedEnginePool,
+        ack: oneshot::Sender<()>,
+    },
+    BindEngineScheduler {
+        engine_scheduler: EngineLibrarySchedulerHandle,
+        dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
         ack: oneshot::Sender<()>,
     },
     DetachEnginePool {
@@ -440,6 +468,30 @@ impl LibrarySchedulerHandle {
         }
     }
 
+    /// Bridges an `L5: shiro-client-engine` reactive scheduler so remote sync invalidations
+    /// (`ServerDelta`, `PrefixCheckpoint`, `ScopedRebase`, `Clock-Heal`, `CAS` eviction)
+    /// automatically mark matching subscribed UI regions dirty.
+    pub(crate) async fn bind_engine_scheduler(
+        &self,
+        engine_scheduler: EngineLibrarySchedulerHandle,
+        dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
+    ) {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(SchedulerCommand::BindEngineScheduler {
+                engine_scheduler,
+                dirty_regions_tx,
+                ack: ack_tx,
+            })
+            .await
+            .is_ok()
+            && ack_rx.await.is_err()
+        {
+            tracing::debug!("library scheduler closed before BindEngineScheduler ack");
+        }
+    }
+
     /// Drains and terminates [`LibrarySchedulerActor`], releasing all database handles.
     pub async fn shutdown(&self) {
         let (ack_tx, ack_rx) = oneshot::channel();
@@ -460,8 +512,10 @@ impl LibrarySchedulerHandle {
 /// state, and attached read-side query services by value via `&mut self` without any locks.
 struct LibrarySchedulerActor {
     cmd_rx: mpsc::Receiver<SchedulerCommand>,
-    _eviction_rx: BookEvictionReceiver,
+    eviction_rx: BookEvictionReceiver,
+    eviction_rx_closed: bool,
     attached_engine: Option<EnginePoolState>,
+    engine_bridge: Option<EngineSchedulerBridge>,
     sessions: HashMap<String, WindowSession>,
     region_subscribers: HashMap<LibraryRegion, HashSet<String>>,
     caches: RegionCacheStore,
@@ -482,8 +536,10 @@ impl LibrarySchedulerActor {
     ) -> Self {
         Self {
             cmd_rx,
-            _eviction_rx: eviction_rx,
+            eviction_rx,
+            eviction_rx_closed: false,
             attached_engine: initial_engine.map(EnginePoolState::from),
+            engine_bridge: None,
             sessions: HashMap::new(),
             region_subscribers: HashMap::new(),
             caches: RegionCacheStore::default(),
@@ -518,6 +574,12 @@ impl LibrarySchedulerActor {
             tokio::select! {
                 biased;
 
+                maybe_notice = self.eviction_rx.recv(), if !self.eviction_rx_closed => {
+                    match maybe_notice {
+                        Some(notice) => self.broadcast_book_eviction(&notice),
+                        None => self.eviction_rx_closed = true,
+                    }
+                }
                 maybe_cmd = self.cmd_rx.recv() => {
                     match maybe_cmd {
                         Some(cmd) => {
@@ -560,6 +622,7 @@ impl LibrarySchedulerActor {
                         WindowSession {
                             sink,
                             subscriptions: HashSet::new(),
+                            lagged_regions: HashSet::new(),
                         },
                     );
                 }
@@ -596,7 +659,19 @@ impl LibrarySchedulerActor {
                 self.handle_attach_engine_pool(pool).await;
                 let _ = ack.send(());
             }
+            SchedulerCommand::BindEngineScheduler {
+                engine_scheduler,
+                dirty_regions_tx,
+                ack,
+            } => {
+                self.handle_bind_engine_scheduler(engine_scheduler, dirty_regions_tx)
+                    .await;
+                if ack.send(()).is_err() {
+                    tracing::debug!("BindEngineScheduler caller dropped before ack");
+                }
+            }
             SchedulerCommand::DetachEnginePool { ack } => {
+                self.clear_engine_bridges();
                 self.attached_engine = None;
                 self.caches.clear();
                 self.dirty_regions.clear();
@@ -643,6 +718,7 @@ impl LibrarySchedulerActor {
                 });
             }
             SchedulerCommand::Shutdown { ack } => {
+                self.clear_engine_bridges();
                 self.attached_engine = None;
                 self.caches.clear();
                 self.dirty_regions.clear();
@@ -682,12 +758,172 @@ impl LibrarySchedulerActor {
 
     async fn handle_attach_engine_pool(&mut self, pool: AttachedEnginePool) {
         self.prune_closed_sessions();
+        self.clear_engine_bridges();
         self.attached_engine = None;
         self.caches.clear();
         self.dirty_regions.clear();
         self.flush_deadline = None;
+        for session in self.sessions.values_mut() {
+            session.lagged_regions.clear();
+        }
         self.attached_engine = Some(EnginePoolState::from(pool));
         self.replay_subscribed_regions().await;
+    }
+
+    async fn handle_bind_engine_scheduler(
+        &mut self,
+        engine_scheduler: EngineLibrarySchedulerHandle,
+        dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
+    ) {
+        self.clear_engine_bridges();
+        self.engine_bridge = Some(EngineSchedulerBridge {
+            engine_scheduler,
+            dirty_regions_tx,
+            active: HashMap::new(),
+        });
+        self.ensure_required_engine_bridges().await;
+    }
+
+    fn desired_engine_region_kinds(&self) -> Vec<RegionKind> {
+        let mut regions: Vec<&LibraryRegion> = self
+            .region_subscribers
+            .iter()
+            .filter(|(_, subs)| !subs.is_empty())
+            .map(|(region, _)| region)
+            .collect();
+        regions.sort_by_key(|region| region.sort_key());
+        let mut seen = HashSet::new();
+        let mut kinds = Vec::new();
+        for region in regions {
+            for kind in required_engine_region_kinds(region) {
+                if seen.insert(kind) {
+                    kinds.push(kind);
+                }
+            }
+        }
+        kinds
+    }
+
+    async fn ensure_required_engine_bridges(&mut self) {
+        let desired = self.desired_engine_region_kinds();
+        for kind in desired {
+            self.ensure_engine_bridge_kind(kind).await;
+        }
+    }
+
+    async fn ensure_engine_bridge_kind(&mut self, kind: RegionKind) {
+        let Some((engine_scheduler, dirty_regions_tx)) = self.engine_bridge.as_ref().and_then(|b| {
+            if b.active.contains_key(&kind) {
+                None
+            } else {
+                Some((b.engine_scheduler.clone(), b.dirty_regions_tx.clone()))
+            }
+        }) else {
+            return;
+        };
+        match engine_scheduler.subscribe(kind).await {
+            Ok(mut sub) => {
+                let sub_id = sub.id;
+                let bridge_task = tokio::spawn(async move {
+                    while let Some(frame) = sub.updates.recv().await {
+                        match frame {
+                            RegionFrame::CoalescedBatchDiff(_)
+                            | RegionFrame::InitialSnapshot(_) => {
+                                let dirty = if kind == RegionKind::GroupTree {
+                                    vec![RegionKind::GroupTree, RegionKind::ArchivedBooks]
+                                } else {
+                                    vec![kind]
+                                };
+                                if dirty_regions_tx.send(dirty).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+                if let Some(bridge) = self.engine_bridge.as_mut() {
+                    if let Some((old_id, old_task)) =
+                        bridge.active.insert(kind, (sub_id, bridge_task))
+                    {
+                        old_task.abort();
+                        let es = bridge.engine_scheduler.clone();
+                        tokio::spawn(async move {
+                            if let Err(err) = es.unsubscribe(old_id).await {
+                                tracing::debug!(error = %err, "engine bridge unsubscribe failed");
+                            }
+                        });
+                    }
+                } else {
+                    bridge_task.abort();
+                    tokio::spawn(async move {
+                        if let Err(err) = engine_scheduler.unsubscribe(sub_id).await {
+                            tracing::debug!(error = %err, "engine bridge unsubscribe failed");
+                        }
+                    });
+                }
+            }
+            Err(err) => {
+                tracing::warn!(?kind, error = %err, "failed to subscribe engine scheduler bridge");
+            }
+        }
+    }
+
+    fn prune_unused_engine_bridges(&mut self) {
+        if self.engine_bridge.is_none() {
+            return;
+        }
+        let desired: HashSet<RegionKind> = self.desired_engine_region_kinds().into_iter().collect();
+        if let Some(bridge) = self.engine_bridge.as_mut() {
+            let stale_kinds: Vec<RegionKind> = bridge
+                .active
+                .keys()
+                .copied()
+                .filter(|kind| !desired.contains(kind))
+                .collect();
+            if stale_kinds.is_empty() {
+                return;
+            }
+            let es = bridge.engine_scheduler.clone();
+            let mut sub_ids = Vec::with_capacity(stale_kinds.len());
+            for kind in stale_kinds {
+                if let Some((sub_id, task)) = bridge.active.remove(&kind) {
+                    task.abort();
+                    sub_ids.push(sub_id);
+                }
+            }
+            if !sub_ids.is_empty() {
+                tokio::spawn(async move {
+                    for sub_id in sub_ids {
+                        if let Err(err) = es.unsubscribe(sub_id).await {
+                            tracing::debug!(error = %err, "engine bridge unsubscribe failed");
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    fn clear_engine_bridges(&mut self) {
+        if let Some(mut bridge) = self.engine_bridge.take() {
+            let es = bridge.engine_scheduler.clone();
+            let sub_ids: Vec<RegionSubscriptionId> = bridge
+                .active
+                .drain()
+                .map(|(_, (sub_id, task))| {
+                    task.abort();
+                    sub_id
+                })
+                .collect();
+            if !sub_ids.is_empty() {
+                tokio::spawn(async move {
+                    for sub_id in sub_ids {
+                        if let Err(err) = es.unsubscribe(sub_id).await {
+                            tracing::debug!(error = %err, "engine bridge unsubscribe failed");
+                        }
+                    }
+                });
+            }
+        }
     }
 
     async fn replay_subscribed_regions(&mut self) {
@@ -707,8 +943,26 @@ impl LibrarySchedulerActor {
     }
 
     fn handle_engine_dirty_regions(&mut self, regions: Vec<RegionKind>) {
+        let mut group_tree_dirty = false;
         for kind in regions {
+            if kind == RegionKind::GroupTree {
+                group_tree_dirty = true;
+            }
             self.mark_region_dirty(map_region_kind(kind));
+        }
+        if group_tree_dirty {
+            self.mark_region_dirty(LibraryRegion::ArchivedItems);
+            let subscribed_details: Vec<LibraryRegion> = self
+                .region_subscribers
+                .iter()
+                .filter(|(region, subs)| {
+                    !subs.is_empty() && matches!(region, LibraryRegion::BookDetail { .. })
+                })
+                .map(|(region, _)| region.clone())
+                .collect();
+            for region in subscribed_details {
+                self.dirty_regions.insert(region);
+            }
         }
         if !self.dirty_regions.is_empty() && self.flush_deadline.is_none() {
             self.flush_deadline = Some(Instant::now() + self.effective_coalesce_window());
@@ -718,9 +972,18 @@ impl LibrarySchedulerActor {
     fn handle_book_eviction(&mut self, notice: BookEvictionNotice) {
         self.broadcast_book_eviction(&notice);
         if let Some(engine) = self.attached_engine.as_ref()
-            && let Err(err) = engine.eviction.try_notify(notice)
+            && let Err(err) = engine.eviction.try_notify(notice.clone())
         {
-            tracing::warn!(error = %err, "failed to enqueue engine book eviction notice");
+            let handler = engine.eviction.clone();
+            tracing::warn!(error = %err, "engine book eviction channel full; scheduling bounded async delivery");
+            tokio::spawn(async move {
+                if tokio::time::timeout(Duration::from_secs(5), handler.notify(notice))
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("timed out delivering engine book eviction notice");
+                }
+            });
         }
     }
 
@@ -728,11 +991,18 @@ impl LibrarySchedulerActor {
         self.book_eviction_subscribers
             .retain(|tx| match tx.try_send(notice.clone()) {
                 Ok(()) => true,
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    tracing::warn!(
-                        reason = ?notice.reason,
-                        "bounded book eviction subscriber channel full; dropping notice"
-                    );
+                Err(mpsc::error::TrySendError::Full(queued)) => {
+                    let tx_clone = tx.clone();
+                    tokio::spawn(async move {
+                        if tokio::time::timeout(Duration::from_secs(5), tx_clone.send(queued))
+                            .await
+                            .is_err()
+                        {
+                            tracing::warn!(
+                                "bounded book eviction subscriber timed out before receiving notice"
+                            );
+                        }
+                    });
                     true
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => false,
@@ -742,7 +1012,21 @@ impl LibrarySchedulerActor {
     fn broadcast_notification(&mut self, event: WireClientNotificationEvent) {
         self.notification_subscribers
             .retain(|tx| match tx.try_send(event.clone()) {
-                Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Full(queued)) => {
+                    let tx_clone = tx.clone();
+                    tokio::spawn(async move {
+                        if tokio::time::timeout(Duration::from_secs(5), tx_clone.send(queued))
+                            .await
+                            .is_err()
+                        {
+                            tracing::warn!(
+                                "bounded notification subscriber timed out before receiving event"
+                            );
+                        }
+                    });
+                    true
+                }
                 Err(mpsc::error::TrySendError::Closed(_)) => false,
             });
     }
@@ -757,10 +1041,13 @@ impl LibrarySchedulerActor {
         }
 
         session.subscriptions.insert(region.clone());
+        session.lagged_regions.remove(&region);
         self.region_subscribers
             .entry(region.clone())
             .or_default()
             .insert(window_label.to_owned());
+
+        self.ensure_required_engine_bridges().await;
 
         if !self.has_attached_source() {
             return;
@@ -776,7 +1063,7 @@ impl LibrarySchedulerActor {
                 self.flush_deadline = None;
             }
             if let Some(snapshot_frame) = self.initialize_region_cache(&region).await {
-                self.send_to_session(window_label, snapshot_frame);
+                self.send_to_session(window_label, &region, snapshot_frame);
             }
             return;
         }
@@ -790,7 +1077,7 @@ impl LibrarySchedulerActor {
         }
 
         if let Some(snapshot_frame) = self.caches.snapshot_frame(&region) {
-            self.send_to_session(window_label, snapshot_frame);
+            self.send_to_session(window_label, &region, snapshot_frame);
         }
     }
 
@@ -818,12 +1105,22 @@ impl LibrarySchedulerActor {
 
     async fn fetch_archived_items(&self) -> Option<Result<Vec<ArchivedItemDto>, String>> {
         let engine = self.attached_engine.as_ref()?;
-        Some(
-            query_archived_books(&engine.read_pool)
+        let res = async {
+            let mut handle = engine.read_pool.checkout();
+            let mut tx = handle.begin_read_tx().await.map_err(|err| err.to_string())?;
+            let cards = tx
+                .select_bookshelf_cards(true)
                 .await
-                .map(project_archived_items)
-                .map_err(|err| err.to_string()),
-        )
+                .map_err(|err| err.to_string())?;
+            let groups = tx
+                .select_group_tree()
+                .await
+                .map_err(|err| err.to_string())?;
+            tx.finish().await.map_err(|err| err.to_string())?;
+            Ok::<_, String>(project_archived_items(cards, groups))
+        }
+        .await;
+        Some(res)
     }
 
     async fn fetch_group_tree(&self) -> Option<Result<Vec<GroupTreeNodeDto>, String>> {
@@ -863,7 +1160,12 @@ impl LibrarySchedulerActor {
         Some(
             query_book_detail(&engine.read_pool, book_id)
                 .await
-                .map(|detail| detail.as_ref().map(BookDetailDto::from))
+                .map(|detail| {
+                    detail
+                        .filter(|d| !d.card.effective_archived)
+                        .as_ref()
+                        .map(BookDetailDto::from)
+                })
                 .map_err(|err| err.to_string()),
         )
     }
@@ -1058,8 +1360,12 @@ impl LibrarySchedulerActor {
             return;
         }
 
-        if let Some((Some(update_frame), _)) = self.refresh_cached_region(region, false).await {
-            self.broadcast_to_region(region, update_frame, None);
+        if let Some((maybe_update, _)) = self.refresh_cached_region(region, false).await {
+            if let Some(update_frame) = maybe_update {
+                self.broadcast_to_region(region, update_frame, None);
+            } else {
+                self.resync_lagged_sessions(region);
+            }
         }
     }
 
@@ -1070,9 +1376,11 @@ impl LibrarySchedulerActor {
         {
             if let Some(update_frame) = maybe_update {
                 self.broadcast_to_region(region, update_frame, Some(requester));
+            } else {
+                self.resync_lagged_sessions(region);
             }
             if let Some(snapshot) = maybe_snapshot {
-                self.send_to_session(requester, snapshot);
+                self.send_to_session(requester, region, snapshot);
             }
         }
     }
@@ -1233,13 +1541,84 @@ impl LibrarySchedulerActor {
         }
     }
 
-    fn send_to_session(&mut self, window_label: &str, frame: SharedWireFrame) {
-        let is_dead = match self.sessions.get(window_label) {
-            Some(session) => !session.sink.send(frame),
-            None => false,
+    fn schedule_retry_flush(&mut self, region: &LibraryRegion) {
+        self.dirty_regions.insert(region.clone());
+        if self.flush_deadline.is_none() {
+            let retry_window = self.effective_coalesce_window().max(DEFAULT_COALESCE_WINDOW);
+            self.flush_deadline = Some(Instant::now() + retry_window);
+        }
+    }
+
+    fn send_to_session(
+        &mut self,
+        window_label: &str,
+        region: &LibraryRegion,
+        frame: SharedWireFrame,
+    ) {
+        let status = match self.sessions.get(window_label) {
+            Some(session) => session.sink.send(frame),
+            None => return,
         };
-        if is_dead {
-            self.remove_session(window_label);
+        match status {
+            SinkSendStatus::Delivered => {
+                if let Some(session) = self.sessions.get_mut(window_label) {
+                    session.lagged_regions.remove(region);
+                }
+            }
+            SinkSendStatus::Full => {
+                if let Some(session) = self.sessions.get_mut(window_label) {
+                    session.lagged_regions.insert(region.clone());
+                }
+                self.schedule_retry_flush(region);
+            }
+            SinkSendStatus::Closed => {
+                self.remove_session(window_label);
+            }
+        }
+    }
+
+    fn resync_lagged_sessions(&mut self, region: &LibraryRegion) {
+        let Some(snapshot_frame) = self.caches.snapshot_frame(region) else {
+            return;
+        };
+        let lagged_labels: Vec<String> = self
+            .region_subscribers
+            .get(region)
+            .into_iter()
+            .flat_map(|subs| subs.iter())
+            .filter(|label| {
+                self.sessions
+                    .get(*label)
+                    .is_some_and(|s| s.lagged_regions.contains(region))
+            })
+            .cloned()
+            .collect();
+        if lagged_labels.is_empty() {
+            return;
+        }
+        let mut dead_windows = Vec::new();
+        let mut any_full = false;
+        for label in lagged_labels {
+            let Some(session) = self.sessions.get_mut(&label) else {
+                continue;
+            };
+            match session.sink.send(snapshot_frame.clone()) {
+                SinkSendStatus::Delivered => {
+                    session.lagged_regions.remove(region);
+                }
+                SinkSendStatus::Full => {
+                    any_full = true;
+                }
+                SinkSendStatus::Closed => {
+                    dead_windows.push(label);
+                }
+            }
+        }
+        for dead in dead_windows {
+            self.remove_session(&dead);
+        }
+        if any_full {
+            self.schedule_retry_flush(region);
         }
     }
 
@@ -1252,27 +1631,51 @@ impl LibrarySchedulerActor {
         let Some(subscribers) = self.region_subscribers.get(region) else {
             return;
         };
+        let target_labels: Vec<String> = subscribers
+            .iter()
+            .filter(|label| !exclude.is_some_and(|ex| ex == label.as_str()))
+            .cloned()
+            .collect();
+        let snapshot_fallback = self.caches.snapshot_frame(region);
         let mut dead_windows = Vec::new();
-        for window_label in subscribers {
-            if exclude.is_some_and(|ex| ex == window_label) {
+        let mut any_full = false;
+        for window_label in target_labels {
+            let Some(session) = self.sessions.get_mut(&window_label) else {
                 continue;
-            }
-            let delivered = self
-                .sessions
-                .get(window_label)
-                .is_some_and(|session| session.sink.send(frame.clone()));
-            if !delivered {
-                dead_windows.push(window_label.clone());
+            };
+            let is_lagged = session.lagged_regions.contains(region);
+            let outbound = if is_lagged {
+                snapshot_fallback.clone().unwrap_or_else(|| frame.clone())
+            } else {
+                frame.clone()
+            };
+            match session.sink.send(outbound) {
+                SinkSendStatus::Delivered => {
+                    if is_lagged {
+                        session.lagged_regions.remove(region);
+                    }
+                }
+                SinkSendStatus::Full => {
+                    session.lagged_regions.insert(region.clone());
+                    any_full = true;
+                }
+                SinkSendStatus::Closed => {
+                    dead_windows.push(window_label);
+                }
             }
         }
         for dead in dead_windows {
             self.remove_session(&dead);
+        }
+        if any_full {
+            self.schedule_retry_flush(region);
         }
     }
 
     fn unsubscribe_session(&mut self, window_label: &str, region: &LibraryRegion) {
         if let Some(session) = self.sessions.get_mut(window_label) {
             session.subscriptions.remove(region);
+            session.lagged_regions.remove(region);
         }
         let became_empty = match self.region_subscribers.get_mut(region) {
             Some(subs) => {
@@ -1285,6 +1688,7 @@ impl LibrarySchedulerActor {
             self.region_subscribers.remove(region);
             self.caches.evict(region);
             self.dirty_regions.remove(region);
+            self.prune_unused_engine_bridges();
             if self.dirty_regions.is_empty() {
                 self.flush_deadline = None;
             }
@@ -1295,6 +1699,7 @@ impl LibrarySchedulerActor {
         let Some(session) = self.sessions.remove(window_label) else {
             return;
         };
+        let mut any_became_empty = false;
         for region in session.subscriptions {
             let became_empty = match self.region_subscribers.get_mut(&region) {
                 Some(subs) => {
@@ -1307,7 +1712,11 @@ impl LibrarySchedulerActor {
                 self.region_subscribers.remove(&region);
                 self.caches.evict(&region);
                 self.dirty_regions.remove(&region);
+                any_became_empty = true;
             }
+        }
+        if any_became_empty {
+            self.prune_unused_engine_bridges();
         }
         if self.dirty_regions.is_empty() {
             self.flush_deadline = None;
@@ -1389,6 +1798,29 @@ fn map_region_kind(kind: RegionKind) -> LibraryRegion {
     }
 }
 
+fn map_library_region_to_kind(region: &LibraryRegion) -> RegionKind {
+    match region {
+        LibraryRegion::Bookshelf => RegionKind::Bookshelf,
+        LibraryRegion::ArchivedItems => RegionKind::ArchivedBooks,
+        LibraryRegion::BookshelfTagIndex => RegionKind::BookTagIndex,
+        LibraryRegion::BookBookmarks { book_id } => RegionKind::Bookmarks(*book_id),
+        LibraryRegion::BookHighlights { book_id } => RegionKind::BookSpans(*book_id),
+        LibraryRegion::GroupTree => RegionKind::GroupTree,
+        LibraryRegion::TagTree => RegionKind::TagTree,
+        LibraryRegion::BookDetail { book_id } => RegionKind::BookDetail(*book_id),
+    }
+}
+
+fn required_engine_region_kinds(region: &LibraryRegion) -> Vec<RegionKind> {
+    match region {
+        LibraryRegion::ArchivedItems => vec![RegionKind::ArchivedBooks, RegionKind::GroupTree],
+        LibraryRegion::BookDetail { book_id } => {
+            vec![RegionKind::BookDetail(*book_id), RegionKind::GroupTree]
+        }
+        other => vec![map_library_region_to_kind(other)],
+    }
+}
+
 fn project_bookshelf_cards(cards: Vec<BookshelfCardView>) -> Vec<BookSummaryDto> {
     cards
         .into_iter()
@@ -1397,12 +1829,97 @@ fn project_bookshelf_cards(cards: Vec<BookshelfCardView>) -> Vec<BookSummaryDto>
         .collect()
 }
 
-fn project_archived_items(cards: Vec<BookshelfCardView>) -> Vec<ArchivedItemDto> {
-    cards
+fn project_archived_items(
+    cards: Vec<BookshelfCardView>,
+    groups: Vec<GroupTreeNodeView>,
+) -> Vec<ArchivedItemDto> {
+    const MAX_PREVIEW_BOOK_IDS: usize = 4;
+
+    let group_map: HashMap<GroupId, &GroupTreeNodeView> =
+        groups.iter().map(|group| (group.id, group)).collect();
+
+    let top_archived_ancestor = |start_gid: GroupId| -> Option<GroupId> {
+        let mut cur = Some(start_gid);
+        let mut visited = HashSet::new();
+        let mut highest_archived = None;
+        while let Some(gid) = cur {
+            if !visited.insert(gid) {
+                break;
+            }
+            let Some(group) = group_map.get(&gid) else {
+                break;
+            };
+            if group.archive_state.is_archived() {
+                highest_archived = Some(gid);
+            }
+            cur = group.parent_id;
+        }
+        highest_archived
+    };
+
+    let mut top_archived_groups: Vec<&GroupTreeNodeView> = groups
         .iter()
-        .filter(|card| card.effective_archived)
-        .map(|card| ArchivedItemDto::Book(ArchivedBookDto::from(card)))
-        .collect()
+        .filter(|group| {
+            group.archive_state.is_archived()
+                && group
+                    .parent_id
+                    .is_none_or(|pid| top_archived_ancestor(pid).is_none())
+        })
+        .collect();
+    top_archived_groups.sort_by_key(|group| group.id);
+
+    let mut child_group_counts: HashMap<GroupId, u64> = HashMap::new();
+    for group in &groups {
+        if let Some(pid) = group.parent_id
+            && let Some(root_archived) = top_archived_ancestor(pid)
+        {
+            let entry = child_group_counts.entry(root_archived).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
+    }
+
+    let mut group_book_counts: HashMap<GroupId, u64> = HashMap::new();
+    let mut group_preview_ids: HashMap<GroupId, Vec<String>> = HashMap::new();
+    let mut standalone_books = Vec::new();
+
+    for card in &cards {
+        if !card.effective_archived {
+            continue;
+        }
+        if let Some(gid) = card.group_id
+            && let Some(root_archived) = top_archived_ancestor(gid)
+        {
+            let count = group_book_counts.entry(root_archived).or_insert(0);
+            *count = count.saturating_add(1);
+            let previews = group_preview_ids.entry(root_archived).or_default();
+            if previews.len() < MAX_PREVIEW_BOOK_IDS {
+                previews.push(card.id.as_uuid().to_string());
+            }
+        } else {
+            standalone_books.push(ArchivedItemDto::Book(ArchivedBookDto::from(card)));
+        }
+    }
+
+    let mut items = Vec::with_capacity(top_archived_groups.len() + standalone_books.len());
+    for group in top_archived_groups {
+        let archived_ts = group
+            .archive_state
+            .archived_at()
+            .unwrap_or(group.updated_at);
+        items.push(ArchivedItemDto::Group(ArchivedGroupDto {
+            id: group.id.as_uuid().to_string(),
+            name: group.name.clone(),
+            parent_id: group.parent_id.map(|id| id.as_uuid().to_string()),
+            created_at: group.created_at.as_millis().to_string(),
+            updated_at: group.updated_at.as_millis().to_string(),
+            archived_at: archived_ts.as_millis().to_string(),
+            child_group_count: child_group_counts.get(&group.id).copied().unwrap_or(0),
+            book_count: group_book_counts.get(&group.id).copied().unwrap_or(0),
+            preview_book_ids: group_preview_ids.remove(&group.id).unwrap_or_default(),
+        }));
+    }
+    items.extend(standalone_books);
+    items
 }
 
 fn build_tree_dtos<T, Id, Dto>(
@@ -1607,5 +2124,295 @@ mod tests {
 
         handle.shutdown().await;
         assert_eq!(rx_a.recv().await, None);
+    }
+
+    #[tokio::test]
+    async fn engine_bridge_propagates_group_mutations_to_archived_items_and_book_detail()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Cursor;
+
+        use shiro_client_engine::{
+            LibrarySchedulerActor as EngineSchedulerActor, LocalCasStore, SqliteDriverConfig,
+            WorkspaceHandle,
+            dag::{LocalWriteClockInput, submit_local_command},
+            default_client_runtime_config,
+        };
+        use shiro_domain::{
+            BookTitle, BookType, CommandId, DeviceId, FileSize, GroupName, PageCount, Timestamp,
+        };
+        use shiro_protocol::{LibraryCommand, NonZeroDuration};
+
+        let tmp = tempfile::tempdir()?;
+        let driver_cfg = SqliteDriverConfig {
+            busy_timeout: NonZeroDuration::try_new(Duration::from_secs(5))
+                .map_err(|err| format!("invalid busy_timeout: {err:?}"))?,
+            read_pool_max_connections: NonZeroUsize::new(2)
+                .ok_or_else(|| "pool size must be non-zero".to_owned())?,
+        };
+        let mut workspace = WorkspaceHandle::open_local(tmp.path(), &driver_cfg).await?;
+        let cas_store = LocalCasStore::open_or_create(
+            tmp.path().join("cas"),
+            tmp.path().join("staging"),
+            tmp.path().join("covers"),
+        )?;
+        let runtime_cfg = default_client_runtime_config()?;
+
+        let scheduler = LibrarySchedulerHandle::new(None);
+        let mailbox_cap = NonZeroUsize::new(64)
+            .ok_or_else(|| "mailbox cap must be non-zero".to_owned())?;
+        let notify_cap = NonZeroUsize::new(16)
+            .ok_or_else(|| "notify cap must be non-zero".to_owned())?;
+        let (engine_actor, engine_scheduler, _notifications_rx) =
+            EngineSchedulerActor::spawn_channel(
+                workspace.read_pool().clone(),
+                runtime_cfg.clone(),
+                scheduler.eviction_handler(),
+                mailbox_cap,
+                notify_cap,
+            );
+        let engine_task = tokio::spawn(engine_actor.run());
+
+        let (dirty_regions_tx, dirty_regions_rx) = mpsc::channel(64);
+        scheduler
+            .attach_engine_pool(AttachedEnginePool {
+                read_pool: workspace.read_pool().clone(),
+                cfg: runtime_cfg.clone(),
+                dirty_regions_rx,
+                eviction: scheduler.eviction_handler(),
+            })
+            .await;
+        scheduler
+            .bind_engine_scheduler(engine_scheduler.clone(), dirty_regions_tx)
+            .await;
+
+        let device_id = DeviceId::from_uuid(uuid::Uuid::now_v7());
+        let mut now_ms = 1_700_000_000_000i64;
+        let mut next_clock = || {
+            now_ms += 1_000;
+            LocalWriteClockInput {
+                local_device_id: device_id,
+                local_now_ms: Timestamp::from_millis(now_ms),
+            }
+        };
+
+        // Scenario A: Only ArchivedItems is subscribed (after subscribing & unsubscribing
+        // GroupTree to verify shared RegionKind::GroupTree is NOT pruned while ArchivedItems
+        // still requires it). Creating and archiving an empty group notified purely via
+        // engine_scheduler.invalidate_footprint must deliver a KeyedDiff containing group:<gid>.
+        let mut archived_rx = scheduler.connect_memory_channel("archived-only").await;
+        scheduler
+            .subscribe("archived-only", LibraryRegion::ArchivedItems)
+            .await;
+        let initial_archived = tokio::time::timeout(Duration::from_secs(3), archived_rx.recv())
+            .await?
+            .ok_or_else(|| "missing initial ArchivedItems snapshot".to_owned())?;
+        match initial_archived.0.as_ref() {
+            WireLibraryRegionFrame::Snapshot {
+                region: WireLibraryRegion::ArchivedItems,
+                data: WireSnapshotData::ArchivedItems(items),
+                ..
+            } => assert!(items.is_empty()),
+            other => return Err(format!("unexpected initial ArchivedItems frame: {other:?}").into()),
+        }
+
+        scheduler
+            .subscribe("archived-only", LibraryRegion::GroupTree)
+            .await;
+        let initial_group_tree = tokio::time::timeout(Duration::from_secs(3), archived_rx.recv())
+            .await?
+            .ok_or_else(|| "missing initial GroupTree snapshot".to_owned())?;
+        assert!(matches!(
+            initial_group_tree.0.as_ref(),
+            WireLibraryRegionFrame::Snapshot {
+                region: WireLibraryRegion::GroupTree,
+                ..
+            }
+        ));
+        scheduler
+            .unsubscribe("archived-only", LibraryRegion::GroupTree)
+            .await;
+
+        let g_empty = GroupId::from_uuid(uuid::Uuid::now_v7());
+        let create_outcome = {
+            let mut tx = workspace.write_db_mut().begin_local_write_tx().await?;
+            let out = submit_local_command(
+                &mut tx,
+                cas_store.registry(),
+                &runtime_cfg,
+                next_clock(),
+                CommandId::from_uuid(uuid::Uuid::now_v7()),
+                LibraryCommand::CreateGroup {
+                    group_id: g_empty,
+                    name: GroupName::parse("Empty Remote Group".to_owned())?,
+                    parent_id: None,
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            out
+        };
+        engine_scheduler
+            .invalidate_footprint(create_outcome.affected_footprint)
+            .await?;
+
+        let archive_empty_outcome = {
+            let mut tx = workspace.write_db_mut().begin_local_write_tx().await?;
+            let out = submit_local_command(
+                &mut tx,
+                cas_store.registry(),
+                &runtime_cfg,
+                next_clock(),
+                CommandId::from_uuid(uuid::Uuid::now_v7()),
+                LibraryCommand::ArchiveGroup {
+                    group_id: g_empty,
+                    archived: true,
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            out
+        };
+        engine_scheduler
+            .invalidate_footprint(archive_empty_outcome.affected_footprint)
+            .await?;
+
+        let expected_group_key = format!("group:{}", g_empty.as_uuid());
+        let archived_diff = tokio::time::timeout(Duration::from_secs(3), archived_rx.recv())
+            .await?
+            .ok_or_else(|| "missing ArchivedItems KeyedDiff after empty-group archive".to_owned())?;
+        match archived_diff.0.as_ref() {
+            WireLibraryRegionFrame::KeyedDiff {
+                region: WireLibraryRegion::ArchivedItems,
+                upserts: WireDiffUpserts::ArchivedItems(items),
+                ..
+            } => {
+                assert!(
+                    items.iter().any(|item| item.item_key() == expected_group_key),
+                    "expected upsert key {expected_group_key}, got {items:?}"
+                );
+            }
+            other => {
+                return Err(
+                    format!("expected KeyedDiff for ArchivedItems, got: {other:?}").into(),
+                );
+            }
+        }
+
+        scheduler.remove_window_and_wait("archived-only").await;
+        drop(archived_rx);
+
+        // Scenario B: Only BookDetail { book_id } is subscribed for a book inside group G.
+        // Archiving group G and notifying engine_scheduler.invalidate_footprint must update
+        // BookDetail to None (effective_archived == true).
+        let g_parent = GroupId::from_uuid(uuid::Uuid::now_v7());
+        let book_id = BookId::from_uuid(uuid::Uuid::now_v7());
+        let payload = b"synthetic epub payload for engine bridge test";
+        let payload_size = FileSize::try_new(payload.len() as u64)?;
+        let token = cas_store.import_payload_fsync(
+            BookType::Epub,
+            payload_size,
+            &mut Cursor::new(payload),
+        )?;
+        {
+            let mut tx = workspace.write_db_mut().begin_local_write_tx().await?;
+            submit_local_command(
+                &mut tx,
+                cas_store.registry(),
+                &runtime_cfg,
+                next_clock(),
+                CommandId::from_uuid(uuid::Uuid::now_v7()),
+                LibraryCommand::CreateGroup {
+                    group_id: g_parent,
+                    name: GroupName::parse("Parent Group".to_owned())?,
+                    parent_id: None,
+                },
+            )
+            .await?;
+            submit_local_command(
+                &mut tx,
+                cas_store.registry(),
+                &runtime_cfg,
+                next_clock(),
+                CommandId::from_uuid(uuid::Uuid::now_v7()),
+                LibraryCommand::AddBook {
+                    book_id,
+                    file_hash: token.content_hash(),
+                    book_type: BookType::Epub,
+                    file_size: payload_size,
+                    page_count: PageCount::new(0),
+                    title: BookTitle::parse("Bridge Test Book".to_owned())?,
+                    group_id: Some(g_parent),
+                },
+            )
+            .await?;
+            tx.commit().await?;
+        }
+
+        let mut detail_rx = scheduler.connect_memory_channel("detail-only").await;
+        scheduler
+            .subscribe("detail-only", LibraryRegion::BookDetail { book_id })
+            .await;
+        let initial_detail = tokio::time::timeout(Duration::from_secs(3), detail_rx.recv())
+            .await?
+            .ok_or_else(|| "missing initial BookDetail snapshot".to_owned())?;
+        match initial_detail.0.as_ref() {
+            WireLibraryRegionFrame::Snapshot {
+                region: WireLibraryRegion::BookDetail { book_id: wire_id },
+                data: WireSnapshotData::BookDetail(Some(detail)),
+                ..
+            } => {
+                assert_eq!(wire_id, &book_id.as_uuid().to_string());
+                assert_eq!(detail.title, "Bridge Test Book");
+            }
+            other => return Err(format!("unexpected initial BookDetail frame: {other:?}").into()),
+        }
+
+        let archive_parent_outcome = {
+            let mut tx = workspace.write_db_mut().begin_local_write_tx().await?;
+            let out = submit_local_command(
+                &mut tx,
+                cas_store.registry(),
+                &runtime_cfg,
+                next_clock(),
+                CommandId::from_uuid(uuid::Uuid::now_v7()),
+                LibraryCommand::ArchiveGroup {
+                    group_id: g_parent,
+                    archived: true,
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            out
+        };
+        engine_scheduler
+            .invalidate_footprint(archive_parent_outcome.affected_footprint)
+            .await?;
+
+        let updated_detail = tokio::time::timeout(Duration::from_secs(3), detail_rx.recv())
+            .await?
+            .ok_or_else(|| "missing BookDetail update after ancestor group archive".to_owned())?;
+        match updated_detail.0.as_ref() {
+            WireLibraryRegionFrame::Snapshot {
+                region: WireLibraryRegion::BookDetail { book_id: wire_id },
+                data: WireSnapshotData::BookDetail(None),
+                ..
+            } => {
+                assert_eq!(wire_id, &book_id.as_uuid().to_string());
+            }
+            other => {
+                return Err(format!(
+                    "expected BookDetail Snapshot(None) after ancestor archive, got: {other:?}"
+                )
+                .into());
+            }
+        }
+
+        scheduler.remove_window_and_wait("detail-only").await;
+        scheduler.detach_engine_pool().await;
+        scheduler.shutdown().await;
+        engine_scheduler.shutdown().await?;
+        engine_task.await?;
+        workspace.close_and_checkpoint().await?;
+        Ok(())
     }
 }

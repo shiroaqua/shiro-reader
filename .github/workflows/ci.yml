@@ -18,8 +18,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Architecture redlines (strict client)
-        run: python3 scripts/check-arch-redlines.py --strict-client
+      - name: Architecture redlines (strict client + deny todo)
+        run: python3 scripts/check-arch-redlines.py --strict-client --deny-todo
       - name: Public signature freeze verification
         run: python3 scripts/check-signature-freeze.py --verify
       - name: Phase 4 test lock verification
@@ -32,19 +32,41 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Phase 4 test lock verification
-        run: python3 scripts/check-test-lock.py --verify --skip-mode-check
+      - name: Architecture, freeze & test lock gates
+        run: |
+          python3 scripts/check-arch-redlines.py --strict-client --deny-todo
+          python3 scripts/check-signature-freeze.py --verify
+          python3 scripts/check-test-lock.py --verify --skip-mode-check
+          python3 -m unittest discover -s scripts/tests
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.11.2
+      - name: Prepare Linux PDFium staging
+        working-directory: scripts/packaging
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm prepare:linux
       - run: cargo check -q --workspace --exclude shiro-reader-client --all-targets --message-format=short
-      - run: cargo test -q -p shiro-error-catalog
-      - run: cargo test -q --no-run --workspace --exclude shiro-reader-client --all-targets
+      - run: cargo clippy -q --workspace --exclude shiro-reader-client --all-targets -- -D warnings
+      - run: cargo test -q --workspace --exclude shiro-reader-client
 
   client-tests:
     name: Client tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Architecture, freeze & test lock gates
+        run: |
+          python3 scripts/check-arch-redlines.py --strict-client --deny-todo
+          python3 scripts/check-signature-freeze.py --verify
+          python3 scripts/check-test-lock.py --verify --skip-mode-check
       - name: Install Tauri Linux dependencies
         run: |
           sudo apt-get update
@@ -65,10 +87,14 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm prepare:linux
       - run: cargo check -q --workspace --all-targets --message-format=short
-      - run: cargo test -q -p shiro-reader-client --all-targets --no-run
-      - run: cargo test -q --workspace --all-targets --no-run
       - run: cargo clippy -q --workspace --lib --bins --message-format=short -- -D warnings
       - run: cargo clippy -q --workspace --all-targets --message-format=short -- -D warnings
+      - run: cargo test -q -p shiro-reader-client
+      - run: cargo test -q --workspace
+      - name: Frontend UI typecheck, lint & tests
+        run: |
+          pnpm --dir apps/client/ui install --frozen-lockfile
+          pnpm --dir apps/client/ui typecheck && pnpm --dir apps/client/ui lint && pnpm --dir apps/client/ui test
 
   ui-tests:
     name: UI tests

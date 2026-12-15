@@ -214,7 +214,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "phase5: awaits shiro-domain CompiledTagRegex::compile implementation"]
     fn every_preset_rule_round_trips_through_domain_tag_value_rule() -> Result<(), DomainError> {
         for value_type in ALL_TYPES {
             let rule = value_type.try_into_domain_rule()?;

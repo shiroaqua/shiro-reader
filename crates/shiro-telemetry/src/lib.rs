@@ -11,6 +11,8 @@ pub mod error;
 pub mod keyspaces;
 pub mod records;
 pub mod server;
+pub(crate) mod server_codec;
+pub(crate) mod server_writes;
 
 pub use client::ClientLsmStore;
 pub use error::TelemetryStoreError;

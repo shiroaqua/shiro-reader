@@ -65,8 +65,16 @@ impl ProjectedWatermark {
         projected_seq: ServerSeq,
         projected_chain_hash: Option<ChainHash>,
     ) -> Result<Self, TelemetryStoreError> {
-        let _ = (projected_seq, projected_chain_hash);
-        todo!()
+        match (projected_seq.try_into_non_zero(), projected_chain_hash) {
+            (None, None) => Ok(Self::Genesis),
+            (Some(projected_seq), Some(projected_chain_hash)) => Ok(Self::At {
+                projected_seq,
+                projected_chain_hash,
+            }),
+            (None, Some(_)) | (Some(_), None) => {
+                Err(TelemetryStoreError::InvalidProjectedWatermark)
+            }
+        }
     }
 }
 

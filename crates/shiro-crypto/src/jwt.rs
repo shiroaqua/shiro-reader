@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, decode_header, encode};
 use serde::{Deserialize, Serialize};
 use shiro_domain::{DeviceId, ServerId, SessionId, Timestamp, UserId};
 
@@ -23,14 +24,15 @@ impl JwtSigningKey {
     ///
     /// Returns [`CryptoError::InvalidKeyLength`] when `bytes.len() < Self::MIN_KEY_LEN`.
     pub fn try_from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
-        let _ = jsonwebtoken::Algorithm::HS256;
         if bytes.len() < Self::MIN_KEY_LEN {
             return Err(CryptoError::InvalidKeyLength {
                 min: Self::MIN_KEY_LEN,
                 actual: bytes.len(),
             });
         }
-        todo!()
+        Ok(Self {
+            bytes: bytes.to_vec(),
+        })
     }
 
     /// Borrows the raw signing key bytes.
@@ -58,8 +60,15 @@ impl JwtVerifyingKey {
     ///
     /// Returns [`CryptoError::InvalidKeyLength`] when the key material is invalid.
     pub fn try_from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
-        let _ = bytes;
-        todo!()
+        if bytes.len() < JwtSigningKey::MIN_KEY_LEN {
+            return Err(CryptoError::InvalidKeyLength {
+                min: JwtSigningKey::MIN_KEY_LEN,
+                actual: bytes.len(),
+            });
+        }
+        Ok(Self {
+            bytes: bytes.to_vec(),
+        })
     }
 
     /// Borrows the raw verifying key bytes.
@@ -100,8 +109,14 @@ pub fn sign_access_jwt(
     claims: &AccessTokenClaims,
     key: &JwtSigningKey,
 ) -> Result<String, CryptoError> {
-    let _ = (claims, key);
-    todo!()
+    let encoding_key =
+        EncodingKey::from_secret(key.as_bytes()).map_err(|err| CryptoError::JwtSignFailed {
+            reason: err.to_string(),
+        })?;
+    let header = Header::new(Algorithm::HS256);
+    encode(&header, claims, &encoding_key).map_err(|err| CryptoError::JwtSignFailed {
+        reason: err.to_string(),
+    })
 }
 
 /// Verifies a compact Bearer JWT string against `key` and checks expiration at `now`.
@@ -115,6 +130,27 @@ pub fn verify_access_jwt(
     key: &JwtVerifyingKey,
     now: Timestamp,
 ) -> Result<AccessTokenClaims, CryptoError> {
-    let _ = (token, key, now);
-    todo!()
+    let header = decode_header(token).map_err(|_| CryptoError::JwtInvalid)?;
+    if header.alg != Algorithm::HS256 {
+        return Err(CryptoError::JwtInvalid);
+    }
+
+    let decoding_key =
+        DecodingKey::from_secret(key.as_bytes()).map_err(|_| CryptoError::JwtInvalid)?;
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.validate_exp = false;
+    validation.validate_nbf = false;
+    validation.validate_aud = false;
+    validation.required_spec_claims.clear();
+
+    let token_data = decode::<AccessTokenClaims>(token, &decoding_key, &validation)
+        .map_err(|_| CryptoError::JwtInvalid)?;
+    if token_data.header.alg != Algorithm::HS256 {
+        return Err(CryptoError::JwtInvalid);
+    }
+    if now >= token_data.claims.expires_at {
+        return Err(CryptoError::JwtExpired);
+    }
+
+    Ok(token_data.claims)
 }

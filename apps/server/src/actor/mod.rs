@@ -5,6 +5,8 @@ pub(crate) mod catchup;
 pub mod manager;
 pub mod types;
 pub mod user_actor;
+pub(crate) mod user_actor_push_ops;
+pub(crate) mod user_actor_wake_ops;
 
 pub use catchup::CatchUpPlan;
 pub use manager::{ActorManagerActor, ActorManagerHandle};
