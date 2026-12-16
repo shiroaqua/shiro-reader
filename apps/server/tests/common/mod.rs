@@ -19,7 +19,7 @@ use shiro_protocol::{Hlc, NonZeroDuration, PushBatchId, QueryId, RawRuntimeConfi
 use shiro_server::{
     ActorManagerActor, CasIngestionGate, EpubIngestionLimits, EpubParserPool, IdentityAuthActor,
     PdfSandboxLimits, PdfiumProcessPool, PdfiumSupervisor, ServerAppState, ServerCasStore,
-    ServerRuntimeConfig, build_router,
+    ServerLoggingConfig, ServerRuntimeConfig, build_router,
 };
 use shiro_sqlite_models::{
     ConnectionDrainBarrier, SchemaKind, ShiroSqliteDriver, SqliteDriverConfig,
@@ -88,6 +88,7 @@ pub fn test_server_config(data_root: PathBuf, raw: RawRuntimeConfig) -> Arc<Serv
             idle_scale_down: NonZeroDuration::try_new(Duration::from_secs(30)).unwrap(),
         },
         actor_mailbox_capacity: NonZeroUsize::new(64).unwrap(),
+        logging: ServerLoggingConfig::default(),
     })
 }
 

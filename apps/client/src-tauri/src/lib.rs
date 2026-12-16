@@ -32,6 +32,11 @@ use shiro_error_catalog::{AppLocale, ErrorCode, ErrorEventPayload};
 use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_dialog::FilePath;
 use tauri_specta::Event as _;
+use tracing_appender::{
+    non_blocking::WorkerGuard,
+    rolling::{RollingFileAppender, Rotation},
+};
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::{
     bindings::ShiroErrorEvent,
@@ -136,6 +141,44 @@ pub(crate) fn sync_window_title(app: &AppHandle, locale: AppLocale) {
     let _ = (app, locale);
 }
 
+const ENV_LOG_TO_FILE: &str = "SHIRO_LOG_TO_FILE";
+
+struct ClientLogGuard(std::sync::Mutex<Option<WorkerGuard>>);
+
+impl ClientLogGuard {
+    fn new(guard: Option<WorkerGuard>) -> Self {
+        Self(std::sync::Mutex::new(guard))
+    }
+}
+
+impl Drop for ClientLogGuard {
+    fn drop(&mut self) {
+        let _ = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+fn parse_env_bool_flag(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn resolve_client_log_to_file(
+    capabilities: &PlatformCapabilities,
+    configured_log_to_file: bool,
+    env_log_to_file: Option<&str>,
+) -> bool {
+    if !capabilities.can_configure_log_level {
+        return false;
+    }
+    if let Some(flag) = env_log_to_file.and_then(parse_env_bool_flag) {
+        return flag;
+    }
+    configured_log_to_file
+}
+
 fn build_client_env_filter(
     capabilities: &PlatformCapabilities,
     configured_level: Option<ClientLogLevel>,
@@ -155,21 +198,86 @@ fn build_client_env_filter(
     tracing_subscriber::EnvFilter::new(level.as_str())
 }
 
-fn init_client_logging(config_dir: &Path, capabilities: &PlatformCapabilities) {
-    let (configured_level, rust_log) = if capabilities.can_configure_log_level {
-        let configured = ConfigStore::new(config_dir)
-            .load()
-            .ok()
-            .flatten()
-            .and_then(|cfg| cfg.log_level);
-        let env_filter = std::env::var(tracing_subscriber::EnvFilter::DEFAULT_ENV).ok();
-        (configured, env_filter)
-    } else {
-        (None, None)
+fn build_client_subscriber(
+    filter: tracing_subscriber::EnvFilter,
+    logs_dir: Option<&Path>,
+) -> (
+    impl tracing::Subscriber + Send + Sync,
+    Option<WorkerGuard>,
+    Option<String>,
+) {
+    let (file_layer, guard, warning) = match logs_dir {
+        Some(dir) => match std::fs::create_dir_all(dir).and_then(|()| {
+            RollingFileAppender::builder()
+                .rotation(Rotation::DAILY)
+                .filename_prefix("shiro-client")
+                .filename_suffix("log")
+                .build(dir)
+                .map_err(|err| std::io::Error::other(err.to_string()))
+        }) {
+            Ok(appender) => {
+                let (non_blocking, guard) = tracing_appender::non_blocking(appender);
+                let layer = tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(non_blocking);
+                (Some(layer), Some(guard), None)
+            }
+            Err(err) => (
+                None,
+                None,
+                Some(format!(
+                    "failed to initialize client file logger in {}: {err}",
+                    dir.display()
+                )),
+            ),
+        },
+        None => (None, None, None),
     };
+    let subscriber = tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer())
+        .with(file_layer);
+    (subscriber, guard, warning)
+}
+
+fn init_client_logging(
+    config_dir: &Path,
+    logs_dir: &Path,
+    capabilities: &PlatformCapabilities,
+) -> Option<WorkerGuard> {
+    let (configured_level, configured_log_to_file, rust_log, env_log_to_file) =
+        if capabilities.can_configure_log_level {
+            let loaded_cfg = ConfigStore::new(config_dir).load().ok().flatten();
+            let configured_level = loaded_cfg.as_ref().and_then(|cfg| cfg.log_level);
+            let configured_log_to_file =
+                loaded_cfg.as_ref().is_some_and(|cfg| cfg.log_to_file);
+            let rust_log = std::env::var(tracing_subscriber::EnvFilter::DEFAULT_ENV).ok();
+            let env_log_to_file = std::env::var(ENV_LOG_TO_FILE).ok();
+            (
+                configured_level,
+                configured_log_to_file,
+                rust_log,
+                env_log_to_file,
+            )
+        } else {
+            (None, false, None, None)
+        };
 
     let filter = build_client_env_filter(capabilities, configured_level, rust_log.as_deref());
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    let log_to_file = resolve_client_log_to_file(
+        capabilities,
+        configured_log_to_file,
+        env_log_to_file.as_deref(),
+    );
+    let (subscriber, guard, warning) =
+        build_client_subscriber(filter, log_to_file.then_some(logs_dir));
+    let _ = subscriber.try_init();
+    if let Some(warning) = warning {
+        tracing::warn!("{warning}");
+    } else if log_to_file {
+        tracing::info!(logs_dir = %logs_dir.display(), "shiro-client file logging enabled");
+    }
+    guard
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -221,8 +329,21 @@ pub fn run() {
                 .map(|dir| dir.join("library"))
                 .unwrap_or_else(|_| PathBuf::from("library"));
 
+            let log_dir = handle
+                .path()
+                .app_log_dir()
+                .or_else(|_| {
+                    handle
+                        .path()
+                        .app_local_data_dir()
+                        .map(|dir| dir.join("logs"))
+                })
+                .or_else(|_| handle.path().app_data_dir().map(|dir| dir.join("logs")))
+                .unwrap_or_else(|_| PathBuf::from("logs"));
+
             let capabilities = PlatformCapabilities::current_host(default_library_root);
-            init_client_logging(&config_dir, &capabilities);
+            let log_guard = init_client_logging(&config_dir, &log_dir, &capabilities);
+            app.manage(ClientLogGuard::new(log_guard));
 
             let resource_dir = handle.path().resource_dir().ok();
             let pdfium = PdfiumHandle::spawn_bundled(resource_dir.as_deref());
@@ -375,12 +496,13 @@ mod tests {
     use tauri::http::Method;
 
     use crate::{
-        build_client_env_filter,
+        build_client_env_filter, build_client_subscriber,
         config::{ClientLogLevel, PlatformCapabilities},
         cover::handle_cover_request,
         dto::StartupPhase,
         error_sink::NoopErrorSink,
         font_protocol::handle_font_request,
+        resolve_client_log_to_file,
         runtime::ClientRuntime,
         test_support::{OTF_MAGIC, TTF_MAGIC, minimal_sfnt, smoke_cover_epub},
     };
@@ -514,6 +636,70 @@ mod tests {
             .to_string(),
             ClientLogLevel::compile_default().as_str()
         );
+    }
+
+    #[test]
+    fn client_log_to_file_respects_platform_capabilities_and_precedence() {
+        let desktop_caps = PlatformCapabilities {
+            can_pick_library_dir: true,
+            can_configure_log_level: true,
+            can_import_books: true,
+            retain_completed_imports: false,
+            default_library_root: PathBuf::from("library"),
+            cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
+            font_url_base: "shiro-font://localhost/font/".to_owned(),
+            can_enumerate_system_fonts: true,
+        };
+        let mobile_caps = PlatformCapabilities {
+            can_pick_library_dir: false,
+            can_configure_log_level: false,
+            can_import_books: true,
+            retain_completed_imports: true,
+            default_library_root: PathBuf::from("library"),
+            cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
+            font_url_base: "http://shiro-font.localhost/font/".to_owned(),
+            can_enumerate_system_fonts: false,
+        };
+
+        assert!(!resolve_client_log_to_file(&desktop_caps, false, None));
+        assert!(resolve_client_log_to_file(&desktop_caps, true, None));
+        assert!(resolve_client_log_to_file(&desktop_caps, false, Some("true")));
+        assert!(resolve_client_log_to_file(&desktop_caps, false, Some("1")));
+        assert!(!resolve_client_log_to_file(&desktop_caps, true, Some("false")));
+        assert!(!resolve_client_log_to_file(&desktop_caps, true, Some("0")));
+        assert!(resolve_client_log_to_file(&desktop_caps, true, Some("   ")));
+        assert!(resolve_client_log_to_file(&desktop_caps, true, Some("maybe")));
+        assert!(!resolve_client_log_to_file(&mobile_caps, true, Some("true")));
+    }
+
+    #[test]
+    fn client_file_logging_writes_daily_ansi_free_log_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (subscriber, guard, warning) =
+            build_client_subscriber(tracing_subscriber::EnvFilter::new("info"), Some(tmp.path()));
+        assert!(warning.is_none());
+        assert!(guard.is_some());
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("client-file-log-check");
+        });
+        drop(guard);
+
+        let log_files: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("shiro-client.") && n.ends_with(".log"))
+            })
+            .collect();
+        assert_eq!(log_files.len(), 1);
+
+        let contents = std::fs::read_to_string(&log_files[0]).unwrap();
+        assert!(contents.contains("client-file-log-check"));
+        assert!(!contents.contains("\x1b["));
     }
 
     #[tokio::test]

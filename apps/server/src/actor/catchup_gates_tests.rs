@@ -24,7 +24,7 @@ mod tests {
     use uuid::Uuid;
     use crate::{
         CasRegistry, CatchUpPlan, EpubIngestionLimits, PdfSandboxLimits, ServerError,
-        ServerRuntimeConfig, SubscribeSessionInput, UserLibraryActor,
+        ServerLoggingConfig, ServerRuntimeConfig, SubscribeSessionInput, UserLibraryActor,
         actor::catchup::plan_catchup_after_gate2,
         db::projection_db::{PinnedWatermarkAnchor, ProjectionReadPool},
     };
@@ -79,6 +79,7 @@ mod tests {
                 idle_scale_down: NonZeroDuration::try_new(Duration::from_secs(30)).unwrap(),
             },
             actor_mailbox_capacity: NonZeroUsize::new(64).unwrap(),
+            logging: ServerLoggingConfig::default(),
         })
     }
 

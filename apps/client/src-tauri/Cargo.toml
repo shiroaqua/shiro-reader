@@ -38,6 +38,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "sync", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
+tracing-appender.workspace = true
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 ttf-parser.workspace = true
 url.workspace = true

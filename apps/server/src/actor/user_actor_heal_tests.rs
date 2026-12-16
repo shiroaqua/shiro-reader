@@ -39,8 +39,8 @@ mod tests {
     use tokio::sync::mpsc;
     use uuid::Uuid;
     use crate::{
-        ActorManagerActor, CasRegistry, EpubIngestionLimits, PdfSandboxLimits, ServerRuntimeConfig,
-        SubscribeSessionInput, UserLibraryActor,
+        ActorManagerActor, CasRegistry, EpubIngestionLimits, PdfSandboxLimits, ServerLoggingConfig,
+        ServerRuntimeConfig, SubscribeSessionInput, UserLibraryActor,
         db::projection_db::{ProjectionReadPool, ProjectionWriteDb},
     };
 
@@ -86,6 +86,7 @@ mod tests {
                 idle_scale_down: NonZeroDuration::try_new(Duration::from_secs(30)).unwrap(),
             },
             actor_mailbox_capacity: NonZeroUsize::new(64).unwrap(),
+            logging: ServerLoggingConfig::default(),
         })
     }
 

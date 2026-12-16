@@ -192,6 +192,8 @@ pub struct ClientConfig {
     pub local_library_root: Option<PathBuf>,
     #[serde(default)]
     pub log_level: Option<ClientLogLevel>,
+    #[serde(default)]
+    pub log_to_file: bool,
     #[serde(default = "default_import_concurrency")]
     pub import_concurrency: usize,
     #[serde(default = "default_device_id")]
@@ -210,6 +212,7 @@ impl ClientConfig {
             theme: AppTheme::default(),
             local_library_root: None,
             log_level: None,
+            log_to_file: false,
             import_concurrency: DEFAULT_IMPORT_CONCURRENCY,
             device_id: default_device_id(),
             active_workspace: PersistedWorkspaceSelection::UnboundLocal,
@@ -258,6 +261,12 @@ impl ClientConfig {
         }
         self.log_level
             .unwrap_or_else(ClientLogLevel::compile_default)
+    }
+
+    /// Resolves whether daily file logging is enabled respecting platform rules:
+    /// mobile targets ALWAYS disable file logging.
+    pub fn effective_log_to_file(&self, capabilities: &PlatformCapabilities) -> bool {
+        capabilities.can_configure_log_level && self.log_to_file
     }
 }
 
@@ -438,6 +447,9 @@ mod tests {
 
         cfg.log_level = Some(ClientLogLevel::Trace);
         assert_eq!(cfg.effective_log_level(&desktop), ClientLogLevel::Trace);
+        assert!(!cfg.effective_log_to_file(&desktop));
+        cfg.log_to_file = true;
+        assert!(cfg.effective_log_to_file(&desktop));
 
         let android = PlatformCapabilities {
             can_pick_library_dir: false,
@@ -454,6 +466,7 @@ mod tests {
             cfg.effective_log_level(&android),
             ClientLogLevel::compile_default()
         );
+        assert!(!cfg.effective_log_to_file(&android));
     }
 
     #[test]
@@ -467,6 +480,7 @@ mod tests {
         .unwrap();
         let loaded = store.load().unwrap().expect("loaded config");
         assert_eq!(loaded.log_level, None);
+        assert!(!loaded.log_to_file);
         assert_eq!(loaded.theme, AppTheme::Default);
         assert_eq!(loaded.import_concurrency, DEFAULT_IMPORT_CONCURRENCY);
 
@@ -484,6 +498,19 @@ mod tests {
             loaded.effective_log_level(&desktop),
             ClientLogLevel::compile_default()
         );
+        assert!(!loaded.effective_log_to_file(&desktop));
+
+        // logToFile=true deserializes and round-trips through ConfigStore.
+        fs::write(
+            dir.path().join(SETTINGS_FILE_NAME),
+            r#"{"schemaVersion":1,"locale":"en","localLibraryRoot":null,"logToFile":true}"#,
+        )
+        .unwrap();
+        let enabled_cfg = store.load().unwrap().expect("loaded logToFile config");
+        assert!(enabled_cfg.log_to_file);
+        assert!(enabled_cfg.effective_log_to_file(&desktop));
+        store.save_atomic(&enabled_cfg).unwrap();
+        assert!(store.load().unwrap().expect("round-trip config").log_to_file);
 
         // Out-of-range import_concurrency values are clamped on both load and save.
         fs::write(

@@ -168,6 +168,7 @@ fn load_server_config_default_and_error_boundaries_plus_tier_p1_validation() {
     );
     assert!(cfg.epub_limits.max_entry_bytes.get() <= cfg.epub_limits.max_total_bytes.get());
     assert_eq!(cfg.cas_root_dir(), cfg.data_root().join("cas"));
+    assert_eq!(cfg.logs_dir(), cfg.data_root().join("logs"));
     assert!(
         !cfg.cas_staging_dir().starts_with(cfg.cas_root_dir())
             && !cfg.cas_root_dir().starts_with(cfg.cas_staging_dir()),

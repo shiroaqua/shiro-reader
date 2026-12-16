@@ -32,6 +32,22 @@ pub struct PdfSandboxLimits {
     pub idle_scale_down: NonZeroDuration,
 }
 
+/// Boundary-validated logging configuration for `shiro-server` (`Env > Config File > Default`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerLoggingConfig {
+    pub log_to_file: bool,
+    pub filter: String,
+}
+
+impl Default for ServerLoggingConfig {
+    fn default() -> Self {
+        Self {
+            log_to_file: false,
+            filter: "info".to_owned(),
+        }
+    }
+}
+
 /// Complete, boundary-validated runtime configuration for a `shiro-server` instance.
 #[derive(Debug, Clone)]
 pub struct ServerRuntimeConfig {
@@ -47,6 +63,7 @@ pub struct ServerRuntimeConfig {
     pub epub_limits: EpubIngestionLimits,
     pub pdf_limits: PdfSandboxLimits,
     pub actor_mailbox_capacity: NonZeroUsize,
+    pub logging: ServerLoggingConfig,
 }
 
 impl ServerRuntimeConfig {
@@ -97,5 +114,10 @@ impl ServerRuntimeConfig {
     #[must_use]
     pub fn data_root(&self) -> &Path {
         &self.data_root
+    }
+
+    #[must_use]
+    pub fn logs_dir(&self) -> PathBuf {
+        self.data_root.join("logs")
     }
 }

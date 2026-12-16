@@ -427,7 +427,7 @@ mod round1_actor_tests {
     use uuid::Uuid;
 
     use crate::{
-        EpubIngestionLimits, PdfSandboxLimits, ServerError, ServerRuntimeConfig,
+        EpubIngestionLimits, PdfSandboxLimits, ServerError, ServerLoggingConfig, ServerRuntimeConfig,
         actor::{SubscribeSessionInput, UserLibraryActor},
         cas::CasRegistry,
     };
@@ -482,6 +482,7 @@ mod round1_actor_tests {
                 idle_scale_down: NonZeroDuration::try_new(Duration::from_secs(30))?,
             },
             actor_mailbox_capacity: NonZeroUsize::new(64).ok_or("nonzero")?,
+            logging: ServerLoggingConfig::default(),
         };
         Ok(Arc::new(cfg))
     }
