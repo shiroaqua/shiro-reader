@@ -91,6 +91,15 @@ fn map_user_auth(record: UserRecord) -> Result<UserAuthView, DbError> {
     Ok(UserAuthView { user_id: record.id.into(), username, password_hash })
 }
 
+async fn tx_has_any_user(tx: &mut toasty::Transaction<'_>) -> Result<bool, DbError> {
+    Ok(UserRecord::all()
+        .select(UserRecord::fields().id())
+        .first()
+        .exec(tx)
+        .await?
+        .is_some())
+}
+
 impl IdentityWriteDb {
     pub(crate) async fn open(db_path: &Path, cfg: &SqliteDriverConfig) -> Result<Self, DbError> {
         apply_tier2_migrations(db_path, SchemaKind::ServerIdentity, *cfg).await?;
@@ -134,7 +143,10 @@ impl<'db> IdentityWriteTx<'db> {
         Ok(map_system_identity(created))
     }
 
-    #[cfg(test)]
+    pub(crate) async fn has_any_user(&mut self) -> Result<bool, DbError> {
+        tx_has_any_user(&mut self.tx).await
+    }
+
     pub(crate) async fn insert_user(
         &mut self, user_id: UserId, username: &UserName, password_hash: &PasswordHash, now: Timestamp,
     ) -> Result<(), DbError> {
@@ -234,6 +246,10 @@ impl<'db> IdentityReadTx<'db> {
             .exec(&mut self.tx)
             .await?;
         Ok(record.map(map_system_identity))
+    }
+
+    pub(crate) async fn has_any_user(&mut self) -> Result<bool, DbError> {
+        tx_has_any_user(&mut self.tx).await
     }
 
     pub(crate) async fn find_user_by_username(

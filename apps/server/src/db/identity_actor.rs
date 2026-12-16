@@ -2,8 +2,9 @@
 
 use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 
+use rand::distr::{Alphanumeric, SampleString};
 use shiro_crypto::AccessTokenClaims;
-use shiro_domain::{ChainHash, CommandId, ContentHash, DeviceId, ServerId, SessionId, Timestamp, UserId};
+use shiro_domain::{ChainHash, CommandId, ContentHash, DeviceId, ServerId, SessionId, Timestamp, UserId, UserName};
 use shiro_protocol::{AuthTokenPairDto, LoginRequestDto, LogoutRequestDto, NonZeroDuration, RefreshTokenRequestDto};
 use shiro_sqlite_models::{DrainedSqlitePath, WalCheckpointReport, run_wal_checkpoint};
 use tokio::sync::{mpsc, oneshot};
@@ -16,10 +17,14 @@ use crate::{
 
 const ACTOR_NAME: &str = "identity_auth_actor";
 const REFRESH_HASH_DOMAIN_SEED: [u8; 32] = *b"shiro-refresh-token-hash-v1\0\0\0\0\0";
+const DEFAULT_USERNAME: &str = "shiro";
+const DEFAULT_DEBUG_PASSWORD: &str = "nya";
+const RANDOM_PASSWORD_LEN: usize = 24;
 
 #[derive(Debug)]
 enum IdentityAuthMsg {
     EnsureServerId { reply: oneshot::Sender<Result<ServerId, ServerError>> },
+    EnsureDefaultUser { reply: oneshot::Sender<Result<bool, ServerError>> },
     Login { req: LoginRequestDto, reply: oneshot::Sender<Result<AuthTokenPairDto, ServerError>> },
     Refresh { req: RefreshTokenRequestDto, reply: oneshot::Sender<Result<AuthTokenPairDto, ServerError>> },
     Logout { user_id: UserId, req: LogoutRequestDto, reply: oneshot::Sender<Result<(), ServerError>> },
@@ -72,6 +77,7 @@ fn generate_refresh_token() -> String {
     format!("{}{}", Uuid::now_v7().simple(), Uuid::now_v7().simple())
 }
 
+
 fn send_reply<T>(reply: oneshot::Sender<T>, value: T, op: &'static str) {
     if reply.send(value).is_err() {
         tracing::debug!(operation = op, "identity auth actor caller dropped response channel");
@@ -119,6 +125,10 @@ impl IdentityAuthActor {
                     let res = self.handle_ensure_server_id().await;
                     send_reply(reply, res, "ensure_server_id");
                 }
+                IdentityAuthMsg::EnsureDefaultUser { reply } => {
+                    let res = self.handle_ensure_default_user().await;
+                    send_reply(reply, res, "ensure_default_user");
+                }
                 IdentityAuthMsg::Login { req, reply } => {
                     let res = self.handle_login(req).await;
                     send_reply(reply, res, "login");
@@ -151,6 +161,58 @@ impl IdentityAuthActor {
         let identity = tx.ensure_server_id(ServerId::from_uuid(Uuid::now_v7()), now).await?;
         tx.commit().await?;
         Ok(identity.server_id)
+    }
+
+    async fn handle_ensure_default_user(&mut self) -> Result<bool, ServerError> {
+        let has_user = {
+            let mut handle = self.read_pool.checkout();
+            let mut tx = handle.begin_read_tx().await?;
+            let exists = tx.has_any_user().await?;
+            tx.finish().await?;
+            exists
+        };
+        if has_user {
+            return Ok(false);
+        }
+
+        let username = UserName::parse(DEFAULT_USERNAME.to_owned())?;
+        let plain_password = if cfg!(debug_assertions) { DEFAULT_DEBUG_PASSWORD.to_owned() } else { Alphanumeric.sample_string(&mut rand::rng(), RANDOM_PASSWORD_LEN) };
+        let argon2 = self.config.argon2;
+        let password_to_hash = plain_password.clone();
+        let password_hash = tokio::task::spawn_blocking(move || {
+            shiro_crypto::hash_password(&password_to_hash, &argon2)
+        })
+        .await
+        .map_err(|err| internal_io("argon2_hash", err.to_string()))??;
+
+        let mut tx = self.write_db.begin_identity_tx().await?;
+        if tx.has_any_user().await? {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        let user_id = UserId::from_uuid(Uuid::now_v7());
+        let now = current_timestamp()?;
+        tx.insert_user(user_id, &username, &password_hash, now).await?;
+        tx.commit().await?;
+
+        if cfg!(debug_assertions) {
+            tracing::info!(
+                user_id = %user_id.as_uuid(),
+                username = %username.as_str(),
+                password = %plain_password,
+                mode = "debug",
+                "initialized default user account with debug credentials"
+            );
+        } else {
+            tracing::info!(
+                user_id = %user_id.as_uuid(),
+                username = %username.as_str(),
+                password = %plain_password,
+                mode = "release",
+                "initialized default user account with generated random password"
+            );
+        }
+        Ok(true)
     }
 
     async fn handle_login(&mut self, req: LoginRequestDto) -> Result<AuthTokenPairDto, ServerError> {
@@ -252,6 +314,10 @@ impl IdentityAuthHandle {
 
     pub async fn ensure_server_id(&self) -> Result<ServerId, ServerError> {
         self.request(|reply| IdentityAuthMsg::EnsureServerId { reply }).await
+    }
+
+    pub async fn ensure_default_user(&self) -> Result<bool, ServerError> {
+        self.request(|reply| IdentityAuthMsg::EnsureDefaultUser { reply }).await
     }
 
     pub async fn login(&self, req: LoginRequestDto) -> Result<AuthTokenPairDto, ServerError> {

@@ -257,6 +257,7 @@ pub async fn run_server(config: ServerRuntimeConfig) -> Result<(), ServerError> 
     let (id_actor, id_handle) = IdentityAuthActor::open_and_channel(Arc::clone(&cfg)).await?;
     let id_task = tokio::spawn(id_actor.run());
     let server_id = id_handle.ensure_server_id().await?;
+    id_handle.ensure_default_user().await?;
     let cas_store = Arc::new(ServerCasStore::open_and_scan_formal_pool(cfg.cas_root_dir(), cfg.cas_staging_dir(), cfg.cas_covers_dir())?);
     let (pdf_sup, pdf_pool) = PdfiumSupervisor::new(cfg.runtime.clone(), cfg.pdf_limits, worker_exe, cfg.actor_mailbox_capacity);
     let pdf_task = tokio::spawn(pdf_sup.run());

@@ -101,7 +101,7 @@ fn init_tracing(cfg: &ServerRuntimeConfig) -> Result<Option<WorkerGuard>, Server
     Ok(guard)
 }
 
-fn run_main() -> ExitCode {
+fn main() -> ExitCode {
     let mode = match parse_cli_mode(std::env::args()) {
         Ok(mode) => mode,
         Err(err) => {
@@ -118,6 +118,7 @@ fn run_main() -> ExitCode {
             ExitCode::SUCCESS
         }
         ServerCliMode::Serve { config_path } => {
+            let _ = dotenvy::dotenv();
             let cfg = match load_server_config(config_path.as_deref()) {
                 Ok(cfg) => cfg,
                 Err(err) => {
@@ -159,10 +160,6 @@ fn run_main() -> ExitCode {
             ExitCode::SUCCESS
         }
     }
-}
-
-fn main() -> ExitCode {
-    run_main()
 }
 
 #[cfg(test)]
