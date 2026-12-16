@@ -156,4 +156,20 @@ describe("CanonicalCfiResolver (application/xhtml+xml)", () => {
     expect(isCanonicalRangeCfi(" epubcfi(/6/4!/4/2,/1:0,/1:5)")).toBe(false)
     expect(isCanonicalRangeCfi("invalid")).toBe(false)
   })
+
+  it("keeps collapsed root-boundary ranges as point CFIs without unescaped commas", () => {
+    const doc = createStrictXhtmlSectionDoc()
+    const collapsedRootRange = doc.createRange()
+    collapsedRootRange.setStart(doc.documentElement, 0)
+    collapsedRootRange.collapse(true)
+
+    const cfi = canonicalCfiResolver.rangeToCanonicalCfi(
+      doc,
+      SECTION_BASE_CFI,
+      collapsedRootRange
+    )
+    expect(cfi).not.toBeNull()
+    expect(isCanonicalRangeCfi(cfi!)).toBe(false)
+    expect(cfi).not.toContain(",")
+  })
 })

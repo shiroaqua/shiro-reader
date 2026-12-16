@@ -902,6 +902,8 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
           stream: "progress_sample",
           data: expect.objectContaining({
             progression: 0.37,
+            visible_start_offset: null,
+            visible_end_offset: null,
             is_closing_flush: true,
           }),
         }),
@@ -917,6 +919,8 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
           stream: "progress_sample",
           data: expect.objectContaining({
             progression: 0.37,
+            visible_start_offset: null,
+            visible_end_offset: null,
             is_closing_flush: true,
           }),
         }),

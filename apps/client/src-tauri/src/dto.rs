@@ -1244,4 +1244,95 @@ mod tests {
         };
         let _ = patch.try_into_field_patches();
     }
+
+    #[test]
+    fn telemetry_event_input_dto_accepts_frontend_progress_sample_and_rejects_float_visible_offset() {
+        let unit_offset_payload = serde_json::json!({
+            "bookId": "01950000-0000-7000-8000-000000000001",
+            "sessionId": "01950000-0000-7000-8000-000000000002",
+            "monotonicMs": 1200,
+            "payload": {
+                "stream": "progress_sample",
+                "data": {
+                    "locator": {
+                        "format": "epub",
+                        "resource_path": "OEBPS/ch1.xhtml",
+                        "fragment": null,
+                        "target": { "kind": "unit_offset", "value": 0.37142857 }
+                    },
+                    "chapter_index": 0,
+                    "progression": 0.63,
+                    "visible_start_offset": null,
+                    "visible_end_offset": null,
+                    "render_mode": "paginated",
+                    "is_closing_flush": false
+                }
+            }
+        });
+        assert!(serde_json::from_value::<TelemetryEventInputDto>(unit_offset_payload).is_ok());
+
+        let cfi_payload = serde_json::json!({
+            "bookId": "01950000-0000-7000-8000-000000000001",
+            "sessionId": "01950000-0000-7000-8000-000000000002",
+            "monotonicMs": 1300,
+            "payload": {
+                "stream": "progress_sample",
+                "data": {
+                    "locator": {
+                        "format": "epub",
+                        "resource_path": "OEBPS/ch4.xhtml",
+                        "fragment": null,
+                        "target": { "kind": "cfi", "value": "epubcfi(/6/4!/4/2/1:0)" }
+                    },
+                    "chapter_index": 3,
+                    "progression": 0.63,
+                    "visible_start_offset": null,
+                    "visible_end_offset": null,
+                    "render_mode": "paginated",
+                    "is_closing_flush": true
+                }
+            }
+        });
+        assert!(serde_json::from_value::<TelemetryEventInputDto>(cfi_payload).is_ok());
+
+        let jump_event_payload = serde_json::json!({
+            "bookId": "01950000-0000-7000-8000-000000000001",
+            "sessionId": "01950000-0000-7000-8000-000000000002",
+            "monotonicMs": 1400,
+            "payload": {
+                "stream": "interaction_event",
+                "data": {
+                    "kind": {
+                        "event": "page_turn",
+                        "detail": { "direction": "jump", "page_delta": 47 }
+                    }
+                }
+            }
+        });
+        assert!(serde_json::from_value::<TelemetryEventInputDto>(jump_event_payload).is_ok());
+
+        let invalid_float_visible_offset = serde_json::json!({
+            "bookId": "01950000-0000-7000-8000-000000000001",
+            "sessionId": "01950000-0000-7000-8000-000000000002",
+            "monotonicMs": 1500,
+            "payload": {
+                "stream": "progress_sample",
+                "data": {
+                    "locator": {
+                        "format": "epub",
+                        "resource_path": "OEBPS/ch1.xhtml",
+                        "fragment": null,
+                        "target": { "kind": "unit_offset", "value": 0.25 }
+                    },
+                    "chapter_index": 0,
+                    "progression": 0.25,
+                    "visible_start_offset": 0.25,
+                    "visible_end_offset": null,
+                    "render_mode": "paginated",
+                    "is_closing_flush": false
+                }
+            }
+        });
+        assert!(serde_json::from_value::<TelemetryEventInputDto>(invalid_float_visible_offset).is_err());
+    }
 }

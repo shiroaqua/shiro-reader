@@ -29,21 +29,18 @@ import {
 import type {
   PageTurnDirection,
   ReaderRenderMode,
-  TelemetryEpubPointTarget,
   TelemetryEventInput,
-  TelemetryNavigationLocator,
   TelemetryPayload,
-  TelemetryPdfDestination,
   UUID,
 } from "@shiro/ui-shared/lib/types"
 import { cn } from "cn"
 import { useBookAnnotations } from "../annotations/book-annotation-store"
 import {
   aggregateOverlappingSpansByStyle,
+  buildProgressSamplePayload,
   highlightAppearancesEqual,
   highlightLocatorsEqual,
   isSameRelocationPosition,
-  normalizeEpubHrefKey,
 } from "../annotations/locators"
 import type { HighlightItem } from "../contracts/annotations"
 import type {
@@ -95,11 +92,6 @@ interface TappedHighlightSession {
 const PROGRESS_TELEMETRY_DEBOUNCE_MS = 1000
 const NAVIGATION_HINT_TTL_MS = 2000
 
-function clamp01(value: number): number {
-  if (!Number.isFinite(value)) return 0
-  return Math.min(1, Math.max(0, value))
-}
-
 function nextMonotonicMs(lastRef: { current: number }): number {
   const raw =
     typeof performance !== "undefined" && Number.isFinite(performance.now())
@@ -127,79 +119,6 @@ function resolveTelemetryRenderMode(
     : "paginated"
 }
 
-function toTelemetryNavigationLocator(
-  snapshot: RelocationSnapshot
-): TelemetryNavigationLocator | null {
-  const { locator } = snapshot
-  if (locator.kind === "pdf") {
-    let destination: TelemetryPdfDestination
-    if (locator.target.kind === "page_only") {
-      destination = { kind: "page_only", page_index: locator.page_index }
-    } else if (locator.target.kind === "fit_page") {
-      destination = { kind: "fit_page", page_index: locator.page_index }
-    } else if (locator.target.kind === "fit_h") {
-      destination = {
-        kind: "fit_h",
-        page_index: locator.page_index,
-        top: locator.target.top ?? null,
-      }
-    } else {
-      destination = {
-        kind: "xyz",
-        page_index: locator.page_index,
-        left: locator.target.left ?? null,
-        top: locator.target.top ?? null,
-        zoom: locator.target.zoom ?? null,
-      }
-    }
-    return { format: "pdf", destination }
-  }
-
-  const resourcePath = normalizeEpubHrefKey(locator.href)
-  if (!resourcePath) return null
-  const fragment =
-    locator.target.kind === "fragment"
-      ? locator.target.fragment.trim() || null
-      : null
-  const target: TelemetryEpubPointTarget =
-    locator.target.kind === "cfi" && locator.target.cfi.trim().length > 0
-      ? { kind: "cfi", value: locator.target.cfi.trim() }
-      : { kind: "unit_offset", value: clamp01(snapshot.unitOffset ?? 0) }
-  return {
-    format: "epub",
-    resource_path: resourcePath,
-    fragment,
-    target,
-  }
-}
-
-function buildProgressSamplePayload(
-  snapshot: RelocationSnapshot,
-  renderMode: ReaderRenderMode,
-  isClosingFlush: boolean
-): TelemetryPayload | null {
-  const locator = toTelemetryNavigationLocator(snapshot)
-  if (!locator) return null
-  return {
-    stream: "progress_sample",
-    data: {
-      locator,
-      chapter_index:
-        Number.isInteger(snapshot.sectionIndex) && snapshot.sectionIndex >= 0
-          ? snapshot.sectionIndex
-          : null,
-      progression: clamp01(snapshot.fraction),
-      visible_start_offset:
-        snapshot.unitOffset !== undefined && Number.isFinite(snapshot.unitOffset)
-          ? clamp01(snapshot.unitOffset)
-          : null,
-      visible_end_offset: null,
-      render_mode: renderMode,
-      is_closing_flush: isClosingFlush,
-    },
-  }
-}
-
 function classifyPageTurn(
   prev: RelocationSnapshot,
   next: RelocationSnapshot,
@@ -212,13 +131,15 @@ function classifyPageTurn(
   const sectionDelta = Math.abs(next.sectionIndex - prev.sectionIndex)
   const fractionDelta = Math.abs(next.fraction - prev.fraction)
 
-  const page_delta = Math.max(
-    1,
+  const rawDelta =
     pageDeltaFromStats !== null && pageDeltaFromStats > 0
       ? pageDeltaFromStats
       : sectionDelta > 0
         ? sectionDelta
         : 1
+  const page_delta = Math.min(
+    0x7fffffff,
+    Math.max(1, Number.isFinite(rawDelta) ? Math.trunc(rawDelta) : 1)
   )
 
   const isLargeJump =
@@ -725,11 +646,14 @@ export function ReaderViewport({
         docInstance,
         latestStyleRef.current
       )
-      const payload = buildProgressSamplePayload(
-        snapshot,
+      const payload = buildProgressSamplePayload({
+        locator: snapshot.locator,
+        sectionIndex: snapshot.sectionIndex,
+        progression: snapshot.fraction,
+        unitOffset: snapshot.unitOffset,
         renderMode,
-        isClosingFlush
-      )
+        isClosingFlush,
+      })
       if (payload !== null) {
         emitTelemetry(telemetrySessionId, payload)
       }

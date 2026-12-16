@@ -22,9 +22,9 @@ import {
 } from "@shiro/ui-shared/features/reader/annotations/book-annotation-store"
 import { highlightColorMemory } from "@shiro/ui-shared/features/reader/annotations/highlight-color-memory"
 import {
+  buildProgressSamplePayload,
   findMatchingBookmark,
   highlightLocatorToNavigationLocator,
-  normalizeEpubHrefKey,
 } from "@shiro/ui-shared/features/reader/annotations/locators"
 import {
   ExternalLinkConfirmDialog,
@@ -39,7 +39,6 @@ import { ReaderViewport } from "@shiro/ui-shared/features/reader/components/read
 import { ReaderSettingsPanel } from "@shiro/ui-shared/features/reader/components/settings-panel/ReaderSettingsPanel"
 import type {
   EngineCapabilities,
-  NavigationLocator,
   ReaderDocumentInstance,
   RelocationSnapshot,
 } from "@shiro/ui-shared/features/reader/contracts/engine"
@@ -60,7 +59,6 @@ import type {
   DeviceBookProgress,
   ReaderRenderMode,
   TelemetryEventInput,
-  TelemetryNavigationLocator,
   UUID,
 } from "@shiro/ui-shared/lib/types"
 import {
@@ -93,37 +91,6 @@ function nextMonotonicMs(lastRef: { current: number }): number {
   const next = Math.max(lastRef.current, Math.max(0, raw))
   lastRef.current = next
   return next
-}
-
-function toTelemetryLocator(
-  locator: NavigationLocator,
-  unitOffset?: number
-): TelemetryNavigationLocator | null {
-  if (locator.kind === "pdf") {
-    const t = locator.target
-    const destination =
-      t.kind === "page_only" || t.kind === "fit_page"
-        ? { kind: t.kind, page_index: locator.page_index }
-        : t.kind === "fit_h"
-          ? { kind: "fit_h" as const, page_index: locator.page_index, top: t.top ?? null }
-          : {
-              kind: "xyz" as const,
-              page_index: locator.page_index,
-              left: t.left ?? null,
-              top: t.top ?? null,
-              zoom: t.zoom ?? null,
-            }
-    return { format: "pdf", destination }
-  }
-  const resourcePath = normalizeEpubHrefKey(locator.href)
-  if (!resourcePath) return null
-  const fragment =
-    locator.target.kind === "fragment" ? locator.target.fragment.trim() || null : null
-  const target =
-    locator.target.kind === "cfi" && locator.target.cfi.trim().length > 0
-      ? ({ kind: "cfi", value: locator.target.cfi.trim() } as const)
-      : ({ kind: "unit_offset", value: clamp01(unitOffset ?? 0) } as const)
-  return { format: "epub", resource_path: resourcePath, fragment, target }
 }
 
 function pickLatestRemoteDevice(
@@ -310,8 +277,7 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
         null
       const localResume = localResumeByTabRef.current[tab.tabId] ?? null
       const locator = reloc?.locator ?? tab.currentLocator ?? localResume?.locator ?? null
-      const telemetryLocator = locator ? toTelemetryLocator(locator, reloc?.unitOffset) : null
-      if (!locator || !telemetryLocator) return
+      if (!locator) return
       const isFixed =
         locator.kind === "pdf" ||
         (activeTabRef.current?.tabId === tab.tabId &&
@@ -321,6 +287,15 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
         : compiledStyleRef.current.paginatorAttributes.flow === "scrolled"
           ? "continuous_scroll"
           : "paginated"
+      const payload = buildProgressSamplePayload({
+        locator,
+        sectionIndex: reloc?.sectionIndex ?? null,
+        progression: reloc?.fraction ?? localResume?.progression ?? tab.fraction,
+        unitOffset: reloc?.unitOffset,
+        renderMode,
+        isClosingFlush: true,
+      })
+      if (!payload) return
       const sessionId =
         tab.sessionId ??
         fallbackSessionsRef.current.get(tab.tabId) ??
@@ -333,24 +308,7 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
         bookId: tab.bookId,
         sessionId,
         monotonicMs: nextMonotonicMs(lastTelemetryMsRef),
-        payload: {
-          stream: "progress_sample",
-          data: {
-            locator: telemetryLocator,
-            chapter_index:
-              reloc !== null && Number.isInteger(reloc.sectionIndex) && reloc.sectionIndex >= 0
-                ? reloc.sectionIndex
-                : null,
-            progression: clamp01(reloc?.fraction ?? localResume?.progression ?? tab.fraction),
-            visible_start_offset:
-              reloc?.unitOffset !== undefined && Number.isFinite(reloc.unitOffset)
-                ? clamp01(reloc.unitOffset)
-                : null,
-            visible_end_offset: null,
-            render_mode: renderMode,
-            is_closing_flush: true,
-          },
-        },
+        payload,
       }
       await flushFn(tab.bookId, tail).catch(() => {})
     },

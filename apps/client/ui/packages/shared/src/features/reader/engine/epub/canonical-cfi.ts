@@ -358,6 +358,9 @@ export class CanonicalCfiResolver {
     }
 
     const normalizedRange = clampTrailingZeroOffsetRange(doc, range)
+    const inputWasCollapsed =
+      normalizedRange.startContainer === normalizedRange.endContainer &&
+      normalizedRange.startOffset === normalizedRange.endOffset
 
     let cleanStart = normalizeRootBoundary(
       doc,
@@ -367,18 +370,21 @@ export class CanonicalCfiResolver {
       },
       "start"
     )
-    let cleanEnd = normalizeRootBoundary(
-      doc,
-      {
-        container: normalizedRange.endContainer,
-        offset: normalizedRange.endOffset,
-      },
-      "end"
-    )
+    let cleanEnd = inputWasCollapsed
+      ? cleanStart
+      : normalizeRootBoundary(
+          doc,
+          {
+            container: normalizedRange.endContainer,
+            offset: normalizedRange.endOffset,
+          },
+          "end"
+        )
 
     const wasCollapsed =
-      cleanStart.container === cleanEnd.container &&
-      cleanStart.offset === cleanEnd.offset
+      inputWasCollapsed ||
+      (cleanStart.container === cleanEnd.container &&
+        cleanStart.offset === cleanEnd.offset)
     cleanStart = normalizeElementBoundary(cleanStart, "start")
     cleanEnd = wasCollapsed
       ? cleanStart

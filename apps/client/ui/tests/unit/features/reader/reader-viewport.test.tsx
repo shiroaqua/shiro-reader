@@ -27,6 +27,7 @@ import {
 } from "@shiro/ui-shared/features/reader/workspace/input-commands"
 import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
+import type { TelemetryEventInput } from "@shiro/ui-shared/lib/types"
 import { resetRegionStoreForTest } from "@shiro/ui-shared/region"
 import { makeCommandErrorPayload } from "../../../support/builders"
 import { createMockReaderBridge } from "../../../support/fake-reader"
@@ -727,7 +728,7 @@ describe("input-commands and ReaderViewport states", () => {
           locator: { format: "epub", resource_path: "OEBPS/ch1.xhtml", fragment: null, target: { kind: "unit_offset", value: 0.25 } },
           chapter_index: 0,
           progression: 0.12,
-          visible_start_offset: 0.25,
+          visible_start_offset: null,
           visible_end_offset: null,
           render_mode: "paginated",
           is_closing_flush: false,
@@ -754,6 +755,153 @@ describe("input-commands and ReaderViewport states", () => {
         }
         expect(JSON.stringify(entry.payload)).not.toMatch(FORBIDDEN_DIFFICULTY_FIELD_REGEX)
       }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("normalizes jump relocations (fractional unitOffset, range CFI, malformed CFI) into u64-safe telemetry payloads", async () => {
+    const mockBridge = createMockReaderBridge()
+    setReaderBridgeForTest(mockBridge)
+
+    let capturedEvents: Parameters<typeof readerEngineRegistry.open>[1]["events"] | null = null
+    let resolveOpen!: (inst: ReaderDocumentInstance) => void
+    vi.spyOn(readerEngineRegistry, "open").mockImplementation((_format, params) => {
+      capturedEvents = params.events
+      return new Promise<ReaderDocumentInstance>((resolve) => {
+        resolveOpen = resolve
+      })
+    })
+
+    vi.useFakeTimers()
+    try {
+      const bookId = "book-jump-telemetry"
+      render(
+        <ReaderViewport
+          tabId="vp-jump-telemetry"
+          bookId={bookId}
+          bookHash={"c".repeat(64)}
+          format="EPUB"
+          title="Jump Telemetry Book"
+          compiledStyle={makeCompiledStyle()}
+        />
+      )
+
+      await act(async () => {
+        resolveOpen(makeFakeInstance("Jump Telemetry Book"))
+        await Promise.resolve()
+      })
+
+      act(() => {
+        capturedEvents?.onRelocate({
+          locator: {
+            kind: "epub",
+            spine_index: 0,
+            href: "OEBPS/ch1.xhtml",
+            target: { kind: "start" },
+          },
+          fraction: 0.05,
+          unitOffset: 0,
+          sectionIndex: 0,
+          sectionTotal: 10,
+          activeTocIndex: 0,
+          pageStats: { current: 1, total: 10 },
+        })
+      })
+
+      // Simulate progress-bar jump landing on fractional unitOffset with a range CFI
+      act(() => {
+        capturedEvents?.onRelocate({
+          locator: {
+            kind: "epub",
+            spine_index: 3,
+            href: "/OEBPS/../OEBPS/ch4.xhtml#sec1 ",
+            target: { kind: "cfi", cfi: "epubcfi(/6/4!/4/2,/1:0,/1:10)" },
+          },
+          fraction: 0.63,
+          unitOffset: 0.37142857,
+          sectionIndex: 3,
+          sectionTotal: 10,
+          activeTocIndex: 3,
+          pageStats: { current: 48, total: 80 },
+        })
+      })
+      act(() => {
+        vi.advanceTimersByTime(1100)
+      })
+
+      // Malformed CFI falls back cleanly to unit_offset
+      act(() => {
+        capturedEvents?.onRelocate({
+          locator: {
+            kind: "epub",
+            spine_index: 4,
+            href: "OEBPS/ch5.xhtml",
+            target: { kind: "cfi", cfi: "bad-cfi" },
+          },
+          fraction: 0.72,
+          unitOffset: 0.425,
+          sectionIndex: 4,
+          sectionTotal: 10,
+          activeTocIndex: 4,
+          pageStats: { current: 56, total: 80 },
+        })
+      })
+      act(() => {
+        vi.advanceTimersByTime(1100)
+      })
+
+      const recorded = mockBridge.getRecordedTelemetry(bookId)
+      const jumpTurn = recorded.find(
+        (e) =>
+          e.payload.stream === "interaction_event" &&
+          e.payload.data.kind.event === "page_turn" &&
+          e.payload.data.kind.detail.direction === "jump"
+      )
+      expect(jumpTurn?.payload).toEqual({
+        stream: "interaction_event",
+        data: {
+          kind: {
+            event: "page_turn",
+            detail: { direction: "jump", page_delta: 47 },
+          },
+        },
+      })
+
+      const samples = recorded.filter(
+        (e): e is TelemetryEventInput & {
+          readonly payload: Extract<TelemetryEventInput["payload"], { readonly stream: "progress_sample" }>
+        } => e.payload.stream === "progress_sample"
+      )
+      expect(samples).toHaveLength(2)
+      expect(samples[0]?.payload.data).toEqual({
+        locator: {
+          format: "epub",
+          resource_path: "OEBPS/ch4.xhtml",
+          fragment: null,
+          target: { kind: "cfi", value: "epubcfi(/6/4!/4/2/1:0)" },
+        },
+        chapter_index: 3,
+        progression: 0.63,
+        visible_start_offset: null,
+        visible_end_offset: null,
+        render_mode: "paginated",
+        is_closing_flush: false,
+      })
+      expect(samples[1]?.payload.data).toEqual({
+        locator: {
+          format: "epub",
+          resource_path: "OEBPS/ch5.xhtml",
+          fragment: null,
+          target: { kind: "unit_offset", value: 0.425 },
+        },
+        chapter_index: 4,
+        progression: 0.72,
+        visible_start_offset: null,
+        visible_end_offset: null,
+        render_mode: "paginated",
+        is_closing_flush: false,
+      })
     } finally {
       vi.useRealTimers()
     }

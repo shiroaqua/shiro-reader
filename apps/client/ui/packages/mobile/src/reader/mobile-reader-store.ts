@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react"
 import { readerBridge } from "@shiro/ui-shared/api/reader-bridge"
 import { highlightColorMemory } from "@shiro/ui-shared/features/reader/annotations/highlight-color-memory"
+import { buildProgressSamplePayload } from "@shiro/ui-shared/features/reader/annotations/locators"
 import type {
   NavigationLocator,
   RelocationSnapshot,
@@ -16,11 +17,8 @@ import type {
   Book,
   BookEvictionNotice,
   ReaderRenderMode,
-  TelemetryEpubPointTarget,
   TelemetryEventInput,
-  TelemetryNavigationLocator,
   TelemetryPayload,
-  TelemetryPdfDestination,
   UUID,
 } from "@shiro/ui-shared/lib/types"
 
@@ -38,41 +36,6 @@ function nextClosingMonotonicMs(): number {
   return lastClosingMonotonicMs
 }
 
-function clamp01(value: number): number {
-  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0
-}
-
-function toTelemetryNavigationLocator(
-  snapshot: RelocationSnapshot
-): TelemetryNavigationLocator | null {
-  const { locator } = snapshot
-  if (locator.kind === "pdf") {
-    const t = locator.target
-    const destination: TelemetryPdfDestination =
-      t.kind === "page_only" || t.kind === "fit_page"
-        ? { kind: t.kind, page_index: locator.page_index }
-        : t.kind === "fit_h"
-          ? { kind: "fit_h", page_index: locator.page_index, top: t.top ?? null }
-          : {
-              kind: "xyz",
-              page_index: locator.page_index,
-              left: t.left ?? null,
-              top: t.top ?? null,
-              zoom: t.zoom ?? null,
-            }
-    return { format: "pdf", destination }
-  }
-
-  const resourcePath = (locator.href.split("#")[0] ?? "").split("?")[0]?.trim().replace(/^\/+/, "") ?? ""
-  if (!resourcePath) return null
-  const fragment = locator.target.kind === "fragment" ? locator.target.fragment.trim() || null : null
-  const target: TelemetryEpubPointTarget =
-    locator.target.kind === "cfi" && locator.target.cfi.trim().length > 0
-      ? { kind: "cfi", value: locator.target.cfi.trim() }
-      : { kind: "unit_offset", value: clamp01(snapshot.unitOffset ?? 0) }
-  return { format: "epub", resource_path: resourcePath, fragment, target }
-}
-
 export function buildClosingFlushTelemetry(
   tab: ReaderTabSession,
   options?: {
@@ -81,29 +44,23 @@ export function buildClosingFlushTelemetry(
   }
 ): TelemetryEventInput {
   const snapshot = tab.lastRelocation
-  const locator = snapshot ? toTelemetryNavigationLocator(snapshot) : null
+  const progressPayload = snapshot
+    ? buildProgressSamplePayload({
+        locator: snapshot.locator,
+        sectionIndex: snapshot.sectionIndex,
+        progression: snapshot.fraction,
+        unitOffset: snapshot.unitOffset,
+        renderMode:
+          options?.renderMode ??
+          (snapshot.locator.kind === "pdf" ? "fixed_page" : "paginated"),
+        isClosingFlush: true,
+      })
+    : null
   const payload: TelemetryPayload =
-    snapshot && locator
-      ? {
-          stream: "progress_sample",
-          data: {
-            locator,
-            chapter_index:
-              Number.isInteger(snapshot.sectionIndex) && snapshot.sectionIndex >= 0
-                ? snapshot.sectionIndex
-                : null,
-            progression: clamp01(snapshot.fraction),
-            visible_start_offset:
-              snapshot.unitOffset !== undefined && Number.isFinite(snapshot.unitOffset)
-                ? clamp01(snapshot.unitOffset)
-                : null,
-            visible_end_offset: null,
-            render_mode:
-              options?.renderMode ?? (snapshot.locator.kind === "pdf" ? "fixed_page" : "paginated"),
-            is_closing_flush: true,
-          },
-        }
-      : { stream: "interaction_event", data: { kind: { event: "session_close" } } }
+    progressPayload ?? {
+      stream: "interaction_event",
+      data: { kind: { event: "session_close" } },
+    }
   return {
     bookId: tab.bookId,
     sessionId: options?.sessionId ?? createCommandId(),
