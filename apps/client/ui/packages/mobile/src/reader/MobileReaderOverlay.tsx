@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { readerBridge } from "@shiro/ui-shared/api/reader-bridge"
+import { commands } from "@shiro/ui-shared/api/bindings"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import {
   Sheet,
@@ -330,7 +330,6 @@ function MobileReaderOverlayContent({
   const hasTabRelocation = activeTab.lastRelocation !== null
   const needsLocalResume =
     !hasTabRelocation &&
-    readerBridge.readerGetLocalResume !== undefined &&
     (localResume?.tabId !== activeTab.tabId || !localResume.resolved)
   const effectiveInitialLocator =
     activeTab.lastRelocation?.locator ??
@@ -364,19 +363,16 @@ function MobileReaderOverlayContent({
         sessionId: resolvedSessionId,
         renderMode: latestRenderModeRef.current,
       })
-      void readerBridge
-        .readerFlushBookClose?.(tab.bookId, tail)
-        ?.catch(() => {})
+      void commands.readerFlushBookClose(tab.bookId, tail).catch(() => {})
     },
     []
   )
 
   useEffect(() => {
     if (hasTabRelocation) return
-    const getLocalResume = readerBridge.readerGetLocalResume
-    if (!getLocalResume) return
     let cancelled = false
-    void getLocalResume(activeTab.bookId)
+    void commands
+      .readerGetLocalResume(activeTab.bookId)
       .then((position) => {
         if (cancelled) return
         setLocalResume({
@@ -399,10 +395,9 @@ function MobileReaderOverlayContent({
   }, [activeTab.tabId, activeTab.bookId, hasTabRelocation])
 
   useEffect(() => {
-    const queryCrossDevice = readerBridge.readerQueryCrossDeviceProgress
-    if (!queryCrossDevice) return
     let cancelled = false
-    void queryCrossDevice(activeTab.bookId)
+    void commands
+      .readerQueryCrossDeviceProgress(activeTab.bookId)
       .then((prompt) => {
         if (cancelled) return
         setQueriedPromptState({ bookId: activeTab.bookId, prompt })
@@ -425,7 +420,7 @@ function MobileReaderOverlayContent({
       raw: TelemetryEventInput | AndroidWireTelemetryEnvelope
     ): void => {
       const normalized = normalizeAndroidTelemetryPayload(raw)
-      void readerBridge.readerRecordTelemetry?.(normalized)?.catch(() => {
+      void commands.readerRecordTelemetry(normalized).catch(() => {
         // Objective telemetry is strictly best-effort and must not disrupt reading.
       })
     }
@@ -676,7 +671,7 @@ function MobileReaderOverlayContent({
                 .getSnapshot()
                 .tabs.some((tab) => tab.tabId === activeTab.tabId)
               if (!exists) {
-                void readerBridge.epubClose(sid).catch(() => {})
+                void commands.epubClose(sid).catch(() => {})
                 return
               }
               mobileReaderStore.updateSessionId(activeTab.tabId, sid)

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react"
-import { readerBridge } from "@shiro/ui-shared/api/reader-bridge"
+import { commands, events } from "@shiro/ui-shared/api/bindings"
 import { highlightColorMemory } from "@shiro/ui-shared/features/reader/annotations/highlight-color-memory"
 import { buildProgressSamplePayload } from "@shiro/ui-shared/features/reader/annotations/locators"
 import type {
@@ -72,7 +72,7 @@ export function buildClosingFlushTelemetry(
 function closeTabSession(tab: ReaderTabSession): void {
   highlightColorMemory.clearTab(tab.tabId)
   if (!tab.sessionId) return
-  void readerBridge.epubClose(tab.sessionId).catch(() => {})
+  void commands.epubClose(tab.sessionId).catch(() => {})
 }
 
 class MobileReaderStoreController {
@@ -121,14 +121,13 @@ class MobileReaderStoreController {
 
   bindBookEvictionListener(): void {
     if (this.evictionBound) return
-    const listenBookEviction = readerBridge.listenBookEviction
-    if (!listenBookEviction) return
     this.evictionBound = true
     const generation = ++this.evictionGeneration
-    void listenBookEviction((notice) => {
-      if (this.evictionGeneration !== generation) return
-      this.handleBookEviction(notice)
-    })
+    void events.shiroBookEviction
+      .listen(({ payload: notice }) => {
+        if (this.evictionGeneration !== generation) return
+        this.handleBookEviction(notice)
+      })
       .then((unlisten) => {
         if (this.evictionGeneration !== generation) {
           try {
@@ -274,9 +273,7 @@ class MobileReaderStoreController {
         this.telemetrySessions.get(activeTab.tabId) ?? createCommandId()
       if (this.markTelemetrySessionFlushed(sessionId)) {
         const tail = buildClosingFlushTelemetry(activeTab, { sessionId })
-        void readerBridge
-          .readerFlushBookClose?.(activeTab.bookId, tail)
-          ?.catch(() => {})
+        void commands.readerFlushBookClose(activeTab.bookId, tail).catch(() => {})
       }
     }
     this.evictBookIds([...notice.book_ids])

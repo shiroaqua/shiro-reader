@@ -1,8 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
-import { setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
-import { createMockReaderBridge } from "../../../support/fake-reader"
+import { installFakeReader } from "../../../support/fake-reader"
 import {
   Sheet,
   SheetContent,
@@ -58,7 +57,7 @@ async function selectScopeFromMenu(
 describe("ReaderSettingsPanel", () => {
   it("partitions settings by category tabs, unmounts inactive tabs, and updates header title", async () => {
     const user = userEvent.setup()
-    setReaderBridgeForTest(createMockReaderBridge())
+    installFakeReader()
     await ensureReaderSettingsLoaded()
 
     render(
@@ -180,12 +179,11 @@ describe("ReaderSettingsPanel", () => {
 
   it("defaults to Global when book has no overrides and to Current Book when overrides exist, including across bookHash changes", async () => {
     const user = userEvent.setup()
-    const bridge = createMockReaderBridge()
-    await bridge.readerSetBookOverride("book-with-overrides", {
+    const reader = installFakeReader()
+    await reader.readerSetBookOverride("book-with-overrides", {
       typography: { fontSizePx: 26 },
       appearance: { surface: "sepia_warm" },
     })
-    setReaderBridgeForTest(bridge)
     await ensureReaderSettingsLoaded()
 
     const { rerender } = render(
@@ -272,10 +270,9 @@ describe("ReaderSettingsPanel", () => {
 
   it("isolates Global Defaults vs Current Book scope via the overflow menu, consolidates resets, and disables paginated-only controls in scrolled flow", async () => {
     const user = userEvent.setup()
-    const bridge = createMockReaderBridge()
-    const updateGlobalSpy = vi.spyOn(bridge, "readerUpdateGlobalSettings")
-    const resetOverrideSpy = vi.spyOn(bridge, "readerResetBookOverride")
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
+    const updateGlobalSpy = vi.spyOn(reader, "readerUpdateGlobalSettings")
+    const resetOverrideSpy = vi.spyOn(reader, "readerResetBookOverride")
     await ensureReaderSettingsLoaded()
 
     const { rerender } = render(
@@ -481,7 +478,7 @@ describe("ReaderSettingsPanel", () => {
 
   it("disables reflow typography, flow, and column controls across tabs under fixed-layout capabilities and propagates dark CSS vars", async () => {
     const user = userEvent.setup()
-    setReaderBridgeForTest(createMockReaderBridge())
+    installFakeReader()
     await ensureReaderSettingsLoaded()
 
     const { rerender } = render(
@@ -587,9 +584,8 @@ describe("ReaderSettingsPanel", () => {
 
   it("keeps parent Sheet open when interacting with scope radio items and overflow reset inside mobile sheet host, and wires onClose button", async () => {
     const user = userEvent.setup()
-    const bridge = createMockReaderBridge()
-    const updateGlobalSpy = vi.spyOn(bridge, "readerUpdateGlobalSettings")
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
+    const updateGlobalSpy = vi.spyOn(reader, "readerUpdateGlobalSettings")
     await ensureReaderSettingsLoaded()
 
     const onOpenChange = vi.fn()
@@ -637,9 +633,8 @@ describe("ReaderSettingsPanel", () => {
 
   it("omits the paragraph indent default toggle button and maps slider 0 back to auto", async () => {
     const user = userEvent.setup()
-    const bridge = createMockReaderBridge()
-    const updateGlobalSpy = vi.spyOn(bridge, "readerUpdateGlobalSettings")
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
+    const updateGlobalSpy = vi.spyOn(reader, "readerUpdateGlobalSettings")
     await ensureReaderSettingsLoaded()
 
     render(

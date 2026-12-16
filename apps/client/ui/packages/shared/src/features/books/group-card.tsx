@@ -8,7 +8,7 @@ import {
   Trash2,
 } from "lucide-react"
 import { library } from "@shiro/ui-shared/api/library"
-import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
+import { getCommandErrorPayload } from "@shiro/ui-shared/api/ipc-error"
 import { ActionSheet } from "@shiro/ui-shared/components/action-sheet"
 import {
   ContextMenu,
@@ -124,10 +124,7 @@ export function GroupCard({
       await library.group.rename(group.id, trimmed, createCommandId())
       setRenaming(false)
     } catch (error) {
-      if (
-        error instanceof CommandError &&
-        error.payload.key === "library.group.not_found"
-      ) {
+      if (getCommandErrorPayload(error)?.key === "library.group.not_found") {
         setRenaming(false)
       }
     } finally {

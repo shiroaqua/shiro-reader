@@ -13,7 +13,7 @@ import {
   Settings,
   Trash,
 } from "lucide-react"
-import { readerBridge } from "@shiro/ui-shared/api/reader-bridge"
+import { commands } from "@shiro/ui-shared/api/bindings"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -154,15 +154,15 @@ export function DesktopDashboardScreen() {
     async (book: Book, newWindow: boolean) => {
       if (!assertBookSupportedInReader(book)) return
       try {
-        await readerBridge.readerOpenBook({
-          bookId: book.id,
-          bookHash: book.file_hash,
-          title: book.title,
-          format: "EPUB",
-          newWindow,
-        })
+        await commands.readerOpenBook(
+          book.id,
+          book.file_hash,
+          book.title,
+          "EPUB",
+          newWindow
+        )
       } catch {
-        // Error notification handled by bridge / global error stream.
+        // Error notification handled by global error stream.
       }
     },
     []

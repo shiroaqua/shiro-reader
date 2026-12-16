@@ -1,14 +1,7 @@
+import type { ErrorEventPayload_Serialize } from "@shiro/ui-shared/api/bindings"
 import type { LocalTranslationKey, TranslationMessage } from "@shiro/ui-shared/lib/i18n"
 
-export type RustErrorEvent = {
-  operationId: string
-  errorId: string
-  code: number
-  key: string
-  locale: "zh" | "en"
-  message: string
-  itemId: string | null
-}
+export type RustErrorEvent = ErrorEventPayload_Serialize
 
 export type ErrorNotification = {
   id: number

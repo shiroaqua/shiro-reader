@@ -452,8 +452,8 @@ describe("StartupError screens and SettingsDialog", () => {
 
     it("lists conflict inbox notices and dismisses them via conflictInboxDismiss", async () => {
       const library = new FakeLibrary().seedConflictInbox([
-        makeConflictInboxItem({ command_id: "cmd-conflict-1", error_code: "library.book.title_conflict" }),
-        makeConflictInboxItem({ command_id: "cmd-conflict-2", error_code: "library.tag.name_conflict" }),
+        makeConflictInboxItem({ commandId: "cmd-conflict-1", errorKey: "library.book.title_conflict" }),
+        makeConflictInboxItem({ commandId: "cmd-conflict-2", errorKey: "library.tag.name_conflict" }),
       ])
 
       const { user } = renderWithProviders(<SettingsDialog open onOpenChange={() => {}} />, { withRuntime: true, library })

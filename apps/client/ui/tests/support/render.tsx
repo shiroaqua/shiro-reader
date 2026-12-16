@@ -3,7 +3,9 @@ import { render, type RenderOptions } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { DesktopApp } from "@shiro/desktop-ui/DesktopApp"
 import { MobileApp } from "@shiro/mobile-ui/MobileApp"
-import type { BootstrapState } from "@shiro/ui-shared/api/tauri-bridge"
+import type {
+  BootstrapStateDto_Serialize as BootstrapState,
+} from "@shiro/ui-shared/api/bindings"
 import { ApiErrorAlerts } from "@shiro/ui-shared/components/api-error-alerts"
 import { AppRuntimeProvider } from "@shiro/ui-shared/context/app-runtime-context"
 import { setAppLocaleOverride, type Locale } from "@shiro/ui-shared/lib/i18n"

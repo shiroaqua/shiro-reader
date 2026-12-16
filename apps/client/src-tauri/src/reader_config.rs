@@ -43,7 +43,7 @@ pub const READER_SETTINGS_SCHEMA_VERSION: u32 = 1;
 pub const READER_SETTINGS_FILE_NAME: &str = "reader_settings.json";
 pub const READER_FONTS_DIR_NAME: &str = "reader_fonts";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ReaderSurfacePreset {
     #[default]
@@ -55,7 +55,7 @@ pub enum ReaderSurfacePreset {
     AmoledBlack,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ReaderFontPreset {
     Sans,
@@ -63,7 +63,7 @@ pub enum ReaderFontPreset {
     Mono,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum ReaderFontChoiceDto {
     #[default]
@@ -79,7 +79,7 @@ pub enum ReaderFontChoiceDto {
     },
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ReaderTextAlign {
     #[default]
@@ -88,7 +88,7 @@ pub enum ReaderTextAlign {
     Justify,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ReaderHyphenation {
     #[default]
@@ -96,7 +96,7 @@ pub enum ReaderHyphenation {
     None,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ReaderFlowMode {
     #[default]
@@ -109,6 +109,12 @@ pub enum ReaderFontWeightDto {
     #[default]
     Auto,
     Weight(u16),
+}
+
+impl specta::Type for ReaderFontWeightDto {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Reference(specta_typescript::define("\"auto\" | number"))
+    }
 }
 
 impl Serialize for ReaderFontWeightDto {
@@ -177,6 +183,12 @@ pub enum ReaderParagraphIndentDto {
     Em(f64),
 }
 
+impl specta::Type for ReaderParagraphIndentDto {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Reference(specta_typescript::define("\"auto\" | number"))
+    }
+}
+
 impl Serialize for ReaderParagraphIndentDto {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -230,6 +242,12 @@ pub enum ReaderColumnCountDto {
     Auto,
     One,
     Two,
+}
+
+impl specta::Type for ReaderColumnCountDto {
+    fn definition(_types: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Reference(specta_typescript::define("\"auto\" | 1 | 2"))
+    }
 }
 
 impl Serialize for ReaderColumnCountDto {
@@ -294,7 +312,7 @@ impl<'de> Deserialize<'de> for ReaderColumnCountDto {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum CustomFontFormat {
     Ttf,
@@ -317,7 +335,7 @@ impl CustomFontFormat {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomFontMetaDto {
     pub font_id: String,
@@ -327,13 +345,13 @@ pub struct CustomFontMetaDto {
     pub size_bytes: u64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReaderAppearanceSettingsDto {
     pub surface: ReaderSurfacePreset,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReaderTypographySettingsDto {
     pub font: ReaderFontChoiceDto,
@@ -363,7 +381,7 @@ impl Default for ReaderTypographySettingsDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReaderLayoutSettingsDto {
     pub paragraph_spacing_em: f64,
@@ -399,7 +417,7 @@ impl Default for ReaderLayoutSettingsDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReaderBehaviorSettingsDto {
     pub flow: ReaderFlowMode,
@@ -421,7 +439,7 @@ impl Default for ReaderBehaviorSettingsDto {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReaderProfileDto {
     pub appearance: ReaderAppearanceSettingsDto,
@@ -441,7 +459,7 @@ impl ReaderProfileDto {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReaderAppearancePatchDto {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -454,7 +472,7 @@ impl ReaderAppearancePatchDto {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReaderTypographyPatchDto {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -491,7 +509,7 @@ impl ReaderTypographyPatchDto {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReaderLayoutPatchDto {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -522,7 +540,7 @@ impl ReaderLayoutPatchDto {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReaderBehaviorPatchDto {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -547,7 +565,7 @@ impl ReaderBehaviorPatchDto {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ReaderProfilePatchDto {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -603,8 +621,9 @@ impl ReaderSettingsConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
+#[tauri_specta(event_name = "shiro://reader-settings")]
 pub struct ReaderSettingsSnapshotDto {
     pub global: ReaderProfileDto,
     pub book_overrides: BTreeMap<String, ReaderProfilePatchDto>,

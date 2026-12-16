@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { LoaderCircle, Settings2 } from "lucide-react"
 import { TagColorName } from "@shiro/ui-shared/features/tags/tag-color-picker"
 import { library } from "@shiro/ui-shared/api/library"
-import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
+import { getCommandErrorPayload } from "@shiro/ui-shared/api/ipc-error"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Checkbox } from "@shiro/ui-shared/components/ui/checkbox"
 import { Dialog, DialogClose, DialogContent } from "@shiro/ui-shared/components/ui/dialog"
@@ -43,10 +43,9 @@ const EMPTY_TAG_TREE: TagTreeNode[] = []
 const EMPTY_OPTIMISTIC_COLORS: ReadonlyMap<string, string> = new Map()
 
 function isBookUnavailableError(error: unknown): boolean {
+  const key = getCommandErrorPayload(error)?.key
   return (
-    error instanceof CommandError &&
-    (error.payload.key === "library.book.not_found" ||
-      error.payload.key === "library.book.already_archived")
+    key === "library.book.not_found" || key === "library.book.already_archived"
   )
 }
 

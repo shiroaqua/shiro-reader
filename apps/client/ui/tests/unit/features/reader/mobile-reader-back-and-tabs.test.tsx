@@ -6,11 +6,8 @@ import {
   mobileReaderStore,
   resetMobileReaderStoreForTest,
 } from "@shiro/mobile-ui/reader/mobile-reader-store"
-import {
-  readerBridge,
-  setReaderBridgeForTest,
-} from "@shiro/ui-shared/api/reader-bridge"
-import { createMockReaderBridge } from "../../../support/fake-reader"
+import { commands } from "@shiro/ui-shared/api/bindings"
+import { installFakeReader } from "../../../support/fake-reader"
 import type {
   NavigationLocator,
   OpenDocumentParams,
@@ -136,7 +133,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
   beforeEach(() => {
     resetReaderSettingsStoreForTest()
     resetClientNotificationStoresForTest()
-    setReaderBridgeForTest(createMockReaderBridge())
+    installFakeReader()
   })
 
   afterEach(() => {
@@ -266,8 +263,8 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
   it("mounts only one active ReaderViewport across tabs, restores saved locators, and closes all sessions", async () => {
     const { opened } = setupMockReaderEngine()
     const epubCloseSpy = vi
-      .spyOn(readerBridge, "epubClose")
-      .mockResolvedValue(undefined)
+      .spyOn(commands, "epubClose")
+      .mockResolvedValue(null)
 
     const bookA = makeBook({ id: "book-a", title: "Book A", book_type: "EPUB" })
     const bookB = makeBook({ id: "book-b", title: "Book B", book_type: "EPUB" })
@@ -753,10 +750,9 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
   })
 
   it("manages Android ShiroAndroidTelemetry start/forward/stop, cross-device progress jump, and readerFlushBookClose on Android back close", async () => {
-    const bridge = createMockReaderBridge({ isMobile: true })
-    const recordTelemetrySpy = vi.spyOn(bridge, "readerRecordTelemetry")
-    const flushCloseSpy = vi.spyOn(bridge, "readerFlushBookClose")
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader({ isMobile: true })
+    const recordTelemetrySpy = vi.spyOn(reader, "readerRecordTelemetry")
+    const flushCloseSpy = vi.spyOn(reader, "readerFlushBookClose")
 
     const remoteLocator: NavigationLocator = {
       kind: "epub",
@@ -764,7 +760,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
       href: "OEBPS/ch2.xhtml",
       target: { kind: "cfi", cfi: "epubcfi(/6/4[ch2]!/4/2/1:6)" },
     }
-    bridge.setCrossDevicePrompt(
+    reader.setCrossDevicePrompt(
       makeCrossDeviceProgressPrompt({
         bookId: "m-telemetry-1",
         newerRemoteDevices: [
@@ -909,7 +905,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
         }),
       })
     )
-    const recorded = bridge.getRecordedTelemetry("m-telemetry-1")
+    const recorded = reader.getRecordedTelemetry("m-telemetry-1")
     expect(recorded).toContainEqual(sensorEvent)
     expect(recorded).toContainEqual(
       expect.objectContaining({
@@ -929,9 +925,8 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
   })
 
   it("auto-evicts active mobile reader book on emitBookEviction and flushes closing telemetry while keeping unaffected tabs", async () => {
-    const bridge = createMockReaderBridge({ isMobile: true })
-    const flushCloseSpy = vi.spyOn(bridge, "readerFlushBookClose")
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader({ isMobile: true })
+    const flushCloseSpy = vi.spyOn(reader, "readerFlushBookClose")
 
     const { opened } = setupMockReaderEngine()
     renderWithProviders(<MobileReaderOverlay />)
@@ -985,7 +980,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
 
     // Evicting the active book flushes its closing telemetry and removes only that tab
     act(() => {
-      bridge.emitBookEviction({
+      reader.emitBookEviction({
         book_ids: ["m-evict-active"],
         reason: "deleted",
       })
@@ -1013,7 +1008,7 @@ describe("MobileReaderOverlay back stack and multi-tab lifecycle", () => {
 
     // Evicting the remaining open book closes the mobile reader overlay automatically
     act(() => {
-      bridge.emitBookEviction({
+      reader.emitBookEviction({
         book_ids: ["m-evict-keep"],
         reason: "effectively_archived",
       })

@@ -10,10 +10,10 @@ import {
   X,
 } from "lucide-react"
 import type {
-  OtherReaderWindowSummary,
-  ReaderWindowTabDto,
-  TabDropPreviewEvent,
-} from "@shiro/ui-shared/api/reader-bridge"
+  OtherReaderWindowSummaryDto as OtherReaderWindowSummary,
+  ReaderTabRecord_Serialize as ReaderWindowTabDto,
+  TabDropPreviewEventDto_Serialize as TabDropPreviewEvent,
+} from "@shiro/ui-shared/api/bindings"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import {
   ContextMenu,

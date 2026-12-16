@@ -1,3 +1,17 @@
+import type {
+  BookAnchorDto_Serialize,
+  BookNavigationOutput_Serialize,
+  BookTypeDto,
+  EpubNavTargetDto,
+  EpubPointTargetDto,
+  EpubRangeTargetDto,
+  LinearUnitOutput_Serialize,
+  NormalizedRectDto,
+  PdfDestDto_Serialize,
+  PdfPageRectsDto,
+  PdfSelectionTargetDto_Serialize,
+  TocNodeOutput_Serialize,
+} from "@shiro/ui-shared/api/bindings"
 import type { UUID } from "@shiro/ui-shared/lib/types"
 import type { SelectionContext } from "./selection"
 import type {
@@ -5,7 +19,7 @@ import type {
   DetectedDocumentSurface,
 } from "./settings"
 
-export type BookFormat = "EPUB" | "PDF"
+export type BookFormat = BookTypeDto
 
 export function normalizeBookFormat(rawType: string): BookFormat | "UNKNOWN" {
   const upper = rawType.trim().toUpperCase()
@@ -25,71 +39,14 @@ export interface EngineCapabilities {
   readonly supportsFixedZoom: boolean
 }
 
-/**
- * 直接镜像后端 `shiro_core::application::library::book::dto::BookAnchorDto` 家族
- * 严格保持 `snake_case` 字段名且不附带额外属性。
- */
-export type PdfDest =
-  | { readonly kind: "page_only" }
-  | { readonly kind: "fit_page" }
-  | {
-      readonly kind: "xyz"
-      readonly left: number | null
-      readonly top: number | null
-      readonly zoom: number | null
-      readonly normalized_top: number | null
-    }
-  | {
-      readonly kind: "fit_h"
-      readonly top: number | null
-      readonly normalized_top: number | null
-    }
-
-export type EpubNavTarget =
-  | { readonly kind: "start" }
-  | { readonly kind: "fragment"; readonly fragment: string }
-  | { readonly kind: "cfi"; readonly cfi: string }
-
-export type EpubPointTarget =
-  | { readonly kind: "cfi"; readonly cfi: string }
-  | { readonly kind: "unit_offset"; readonly offset: number }
-
-export interface EpubRangeTarget {
-  readonly cfi: string
-}
-
-export interface NormalizedRect {
-  readonly left: number
-  readonly top: number
-  readonly width: number
-  readonly height: number
-}
-
-export interface PdfPageRects {
-  readonly page_index: number
-  readonly rects: readonly NormalizedRect[]
-}
-
-export interface PdfSelectionTarget {
-  readonly rects: readonly NormalizedRect[]
-  readonly extra_pages: readonly PdfPageRects[]
-}
-
-export interface EpubAnchor<T> {
-  readonly kind: "epub"
-  readonly spine_index: number | null
-  readonly href: string
-  readonly target: T
-}
-
-export interface PdfAnchor<T> {
-  readonly kind: "pdf"
-  readonly page_index: number
-  readonly target: T
-}
-
-export type BookAnchor<EpubT, PdfT> = EpubAnchor<EpubT> | PdfAnchor<PdfT>
-
+export type PdfDest = PdfDestDto_Serialize
+export type EpubNavTarget = EpubNavTargetDto
+export type EpubPointTarget = EpubPointTargetDto
+export type EpubRangeTarget = EpubRangeTargetDto
+export type NormalizedRect = NormalizedRectDto
+export type PdfPageRects = PdfPageRectsDto
+export type PdfSelectionTarget = PdfSelectionTargetDto_Serialize
+export type BookAnchor<EpubT, PdfT> = BookAnchorDto_Serialize<EpubT, PdfT>
 export type NavigationLocator = BookAnchor<EpubNavTarget, PdfDest>
 export type BookmarkLocator = BookAnchor<EpubPointTarget, PdfDest>
 export type HighlightLocator = BookAnchor<EpubRangeTarget, PdfSelectionTarget>
@@ -98,33 +55,17 @@ export const TOC_FLAG_DEFAULT_COLLAPSED = 1
 export const TOC_FLAG_EXTERNAL_LINK = 2
 
 /** 镜像后端扁平先序 Arena 目录节点 `TocNodeOutput` */
-export interface ReaderTocNode {
-  readonly parent: number | null
-  readonly depth: number
-  readonly subtree_end: number
-  readonly title: string
-  readonly locator: NavigationLocator | null
-  readonly unit_index: number | null
-  readonly unit_offset: number
-  readonly start_progression: number | null
-  /** bit 0 (1): DEFAULT_COLLAPSED; bit 1 (2): EXTERNAL_LINK */
-  readonly flags: number
+export interface ReaderTocNode extends TocNodeOutput_Serialize {
   /** 可选外链原始地址（当 EXTERNAL_LINK 置位时由前端引擎从 EPUB TOC 补全） */
   readonly external_url?: string | null | undefined
 }
 
-export interface ReaderLinearUnit {
-  readonly index: number
-  readonly is_linear: boolean
-  readonly weight: number
-  readonly cumulative_weight: number
-  readonly display_label: string | null
-}
+export type ReaderLinearUnit = LinearUnitOutput_Serialize
 
 export interface BookNavigationData {
   readonly toc: readonly ReaderTocNode[]
   readonly linear_units: readonly ReaderLinearUnit[]
-  readonly total_weight: number
+  readonly total_weight: BookNavigationOutput_Serialize["total_weight"]
 }
 
 export interface ReaderPageStats {

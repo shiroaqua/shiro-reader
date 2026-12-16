@@ -1,11 +1,13 @@
 import { useCallback, useSyncExternalStore } from "react"
+import { commands } from "@shiro/ui-shared/api/bindings"
 import {
   BOOKMARK_ERROR_CODES,
   HIGHLIGHT_ERROR_CODES,
-  readerBridge,
-  type ReaderBridge,
-} from "@shiro/ui-shared/api/reader-bridge"
-import { isCommandErrorPayload } from "@shiro/ui-shared/api/tauri-bridge"
+} from "@shiro/ui-shared/api/error-codes"
+import {
+  getCommandErrorCode,
+  getCommandErrorId,
+} from "@shiro/ui-shared/api/ipc-error"
 import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { markRustErrorHandled } from "@shiro/ui-shared/lib/error-notifications"
 import type { UUID } from "@shiro/ui-shared/lib/types"
@@ -50,11 +52,8 @@ const NOOP_UNSUBSCRIBE = (): void => {}
 const GET_EMPTY_SNAPSHOT = (): BookAnnotationsSnapshot => EMPTY_SNAPSHOT
 
 function getErrorCode(err: unknown): number | null {
-  if (isCommandErrorPayload(err)) return err.code
-  if (typeof err === "object" && err !== null && "payload" in err) {
-    const payload = (err as { readonly payload?: unknown }).payload
-    if (isCommandErrorPayload(payload)) return payload.code
-  }
+  const ipcCode = getCommandErrorCode(err)
+  if (ipcCode !== null) return ipcCode
   if (typeof err === "object" && err !== null && "code" in err) {
     const code = (err as { readonly code?: unknown }).code
     return typeof code === "number" ? code : null
@@ -63,12 +62,7 @@ function getErrorCode(err: unknown): number | null {
 }
 
 function getErrorId(err: unknown): string | null {
-  if (isCommandErrorPayload(err)) return err.errorId
-  if (typeof err === "object" && err !== null && "payload" in err) {
-    const payload = (err as { readonly payload?: unknown }).payload
-    if (isCommandErrorPayload(payload)) return payload.errorId
-  }
-  return null
+  return getCommandErrorId(err)
 }
 
 function sortByProgressionThenCreated<
@@ -184,7 +178,6 @@ class BookAnnotationStoreController {
 
   async addBookmark(
     input: AddBookmarkInput,
-    bridge: ReaderBridge = readerBridge,
     commandId: UUID = createCommandId()
   ): Promise<BookmarkItem> {
     const id = input.id
@@ -216,7 +209,14 @@ class BookAnnotationStoreController {
     this.recomputeSnapshot(entry, true)
 
     try {
-      await bridge.bookBookmarkAdd(input, commandId)
+      await commands.bookBookmarkAdd(
+        commandId,
+        input.id,
+        input.bookId,
+        input.locator,
+        input.progression ?? null,
+        input.label ?? null
+      )
       if (entry.bookmarksState.status !== "ready") {
         await this.waitForBookmarksReady(entry)
       }
@@ -247,8 +247,7 @@ class BookAnnotationStoreController {
 
   async toggleBookmark(
     bookId: string,
-    relocation: RelocationSnapshot,
-    bridge: ReaderBridge = readerBridge
+    relocation: RelocationSnapshot
   ): Promise<BookmarkItem | null> {
     const locator = relocationToBookmarkLocator(relocation)
     if (!locator) return null
@@ -261,7 +260,6 @@ class BookAnnotationStoreController {
           await this.removeBookmark(
             bookId,
             bookmark.id,
-            bridge,
             createCommandId()
           )
         }
@@ -292,15 +290,13 @@ class BookAnnotationStoreController {
     this.recomputeSnapshot(entry, true)
 
     try {
-      await bridge.bookBookmarkAdd(
-        {
-          id: bookmarkId,
-          bookId,
-          locator,
-          progression: relocation.fraction,
-          label: null,
-        },
-        commandId
+      await commands.bookBookmarkAdd(
+        commandId,
+        bookmarkId,
+        bookId,
+        locator,
+        relocation.fraction,
+        null
       )
       if (entry.bookmarksState.status !== "ready") {
         await this.waitForBookmarksReady(entry)
@@ -344,7 +340,6 @@ class BookAnnotationStoreController {
     bookId: string,
     bookmarkId: string,
     rawLabel: string,
-    bridge: ReaderBridge = readerBridge,
     commandId: UUID = createCommandId()
   ): Promise<BookmarkItem | null> {
     const trimmed = rawLabel.trim()
@@ -368,13 +363,13 @@ class BookAnnotationStoreController {
 
     try {
       if (trimmed.length === 0) {
-        await bridge.bookBookmarkLabelClear(bookId, bookmarkId, commandId)
+        await commands.bookBookmarkLabelClear(commandId, bookId, bookmarkId)
       } else {
-        await bridge.bookBookmarkLabelChange(
+        await commands.bookBookmarkLabelChange(
+          commandId,
           bookId,
           bookmarkId,
-          trimmed,
-          commandId
+          trimmed
         )
       }
       if (entry.bookmarksState.status !== "ready") {
@@ -427,7 +422,6 @@ class BookAnnotationStoreController {
   async removeBookmark(
     bookId: string,
     bookmarkId: string,
-    bridge: ReaderBridge = readerBridge,
     commandId: UUID = createCommandId()
   ): Promise<void> {
     const entry = this.beginOperation(bookId)
@@ -446,7 +440,7 @@ class BookAnnotationStoreController {
 
     try {
       try {
-        await bridge.bookBookmarkRemove(bookId, bookmarkId, commandId)
+        await commands.bookBookmarkRemove(commandId, bookId, bookmarkId)
       } catch (err) {
         if (getErrorCode(err) !== BOOKMARK_ERROR_CODES.NOT_FOUND) {
           throw err
@@ -490,7 +484,6 @@ class BookAnnotationStoreController {
 
   async addHighlight(
     input: AddHighlightInput,
-    bridge: ReaderBridge = readerBridge,
     commandId: UUID = createCommandId()
   ): Promise<HighlightItem> {
     const id = input.id
@@ -522,7 +515,15 @@ class BookAnnotationStoreController {
     }
 
     try {
-      await bridge.bookHighlightAdd(input, commandId)
+      await commands.bookHighlightAdd(
+        commandId,
+        input.id,
+        input.bookId,
+        input.locator,
+        input.progression ?? null,
+        input.quote,
+        input.appearance
+      )
       const activeServerHighlights = entry.cachedServerHighlights.filter(
         (item) => !entry.pendingHighlightRemovals.has(item.id)
       )
@@ -591,7 +592,6 @@ class BookAnnotationStoreController {
     bookId: string,
     highlightId: string,
     appearance: HighlightAppearance,
-    bridge: ReaderBridge = readerBridge,
     commandId: UUID = createCommandId()
   ): Promise<HighlightItem | null> {
     const normalizedAppearance = normalizeHighlightAppearanceValue(appearance)
@@ -613,11 +613,11 @@ class BookAnnotationStoreController {
     this.recomputeSnapshot(entry, true)
 
     try {
-      await bridge.bookHighlightRestyle(
+      await commands.bookHighlightRestyle(
+        commandId,
         bookId,
         highlightId,
-        appearance,
-        commandId
+        appearance
       )
       if (entry.highlightsState.status !== "ready") {
         await this.waitForHighlightsReady(entry)
@@ -673,7 +673,6 @@ class BookAnnotationStoreController {
   async removeHighlight(
     bookId: string,
     highlightId: string,
-    bridge: ReaderBridge = readerBridge,
     commandId: UUID = createCommandId()
   ): Promise<void> {
     const entry = this.beginOperation(bookId)
@@ -692,7 +691,7 @@ class BookAnnotationStoreController {
 
     try {
       try {
-        await bridge.bookHighlightRemove(bookId, highlightId, commandId)
+        await commands.bookHighlightRemove(commandId, bookId, highlightId)
       } catch (err) {
         if (getErrorCode(err) !== HIGHLIGHT_ERROR_CODES.NOT_FOUND) {
           throw err

@@ -1,6 +1,8 @@
 import { Suspense, lazy, useEffect, useRef } from "react"
 import { createPortal } from "react-dom"
-import type { BootstrapState } from "@shiro/ui-shared/api/tauri-bridge"
+import type {
+  BootstrapStateDto_Serialize as BootstrapState,
+} from "@shiro/ui-shared/api/bindings"
 import { ApiErrorAlerts } from "@shiro/ui-shared/components/api-error-alerts"
 import { useOptionalAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import { useImportPanelState } from "@shiro/ui-shared/features/books/book-import-store"

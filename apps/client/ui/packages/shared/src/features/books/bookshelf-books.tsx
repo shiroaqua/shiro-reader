@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react"
 import { library } from "@shiro/ui-shared/api/library"
-import type { ManualMergeBooksInput } from "@shiro/ui-shared/api/tauri-bridge"
+import type { ManualMergeBooksInput } from "@shiro/ui-shared/api/library"
 import { EmptyState } from "@shiro/ui-shared/components/empty-state"
 import { PageSection, PageToolbar } from "@shiro/ui-shared/components/page-layout"
 import { SortMenu } from "@shiro/ui-shared/components/sort-menu"

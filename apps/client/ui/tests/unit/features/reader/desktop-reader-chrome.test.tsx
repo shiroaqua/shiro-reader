@@ -15,12 +15,10 @@ import {
 } from "@shiro/desktop-ui/main"
 import { DesktopReaderApp } from "@shiro/desktop-ui/reader/DesktopReaderApp"
 import { DesktopReaderChrome } from "@shiro/desktop-ui/reader/DesktopReaderChrome"
-import {
-  setReaderBridgeForTest,
-  tauriReaderBridge,
-  type ReaderWindowSnapshot,
-  type TabDropPreviewEvent,
-} from "@shiro/ui-shared/api/reader-bridge"
+import type {
+  ReaderWindowSnapshotDto_Serialize as ReaderWindowSnapshot,
+  TabDropPreviewEventDto_Serialize as TabDropPreviewEvent,
+} from "@shiro/ui-shared/api/bindings"
 import type {
   NavigationLocator,
   ReaderDocumentInstance,
@@ -40,7 +38,7 @@ import {
   makeDeviceBookProgress,
   readyLocalState,
 } from "../../../support/builders"
-import { createMockReaderBridge } from "../../../support/fake-reader"
+import { installFakeReader } from "../../../support/fake-reader"
 import { tauriTestHost } from "../../../support/mock-tauri"
 import { renderWithProviders } from "../../../support/render"
 
@@ -127,10 +125,9 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
   })
 
   it("auto-hides Zen top bar after tab context menu closes while cursor is outside and closes Tauri window on X close", async () => {
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
 
-    const win = await bridge.readerOpenBook({
+    const win = await reader.readerOpenBook({
       bookId: "b-1",
       bookHash: "a".repeat(64),
       title: "Zen Book",
@@ -199,35 +196,34 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
       })
     )
 
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
 
-    const win1 = await bridge.readerOpenBook({
+    const win1 = await reader.readerOpenBook({
       bookId: "b-1",
       bookHash: "a".repeat(64),
       title: "Alpha EPUB",
       format: "EPUB",
       newWindow: true,
     })
-    const win2 = await bridge.readerOpenBook({
+    const win2 = await reader.readerOpenBook({
       bookId: "b-2",
       bookHash: "b".repeat(64),
       title: "Beta EPUB",
       format: "EPUB",
       newWindow: true,
     })
-    await bridge.readerUpdateTabState({
+    await reader.readerUpdateTabState({
       windowId: win1.windowId,
       tabId: win1.tabs[0]!.tabId,
       sessionId: "sess-reattach-1",
     })
 
     const callOrder: string[] = []
-    vi.spyOn(bridge, "readerUpdateTabState").mockImplementation(async (req) => {
+    vi.spyOn(reader, "readerUpdateTabState").mockImplementation(async (req) => {
       callOrder.push(`sync:${req.tabId}:${req.fraction ?? ""}`)
     })
-    const origMove = bridge.readerMoveTabToWindow.bind(bridge)
-    vi.spyOn(bridge, "readerMoveTabToWindow").mockImplementation(
+    const origMove = reader.readerMoveTabToWindow.bind(reader)
+    vi.spyOn(reader, "readerMoveTabToWindow").mockImplementation(
       async (src, tid, dst, idx) => {
         callOrder.push(`move:${tid}->${dst}`)
         return origMove(src, tid, dst, idx)
@@ -304,10 +300,9 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
   })
 
   it("resets Zen hover when entering via top-bar button, hides after Portal menu closes without mouseLeave, and blocks Escape while ExternalLinkConfirmDialog is open", async () => {
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
 
-    const win = await bridge.readerOpenBook({
+    const win = await reader.readerOpenBook({
       bookId: "b-zen-btn",
       bookHash: "c".repeat(64),
       title: "Zen Button Book",
@@ -359,9 +354,8 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
       readyLocalState({ locale: "en" })
     )
 
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
-    const win = await bridge.readerOpenBook({
+    const reader = installFakeReader()
+    const win = await reader.readerOpenBook({
       bookId: "b-locale-sync",
       bookHash: "d".repeat(64),
       title: "Locale Sync Book",
@@ -406,9 +400,8 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
       readyLocalState({ locale: "zh" })
     )
 
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
-    const win = await bridge.readerOpenBook({
+    const reader = installFakeReader()
+    const win = await reader.readerOpenBook({
       bookId: "b-listener-err",
       bookHash: "e".repeat(64),
       title: "Listener Error Book",
@@ -456,9 +449,8 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
     tauriTestHost.onInvoke("get_bootstrap_state", () =>
       readyLocalState({ locale: "zh" })
     )
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
-    const win = await bridge.readerOpenBook({
+    const reader = installFakeReader()
+    const win = await reader.readerOpenBook({
       bookId: "b-entrypoint",
       bookHash: "f".repeat(64),
       title: "Entrypoint Reader Book",
@@ -500,16 +492,9 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
   })
 
   it("updates tabs, document.title, and drop slot live on shiro://reader-window-state and shiro://reader-tab-drop-preview", async () => {
-    const bridge = createMockReaderBridge()
-    vi.spyOn(bridge, "listenReaderWindowState").mockImplementation((handler) =>
-      tauriReaderBridge.listenReaderWindowState(handler)
-    )
-    vi.spyOn(bridge, "listenReaderTabDropPreview").mockImplementation((handler) =>
-      tauriReaderBridge.listenReaderTabDropPreview(handler)
-    )
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
 
-    const win = await bridge.readerOpenBook({
+    const win = await reader.readerOpenBook({
       bookId: "b-live-1",
       bookHash: "1".repeat(64),
       title: "Live Alpha",
@@ -540,6 +525,8 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
             sessionId: null,
             currentLocator: null,
             fraction: 0,
+            translationMode: "off",
+            targetLanguage: null,
           },
         ],
         activeTabId: "foreign-tab",
@@ -580,6 +567,8 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
             sessionId: "sess-beta",
             currentLocator: null,
             fraction: 0.4,
+            translationMode: "off",
+            targetLanguage: null,
           },
         ],
         activeTabId: "live-tab-2",
@@ -624,26 +613,25 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
   })
 
   it("executes tab strip context menu Close tabs to the right, Close other tabs, and Move to new window", async () => {
-    const bridge = createMockReaderBridge()
-    const closeTabSpy = vi.spyOn(bridge, "readerCloseTab")
-    const tearOffSpy = vi.spyOn(bridge, "readerTearOffTab")
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
+    const closeTabSpy = vi.spyOn(reader, "readerCloseTab")
+    const tearOffSpy = vi.spyOn(reader, "readerTearOffTab")
 
-    const win1 = await bridge.readerOpenBook({
+    const win1 = await reader.readerOpenBook({
       bookId: "ctx-1",
       bookHash: "1".repeat(64),
       title: "Tab One",
       format: "EPUB",
       newWindow: true,
     })
-    await bridge.readerOpenBook({
+    await reader.readerOpenBook({
       bookId: "ctx-2",
       bookHash: "2".repeat(64),
       title: "Tab Two",
       format: "EPUB",
       newWindow: false,
     })
-    const initialSnap = await bridge.readerOpenBook({
+    const initialSnap = await reader.readerOpenBook({
       bookId: "ctx-3",
       bookHash: "3".repeat(64),
       title: "Tab Three",
@@ -671,7 +659,7 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
     expect(screen.getByRole("tab", { name: /Tab Two/i })).toBeInTheDocument()
 
     // Re-add a third tab so 3 tabs exist (Tab One, Tab Two, Tab Four), then Close other tabs on Tab Two
-    const withFourth = await bridge.readerOpenBook({
+    const withFourth = await reader.readerOpenBook({
       bookId: "ctx-4",
       bookHash: "4".repeat(64),
       title: "Tab Four",
@@ -700,7 +688,7 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
     expect(screen.getByRole("tab", { name: /Tab Two/i })).toBeInTheDocument()
 
     // 3. Add one more tab (Tab Five) into win1 -> Move to new window tears off Tab Five
-    const withFifth = await bridge.readerOpenBook({
+    const withFifth = await reader.readerOpenBook({
       bookId: "ctx-5",
       bookHash: "5".repeat(64),
       title: "Tab Five",
@@ -724,10 +712,9 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
   })
 
   it("keeps outer reader chrome decoupled from reading surface theme across surface preset changes", async () => {
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
 
-    const win = await bridge.readerOpenBook({
+    const win = await reader.readerOpenBook({
       bookId: "b-theme-sep",
       bookHash: "f".repeat(64),
       title: "Theme Isolation Book",
@@ -770,10 +757,9 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
   })
 
   it("restores local reading position immediately on open and handles jump and dismiss on non-blocking cross-device progress banner", async () => {
-    const bridge = createMockReaderBridge()
-    const localResumeSpy = vi.spyOn(bridge, "readerGetLocalResume")
-    const crossDeviceSpy = vi.spyOn(bridge, "readerQueryCrossDeviceProgress")
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
+    const localResumeSpy = vi.spyOn(reader, "readerGetLocalResume")
+    const crossDeviceSpy = vi.spyOn(reader, "readerQueryCrossDeviceProgress")
 
     const localLocator: NavigationLocator = {
       kind: "epub",
@@ -794,14 +780,14 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
       target: { kind: "cfi", cfi: "epubcfi(/6/4[ch2]!/4/4/1:0)" },
     }
 
-    bridge.setLocalResume(
+    reader.setLocalResume(
       makeBookLatestPosition({
         bookId: "b-resume-jump",
         locator: localLocator,
         progression: 0.28,
       })
     )
-    bridge.setCrossDevicePrompt(
+    reader.setCrossDevicePrompt(
       makeCrossDeviceProgressPrompt({
         bookId: "b-resume-jump",
         newerRemoteDevices: [
@@ -814,7 +800,7 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
         ],
       })
     )
-    bridge.setCrossDevicePrompt(
+    reader.setCrossDevicePrompt(
       makeCrossDeviceProgressPrompt({
         bookId: "b-resume-dismiss",
         newerRemoteDevices: [
@@ -828,7 +814,7 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
       })
     )
 
-    const win = await bridge.readerOpenBook({
+    const win = await reader.readerOpenBook({
       bookId: "b-resume-jump",
       bookHash: "1".repeat(64),
       title: "Resume Jump Book",
@@ -868,7 +854,7 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
     })
 
     // Second book verifies Dismiss hides banner without jumping
-    await bridge.readerOpenBook({
+    await reader.readerOpenBook({
       bookId: "b-resume-dismiss",
       bookHash: "2".repeat(64),
       title: "Resume Dismiss Book",
@@ -898,10 +884,9 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
   })
 
   it("flushes closing telemetry via readerFlushBookClose on tab close and evicts matching tabs on emitBookEviction", async () => {
-    const bridge = createMockReaderBridge()
-    const flushCloseSpy = vi.spyOn(bridge, "readerFlushBookClose")
-    const closeTabSpy = vi.spyOn(bridge, "readerCloseTab")
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
+    const flushCloseSpy = vi.spyOn(reader, "readerFlushBookClose")
+    const closeTabSpy = vi.spyOn(reader, "readerCloseTab")
 
     const tab1Locator: NavigationLocator = {
       kind: "epub",
@@ -915,7 +900,7 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
       href: "OEBPS/ch1.xhtml",
       target: { kind: "cfi", cfi: "epubcfi(/6/2[ch1]!/4/2/1:8)" },
     }
-    bridge.setLocalResume(
+    reader.setLocalResume(
       makeBookLatestPosition({
         bookId: "b-evict-target",
         locator: tab2Locator,
@@ -923,7 +908,7 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
       })
     )
 
-    const win = await bridge.readerOpenBook({
+    const win = await reader.readerOpenBook({
       bookId: "b-flush-close",
       bookHash: "3".repeat(64),
       title: "Flush Close Book",
@@ -947,7 +932,7 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
       })
     })
 
-    const withEvictBook = await bridge.readerOpenBook({
+    const withEvictBook = await reader.readerOpenBook({
       bookId: "b-evict-target",
       bookHash: "4".repeat(64),
       title: "Evict Target Book",
@@ -962,7 +947,7 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
       expect(latestViewportProps?.initialLocator).toEqual(tab2Locator)
     })
 
-    await bridge.readerOpenBook({
+    await reader.readerOpenBook({
       bookId: "b-stay-open",
       bookHash: "5".repeat(64),
       title: "Keep Open Book",
@@ -998,11 +983,11 @@ describe("DesktopReaderChrome Zen mode & window lifecycle", () => {
         screen.queryByRole("tab", { name: /Flush Close Book/i })
       ).not.toBeInTheDocument()
     })
-    expect(bridge.getRecordedTelemetry("b-flush-close")).toHaveLength(1)
+    expect(reader.getRecordedTelemetry("b-flush-close")).toHaveLength(1)
 
     // 2. emitBookEviction flushes & closes only matching tab while leaving unaffected tabs open
     act(() => {
-      bridge.emitBookEviction({
+      reader.emitBookEviction({
         book_ids: ["b-evict-target"],
         reason: "effectively_archived",
       })

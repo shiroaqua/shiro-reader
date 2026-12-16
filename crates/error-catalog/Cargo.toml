@@ -5,8 +5,12 @@ edition.workspace = true
 authors.workspace = true
 description = "Single source of truth for ShiroReader error codes and zh/en localized messages"
 
+[features]
+specta = ["dep:specta"]
+
 [dependencies]
 serde.workspace = true
+specta = { workspace = true, optional = true }
 uuid.workspace = true
 
 [dev-dependencies]

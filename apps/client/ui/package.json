@@ -16,6 +16,7 @@
     "typecheck": "tsc -p packages/shared/tsconfig.json --noEmit && tsc -p packages/desktop/tsconfig.json --noEmit && tsc -p packages/desktop/tsconfig.node.json --noEmit && tsc -p packages/mobile/tsconfig.json --noEmit && tsc -p packages/mobile/tsconfig.node.json --noEmit && tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "generate:bindings": "node -e \"import('node:child_process').then(({spawnSync})=>{process.exit(spawnSync('cargo',['test','-p','shiro-reader-client','--lib','typescript_bindings_are_up_to_date','-q'],{cwd:'../..',env:{...process.env,SHIRO_UPDATE_BINDINGS:'1'},stdio:'inherit'}).status??1)})\"",
     "tauri": "node -e \"import('node:child_process').then(({spawnSync})=>{process.exit(spawnSync(process.execPath,['./ui/node_modules/@tauri-apps/cli/tauri.js',...process.argv.slice(1)],{cwd:'..',stdio:'inherit'}).status??1)})\" --"
   },
   "devDependencies": {

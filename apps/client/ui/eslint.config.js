@@ -62,7 +62,7 @@ const rawControlSelectors = [
 ]
 
 export default defineConfig([
-  globalIgnores(["**/dist", "**/node_modules"]),
+  globalIgnores(["**/dist", "**/node_modules", "packages/shared/src/api/bindings.ts"]),
   {
     files: ["**/*.{ts,tsx}"],
     extends: [

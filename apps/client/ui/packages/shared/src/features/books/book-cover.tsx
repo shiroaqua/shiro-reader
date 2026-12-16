@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { BookOpen } from "lucide-react"
-import { getBookCoverProtocolUrl } from "@shiro/ui-shared/api/tauri-bridge"
+import { getBookCoverProtocolUrl } from "@shiro/ui-shared/api/ipc-helpers"
 import { cn } from "cn"
 
 export function BookCover({

@@ -1,3 +1,8 @@
+import {
+  commands,
+  type DirtyBookMetadataPatchDto_Deserialize,
+} from "@shiro/ui-shared/api/bindings"
+import { reportUnknownIpcError } from "@shiro/ui-shared/api/ipc-error"
 import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import type {
   BookTag,
@@ -7,13 +12,64 @@ import type {
   UndefineTagStrategy,
   UUID,
 } from "@shiro/ui-shared/lib/types"
-import {
-  type GroupCreateInput,
-  type ManualMergeBooksInput,
-  type ManualMergeGroupsInput,
-  type ManualMergeTagsInput,
-  tauriBridge,
-} from "./tauri-bridge"
+
+export interface GroupCreateInput {
+  id: UUID
+  name: string
+  parent_id: string | null
+}
+
+export interface ManualMergeBooksInput {
+  readonly keepBookId: UUID
+  readonly mergeBookIds: readonly UUID[]
+}
+
+export interface ManualMergeGroupsInput {
+  readonly keepGroupId: UUID
+  readonly mergeGroupIds: readonly UUID[]
+}
+
+export interface ManualMergeTagsInput {
+  readonly keepTagId: UUID
+  readonly mergeTagIds: readonly UUID[]
+}
+
+function normalizeOptionalMetadataField(
+  value: string | null | undefined
+): string | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  return value.trim().length === 0 ? null : value
+}
+
+function normalizeBookMetadataPatch(
+  metadata: DirtyBookMetadataPatch
+): DirtyBookMetadataPatchDto_Deserialize {
+  const patch: DirtyBookMetadataPatchDto_Deserialize = {}
+  const subtitle = normalizeOptionalMetadataField(metadata.subtitle)
+  if (subtitle !== undefined) patch.subtitle = subtitle
+  if (metadata.authors !== undefined) patch.authors = [...metadata.authors]
+  const publisher = normalizeOptionalMetadataField(metadata.publisher)
+  if (publisher !== undefined) patch.publisher = publisher
+  const publishedDate = normalizeOptionalMetadataField(metadata.published_date)
+  if (publishedDate !== undefined) patch.published_date = publishedDate
+  const language = normalizeOptionalMetadataField(metadata.language)
+  if (language !== undefined) patch.language = language
+  const description = normalizeOptionalMetadataField(metadata.description)
+  if (description !== undefined) patch.description = description
+  const identifier = normalizeOptionalMetadataField(metadata.identifier)
+  if (identifier !== undefined) patch.identifier = identifier
+  return patch
+}
+
+async function runLibraryCommand<T>(action: () => Promise<T>): Promise<T> {
+  try {
+    return await action()
+  } catch (error) {
+    reportUnknownIpcError(error)
+    throw error
+  }
+}
 
 export interface LibraryApi {
   readonly bookshelf: {
@@ -141,107 +197,242 @@ export interface LibraryApi {
 export const library: LibraryApi = {
   bookshelf: {
     book: {
-      rename: (id: UUID, title: string, commandId: UUID = createCommandId()) =>
-        tauriBridge.bookRename(id, title, commandId),
-      editMetadata: (
+      rename: async (
+        id: UUID,
+        title: string,
+        commandId: UUID = createCommandId()
+      ) => {
+        await runLibraryCommand(() => commands.bookRename(commandId, id, title))
+      },
+      editMetadata: async (
         id: UUID,
         patch: DirtyBookMetadataPatch,
         commandId: UUID = createCommandId()
-      ) => tauriBridge.bookMetadataEdit(id, patch, commandId),
-      archive: (id: UUID, commandId: UUID = createCommandId()) =>
-        tauriBridge.booksArchive([id], commandId),
-      archiveBatch: (
+      ) => {
+        await runLibraryCommand(() =>
+          commands.bookMetadataEdit(
+            commandId,
+            id,
+            normalizeBookMetadataPatch(patch)
+          )
+        )
+      },
+      archive: async (id: UUID, commandId: UUID = createCommandId()) => {
+        await runLibraryCommand(() => commands.booksArchive(commandId, [id]))
+      },
+      archiveBatch: async (
         ids: readonly UUID[],
         commandId: UUID = createCommandId()
-      ) => tauriBridge.booksArchive(ids, commandId),
-      moveToGroup: (
+      ) => {
+        await runLibraryCommand(() =>
+          commands.booksArchive(commandId, [...ids])
+        )
+      },
+      moveToGroup: async (
         id: UUID,
         groupId: UUID | null,
         commandId: UUID = createCommandId()
-      ) => tauriBridge.booksMoveToGroup([id], groupId, commandId),
-      moveBatchToGroup: (
+      ) => {
+        await runLibraryCommand(() =>
+          commands.booksMoveToGroup(commandId, [id], groupId)
+        )
+      },
+      moveBatchToGroup: async (
         ids: readonly UUID[],
         groupId: UUID | null,
         commandId: UUID = createCommandId()
-      ) => tauriBridge.booksMoveToGroup(ids, groupId, commandId),
-      bindTag: (
+      ) => {
+        await runLibraryCommand(() =>
+          commands.booksMoveToGroup(commandId, [...ids], groupId)
+        )
+      },
+      bindTag: async (
         bookId: UUID,
         binding: BookTag,
         commandId: UUID = createCommandId()
-      ) => tauriBridge.bookTagBind(bookId, binding, commandId),
-      unbindTag: (
+      ) => {
+        await runLibraryCommand(() =>
+          commands.bookTagBind(commandId, bookId, binding.tag_id, binding.value)
+        )
+      },
+      unbindTag: async (
         id: UUID,
         tagId: UUID,
         commandId: UUID = createCommandId()
-      ) => tauriBridge.bookTagUnbind(id, tagId, commandId),
-      merge: (
+      ) => {
+        await runLibraryCommand(() =>
+          commands.bookTagUnbind(commandId, id, tagId)
+        )
+      },
+      merge: async (
         input: ManualMergeBooksInput,
         commandId: UUID = createCommandId()
-      ) => tauriBridge.mergeBooks(input, commandId),
+      ) => {
+        for (const [index, sourceBookId] of input.mergeBookIds.entries()) {
+          const itemCommandId = index === 0 ? commandId : createCommandId()
+          await runLibraryCommand(() =>
+            commands.mergeBooks({
+              commandId: itemCommandId,
+              sourceBookId,
+              targetBookId: input.keepBookId,
+            })
+          )
+        }
+      },
     },
     archive: {
-      restoreBatch: (
+      restoreBatch: async (
         ids: readonly UUID[],
         commandId: UUID = createCommandId()
-      ) => tauriBridge.archivedBooksRestore(ids, commandId),
-      purgeBatch: (ids: readonly UUID[], commandId: UUID = createCommandId()) =>
-        tauriBridge.archivedBooksPurge(ids, commandId),
-      restoreGroupsBatch: (
+      ) => {
+        await runLibraryCommand(() =>
+          commands.archivedBooksRestore(commandId, [...ids])
+        )
+      },
+      purgeBatch: async (
         ids: readonly UUID[],
         commandId: UUID = createCommandId()
-      ) => tauriBridge.archivedGroupsRestore(ids, commandId),
-      purgeGroupsBatch: (
+      ) => {
+        await runLibraryCommand(() =>
+          commands.archivedBooksPurge(commandId, [...ids])
+        )
+      },
+      restoreGroupsBatch: async (
         ids: readonly UUID[],
         commandId: UUID = createCommandId()
-      ) => tauriBridge.archivedGroupsPurge(ids, commandId),
+      ) => {
+        await runLibraryCommand(() =>
+          commands.archivedGroupsRestore(commandId, [...ids])
+        )
+      },
+      purgeGroupsBatch: async (
+        ids: readonly UUID[],
+        commandId: UUID = createCommandId()
+      ) => {
+        await runLibraryCommand(() =>
+          commands.archivedGroupsPurge(commandId, [...ids])
+        )
+      },
     },
   },
   group: {
-    create: (input: GroupCreateInput, commandId: UUID = createCommandId()) =>
-      tauriBridge.groupCreate(input, commandId),
-    rename: (id: UUID, name: string, commandId: UUID = createCommandId()) =>
-      tauriBridge.groupRename(id, name, commandId),
-    move: (
+    create: async (
+      input: GroupCreateInput,
+      commandId: UUID = createCommandId()
+    ) => {
+      await runLibraryCommand(() =>
+        commands.groupCreate(commandId, input.id, input.name, input.parent_id)
+      )
+    },
+    rename: async (
+      id: UUID,
+      name: string,
+      commandId: UUID = createCommandId()
+    ) => {
+      await runLibraryCommand(() => commands.groupRename(commandId, id, name))
+    },
+    move: async (
       id: UUID,
       parentId: UUID | null,
       commandId: UUID = createCommandId()
-    ) => tauriBridge.groupMove(id, parentId, commandId),
-    dissolve: (id: UUID, commandId: UUID = createCommandId()) =>
-      tauriBridge.groupDissolve(id, commandId),
-    archive: (id: UUID, commandId: UUID = createCommandId()) =>
-      tauriBridge.groupArchive(id, commandId),
-    merge: (
+    ) => {
+      await runLibraryCommand(() =>
+        commands.groupMove(commandId, id, parentId)
+      )
+    },
+    dissolve: async (id: UUID, commandId: UUID = createCommandId()) => {
+      await runLibraryCommand(() => commands.groupDissolve(commandId, id))
+    },
+    archive: async (id: UUID, commandId: UUID = createCommandId()) => {
+      await runLibraryCommand(() => commands.groupArchive(commandId, id))
+    },
+    merge: async (
       input: ManualMergeGroupsInput,
       commandId: UUID = createCommandId()
-    ) => tauriBridge.mergeGroups(input, commandId),
+    ) => {
+      for (const [index, sourceGroupId] of input.mergeGroupIds.entries()) {
+        const itemCommandId = index === 0 ? commandId : createCommandId()
+        await runLibraryCommand(() =>
+          commands.mergeGroups({
+            commandId: itemCommandId,
+            sourceGroupId,
+            targetGroupId: input.keepGroupId,
+          })
+        )
+      }
+    },
   },
   tag: {
-    define: (
+    define: async (
       definition: TagDefinitionInput,
       commandId: UUID = createCommandId()
-    ) => tauriBridge.tagDefine(definition, commandId),
-    rename: (id: UUID, name: string, commandId: UUID = createCommandId()) =>
-      tauriBridge.tagRename(id, name, commandId),
-    recolor: (id: UUID, color: string, commandId: UUID = createCommandId()) =>
-      tauriBridge.tagRecolor(id, color, commandId),
-    move: (
+    ) => {
+      await runLibraryCommand(() =>
+        commands.tagDefine(
+          commandId,
+          definition.id,
+          definition.name,
+          definition.parent_id,
+          definition.color,
+          definition.value_rule
+        )
+      )
+    },
+    rename: async (
+      id: UUID,
+      name: string,
+      commandId: UUID = createCommandId()
+    ) => {
+      await runLibraryCommand(() => commands.tagRename(commandId, id, name))
+    },
+    recolor: async (
+      id: UUID,
+      color: string,
+      commandId: UUID = createCommandId()
+    ) => {
+      await runLibraryCommand(() => commands.tagRecolor(commandId, id, color))
+    },
+    move: async (
       id: UUID,
       parentId: UUID | null,
       commandId: UUID = createCommandId()
-    ) => tauriBridge.tagMove(id, parentId, commandId),
-    undefine: (
+    ) => {
+      await runLibraryCommand(() => commands.tagMove(commandId, id, parentId))
+    },
+    undefine: async (
       id: UUID,
       strategy: UndefineTagStrategy,
       commandId: UUID = createCommandId()
-    ) => tauriBridge.tagUndefine(id, strategy, commandId),
-    merge: (
+    ) => {
+      await runLibraryCommand(() =>
+        commands.tagUndefine(commandId, id, strategy)
+      )
+    },
+    merge: async (
       input: ManualMergeTagsInput,
       commandId: UUID = createCommandId()
-    ) => tauriBridge.mergeTags(input, commandId),
+    ) => {
+      for (const [index, sourceTagId] of input.mergeTagIds.entries()) {
+        const itemCommandId = index === 0 ? commandId : createCommandId()
+        await runLibraryCommand(() =>
+          commands.mergeTags({
+            commandId: itemCommandId,
+            sourceTagId,
+            targetTagId: input.keepTagId,
+          })
+        )
+      }
+    },
   },
   conflictInbox: {
-    list: () => tauriBridge.conflictInboxList(),
-    dismiss: (targetCommandId: UUID, commandId: UUID = createCommandId()) =>
-      tauriBridge.conflictInboxDismiss(targetCommandId, commandId),
+    list: () => runLibraryCommand(() => commands.conflictInboxList()),
+    dismiss: async (
+      targetCommandId: UUID,
+      commandId: UUID = createCommandId()
+    ) => {
+      await runLibraryCommand(() =>
+        commands.conflictInboxDismiss(commandId, targetCommandId)
+      )
+    },
   },
 }

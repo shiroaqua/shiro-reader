@@ -1,4 +1,4 @@
-import { READER_ERROR_CODES } from "@shiro/ui-shared/api/reader-bridge"
+import { READER_ERROR_CODES } from "@shiro/ui-shared/api/error-codes"
 import type {
   BookFormat,
   ReaderDocumentInstance,

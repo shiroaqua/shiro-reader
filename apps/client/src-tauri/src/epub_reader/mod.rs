@@ -17,8 +17,9 @@ pub const OFFLOAD_COMPRESSED_THRESHOLD: u64 = 64 * 1024;
 pub const OFFLOAD_UNCOMPRESSED_THRESHOLD: u64 = 256 * 1024;
 
 /// Strongly-typed opaque identifier for an opened EPUB reader session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(transparent)]
+#[specta(transparent)]
 pub struct EpubSessionId(Uuid);
 
 impl EpubSessionId {
@@ -39,7 +40,7 @@ impl fmt::Display for EpubSessionId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenEpubResponseDto {
     pub session_id: EpubSessionId,

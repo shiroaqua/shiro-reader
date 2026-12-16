@@ -9,11 +9,16 @@ import {
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { X } from "lucide-react"
 import {
-  readerBridge,
-  type ReaderWindowSnapshot,
-  type ReaderWindowTabDto,
-  type TabDropPreviewEvent,
-} from "@shiro/ui-shared/api/reader-bridge"
+  commands,
+  events,
+  type ReaderTabRecord_Serialize,
+  type ReaderWindowSnapshotDto_Serialize,
+  type TabDropPreviewEventDto_Serialize,
+} from "@shiro/ui-shared/api/bindings"
+
+type ReaderWindowSnapshot = ReaderWindowSnapshotDto_Serialize
+type ReaderWindowTabDto = ReaderTabRecord_Serialize
+type TabDropPreviewEvent = TabDropPreviewEventDto_Serialize
 import { ApiErrorAlerts } from "@shiro/ui-shared/components/api-error-alerts"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import {
@@ -269,8 +274,6 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
 
   const flushBookCloseForTab = useCallback(
     async (tab: ReaderWindowTabDto): Promise<void> => {
-      const flushFn = readerBridge.readerFlushBookClose
-      if (!flushFn) return
       const reloc =
         pendingStateSyncMapRef.current.get(tab.tabId) ??
         relocationByTabRef.current[tab.tabId] ??
@@ -310,7 +313,7 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
         monotonicMs: nextMonotonicMs(lastTelemetryMsRef),
         payload,
       }
-      await flushFn(tab.bookId, tail).catch(() => {})
+      await commands.readerFlushBookClose(tab.bookId, tail).catch(() => {})
     },
     []
   )
@@ -330,7 +333,7 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
       fallbackSessionsRef.current.delete(tabId)
       highlightColorMemory.clearTab(tabId)
       try {
-        const next = await readerBridge.readerCloseTab(windowId, tabId)
+        const next = await commands.readerCloseTab(windowId, tabId)
         applyWindowSnapshot(next)
       } catch {
         // Ignore error if tab/window already closed.
@@ -352,13 +355,16 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
           syncTimerRef.current = null
         }
         if (!pending) return
-        await readerBridge
-          .readerUpdateTabState({
+        await commands
+          .readerUpdateTabState(
             windowId,
-            tabId: onlyTabId,
-            currentLocator: pending.locator,
-            fraction: pending.fraction,
-          })
+            onlyTabId,
+            null,
+            pending.locator,
+            pending.fraction,
+            null,
+            null
+          )
           .catch(() => {})
         return
       }
@@ -372,13 +378,16 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
       pendingStateSyncMapRef.current.clear()
       await Promise.all(
         entries.map(([tabId, reloc]) =>
-          readerBridge
-            .readerUpdateTabState({
+          commands
+            .readerUpdateTabState(
               windowId,
               tabId,
-              currentLocator: reloc.locator,
-              fraction: reloc.fraction,
-            })
+              null,
+              reloc.locator,
+              reloc.fraction,
+              null,
+              null
+            )
             .catch(() => {})
         )
       )
@@ -393,21 +402,39 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
 
     const load = async () => {
       try {
-        unlistenWindow = await readerBridge.listenReaderWindowState((next) => {
-          if (active && next.windowId === windowId) {
-            applyWindowSnapshot(next)
-          }
-        })
-        unlistenPreview = await readerBridge.listenReaderTabDropPreview(
-          (preview) => {
-            if (active && preview.windowId === windowId) {
-              setDropPreview(
-                preview.insertIndex === null ? null : preview
-              )
+        try {
+          unlistenWindow = await events.shiroReaderWindowState.listen(
+            ({ payload: next }) => {
+              if (active && next.windowId === windowId) {
+                applyWindowSnapshot(next)
+              }
             }
+          )
+          if (!active) {
+            unlistenWindow()
+            return
           }
-        )
-        const initial = await readerBridge.readerGetWindowSnapshot(windowId)
+        } catch {
+          // Continue loading initial snapshot even if window-state listener fails.
+        }
+        try {
+          unlistenPreview = await events.shiroReaderTabDropPreview.listen(
+            ({ payload: preview }) => {
+              if (active && preview.windowId === windowId) {
+                setDropPreview(
+                  preview.insertIndex === null ? null : preview
+                )
+              }
+            }
+          )
+          if (!active) {
+            unlistenPreview()
+            return
+          }
+        } catch {
+          // Continue loading initial snapshot even if drop-preview listener fails.
+        }
+        const initial = await commands.readerGetWindowSnapshot(windowId)
         if (active) {
           applyWindowSnapshot(initial)
         }
@@ -441,7 +468,8 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
     let unlistenEviction: (() => void) | undefined
     void (async () => {
       try {
-        const unlisten = await readerBridge.listenBookEviction?.((notice) => {
+        const unlisten = await events.shiroBookEviction.listen(
+          ({ payload: notice }) => {
           if (!active) return
           const evictedIds = new Set(notice.book_ids)
           if (evictedIds.size === 0) return
@@ -478,17 +506,17 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
   useEffect(() => {
     if (!activeTabId || !activeBookId) return
     let cancelled = false
-    void readerBridge
-      .readerGetLocalResume?.(activeBookId)
-      ?.then((resume) => {
+    void commands
+      .readerGetLocalResume(activeBookId)
+      .then((resume) => {
         if (!cancelled && resume) {
           setLocalResumeByTab((prev) => ({ ...prev, [activeTabId]: resume }))
         }
       })
       .catch(() => {})
-    void readerBridge
-      .readerQueryCrossDeviceProgress?.(activeBookId)
-      ?.then((prompt) => {
+    void commands
+      .readerQueryCrossDeviceProgress(activeBookId)
+      .then((prompt) => {
         if (!cancelled) {
           setQueriedCrossDeviceByBook((prev) => ({ ...prev, [activeBookId]: prompt }))
         }
@@ -616,7 +644,7 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
 
   const handleReportMetrics = useCallback(
     (heightPx: number, dragWidthPx: number) => {
-      void readerBridge
+      void commands
         .readerReportTabStripMetrics(windowId, heightPx, dragWidthPx)
         .catch(() => {})
     },
@@ -769,7 +797,7 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
                   await flushBookCloseForTab(activeTab)
                 }
                 await flushPendingTabSync()
-                const next = await readerBridge.readerActivateTab(
+                const next = await commands.readerActivateTab(
                   windowId,
                   tabId
                 )
@@ -777,7 +805,7 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
               })().catch(() => {})
             }}
             onReorderTabs={(tabIds) => {
-              void readerBridge
+              void commands
                 .readerReorderTabs(windowId, tabIds)
                 .then(applyWindowSnapshot)
                 .catch(() => {})
@@ -792,33 +820,34 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
             onMoveTabToWindow={(tabId, targetWindowId) => {
               void (async () => {
                 await flushPendingTabSync(tabId)
-                await readerBridge.readerMoveTabToWindow(
+                await commands.readerMoveTabToWindow(
                   windowId,
                   tabId,
-                  targetWindowId
+                  targetWindowId,
+                  null
                 )
               })().catch(() => {})
             }}
             onTearOffTab={(tabId) => {
               void (async () => {
                 await flushPendingTabSync(tabId)
-                await readerBridge.readerTearOffTab(windowId, tabId)
+                await commands.readerTearOffTab(windowId, tabId, null, null)
               })().catch(() => {})
             }}
             onDragStart={(wid, tabId) => {
-              void readerBridge.readerDragStart(wid, tabId).catch(() => {})
+              void commands.readerDragStart(wid, tabId).catch(() => {})
             }}
             onDragOver={(wid, cx, cy) => {
-              void readerBridge.readerDragOver(wid, cx, cy).catch(() => {})
+              void commands.readerDragOver(wid, cx, cy).catch(() => {})
             }}
             onDragCommit={(wid, cx, cy) => {
               void (async () => {
                 await flushPendingTabSync()
-                await readerBridge.readerDragCommit(wid, cx, cy)
+                await commands.readerDragCommit(wid, cx, cy)
               })().catch(() => {})
             }}
             onDragCancel={(wid) => {
-              void readerBridge.readerDragCancel(wid).catch(() => {})
+              void commands.readerDragCancel(wid).catch(() => {})
             }}
             onReportMetrics={handleReportMetrics}
             onToggleToc={() => setTocOpen((v) => !v)}
@@ -975,12 +1004,16 @@ export function DesktopReaderChrome({ windowId }: DesktopReaderChromeProps) {
                 )
               }
               onSessionChange={(sid) => {
-                void readerBridge
-                  .readerUpdateTabState({
+                void commands
+                  .readerUpdateTabState(
                     windowId,
-                    tabId: activeTab.tabId,
-                    sessionId: sid,
-                  })
+                    activeTab.tabId,
+                    sid,
+                    null,
+                    null,
+                    null,
+                    null
+                  )
                   .catch(() => {})
               }}
               onRelocate={(reloc) => {

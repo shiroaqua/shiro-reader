@@ -1,8 +1,12 @@
 import { useEffect, useRef, useSyncExternalStore } from "react"
 import {
-  tauriBridge,
-  type ImportPanelSnapshot,
-} from "@shiro/ui-shared/api/tauri-bridge"
+  commands,
+  events,
+  type ImportPanelSnapshotDto_Serialize,
+} from "@shiro/ui-shared/api/bindings"
+import { reportUnknownIpcError } from "@shiro/ui-shared/api/ipc-error"
+
+type ImportPanelSnapshot = ImportPanelSnapshotDto_Serialize
 
 export const INITIAL_IMPORT_SNAPSHOT: ImportPanelSnapshot = {
   revision: 0,
@@ -116,10 +120,10 @@ export async function pickAndEnqueueBooks(): Promise<void> {
   if (state.pickerOpening) return
   updateView({ pickerOpening: true })
   try {
-    const next = await tauriBridge.importPickAndEnqueue()
+    const next = await commands.importPickAndEnqueue()
     applyImportSnapshot(next)
-  } catch {
-    // Rust host emits localized shiro://error notification.
+  } catch (error) {
+    reportUnknownIpcError(error)
   } finally {
     updateView({ pickerOpening: false })
   }
@@ -128,79 +132,79 @@ export async function pickAndEnqueueBooks(): Promise<void> {
 export async function enqueueImportPaths(paths: string[]): Promise<void> {
   if (paths.length === 0) return
   try {
-    const next = await tauriBridge.importEnqueuePaths(paths)
+    const next = await commands.importEnqueuePaths(paths)
     applyImportSnapshot(next)
-  } catch {
-    // Rust host emits localized shiro://error notification.
+  } catch (error) {
+    reportUnknownIpcError(error)
   }
 }
 
 export async function retryImportTask(taskId: number): Promise<void> {
   try {
-    const next = await tauriBridge.importRetryTask(taskId)
+    const next = await commands.importRetryTask(taskId)
     applyImportSnapshot(next)
-  } catch {
-    // Rust host emits localized shiro://error notification.
+  } catch (error) {
+    reportUnknownIpcError(error)
   }
 }
 
 export async function cancelImportTask(taskId: number): Promise<void> {
   try {
-    const next = await tauriBridge.importCancelTask(taskId)
+    const next = await commands.importCancelTask(taskId)
     applyImportSnapshot(next)
-  } catch {
-    // Rust host emits localized shiro://error notification.
+  } catch (error) {
+    reportUnknownIpcError(error)
   }
 }
 
 export async function cancelAllImports(): Promise<void> {
   try {
-    const next = await tauriBridge.importCancelAll()
+    const next = await commands.importCancelAll()
     applyImportSnapshot(next)
-  } catch {
-    // Rust host emits localized shiro://error notification.
+  } catch (error) {
+    reportUnknownIpcError(error)
   }
 }
 
 export async function dismissImportTask(taskId: number): Promise<void> {
   try {
-    const next = await tauriBridge.importDismissTask(taskId)
+    const next = await commands.importDismissTask(taskId)
     applyImportSnapshot(next)
-  } catch {
-    // Rust host emits localized shiro://error notification.
+  } catch (error) {
+    reportUnknownIpcError(error)
   }
 }
 
 export async function dismissImportErrors(): Promise<void> {
   try {
-    const next = await tauriBridge.importDismissErrors()
+    const next = await commands.importDismissErrors()
     applyImportSnapshot(next)
-  } catch {
-    // Rust host emits localized shiro://error notification.
+  } catch (error) {
+    reportUnknownIpcError(error)
   }
 }
 
 export async function clearCompletedImports(): Promise<void> {
   try {
-    const next = await tauriBridge.importClearCompleted()
+    const next = await commands.importClearCompleted()
     applyImportSnapshot(next)
-  } catch {
-    // Rust host emits localized shiro://error notification.
+  } catch (error) {
+    reportUnknownIpcError(error)
   }
 }
 
 export async function setImportConcurrency(concurrency: number): Promise<void> {
   const clamped = Math.min(16, Math.max(1, Math.floor(concurrency)))
   try {
-    const next = await tauriBridge.importSetConcurrency(clamped)
+    const next = await commands.importSetConcurrency(clamped)
     applyImportSnapshot(next)
-  } catch {
-    // Rust host emits localized shiro://error notification.
+  } catch (error) {
+    reportUnknownIpcError(error)
   }
 }
 
 /**
- * Subscribes to `tauriBridge.listenImportState` and hydrates initial local
+ * Subscribes to `events.shiroImportState` and hydrates initial local
  * import panel state while local importing is active.
  */
 export function useImportPanelState(enabled: boolean) {
@@ -225,13 +229,15 @@ export function useImportPanelState(enabled: boolean) {
 
     const init = async () => {
       try {
-        const stop = await tauriBridge.listenImportState(handleSnapshot)
+        const stop = await events.shiroImportState.listen((event) =>
+          handleSnapshot(event.payload)
+        )
         if (!active) {
           stop()
           return
         }
         unlisten = stop
-        const initial = await tauriBridge.importGetState()
+        const initial = await commands.importGetState()
         if (!active) return
         handleSnapshot(initial)
       } catch {

@@ -1,7 +1,7 @@
 import { createElement, useState } from "react"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
+import { installFakeReader } from "../../../support/fake-reader"
 import { SelectionToolbar } from "@shiro/ui-shared/features/reader/components/selection-toolbar"
 import type { EngineCapabilities } from "@shiro/ui-shared/features/reader/contracts/engine"
 import type {
@@ -17,7 +17,6 @@ import {
 import { highlightActionPlugin } from "@shiro/ui-shared/features/reader/selection/plugins/highlight-actions"
 import { SelectionObserver } from "@shiro/ui-shared/features/reader/selection/selection-observer"
 import { resetRegionStoreForTest } from "@shiro/ui-shared/region"
-import { createMockReaderBridge } from "../../../support/fake-reader"
 
 const UUID_V7_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -105,7 +104,7 @@ function createSelectionTestDoc(text: string): {
 describe("SelectionObserver, SelectionToolbar, and copyActionPlugin", () => {
   beforeEach(() => {
     resetRegionStoreForTest()
-    setReaderBridgeForTest(createMockReaderBridge())
+    installFakeReader()
   })
 
   it("ignores collapsed carets, hides while dragging, renders Copy on release, preserves selection on mousedown, and copies text", async () => {
@@ -585,12 +584,11 @@ describe("SelectionObserver, SelectionToolbar, and copyActionPlugin", () => {
   })
 
   it("passes distinct UUIDv7 commandIds independent of spanId for highlight add, color/style restyle, and remove with void return convergence", async () => {
-    const mockBridge = createMockReaderBridge()
-    setReaderBridgeForTest(mockBridge)
+    const reader = installFakeReader()
 
-    const addSpy = vi.spyOn(mockBridge, "bookHighlightAdd")
-    const restyleSpy = vi.spyOn(mockBridge, "bookHighlightRestyle")
-    const removeSpy = vi.spyOn(mockBridge, "bookHighlightRemove")
+    const addSpy = vi.spyOn(reader, "bookHighlightAdd")
+    const restyleSpy = vi.spyOn(reader, "bookHighlightRestyle")
+    const removeSpy = vi.spyOn(reader, "bookHighlightRemove")
     const clearNativeSelection = vi.fn()
 
     const registry = new SelectionActionRegistry([copyActionPlugin, highlightActionPlugin])
@@ -684,7 +682,7 @@ describe("SelectionObserver, SelectionToolbar, and copyActionPlugin", () => {
         addInput.id, addCommandId, colorCommandId, styleCommandId, removeCommandId, pluginInput.id, pluginCommandId,
       ]).size
     ).toBe(7)
-    expect(mockBridge.getRecordedAnnotationCommands()).toEqual([
+    expect(reader.getRecordedAnnotationCommands()).toEqual([
       { command: "book_highlight_add", commandId: addCommandId },
       { command: "book_highlight_restyle", commandId: colorCommandId },
       { command: "book_highlight_restyle", commandId: styleCommandId },

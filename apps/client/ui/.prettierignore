@@ -4,3 +4,4 @@ coverage/
 .pnpm-store/
 pnpm-lock.yaml
 yarn.lock
+packages/shared/src/api/bindings.ts

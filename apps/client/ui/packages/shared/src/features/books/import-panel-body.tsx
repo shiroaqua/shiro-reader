@@ -1,6 +1,8 @@
 import { useId, useState } from "react"
 import { Ban, ChevronDown, Inbox, ListX, Settings, Trash2, X } from "lucide-react"
-import type { ImportPanelSnapshot } from "@shiro/ui-shared/api/tauri-bridge"
+import type {
+  ImportPanelSnapshotDto_Serialize as ImportPanelSnapshot,
+} from "@shiro/ui-shared/api/bindings"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Input } from "@shiro/ui-shared/components/ui/input"
 import { Label } from "@shiro/ui-shared/components/ui/label"

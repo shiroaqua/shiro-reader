@@ -9,7 +9,7 @@ import type {
   FoliateRendererElement,
   View as FoliateView,
 } from "foliate-js/view.js"
-import { readerBridge, type ReaderBridge } from "@shiro/ui-shared/api/reader-bridge"
+import { commands } from "@shiro/ui-shared/api/bindings"
 import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
 import { bookAnnotationStore } from "../../annotations/book-annotation-store"
 import { isSameRelocationPosition } from "../../annotations/locators"
@@ -96,7 +96,6 @@ export interface FoliateModules {
 }
 
 export interface FoliateEpubEngineDeps {
-  readonly bridge?: ReaderBridge | undefined
   readonly resolver?: CanonicalCfiResolver | undefined
   readonly loadModules?: (() => Promise<FoliateModules>) | undefined
   readonly createView?: ((ViewCtor: typeof FoliateView) => FoliateView) | undefined
@@ -755,7 +754,6 @@ function hydrateBackendExternalTocUrls(
 
 export class FoliateEpubEngine implements ReaderEngineAdapter {
   readonly format = "EPUB" as const
-  private readonly bridge: ReaderBridge
   private readonly resolver: CanonicalCfiResolver
   private readonly loadModules: () => Promise<FoliateModules>
   private readonly createView: (ViewCtor: typeof FoliateView) => FoliateView
@@ -765,7 +763,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
   private readonly now: (() => number) | undefined
 
   constructor(deps: FoliateEpubEngineDeps = {}) {
-    this.bridge = deps.bridge ?? readerBridge
     this.resolver = deps.resolver ?? canonicalCfiResolver
     this.loadModules = deps.loadModules ?? loadDefaultFoliateModules
     this.createView = deps.createView ?? defaultCreateView
@@ -867,7 +864,6 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         bookId: params.bookId,
         reattachSessionId: params.reattachSessionId,
         manageSessionLifecycleInFrontend,
-        bridge: this.bridge,
         signal: lifecycleController.signal,
         onSessionChange: (nextSessionId) => {
           if (abortSignal?.aborted || destroyed) return
@@ -879,7 +875,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
       const navigationPromise =
         params.preloadedNavigation !== null
           ? Promise.resolve(params.preloadedNavigation)
-          : this.bridge.bookNavigation(params.bookId).catch(() => null)
+          : commands.bookNavigation(params.bookId).catch(() => null)
 
       const [modules, openedLoader, backendNav] = await Promise.all([
         this.loadModules(),
@@ -1008,8 +1004,7 @@ export class FoliateEpubEngine implements ReaderEngineAdapter {
         try {
           const buffer = await loadSharedCustomFontBuffer(
             face.fontId,
-            face.url,
-            this.bridge
+            face.url
           )
           if (
             destroyed ||

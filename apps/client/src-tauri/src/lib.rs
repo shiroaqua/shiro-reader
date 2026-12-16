@@ -1,3 +1,4 @@
+pub mod bindings;
 mod commands;
 pub mod config;
 pub mod cover;
@@ -29,10 +30,12 @@ use std::{
 };
 
 use shiro_error_catalog::{AppLocale, ErrorCode, ErrorEventPayload};
-use tauri::{AppHandle, Emitter, Manager, RunEvent};
+use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_dialog::FilePath;
+use tauri_specta::Event as _;
 
 use crate::{
+    bindings::ShiroErrorEvent,
     config::{ClientLogLevel, ConfigStore, PlatformCapabilities},
     dto::{BootstrapStateDto, ImportPanelSnapshotDto, StartupPhase},
     error_sink::ErrorSink,
@@ -40,27 +43,6 @@ use crate::{
     pdfium::PdfiumHandle,
     runtime::ClientRuntime,
 };
-
-/// Tauri event name carrying Rust-localized client error notifications.
-pub const ERROR_EVENT_NAME: &str = "shiro://error";
-
-/// Tauri event name carrying asynchronous runtime state transitions.
-pub const RUNTIME_STATE_EVENT_NAME: &str = "shiro://runtime-state";
-
-/// Tauri event name carrying concurrent import queue snapshots.
-pub const IMPORT_STATE_EVENT_NAME: &str = "shiro://import-state";
-
-/// Tauri event name carrying local reader settings and custom font manifest updates.
-pub const READER_SETTINGS_EVENT_NAME: &str = "shiro://reader-settings";
-
-/// Tauri event name carrying bounded book eviction notifications.
-pub const BOOK_EVICTION_EVENT_NAME: &str = "shiro://book-eviction";
-
-/// Tauri event name carrying sync connection status snapshots.
-pub const SYNC_STATE_EVENT_NAME: &str = "shiro://sync-state";
-
-/// Tauri event name carrying side-channel client notifications.
-pub const CLIENT_NOTIFICATION_EVENT_NAME: &str = "shiro://client-notification";
 
 pub struct ClientAppState {
     pub runtime: Arc<ClientRuntime>,
@@ -112,11 +94,11 @@ struct TauriErrorSink {
 
 impl ErrorSink for TauriErrorSink {
     fn emit_error(&self, event: &ErrorEventPayload) {
-        let _ = self.app.emit(ERROR_EVENT_NAME, event);
+        let _ = ShiroErrorEvent(event.clone()).emit(&self.app);
     }
 
     fn emit_runtime_state(&self, state: &BootstrapStateDto) {
-        let _ = self.app.emit(RUNTIME_STATE_EVENT_NAME, state);
+        let _ = state.emit(&self.app);
         if state.phase != StartupPhase::Ready
             && let Some(app_state) = self.app.try_state::<ClientAppState>()
         {
@@ -127,7 +109,7 @@ impl ErrorSink for TauriErrorSink {
     }
 
     fn emit_import_state(&self, snapshot: &ImportPanelSnapshotDto) {
-        let _ = self.app.emit(IMPORT_STATE_EVENT_NAME, snapshot);
+        let _ = snapshot.emit(&self.app);
     }
 }
 
@@ -193,6 +175,14 @@ fn init_client_logging(config_dir: &Path, capabilities: &PlatformCapabilities) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let specta_builder = bindings::build_specta_builder();
+
+    #[cfg(all(debug_assertions, desktop))]
+    if let Err(err) = bindings::export_typescript_bindings_to(bindings::default_bindings_path()) {
+        tracing::warn!(error = %err, "failed to export tauri-specta TypeScript bindings");
+    }
+
+    let invoke_handler = specta_builder.invoke_handler();
     let app = match tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -214,7 +204,8 @@ pub fn run() {
                 responder.respond(response);
             });
         })
-        .setup(|app| {
+        .setup(move |app| {
+            specta_builder.mount_events(app)?;
             let handle = app.handle();
 
             // Keep client settings separate from library data on every platform.
@@ -272,10 +263,7 @@ pub fn run() {
                     evict_windows
                         .evict_notice_with_host(&evict_app, &evict_runtime, &notice)
                         .await;
-                    let _ = evict_app.emit(
-                        BOOK_EVICTION_EVENT_NAME,
-                        crate::dto::BookEvictionNoticeDto::from(&notice),
-                    );
+                    let _ = crate::dto::BookEvictionNoticeDto::from(&notice).emit(&evict_app);
                 }
             });
             let notify_app = handle.clone();
@@ -291,108 +279,15 @@ pub fn run() {
                         ref status,
                     ) = event
                     {
-                        let _ = notify_app.emit(SYNC_STATE_EVENT_NAME, status);
+                        let _ = status.emit(&notify_app);
                     }
-                    let _ = notify_app.emit(CLIENT_NOTIFICATION_EVENT_NAME, &event);
+                    let _ = event.emit(&notify_app);
                 }
             });
             app.manage(app_state);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            commands::get_bootstrap_state,
-            commands::reset_corrupted_settings,
-            commands::update_settings,
-            commands::set_app_locale,
-            commands::set_app_theme,
-            commands::pick_library_dir,
-            commands::repair_local_library_root,
-            commands::retry_startup,
-            commands::exit_app,
-            commands::trigger_long_press_haptic,
-            commands::library_session_connect,
-            commands::library_subscribe,
-            commands::library_unsubscribe,
-            commands::book_rename,
-            commands::books_archive,
-            commands::archived_books_restore,
-            commands::archived_books_purge,
-            commands::book_navigation,
-            commands::book_metadata_edit,
-            commands::book_bookmark_add,
-            commands::book_bookmark_label_change,
-            commands::book_bookmark_label_clear,
-            commands::book_bookmark_remove,
-            commands::book_highlight_add,
-            commands::book_highlight_restyle,
-            commands::book_highlight_remove,
-            commands::epub_open,
-            commands::epub_attach_or_open,
-            commands::epub_read_entry,
-            commands::epub_close,
-            commands::reader_get_settings,
-            commands::reader_update_global_settings,
-            commands::reader_set_book_override,
-            commands::reader_reset_book_override,
-            commands::reader_list_system_fonts,
-            commands::reader_pick_and_import_font,
-            commands::reader_delete_custom_font,
-            commands::reader_read_custom_font,
-            commands::reader_open_book,
-            commands::reader_get_window_snapshot,
-            commands::reader_activate_tab,
-            commands::reader_reorder_tabs,
-            commands::reader_close_tab,
-            commands::reader_update_tab_state,
-            commands::reader_report_tab_strip_metrics,
-            commands::reader_move_tab_to_window,
-            commands::reader_tear_off_tab,
-            commands::reader_drag_start,
-            commands::reader_drag_over,
-            commands::reader_drag_commit,
-            commands::reader_drag_cancel,
-            commands::reader_open_external_url,
-            commands::tag_define,
-            commands::tag_rename,
-            commands::tag_recolor,
-            commands::tag_move,
-            commands::tag_undefine,
-            commands::book_tag_bind,
-            commands::book_tag_unbind,
-            commands::group_create,
-            commands::group_rename,
-            commands::group_move,
-            commands::group_dissolve,
-            commands::group_archive,
-            commands::archived_groups_restore,
-            commands::archived_groups_purge,
-            commands::books_move_to_group,
-            commands::merge_books,
-            commands::merge_groups,
-            commands::merge_tags,
-            commands::conflict_inbox_list,
-            commands::conflict_inbox_dismiss,
-            commands::sync_discover_server,
-            commands::sync_login,
-            commands::sync_logout,
-            commands::sync_switch_workspace,
-            commands::sync_trigger_now,
-            commands::sync_get_status,
-            commands::reader_get_local_resume,
-            commands::reader_query_cross_device_progress,
-            commands::reader_record_telemetry,
-            commands::reader_flush_book_close,
-            commands::import_get_state,
-            commands::import_pick_and_enqueue,
-            commands::import_enqueue_paths,
-            commands::import_retry_task,
-            commands::import_cancel_task,
-            commands::import_cancel_all,
-            commands::import_dismiss_task,
-            commands::import_dismiss_errors,
-            commands::import_set_concurrency,
-            commands::import_clear_completed,
-        ])
+        .invoke_handler(invoke_handler)
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 let state = window.app_handle().state::<ClientAppState>();

@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest"
+import { READER_ERROR_CODES } from "@shiro/ui-shared/api/error-codes"
 import {
-  READER_ERROR_CODES,
-  type ReaderBridge,
-} from "@shiro/ui-shared/api/reader-bridge"
-import { createMockReaderBridge } from "../../../support/fake-reader"
-import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
+  CommandError,
+  getCommandErrorCode,
+} from "@shiro/ui-shared/api/ipc-error"
+import { installFakeReader } from "../../../support/fake-reader"
 import type { OpenDocumentParams } from "@shiro/ui-shared/features/reader/contracts/engine"
 import {
   ReaderEngineRegistry,
@@ -34,12 +34,11 @@ function bytesToHex(bytes: Uint8Array): string {
 
 describe("EpubIpcLoader", () => {
   it("loads text and blobs with exact MIME, returns null on missing optional XML without IPC, and computes pure-JS SHA-1", async () => {
-    const mockBridge = createMockReaderBridge()
-    const readSpy = vi.spyOn(mockBridge, "epubReadEntry")
+    const reader = installFakeReader()
+    const readSpy = vi.spyOn(reader, "epubReadEntry")
 
     const loader = await EpubIpcLoader.open({
       bookId: "book-1",
-      bridge: mockBridge,
     })
 
     expect(loader.getSize("./META-INF/container.xml")).toBeGreaterThan(0)
@@ -76,37 +75,34 @@ describe("EpubIpcLoader", () => {
   })
 
   it("converges IPC 3102 missing entry to null", async () => {
-    const baseBridge = createMockReaderBridge()
-    const bridge: ReaderBridge = {
-      ...baseBridge,
-      async epubReadEntry() {
-        throw makeCommandError(
-          READER_ERROR_CODES.ENTRY_NOT_FOUND,
-          "client.reader.entry_not_found"
-        )
-      },
-    }
+    const reader = installFakeReader()
+    vi.spyOn(reader, "epubReadEntry").mockRejectedValue(
+      makeCommandError(
+        READER_ERROR_CODES.ENTRY_NOT_FOUND,
+        "client.reader.entry_not_found"
+      )
+    )
 
-    const loader = await EpubIpcLoader.open({ bookId: "book-1", bridge })
+    const loader = await EpubIpcLoader.open({ bookId: "book-1" })
     await expect(loader.loadBlob("OEBPS/ch1.xhtml")).resolves.toBeNull()
   })
 
   it("performs single-flight reopen on concurrent 3101 session eviction and updates sessionId once", async () => {
-    const baseBridge = createMockReaderBridge()
+    const reader = installFakeReader()
+    const origOpen = reader.epubOpen
     let openCalls = 0
     let activeSession = "sess-initial"
-    const bridge: ReaderBridge = {
-      ...baseBridge,
-      async epubOpen(bookId) {
-        openCalls += 1
-        const res = await baseBridge.epubOpen(bookId)
-        activeSession = `sess-${openCalls}`
-        return {
-          ...res,
-          sessionId: activeSession,
-        }
-      },
-      async epubReadEntry(sessionId, path) {
+    vi.spyOn(reader, "epubOpen").mockImplementation(async (bookId) => {
+      openCalls += 1
+      const res = await origOpen(bookId)
+      activeSession = `sess-${openCalls}`
+      return {
+        ...res,
+        sessionId: activeSession,
+      }
+    })
+    vi.spyOn(reader, "epubReadEntry").mockImplementation(
+      async (sessionId, path) => {
         if (sessionId === "sess-1") {
           throw makeCommandError(
             READER_ERROR_CODES.SESSION_NOT_FOUND,
@@ -114,13 +110,12 @@ describe("EpubIpcLoader", () => {
           )
         }
         return new TextEncoder().encode(`content:${sessionId}:${path}`).buffer
-      },
-    }
+      }
+    )
 
     const onSessionChange = vi.fn()
     const loader = await EpubIpcLoader.open({
       bookId: "book-1",
-      bridge,
       onSessionChange,
     })
     expect(openCalls).toBe(1)
@@ -141,47 +136,44 @@ describe("EpubIpcLoader", () => {
   })
 
   it("does not loop when 3101 persists after reopen and never reopens after dispose", async () => {
-    const baseBridge = createMockReaderBridge()
+    const reader = installFakeReader()
+    const origOpen = reader.epubOpen
     let openCalls = 0
     let rejectWith3101 = false
     const gate = { resolve: undefined as (() => void) | undefined }
 
-    const bridge: ReaderBridge = {
-      ...baseBridge,
-      async epubOpen(bookId) {
-        openCalls += 1
-        return baseBridge.epubOpen(bookId)
-      },
-      async epubReadEntry() {
-        if (rejectWith3101) {
-          throw makeCommandError(
-            READER_ERROR_CODES.SESSION_NOT_FOUND,
-            "client.reader.session_not_found"
-          )
-        }
-        await new Promise<void>((resolve) => {
-          gate.resolve = resolve
-        })
+    vi.spyOn(reader, "epubOpen").mockImplementation(async (bookId) => {
+      openCalls += 1
+      return origOpen(bookId)
+    })
+    vi.spyOn(reader, "epubReadEntry").mockImplementation(async () => {
+      if (rejectWith3101) {
         throw makeCommandError(
           READER_ERROR_CODES.SESSION_NOT_FOUND,
           "client.reader.session_not_found"
         )
-      },
-    }
+      }
+      await new Promise<void>((resolve) => {
+        gate.resolve = resolve
+      })
+      throw makeCommandError(
+        READER_ERROR_CODES.SESSION_NOT_FOUND,
+        "client.reader.session_not_found"
+      )
+    })
 
     // 1. Persistent 3101 after single reopen throws without looping.
     rejectWith3101 = true
-    const loader1 = await EpubIpcLoader.open({ bookId: "book-1", bridge })
+    const loader1 = await EpubIpcLoader.open({ bookId: "book-1" })
     await expect(loader1.loadText("OEBPS/ch1.xhtml")).rejects.toSatisfy(
       (err: unknown) =>
-        err instanceof CommandError &&
-        err.payload.code === READER_ERROR_CODES.SESSION_NOT_FOUND
+        getCommandErrorCode(err) === READER_ERROR_CODES.SESSION_NOT_FOUND
     )
     expect(openCalls).toBe(2)
 
     // 2. Disposed mid-flight prevents zombie reopen.
     rejectWith3101 = false
-    const loader2 = await EpubIpcLoader.open({ bookId: "book-2", bridge })
+    const loader2 = await EpubIpcLoader.open({ bookId: "book-2" })
     const opensBeforeFlight = openCalls
     const inFlight = loader2.loadText("OEBPS/ch1.xhtml")
     await Promise.resolve()
@@ -189,22 +181,20 @@ describe("EpubIpcLoader", () => {
     gate.resolve?.()
     await expect(inFlight).rejects.toSatisfy(
       (err: unknown) =>
-        err instanceof CommandError &&
-        err.payload.code === READER_ERROR_CODES.SESSION_NOT_FOUND
+        getCommandErrorCode(err) === READER_ERROR_CODES.SESSION_NOT_FOUND
     )
     expect(openCalls).toBe(opensBeforeFlight)
   })
 
   it("supports reattachSessionId and single-owner close lifecycle", async () => {
-    const baseBridge = createMockReaderBridge()
-    const attachSpy = vi.spyOn(baseBridge, "epubAttachOrOpen")
-    const closeSpy = vi.spyOn(baseBridge, "epubClose")
+    const reader = installFakeReader()
+    const attachSpy = vi.spyOn(reader, "epubAttachOrOpen")
+    const closeSpy = vi.spyOn(reader, "epubClose")
 
     const loader = await EpubIpcLoader.open({
       bookId: "book-1",
       reattachSessionId: "existing-sess",
       manageSessionLifecycleInFrontend: false,
-      bridge: baseBridge,
     })
     expect(attachSpy).toHaveBeenCalledWith("book-1", "existing-sess")
     await loader.close(false)
@@ -212,14 +202,12 @@ describe("EpubIpcLoader", () => {
 
     const localLoader = await EpubIpcLoader.open({
       bookId: "book-1",
-      bridge: baseBridge,
     })
     await localLoader.close(true)
     expect(closeSpy).not.toHaveBeenCalled()
 
     const closingLoader = await EpubIpcLoader.open({
       bookId: "book-1",
-      bridge: baseBridge,
     })
     await closingLoader.close(false)
     await closingLoader.close(false)
@@ -227,41 +215,36 @@ describe("EpubIpcLoader", () => {
   })
 
   it("closes freshly reopened session when disposed mid-reopen even with desktop coordinator ownership", async () => {
-    const baseBridge = createMockReaderBridge()
-    let resolveReopen!: (res: Awaited<ReturnType<typeof baseBridge.epubOpen>>) => void
-    const closeSpy = vi.fn(async () => {})
+    const reader = installFakeReader()
+    let resolveReopen!: (res: Awaited<ReturnType<typeof reader.epubOpen>>) => void
     let openCount = 0
-    const bridge = {
-      ...baseBridge,
-      epubOpen: async (bookId: string) => {
-        openCount += 1
-        if (openCount === 1) {
-          return {
-            sessionId: "sess-initial",
-            bookId,
-            fileSize: 512,
-            entries: { "OEBPS/ch1.xhtml": 10 },
-          }
+    vi.spyOn(reader, "epubOpen").mockImplementation(async (bookId: string) => {
+      openCount += 1
+      if (openCount === 1) {
+        return {
+          sessionId: "sess-initial",
+          bookId,
+          fileSize: 512,
+          entries: { "OEBPS/ch1.xhtml": 10 },
         }
-        return await new Promise<Awaited<ReturnType<typeof baseBridge.epubOpen>>>(
-          (resolve) => {
-            resolveReopen = resolve
-          }
-        )
-      },
-      epubReadEntry: async () => {
-        throw makeCommandError(
-          READER_ERROR_CODES.SESSION_NOT_FOUND,
-          "client.reader.session_not_found"
-        )
-      },
-      epubClose: closeSpy,
-    }
+      }
+      return await new Promise<Awaited<ReturnType<typeof reader.epubOpen>>>(
+        (resolve) => {
+          resolveReopen = resolve
+        }
+      )
+    })
+    vi.spyOn(reader, "epubReadEntry").mockImplementation(async () => {
+      throw makeCommandError(
+        READER_ERROR_CODES.SESSION_NOT_FOUND,
+        "client.reader.session_not_found"
+      )
+    })
+    const closeSpy = vi.spyOn(reader, "epubClose").mockResolvedValue(undefined)
 
     const loader = await EpubIpcLoader.open({
       bookId: "book-1",
       manageSessionLifecycleInFrontend: false,
-      bridge,
     })
     const pendingRead = loader.loadText("OEBPS/ch1.xhtml")
     await Promise.resolve()

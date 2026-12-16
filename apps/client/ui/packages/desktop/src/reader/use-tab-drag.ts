@@ -7,7 +7,9 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react"
-import type { ReaderWindowTabDto } from "@shiro/ui-shared/api/reader-bridge"
+import type {
+  ReaderTabRecord_Serialize as ReaderWindowTabDto,
+} from "@shiro/ui-shared/api/bindings"
 
 export const TAB_DRAG_THRESHOLD_PX = 6
 export const TAB_STRIP_TOLERANCE_PX = 36

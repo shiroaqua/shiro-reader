@@ -471,7 +471,6 @@ export function SelectionToolbar({
               quote: q.selection.text,
               appearance: targetAppearance,
             },
-            undefined,
             commandId
           )
           q.committed = resolveLiveCommitted(q, created)
@@ -503,7 +502,6 @@ export function SelectionToolbar({
           await bookAnnotationStore.removeHighlight(
             q.selection.bookId,
             toDelete.id,
-            undefined,
             commandId
           )
           q.committed = null
@@ -536,7 +534,6 @@ export function SelectionToolbar({
             q.selection.bookId,
             current.id,
             nextAppearance,
-            undefined,
             commandId
           )
           const resolved = resolveLiveCommitted(

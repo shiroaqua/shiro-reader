@@ -21,7 +21,7 @@ use crate::reader_config::{
 
 pub const MAX_CUSTOM_FONT_BYTES: u64 = 64 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemFontFamilyDto {
     pub family: String,

@@ -1,4 +1,4 @@
-import { getCustomFontProtocolUrl } from "@shiro/ui-shared/api/reader-bridge"
+import { getCustomFontProtocolUrl } from "@shiro/ui-shared/api/ipc-helpers"
 import type {
   CompiledFontFace,
   CompiledReaderStyle,

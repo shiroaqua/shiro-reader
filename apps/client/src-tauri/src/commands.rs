@@ -4,9 +4,10 @@ use shiro_domain::{BookId, BookmarkId, CommandId, GroupId, SpanId, TagId};
 use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorCode};
 #[cfg(target_os = "android")]
 use tauri::Manager;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use tauri_plugin_fs::{FsExt, OpenOptions};
+use tauri_specta::Event as _;
 use tokio::io::AsyncRead;
 use uuid::Uuid;
 
@@ -85,7 +86,7 @@ pub(crate) trait CommandEventHost: ReaderWindowHost {
 
 impl CommandEventHost for AppHandle {
     fn emit_reader_settings(&self, snapshot: &ReaderSettingsSnapshotDto) {
-        let _ = self.emit(crate::READER_SETTINGS_EVENT_NAME, snapshot);
+        let _ = snapshot.emit(self);
     }
 }
 
@@ -668,7 +669,7 @@ pub async fn epub_close(
 // -----------------------------------------------------------------------------
 
 fn emit_reader_settings_snapshot(app: &AppHandle, snapshot: &ReaderSettingsSnapshotDto) {
-    let _ = app.emit(crate::READER_SETTINGS_EVENT_NAME, snapshot);
+    let _ = snapshot.emit(app);
 }
 
 #[tauri::command]

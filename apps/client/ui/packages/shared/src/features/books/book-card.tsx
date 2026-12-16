@@ -10,7 +10,7 @@ import {
   Trash2,
 } from "lucide-react"
 import { library } from "@shiro/ui-shared/api/library"
-import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
+import { getCommandErrorPayload } from "@shiro/ui-shared/api/ipc-error"
 import { ActionSheet } from "@shiro/ui-shared/components/action-sheet"
 import {
   ContextMenu,
@@ -112,10 +112,7 @@ export function BookCard({
   }
 
   const handleMutationError = (error: unknown) => {
-    if (
-      error instanceof CommandError &&
-      error.payload.key === "library.book.not_found"
-    ) {
+    if (getCommandErrorPayload(error)?.key === "library.book.not_found") {
       cancelRenaming()
       onBooksArchived?.([book.id])
     }

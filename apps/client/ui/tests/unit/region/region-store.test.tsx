@@ -1,15 +1,12 @@
 import { StrictMode, useState } from "react"
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
+import { commands, events } from "@shiro/ui-shared/api/bindings"
+import { HIGHLIGHT_ERROR_CODES } from "@shiro/ui-shared/api/error-codes"
 import {
-  HIGHLIGHT_ERROR_CODES,
-  setReaderBridgeForTest,
-} from "@shiro/ui-shared/api/reader-bridge"
-import {
-  CommandError,
-  listenRustErrors,
-  tauriBridge,
-} from "@shiro/ui-shared/api/tauri-bridge"
+  getCommandErrorCode,
+  isCommandErrorPayload,
+} from "@shiro/ui-shared/api/ipc-error"
 import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import type {
   ArchivedItem,
@@ -44,7 +41,7 @@ import {
   buildTagNode,
 } from "../../support/builders"
 import { FakeLibrary } from "../../support/fake-library"
-import { createMockReaderBridge } from "../../support/fake-reader"
+import { installFakeReader } from "../../support/fake-reader"
 import { tauriTestHost } from "../../support/mock-tauri"
 
 describe("RegionStore and useLibraryRegion", () => {
@@ -385,8 +382,8 @@ describe("RegionStore and useLibraryRegion", () => {
     tauriTestHost.attachLibrary(fakeLibrary)
 
     const rustErrors: number[] = []
-    const unlistenErr = await listenRustErrors((err) => {
-      rustErrors.push(err.code)
+    const unlistenErr = await events.shiroError.listen((event) => {
+      rustErrors.push(event.payload.code)
     })
 
     let bookshelfSnap: Book[] | undefined
@@ -444,32 +441,32 @@ describe("RegionStore and useLibraryRegion", () => {
     expect(bookshelfSnap?.[0]).toBe(originalLocalBookRef)
 
     // Archiving b-second moves it to archived_items; restoring returns it to bookshelf
-    await tauriBridge.booksArchive(["b-second"], createCommandId())
+    await commands.booksArchive(createCommandId(), ["b-second"])
     expect(bookshelfSnap?.map((b) => b.id)).toEqual(["b-local"])
     expect(archiveSnap?.find((b) => b.id === "b-second")).toMatchObject({
       kind: "book",
       id: "b-second",
     })
-    await tauriBridge.archivedBooksRestore(["b-second"], createCommandId())
+    await commands.archivedBooksRestore(createCommandId(), ["b-second"])
     expect(bookshelfSnap?.map((b) => b.id)).toEqual(["b-local", "b-second"])
     expect(archiveSnap?.some((b) => b.id === "b-second")).toBe(false)
 
     // Unbinding last tag on b-local removes b-local from bookshelf_tag_index and refreshes book_detail
-    await tauriBridge.bookTagUnbind("b-local", "t-root", createCommandId())
+    await commands.bookTagUnbind(createCommandId(), "b-local", "t-root")
     expect(tagIndexSnap).toEqual([])
     expect(detailSnap?.tags).toEqual([])
 
     // Archiving b-local pushes null to book_detail("b-local") and moves book to archived_items
-    await tauriBridge.booksArchive(["b-local"], createCommandId())
+    await commands.booksArchive(createCommandId(), ["b-local"])
     expect(detailSnap).toBeNull()
     expect(bookshelfSnap?.map((b) => b.id)).toEqual(["b-second"])
     expect(archiveSnap?.map((b) => b.id)).toEqual(["b-arch", "b-local"])
 
     // Restore batch: restores valid item and emits shiro://error for missing item without aborting
-    await tauriBridge.archivedBooksRestore(
-      ["missing-id", "b-arch"],
-      createCommandId()
-    )
+    await commands.archivedBooksRestore(createCommandId(), [
+      "missing-id",
+      "b-arch",
+    ])
     expect(bookshelfSnap?.map((b) => b.id)).toEqual(["b-second", "b-arch"])
     expect(rustErrors).toContain(2006)
 
@@ -481,7 +478,7 @@ describe("RegionStore and useLibraryRegion", () => {
       framesSincePurge.push(frame)
       originalOnMessage(frame)
     }
-    await tauriBridge.archivedBooksPurge(["b-local"], createCommandId())
+    await commands.archivedBooksPurge(createCommandId(), ["b-local"])
     channel.onmessage = originalOnMessage
     expect(archiveSnap).toEqual([])
     const purgeFrame = framesSincePurge.find(
@@ -496,15 +493,13 @@ describe("RegionStore and useLibraryRegion", () => {
     })
 
     // Define tag with caller-supplied UUID updates tag_tree snapshot
-    await tauriBridge.tagDefine(
-      {
-        id: "t-child",
-        name: "Subtopic",
-        parent_id: "t-root",
-        color: "#123456",
-        value_rule: { kind: "flag_only" },
-      },
-      createCommandId()
+    await commands.tagDefine(
+      createCommandId(),
+      "t-child",
+      "Subtopic",
+      "t-root",
+      "#123456",
+      { kind: "flag_only" }
     )
     expect(tagTreeSnap?.[0]?.children.map((c) => c.id)).toEqual(["t-child"])
 
@@ -514,8 +509,7 @@ describe("RegionStore and useLibraryRegion", () => {
 
   it("supports standalone FakeReader Channel snapshots/diffs and retains highlightId on duplicate restyle merge", async () => {
     // Note: NO FakeLibrary attached! Standalone reader test setup:
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
+    installFakeReader()
 
     const epubBmLocator = {
       kind: "epub" as const,
@@ -530,15 +524,13 @@ describe("RegionStore and useLibraryRegion", () => {
       target: { cfi: "epubcfi(/6/2!/4/2,/1:0,/1:5)" },
     }
 
-    await bridge.bookBookmarkAdd(
-      {
-        id: "bm-seed",
-        bookId: "reader-book-1",
-        locator: epubBmLocator,
-        progression: 0.1,
-        label: "Initial",
-      },
-      createCommandId()
+    await commands.bookBookmarkAdd(
+      createCommandId(),
+      "bm-seed",
+      "reader-book-1",
+      epubBmLocator,
+      0.1,
+      "Initial"
     )
 
     const { result: bmRegion } = renderHook(() =>
@@ -557,38 +549,34 @@ describe("RegionStore and useLibraryRegion", () => {
 
     // Update bookmark label -> pushes keyed_diff
     await act(async () => {
-      await bridge.bookBookmarkLabelChange(
+      await commands.bookBookmarkLabelChange(
+        createCommandId(),
         "reader-book-1",
         "bm-seed",
-        "Edited",
-        createCommandId()
+        "Edited"
       )
     })
     expect(bmRegion.current.data?.[0]?.label).toBe("Edited")
 
     // Add two highlights at same locator with different appearances
     await act(async () => {
-      await bridge.bookHighlightAdd(
-        {
-          id: "hl-yellow",
-          bookId: "reader-book-1",
-          locator: epubHlLocator,
-          progression: 0.2,
-          quote: "Tea",
-          appearance: { style: "highlight", color: "#F6C445FF" },
-        },
-        createCommandId()
+      await commands.bookHighlightAdd(
+        createCommandId(),
+        "hl-yellow",
+        "reader-book-1",
+        epubHlLocator,
+        0.2,
+        "Tea",
+        { style: "highlight", color: "#F6C445FF" }
       )
-      await bridge.bookHighlightAdd(
-        {
-          id: "hl-underline",
-          bookId: "reader-book-1",
-          locator: epubHlLocator,
-          progression: 0.2,
-          quote: "Tea",
-          appearance: { style: "underline", color: "#E06C75FF" },
-        },
-        createCommandId()
+      await commands.bookHighlightAdd(
+        createCommandId(),
+        "hl-underline",
+        "reader-book-1",
+        epubHlLocator,
+        0.2,
+        "Tea",
+        { style: "underline", color: "#E06C75FF" }
       )
     })
     expect(hlRegion.current.data?.map((h) => h.id)).toEqual([
@@ -600,23 +588,21 @@ describe("RegionStore and useLibraryRegion", () => {
     let duplicateErr: unknown
     await act(async () => {
       try {
-        await bridge.bookHighlightAdd(
-          {
-            id: "hl-ignored",
-            bookId: "reader-book-1",
-            locator: epubHlLocator,
-            progression: 0.2,
-            quote: "Tea",
-            appearance: { style: "highlight", color: "#F6C445FF" },
-          },
-          createCommandId()
+        await commands.bookHighlightAdd(
+          createCommandId(),
+          "hl-ignored",
+          "reader-book-1",
+          epubHlLocator,
+          0.2,
+          "Tea",
+          { style: "highlight", color: "#F6C445FF" }
         )
       } catch (err) {
         duplicateErr = err
       }
     })
-    expect(duplicateErr).toBeInstanceOf(CommandError)
-    expect((duplicateErr as CommandError).payload.code).toBe(
+    expect(isCommandErrorPayload(duplicateErr)).toBe(true)
+    expect(getCommandErrorCode(duplicateErr)).toBe(
       HIGHLIGHT_ERROR_CODES.ALREADY_EXISTS
     )
     expect(hlRegion.current.data?.map((h) => h.id)).toEqual([
@@ -626,14 +612,14 @@ describe("RegionStore and useLibraryRegion", () => {
 
     // Restyle hl-underline to match hl-yellow's appearance -> deletes hl-yellow and RETAINS hl-underline!
     await act(async () => {
-      await bridge.bookHighlightRestyle(
+      await commands.bookHighlightRestyle(
+        createCommandId(),
         "reader-book-1",
         "hl-underline",
         {
           style: "highlight",
           color: "#F6C445FF",
-        },
-        createCommandId()
+        }
       )
     })
     expect(hlRegion.current.data).toHaveLength(1)
@@ -824,9 +810,10 @@ describe("RegionStore and useLibraryRegion", () => {
         ],
       }
       const ws1Conflict: ConflictInboxItem = {
-        command_id: "cmd-ws1",
-        error_code: "sync.conflict.book_deleted",
-        detected_at: 1710000001,
+        commandId: "cmd-ws1",
+        errorCode: 1200,
+        errorKey: "sync.conflict.book_deleted",
+        detectedAt: "1710000001",
       }
 
       act(() => {
@@ -847,7 +834,7 @@ describe("RegionStore and useLibraryRegion", () => {
         })
         tauriTestHost.emitClientNotification({
           event: "cas_transfer_progress",
-          payload: { totalPending: 5, completed: 2 },
+          payload: { total_pending: 5, completed: 2 },
         })
       })
 
@@ -861,7 +848,7 @@ describe("RegionStore and useLibraryRegion", () => {
       expect(result.current.conflicts).toEqual([ws1Conflict])
       expect(result.current.crossDevice).toEqual(prompt)
       expect(result.current.casProgress).toEqual({
-        totalPending: 5,
+        total_pending: 5,
         completed: 2,
       })
 
@@ -871,9 +858,10 @@ describe("RegionStore and useLibraryRegion", () => {
       }
       conflictHydration = [
         {
-          command_id: "cmd-ws2",
-          error_code: "sync.conflict.group_cycle",
-          detected_at: 1710000099,
+          commandId: "cmd-ws2",
+          errorCode: 1200,
+          errorKey: "sync.conflict.group_cycle",
+          detectedAt: "1710000099",
         },
       ]
 
@@ -888,7 +876,7 @@ describe("RegionStore and useLibraryRegion", () => {
       })
       expect(result.current.crossDevice).toBeNull()
       expect(result.current.casProgress).toEqual({
-        totalPending: 0,
+        total_pending: 0,
         completed: 0,
       })
 

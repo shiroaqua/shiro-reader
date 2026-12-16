@@ -8,15 +8,15 @@ import {
   type CSSProperties,
 } from "react"
 import { AlertCircle, RotateCcw } from "lucide-react"
+import { commands } from "@shiro/ui-shared/api/bindings"
 import {
   BOOK_FILE_ERROR_CODES,
   READER_ERROR_CODES,
-  readerBridge,
-} from "@shiro/ui-shared/api/reader-bridge"
+} from "@shiro/ui-shared/api/error-codes"
 import {
-  CommandError,
-  isCommandErrorPayload,
-} from "@shiro/ui-shared/api/tauri-bridge"
+  getCommandErrorCode,
+  getCommandErrorPayload,
+} from "@shiro/ui-shared/api/ipc-error"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { Skeleton } from "@shiro/ui-shared/components/ui/skeleton"
 import { useBackHandler } from "@shiro/ui-shared/hooks/use-back-handler"
@@ -292,12 +292,7 @@ export function resolveReaderOpenErrorMessage(
   err: unknown,
   t: (key: LocalTranslationKey) => string
 ): string {
-  const payload =
-    err instanceof CommandError
-      ? err.payload
-      : isCommandErrorPayload(err)
-        ? err
-        : null
+  const payload = getCommandErrorPayload(err)
   if (payload !== null) {
     const mappedKey = resolveReaderCommandErrorKey(payload.code, payload.key)
     return t(mappedKey ?? "local.reader.error.open_failed")
@@ -525,12 +520,9 @@ export function ReaderViewport({
         monotonicMs: nextMonotonicMs(lastTelemetryMsRef),
         payload,
       }
-      const pending = readerBridge.readerRecordTelemetry?.(input)
-      if (pending !== undefined) {
-        void Promise.resolve(pending).catch(() => {
-          // Objective telemetry is strictly best-effort and must not disrupt reading.
-        })
-      }
+      void commands.readerRecordTelemetry(input).catch(() => {
+        // Objective telemetry is strictly best-effort and must not disrupt reading.
+      })
     },
     [bookId]
   )
@@ -894,8 +886,7 @@ export function ReaderViewport({
         }
         const isUnsupported =
           err instanceof UnsupportedFormatError ||
-          (err instanceof CommandError &&
-            err.payload.code === READER_ERROR_CODES.UNSUPPORTED_FORMAT) ||
+          getCommandErrorCode(err) === READER_ERROR_CODES.UNSUPPORTED_FORMAT ||
           (typeof err === "object" &&
             err !== null &&
             "code" in err &&

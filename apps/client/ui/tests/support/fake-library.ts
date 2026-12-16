@@ -1,17 +1,18 @@
+import type {
+  BootstrapStateDto_Serialize as BootstrapState,
+  ImportPanelSnapshotDto_Serialize as ImportPanelSnapshot,
+} from "@shiro/ui-shared/api/bindings"
 import {
   CommandError,
   isCommandErrorPayload,
-  type BootstrapState,
-  type ClientNotificationEvent,
   type CommandErrorPayload,
-  type GroupCreateInput,
-  type ImportPanelSnapshot,
-  type ManualMergeBooksInput,
-  type ManualMergeGroupsInput,
-  type ManualMergeTagsInput,
-  type SyncLoginInput,
-  type WorkspaceSwitchTarget,
-} from "@shiro/ui-shared/api/tauri-bridge"
+} from "@shiro/ui-shared/api/ipc-error"
+import type {
+  GroupCreateInput,
+  ManualMergeBooksInput,
+  ManualMergeGroupsInput,
+  ManualMergeTagsInput,
+} from "@shiro/ui-shared/api/library"
 import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { validateGroupName } from "@shiro/ui-shared/lib/group-tree"
 import type {
@@ -40,6 +41,7 @@ import {
   type DirtyBookMetadataPatch,
   type GroupTreeNode,
   type ServerDiscoveryInfo,
+  type SyncLoginInput,
   type SyncStatusSnapshot,
   type Tag,
   type TagDefinitionInput,
@@ -48,8 +50,10 @@ import {
   type UndefineTagStrategy,
   type UUID,
   type WorkspaceBindingInfo,
+  type WorkspaceSwitchTarget,
 } from "@shiro/ui-shared/lib/types"
 import type {
+  ClientNotificationEvent,
   LibraryRegion,
   LibraryRegionFrame,
 } from "@shiro/ui-shared/region/types"
@@ -1764,7 +1768,7 @@ export class FakeLibrary implements LibraryRegionProvider {
     )
     if (cmdId === null) return
     this.conflictInbox = this.conflictInbox.filter(
-      (item) => item.command_id !== targetCommandId
+      (item) => item.commandId !== targetCommandId
     )
     this.appliedCommandIds.add(cmdId)
     this.emitClientNotification({

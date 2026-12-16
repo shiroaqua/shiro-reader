@@ -40,7 +40,7 @@ impl LibraryRegion {
 }
 
 /// Wire representation of [`LibraryRegion`] matching `@shiro/ui-shared/region/types.ts`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WireLibraryRegion {
     Bookshelf,
@@ -118,7 +118,7 @@ impl From<LibraryRegion> for WireLibraryRegion {
 }
 
 /// Strongly-typed snapshot payload serialized directly without `serde_json::Value`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
 #[serde(untagged)]
 pub enum WireSnapshotData {
     Bookshelf(Vec<BookSummaryDto>),
@@ -132,7 +132,7 @@ pub enum WireSnapshotData {
 }
 
 /// Strongly-typed keyed-diff upsert array serialized directly without `serde_json::Value`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
 #[serde(untagged)]
 pub enum WireDiffUpserts {
     Bookshelf(Vec<BookSummaryDto>),
@@ -143,8 +143,9 @@ pub enum WireDiffUpserts {
 }
 
 /// Outbound side-channel client notification events (sync status, conflict inbox, cross-device progress, CAS progress).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
 #[serde(tag = "event", content = "payload", rename_all = "snake_case")]
+#[tauri_specta(event_name = "shiro://client-notification")]
 pub enum WireClientNotificationEvent {
     SyncStatusUpdated(SyncStatusDto),
     ConflictInboxUpdated(Vec<ConflictInboxItemDto>),
@@ -156,7 +157,7 @@ pub enum WireClientNotificationEvent {
 }
 
 /// Outbound wire frame matching TypeScript `LibraryRegionFrame`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum WireLibraryRegionFrame {
     Snapshot {
@@ -213,6 +214,12 @@ impl Serialize for SharedWireFrame {
         S: Serializer,
     {
         (*self.0).serialize(serializer)
+    }
+}
+
+impl specta::Type for SharedWireFrame {
+    fn definition(types: &mut specta::Types) -> specta::datatype::DataType {
+        <WireLibraryRegionFrame as specta::Type>::definition(types)
     }
 }
 

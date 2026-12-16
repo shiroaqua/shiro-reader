@@ -9,16 +9,16 @@ import {
   type ReactNode,
 } from "react"
 import {
-  listenRuntimeState,
-  listenRustErrors,
-  listenSyncState,
+  commands,
+  events,
+  type BootstrapStateDto_Serialize,
+  type UpdateSettingsRequest_Deserialize,
+} from "@shiro/ui-shared/api/bindings"
+import { reportUnknownIpcError } from "@shiro/ui-shared/api/ipc-error"
+import {
+  normalizeWorkspaceSwitchTarget,
   setCoverUrlBase,
-  tauriBridge,
-  type BootstrapState,
-  type SyncLoginInput,
-  type UpdateSettingsRequest,
-  type WorkspaceSwitchTarget,
-} from "@shiro/ui-shared/api/tauri-bridge"
+} from "@shiro/ui-shared/api/ipc-helpers"
 import { resetBookImportState } from "@shiro/ui-shared/features/books/book-import-store"
 import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import {
@@ -32,9 +32,23 @@ import { applyAppTheme, type AppTheme } from "@shiro/ui-shared/lib/theme"
 import type {
   ConflictInboxItem,
   ServerDiscoveryInfo,
+  SyncLoginInput,
   SyncStatusSnapshot,
   WorkspaceBindingInfo,
+  WorkspaceSwitchTarget,
 } from "@shiro/ui-shared/lib/types"
+
+type BootstrapState = BootstrapStateDto_Serialize
+type UpdateSettingsRequest = UpdateSettingsRequest_Deserialize
+
+async function runRuntimeCommand<T>(action: () => Promise<T>): Promise<T> {
+  try {
+    return await action()
+  } catch (error) {
+    reportUnknownIpcError(error)
+    throw error
+  }
+}
 import {
   handleWorkspaceSwitchReset,
   resetRegionStore,
@@ -285,7 +299,7 @@ export function AppRuntimeProvider({
         // Isolate listener registration errors so a single listener failure never skips bootstrap locale/theme loading.
         if (listenGlobalErrors) {
           try {
-            unlistenError = await listenRustErrors((event) => {
+            unlistenError = await events.shiroError.listen(({ payload: event }) => {
               if (!active) return
               if (errorFilterRef.current && !errorFilterRef.current(event)) return
               notifyRustError(event)
@@ -299,7 +313,7 @@ export function AppRuntimeProvider({
           }
         }
         try {
-          unlistenState = await listenRuntimeState((state) => {
+          unlistenState = await events.shiroRuntimeState.listen(({ payload: state }) => {
             if (!active) return
             applyBootstrap(state, false)
           })
@@ -311,7 +325,7 @@ export function AppRuntimeProvider({
           // Continue fetching initial bootstrap state so locale and theme still apply.
         }
         try {
-          unlistenSync = await listenSyncState((status) => {
+          unlistenSync = await events.shiroSyncState.listen(({ payload: status }) => {
             if (!active) return
             setSyncTracker((prev) => ({
               ...prev,
@@ -327,7 +341,7 @@ export function AppRuntimeProvider({
         } catch {
           // Continue bootstrapping runtime state even if sync state listener registration fails.
         }
-        const initial = await tauriBridge.getBootstrapState()
+        const initial = await commands.getBootstrapState()
         if (!active) return
         applyBootstrap(initial, replayBuffered)
       } catch {
@@ -350,7 +364,7 @@ export function AppRuntimeProvider({
 
   const updateSettings = useCallback(
     async (request: UpdateSettingsRequest) => {
-      const next = await tauriBridge.updateSettings(request)
+      const next = await runRuntimeCommand(() => commands.updateSettings(request))
       applyBootstrap(next)
       return next
     },
@@ -359,7 +373,7 @@ export function AppRuntimeProvider({
 
   const changeLocale = useCallback(
     async (locale: Locale) => {
-      const next = await tauriBridge.setAppLocale(locale)
+      const next = await runRuntimeCommand(() => commands.setAppLocale(locale))
       applyBootstrap(next)
       return next
     },
@@ -368,18 +382,21 @@ export function AppRuntimeProvider({
 
   const changeTheme = useCallback(
     async (theme: AppTheme) => {
-      const next = await tauriBridge.setAppTheme(theme)
+      const next = await runRuntimeCommand(() => commands.setAppTheme(theme))
       applyBootstrap(next)
       return next
     },
     [applyBootstrap]
   )
 
-  const pickLibraryDir = useCallback(() => tauriBridge.pickLibraryDir(), [])
+  const pickLibraryDir = useCallback(
+    () => runRuntimeCommand(() => commands.pickLibraryDir()),
+    []
+  )
 
   const repairLibraryRoot = useCallback(
     async (path: string) => {
-      const next = await tauriBridge.repairLocalLibraryRoot(path)
+      const next = await runRuntimeCommand(() => commands.repairLocalLibraryRoot(path))
       applyBootstrap(next)
       return next
     },
@@ -387,7 +404,7 @@ export function AppRuntimeProvider({
   )
 
   const resetCorruptedSettings = useCallback(async () => {
-    const next = await tauriBridge.resetCorruptedSettings()
+    const next = await runRuntimeCommand(() => commands.resetCorruptedSettings())
     applyBootstrap(next)
     return next
   }, [applyBootstrap])
@@ -398,20 +415,29 @@ export function AppRuntimeProvider({
       setBootAttempt((attempt) => attempt + 1)
       return
     }
-    const next = await tauriBridge.retryStartup()
+    const next = await runRuntimeCommand(() => commands.retryStartup())
     applyBootstrap(next)
     return next
   }, [applyBootstrap, bootstrap])
 
   const discoverServer = useCallback(
-    (serverUrl: string) => tauriBridge.syncDiscoverServer(serverUrl),
+    (serverUrl: string) =>
+      runRuntimeCommand(() => commands.syncDiscoverServer(serverUrl)),
     []
   )
 
   const loginAndBind = useCallback(
     async (input: SyncLoginInput) => {
       const resetCountBefore = workspaceResetCountRef.current
-      const next = await tauriBridge.syncLogin(input, createCommandId())
+      const next = await runRuntimeCommand(() =>
+        commands.syncLogin(createCommandId(), {
+          serverUrl: input.serverUrl,
+          username: input.username,
+          password: input.password,
+          deviceModel: input.deviceModel?.trim() || "ShiroReader",
+          deviceAlias: input.deviceAlias ?? null,
+        })
+      )
       applyBootstrap(next, false, {
         forceWorkspaceReset: workspaceResetCountRef.current === resetCountBefore,
       })
@@ -421,7 +447,7 @@ export function AppRuntimeProvider({
 
   const logoutToLocal = useCallback(async () => {
     const resetCountBefore = workspaceResetCountRef.current
-    const next = await tauriBridge.syncLogout(createCommandId())
+    const next = await runRuntimeCommand(() => commands.syncLogout(createCommandId()))
     applyBootstrap(next, false, {
       forceWorkspaceReset: workspaceResetCountRef.current === resetCountBefore,
     })
@@ -430,9 +456,11 @@ export function AppRuntimeProvider({
   const switchWorkspace = useCallback(
     async (target: WorkspaceSwitchTarget) => {
       const resetCountBefore = workspaceResetCountRef.current
-      const next = await tauriBridge.syncSwitchWorkspace(
-        target,
-        createCommandId()
+      const next = await runRuntimeCommand(() =>
+        commands.syncSwitchWorkspace(
+          createCommandId(),
+          normalizeWorkspaceSwitchTarget(target)
+        )
       )
       applyBootstrap(next, false, {
         forceWorkspaceReset: workspaceResetCountRef.current === resetCountBefore,
@@ -441,9 +469,11 @@ export function AppRuntimeProvider({
     [applyBootstrap]
   )
 
-  const triggerSync = useCallback(() => tauriBridge.syncTriggerNow(), [])
+  const triggerSync = useCallback(async () => {
+    await runRuntimeCommand(() => commands.syncTriggerNow())
+  }, [])
 
-  const exitApp = useCallback(() => tauriBridge.exitApp(), [])
+  const exitApp = useCallback(() => runRuntimeCommand(() => commands.exitApp()), [])
 
   const workspaceBinding: WorkspaceBindingInfo =
     bootstrap?.workspaceBinding ?? DEFAULT_WORKSPACE_BINDING

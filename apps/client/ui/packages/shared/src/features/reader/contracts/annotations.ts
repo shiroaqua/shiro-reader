@@ -1,37 +1,19 @@
+import type {
+  BookSpanItemDto_Serialize,
+  BookmarkItemDto_Serialize,
+  HighlightAppearanceDto_Serialize,
+  HighlightStyleDto,
+} from "@shiro/ui-shared/api/bindings"
 import type { UUID } from "@shiro/ui-shared/lib/types"
 import type { BookmarkLocator, HighlightLocator } from "./engine"
 
-export type HighlightStyle =
-  | "highlight"
-  | "underline"
-  | "wavy_underline"
-  | "strikethrough"
+export type HighlightStyle = HighlightStyleDto
 
-export interface HighlightAppearance {
-  readonly style: HighlightStyle
-  readonly color?: string | null | undefined
-}
+export type HighlightAppearance = HighlightAppearanceDto_Serialize
 
-export interface BookmarkItem {
-  readonly id: UUID
-  readonly book_id: UUID
-  readonly locator: BookmarkLocator
-  readonly progression: number | null
-  readonly label: string | null
-  readonly created_at: string
-  readonly updated_at: string
-}
+export type BookmarkItem = BookmarkItemDto_Serialize
 
-export interface HighlightItem {
-  readonly id: UUID
-  readonly book_id: UUID
-  readonly locator: HighlightLocator
-  readonly progression: number | null
-  readonly quote: string
-  readonly appearance: HighlightAppearance
-  readonly created_at: string
-  readonly updated_at: string
-}
+export type HighlightItem = BookSpanItemDto_Serialize
 
 export interface SectionFilterParams {
   readonly href?: string | undefined

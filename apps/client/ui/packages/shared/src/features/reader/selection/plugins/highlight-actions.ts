@@ -52,7 +52,6 @@ export const highlightActionPlugin: SelectionActionPlugin = {
           ),
         },
       },
-      undefined,
       commandId
     )
     return { outcome: "open_subpanel" }

@@ -2,9 +2,9 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { ReaderTabStrip } from "@shiro/desktop-ui/reader/ReaderTabStrip"
 import type {
-  OtherReaderWindowSummary,
-  ReaderWindowTabDto,
-} from "@shiro/ui-shared/api/reader-bridge"
+  OtherReaderWindowSummaryDto as OtherReaderWindowSummary,
+  ReaderTabRecord_Serialize as ReaderWindowTabDto,
+} from "@shiro/ui-shared/api/bindings"
 
 function makeTab(id: string, title: string): ReaderWindowTabDto {
   return {
@@ -16,6 +16,8 @@ function makeTab(id: string, title: string): ReaderWindowTabDto {
     sessionId: `sess-${id}`,
     currentLocator: null,
     fraction: 0,
+    translationMode: "off",
+    targetLanguage: null,
   }
 }
 

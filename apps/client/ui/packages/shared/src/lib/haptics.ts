@@ -1,4 +1,4 @@
-import { tauriBridge } from "@shiro/ui-shared/api/tauri-bridge"
+import { commands } from "@shiro/ui-shared/api/bindings"
 import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
 
 /**
@@ -7,7 +7,7 @@ import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
  */
 export function triggerLongPressHaptic(): void {
   if (!isMobilePlatform()) return
-  void tauriBridge.triggerLongPressHaptic().catch(() => {
+  void commands.triggerLongPressHaptic().catch(() => {
     // Best-effort feedback; never interrupt the UI or show an error toast.
   })
 }

@@ -20,21 +20,28 @@ use shiro_error_catalog::{AppLocale, ErrorEventPayload};
 
 use crate::config::AppTheme;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum UndefineTagStrategyDto {
     Cascade,
     Promote,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum BookTypeDto {
+    Epub,
+    Pdf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ImportActiveStage {
     Staging,
     Finalizing,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ImportTaskStatusDto {
     Queued,
@@ -55,7 +62,7 @@ pub enum ImportTaskStatusDto {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportTaskDto {
     pub id: u64,
@@ -63,7 +70,7 @@ pub struct ImportTaskDto {
     pub status: ImportTaskStatusDto,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportSessionStatsDto {
     pub total: usize,
@@ -73,8 +80,9 @@ pub struct ImportSessionStatsDto {
     pub failed: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
+#[tauri_specta(event_name = "shiro://import-state")]
 pub struct ImportPanelSnapshotDto {
     pub revision: u64,
     pub visible: bool,
@@ -85,14 +93,14 @@ pub struct ImportPanelSnapshotDto {
     pub tasks: Vec<ImportTaskDto>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum StartupPhase {
     Ready,
     StartupFailed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct StartupDiagnostic {
     pub error_id: String,
@@ -103,8 +111,9 @@ pub struct StartupDiagnostic {
     pub path: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
+#[tauri_specta(event_name = "shiro://runtime-state")]
 pub struct BootstrapStateDto {
     pub phase: StartupPhase,
     pub pending_restart: bool,
@@ -122,7 +131,7 @@ pub struct BootstrapStateDto {
     pub conflict_inbox_count: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateSettingsRequest {
     pub locale: Option<AppLocale>,
@@ -141,11 +150,12 @@ where
     Deserialize::deserialize(deserializer).map(Some)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct BookSummaryDto {
     pub id: String,
     pub title: String,
     pub file_hash: String,
+    #[specta(type = BookTypeDto)]
     pub book_type: String,
     pub file_size: u64,
     pub page_count: u32,
@@ -176,7 +186,7 @@ impl From<BookshelfCardView> for BookSummaryDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct ArchivedBookDto {
     #[serde(flatten)]
     pub book: BookSummaryDto,
@@ -193,7 +203,7 @@ impl From<&BookshelfCardView> for ArchivedBookDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct ArchivedGroupDto {
     pub id: String,
     pub name: String,
@@ -206,14 +216,14 @@ pub struct ArchivedGroupDto {
     pub preview_book_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ArchivedItemDto {
     Book(ArchivedBookDto),
     Group(ArchivedGroupDto),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(deny_unknown_fields)]
 pub struct BookDetailDto {
     pub title: String,
@@ -248,7 +258,7 @@ impl From<&BookDetailView> for BookDetailDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(deny_unknown_fields)]
 pub struct BookMetadataOutput {
     pub book_id: String,
@@ -259,13 +269,14 @@ pub struct BookMetadataOutput {
     pub language: Option<String>,
     pub description: Option<String>,
     pub identifier: Option<String>,
+    #[specta(type = BookTypeDto)]
     pub book_type: String,
     pub file_size: u64,
     pub created_at: String,
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(deny_unknown_fields)]
 pub struct BookNavigationOutput {
     pub toc: Vec<TocNodeOutput>,
@@ -273,7 +284,7 @@ pub struct BookNavigationOutput {
     pub total_weight: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(deny_unknown_fields)]
 pub struct TocNodeOutput {
     pub parent: Option<u32>,
@@ -287,7 +298,7 @@ pub struct TocNodeOutput {
     pub flags: u16,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(deny_unknown_fields)]
 pub struct LinearUnitOutput {
     pub index: u32,
@@ -297,7 +308,7 @@ pub struct LinearUnitOutput {
     pub display_label: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BookAnchorDto<E, P> {
     Epub {
@@ -311,7 +322,7 @@ pub enum BookAnchorDto<E, P> {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EpubNavTargetDto {
     Start,
@@ -319,20 +330,20 @@ pub enum EpubNavTargetDto {
     Cfi { cfi: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EpubPointTargetDto {
     Cfi { cfi: String },
     UnitOffset { offset: f32 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(deny_unknown_fields)]
 pub struct EpubRangeTargetDto {
     pub cfi: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PdfDestDto {
     PageOnly,
@@ -349,7 +360,7 @@ pub enum PdfDestDto {
     FitPage,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(deny_unknown_fields)]
 pub struct NormalizedRectDto {
     pub left: f32,
@@ -358,14 +369,14 @@ pub struct NormalizedRectDto {
     pub height: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(deny_unknown_fields)]
 pub struct PdfPageRectsDto {
     pub page_index: u32,
     pub rects: Vec<NormalizedRectDto>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(deny_unknown_fields)]
 pub struct PdfSelectionTargetDto {
     pub rects: Vec<NormalizedRectDto>,
@@ -521,7 +532,7 @@ impl From<&shiro_domain::HighlightLocator> for HighlightLocatorDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(deny_unknown_fields)]
 pub struct BookmarkItemDto {
     pub id: String,
@@ -547,7 +558,7 @@ impl From<&BookmarkItemView> for BookmarkItemDto {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum HighlightStyleDto {
     Highlight,
@@ -567,7 +578,7 @@ impl From<HighlightStyle> for HighlightStyleDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(deny_unknown_fields)]
 pub struct HighlightAppearanceDto {
     pub style: HighlightStyleDto,
@@ -598,7 +609,7 @@ impl From<&HighlightAppearance> for HighlightAppearanceDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(deny_unknown_fields)]
 pub struct BookSpanItemDto {
     pub id: String,
@@ -626,7 +637,7 @@ impl From<&BookSpanItemView> for BookSpanItemDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct GroupOutput {
     pub id: String,
     pub name: String,
@@ -647,7 +658,7 @@ impl From<&GroupTreeNodeView> for GroupOutput {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct GroupTreeNodeDto {
     #[serde(flatten)]
     pub group: GroupOutput,
@@ -663,7 +674,7 @@ impl From<&GroupTreeNodeView> for GroupTreeNodeDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct BookTagOutput {
     pub tag_id: String,
     pub value: Option<String>,
@@ -678,14 +689,14 @@ impl From<&BookTagBindingView> for BookTagOutput {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(deny_unknown_fields)]
 pub struct BookTagIndexEntryDto {
     pub book_id: String,
     pub tags: Vec<BookTagOutput>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum BookEvictionReasonDto {
     EffectivelyArchived,
@@ -696,7 +707,8 @@ pub enum BookEvictionReasonDto {
     WorkspaceSwitched,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
+#[tauri_specta(event_name = "shiro://book-eviction")]
 pub struct BookEvictionNoticeDto {
     pub book_ids: Vec<String>,
     pub reason: BookEvictionReasonDto,
@@ -720,7 +732,7 @@ impl From<&BookEvictionNotice> for BookEvictionNoticeDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TagValueRuleDto {
     FlagOnly,
@@ -755,7 +767,7 @@ impl TryFrom<&TagValueRuleDto> for TagValueRule {
 }
 
 /// Client-facing tag definition carrying a closed [`TagValueRuleDto`] ADT.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct TagDefinitionDto {
     pub id: String,
     pub name: String,
@@ -781,7 +793,7 @@ impl From<&TagTreeNodeView> for TagDefinitionDto {
 }
 
 /// Client-facing tag tree node wrapping [`TagDefinitionDto`] and recursive children.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct TagTreeNodeDto {
     #[serde(flatten)]
     pub tag: TagDefinitionDto,
@@ -797,7 +809,7 @@ impl From<&TagTreeNodeView> for TagTreeNodeDto {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub struct DirtyBookMetadataPatchDto {
     #[serde(
@@ -805,38 +817,45 @@ pub struct DirtyBookMetadataPatchDto {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_double_option"
     )]
+    #[specta(optional, type = Option<String>)]
     pub subtitle: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
     pub authors: Option<Vec<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_double_option"
     )]
+    #[specta(optional, type = Option<String>)]
     pub publisher: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_double_option"
     )]
+    #[specta(optional, type = Option<String>)]
     pub published_date: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_double_option"
     )]
+    #[specta(optional, type = Option<String>)]
     pub language: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_double_option"
     )]
+    #[specta(optional, type = Option<String>)]
     pub description: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_double_option"
     )]
+    #[specta(optional, type = Option<String>)]
     pub identifier: Option<Option<String>>,
 }
 
@@ -896,7 +915,7 @@ impl DirtyBookMetadataPatchDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum WorkspaceBindingDto {
     UnboundLocal,
@@ -924,9 +943,22 @@ impl WorkspaceBindingDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SyncConnectionStateDto {
+    OfflineLocalOnly,
+    Connecting,
+    Authenticating,
+    CatchingUp { target_seq: Option<u64> },
+    LocalRebasing { target_seq: u64 },
+    OnlineFullDuplex { active_reading: bool, clock_drift_paused: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
+#[tauri_specta(event_name = "shiro://sync-state")]
 pub struct SyncStatusDto {
+    #[specta(type = SyncConnectionStateDto)]
     pub connection: SyncConnectionSnapshot,
 }
 
@@ -936,7 +968,7 @@ impl From<SyncConnectionSnapshot> for SyncStatusDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ConflictInboxItemDto {
     pub command_id: String,
@@ -962,12 +994,22 @@ impl From<ConflictInboxItemView> for ConflictInboxItemDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientPlatformDto {
+    Windows,
+    Linux,
+    Macos,
+    Android,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceProgressSummaryDto {
     pub device_id: String,
     pub device_model: String,
     pub device_alias: Option<String>,
+    #[specta(type = ClientPlatformDto)]
     pub platform: ClientPlatform,
     pub updated_at: String,
     pub locator: NavigationLocatorDto,
@@ -988,7 +1030,7 @@ impl From<&DeviceBookProgressDto> for DeviceProgressSummaryDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CrossDeviceProgressPromptDto {
     pub book_id: String,
@@ -1008,7 +1050,7 @@ impl From<&CrossDeviceProgressPrompt> for CrossDeviceProgressPromptDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BookLatestPositionDto {
     pub book_id: String,
@@ -1028,14 +1070,21 @@ impl From<&BookLatestPosition> for BookLatestPositionDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct ServerSystemInfoDto {
+    pub server_id: String,
+    pub protocol_version: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerDiscoveryDto {
     pub server_url: String,
+    #[specta(type = ServerSystemInfoDto)]
     pub system_info: SystemInfoDto,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginInputDto {
     pub server_url: String,
@@ -1045,7 +1094,7 @@ pub struct LoginInputDto {
     pub device_alias: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ManualMergeBooksDto {
     pub command_id: String,
@@ -1053,7 +1102,7 @@ pub struct ManualMergeBooksDto {
     pub target_book_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ManualMergeGroupsDto {
     pub command_id: String,
@@ -1061,7 +1110,7 @@ pub struct ManualMergeGroupsDto {
     pub target_group_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ManualMergeTagsDto {
     pub command_id: String,
@@ -1069,12 +1118,124 @@ pub struct ManualMergeTagsDto {
     pub target_tag_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ReaderRenderModeDto {
+    Paginated,
+    ContinuousScroll,
+    FixedPage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PageTurnDirectionDto {
+    Forward,
+    Backward,
+    Jump,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationActionKindDto {
+    AddBookmark,
+    RemoveBookmark,
+    AddSpan,
+    RestyleSpan,
+    RemoveSpan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum LocationFixTriggerDto {
+    SessionStart,
+    SignificantDisplacement,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum TelemetryEpubPointTargetDto {
+    Cfi(String),
+    UnitOffset(f32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TelemetryPdfDestinationDto {
+    PageOnly { page_index: u32 },
+    Xyz { page_index: u32, left: Option<f32>, top: Option<f32>, zoom: Option<f32> },
+    FitH { page_index: u32, top: Option<f32> },
+    FitPage { page_index: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "format", rename_all = "snake_case")]
+pub enum TelemetryNavigationLocatorDto {
+    Epub {
+        resource_path: String,
+        fragment: Option<String>,
+        target: TelemetryEpubPointTargetDto,
+    },
+    Pdf {
+        destination: TelemetryPdfDestinationDto,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "event", content = "detail", rename_all = "snake_case")]
+pub enum TelemetryInteractionEventKindDto {
+    SessionOpen,
+    SessionClose,
+    FocusGained,
+    FocusLost,
+    PageTurn { direction: PageTurnDirectionDto, page_delta: i32 },
+    TextLookup,
+    TextCopy,
+    AnnotationAction { action: AnnotationActionKindDto },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "stream", content = "data", rename_all = "snake_case")]
+pub enum TelemetryPayloadDto {
+    ProgressSample {
+        locator: TelemetryNavigationLocatorDto,
+        chapter_index: Option<u32>,
+        progression: f64,
+        visible_start_offset: Option<u64>,
+        visible_end_offset: Option<u64>,
+        render_mode: ReaderRenderModeDto,
+        is_closing_flush: bool,
+    },
+    InteractionEvent {
+        kind: TelemetryInteractionEventKindDto,
+    },
+    SensorWindow {
+        window_duration_ms: u32,
+        accel_mean_mps2: [f32; 3],
+        accel_variance_mps2: [f32; 3],
+        step_cadence_spm: Option<f32>,
+        gravity_tilt_deg: [f32; 2],
+        ambient_lux: Option<f32>,
+        screen_orientation_deg: u16,
+        screen_brightness_norm: Option<f32>,
+        battery_level_pct: Option<u8>,
+        battery_charging: Option<bool>,
+    },
+    LocationFix {
+        latitude_deg: f64,
+        longitude_deg: f64,
+        accuracy_m: f32,
+        altitude_m: Option<f64>,
+        trigger: LocationFixTriggerDto,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TelemetryEventInputDto {
     pub book_id: String,
     pub session_id: String,
     pub monotonic_ms: u64,
+    #[specta(type = TelemetryPayloadDto)]
     pub payload: TelemetryPayload,
 }
 
@@ -1334,5 +1495,228 @@ mod tests {
             }
         });
         assert!(serde_json::from_value::<TelemetryEventInputDto>(invalid_float_visible_offset).is_err());
+    }
+
+    #[test]
+    fn mirror_dtos_roundtrip_exact_wire_shapes_for_cross_crate_types() {
+        use shiro_domain::{
+            BookType, EpubFragment, EpubPointCfi, EpubPointTarget, EpubResourcePath,
+            NavigationLocator, PdfDestination, ReadingUnitOffset, ServerId,
+        };
+        use shiro_protocol::{
+            AnnotationActionKind, InteractionEventKind, LocationFixTrigger, PageTurnDirection,
+            ProtocolVersion, ReaderRenderMode, ServerSeq,
+        };
+
+        for (domain_type, dto_type) in [
+            (BookType::Epub, BookTypeDto::Epub),
+            (BookType::Pdf, BookTypeDto::Pdf),
+        ] {
+            assert_eq!(
+                serde_json::to_value(dto_type).unwrap(),
+                serde_json::json!(domain_type.as_str())
+            );
+        }
+
+        let sync_variants = [
+            SyncConnectionSnapshot::OfflineLocalOnly,
+            SyncConnectionSnapshot::Connecting,
+            SyncConnectionSnapshot::Authenticating,
+            SyncConnectionSnapshot::CatchingUp { target_seq: None },
+            SyncConnectionSnapshot::CatchingUp {
+                target_seq: Some(ServerSeq::new(42)),
+            },
+            SyncConnectionSnapshot::LocalRebasing {
+                target_seq: ServerSeq::new(9),
+            },
+            SyncConnectionSnapshot::OnlineFullDuplex {
+                active_reading: true,
+                clock_drift_paused: false,
+            },
+        ];
+        for variant in sync_variants {
+            let wire = serde_json::to_value(&variant).unwrap();
+            let mirror: SyncConnectionStateDto = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&mirror).unwrap(), wire);
+            let roundtrip: SyncConnectionSnapshot =
+                serde_json::from_value(serde_json::to_value(&mirror).unwrap()).unwrap();
+            assert_eq!(roundtrip, variant);
+        }
+
+        let sys_info = SystemInfoDto {
+            server_id: ServerId::from_uuid(uuid::Uuid::now_v7()),
+            protocol_version: ProtocolVersion::CURRENT,
+        };
+        let sys_wire = serde_json::to_value(sys_info).unwrap();
+        let sys_mirror: ServerSystemInfoDto = serde_json::from_value(sys_wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&sys_mirror).unwrap(), sys_wire);
+        let sys_roundtrip: SystemInfoDto =
+            serde_json::from_value(serde_json::to_value(&sys_mirror).unwrap()).unwrap();
+        assert_eq!(sys_roundtrip, sys_info);
+
+        for platform in [
+            ClientPlatform::Windows,
+            ClientPlatform::Linux,
+            ClientPlatform::Macos,
+            ClientPlatform::Android,
+        ] {
+            let wire = serde_json::to_value(platform).unwrap();
+            let mirror: ClientPlatformDto = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(mirror).unwrap(), wire);
+            let roundtrip: ClientPlatform =
+                serde_json::from_value(serde_json::to_value(mirror).unwrap()).unwrap();
+            assert_eq!(roundtrip, platform);
+        }
+
+        let telemetry_variants = vec![
+            TelemetryPayload::ProgressSample {
+                locator: NavigationLocator::Epub {
+                    resource_path: EpubResourcePath::parse("OEBPS/ch1.xhtml".to_owned()).unwrap(),
+                    fragment: Some(EpubFragment::parse("sec-1".to_owned()).unwrap()),
+                    target: EpubPointTarget::Cfi(
+                        EpubPointCfi::parse("epubcfi(/6/2!/4/2/1:0)".to_owned()).unwrap(),
+                    ),
+                },
+                chapter_index: Some(0),
+                progression: shiro_domain::BookProgression::try_new(0.25).unwrap(),
+                visible_start_offset: Some(10),
+                visible_end_offset: None,
+                render_mode: ReaderRenderMode::Paginated,
+                is_closing_flush: false,
+            },
+            TelemetryPayload::ProgressSample {
+                locator: NavigationLocator::Epub {
+                    resource_path: EpubResourcePath::parse("OEBPS/ch2.xhtml".to_owned()).unwrap(),
+                    fragment: None,
+                    target: EpubPointTarget::UnitOffset(ReadingUnitOffset::try_new(0.5).unwrap()),
+                },
+                chapter_index: None,
+                progression: shiro_domain::BookProgression::try_new(0.75).unwrap(),
+                visible_start_offset: None,
+                visible_end_offset: Some(99),
+                render_mode: ReaderRenderMode::ContinuousScroll,
+                is_closing_flush: true,
+            },
+            TelemetryPayload::ProgressSample {
+                locator: NavigationLocator::Pdf {
+                    destination: PdfDestination::Xyz {
+                        page_index: 3,
+                        left: Some(10.0),
+                        top: Some(20.0),
+                        zoom: Some(1.5),
+                    },
+                },
+                chapter_index: None,
+                progression: shiro_domain::BookProgression::try_new(0.1).unwrap(),
+                visible_start_offset: None,
+                visible_end_offset: None,
+                render_mode: ReaderRenderMode::FixedPage,
+                is_closing_flush: false,
+            },
+            TelemetryPayload::ProgressSample {
+                locator: NavigationLocator::Pdf {
+                    destination: PdfDestination::PageOnly { page_index: 1 },
+                },
+                chapter_index: None,
+                progression: shiro_domain::BookProgression::try_new(0.0).unwrap(),
+                visible_start_offset: None,
+                visible_end_offset: None,
+                render_mode: ReaderRenderMode::FixedPage,
+                is_closing_flush: false,
+            },
+            TelemetryPayload::ProgressSample {
+                locator: NavigationLocator::Pdf {
+                    destination: PdfDestination::FitH {
+                        page_index: 2,
+                        top: None,
+                    },
+                },
+                chapter_index: None,
+                progression: shiro_domain::BookProgression::try_new(0.5).unwrap(),
+                visible_start_offset: None,
+                visible_end_offset: None,
+                render_mode: ReaderRenderMode::FixedPage,
+                is_closing_flush: false,
+            },
+            TelemetryPayload::ProgressSample {
+                locator: NavigationLocator::Pdf {
+                    destination: PdfDestination::FitPage { page_index: 4 },
+                },
+                chapter_index: None,
+                progression: shiro_domain::BookProgression::try_new(1.0).unwrap(),
+                visible_start_offset: None,
+                visible_end_offset: None,
+                render_mode: ReaderRenderMode::FixedPage,
+                is_closing_flush: false,
+            },
+            TelemetryPayload::InteractionEvent {
+                kind: InteractionEventKind::SessionOpen,
+            },
+            TelemetryPayload::InteractionEvent {
+                kind: InteractionEventKind::SessionClose,
+            },
+            TelemetryPayload::InteractionEvent {
+                kind: InteractionEventKind::FocusGained,
+            },
+            TelemetryPayload::InteractionEvent {
+                kind: InteractionEventKind::FocusLost,
+            },
+            TelemetryPayload::InteractionEvent {
+                kind: InteractionEventKind::PageTurn {
+                    direction: PageTurnDirection::Forward,
+                    page_delta: 1,
+                },
+            },
+            TelemetryPayload::InteractionEvent {
+                kind: InteractionEventKind::PageTurn {
+                    direction: PageTurnDirection::Backward,
+                    page_delta: -2,
+                },
+            },
+            TelemetryPayload::InteractionEvent {
+                kind: InteractionEventKind::PageTurn {
+                    direction: PageTurnDirection::Jump,
+                    page_delta: 15,
+                },
+            },
+            TelemetryPayload::InteractionEvent {
+                kind: InteractionEventKind::TextLookup,
+            },
+            TelemetryPayload::InteractionEvent {
+                kind: InteractionEventKind::TextCopy,
+            },
+            TelemetryPayload::InteractionEvent {
+                kind: InteractionEventKind::AnnotationAction {
+                    action: AnnotationActionKind::AddSpan,
+                },
+            },
+            TelemetryPayload::SensorWindow {
+                window_duration_ms: 5000,
+                accel_mean_mps2: [0.1, 0.2, 9.8],
+                accel_variance_mps2: [0.01, 0.02, 0.03],
+                step_cadence_spm: Some(110.5),
+                gravity_tilt_deg: [12.0, -4.0],
+                ambient_lux: Some(250.0),
+                screen_orientation_deg: 90,
+                screen_brightness_norm: Some(0.6),
+                battery_level_pct: Some(85),
+                battery_charging: Some(false),
+            },
+            TelemetryPayload::LocationFix {
+                latitude_deg: 35.6762,
+                longitude_deg: 139.6503,
+                accuracy_m: 12.5,
+                altitude_m: Some(40.0),
+                trigger: LocationFixTrigger::SignificantDisplacement,
+            },
+        ];
+        for payload in telemetry_variants {
+            let wire = serde_json::to_value(&payload).unwrap();
+            let mirror: TelemetryPayloadDto = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&mirror).unwrap(), wire);
+            let roundtrip: TelemetryPayload =
+                serde_json::from_value(serde_json::to_value(&mirror).unwrap()).unwrap();
+            assert_eq!(roundtrip, payload);
+        }
     }
 }

@@ -1,10 +1,23 @@
 import type { Platform } from "@tauri-apps/plugin-os"
 import type {
-  BootstrapState,
+  BootstrapStateDto_Serialize as BootstrapState,
+  ImportPanelSnapshotDto_Serialize as ImportPanelSnapshot,
+  ReaderSettingsSnapshotDto_Serialize as ReaderSettingsSnapshot,
+  ReaderWindowSnapshotDto_Serialize as ReaderWindowSnapshot,
+  TabDropPreviewEventDto_Serialize as TabDropPreviewEvent,
+} from "@shiro/ui-shared/api/bindings"
+import {
+  getCommandErrorPayload,
+  type CommandErrorPayload,
+} from "@shiro/ui-shared/api/ipc-error"
+import type {
   ClientNotificationEvent,
-  CommandErrorPayload,
-  ImportPanelSnapshot,
-} from "@shiro/ui-shared/api/tauri-bridge"
+  KeyedRegionKind,
+  LibraryRegion,
+  LibraryRegionFrame,
+  RegionItemMap,
+  RegionKey,
+} from "@shiro/ui-shared/region/types"
 import type {
   BookmarkItem,
   HighlightItem,
@@ -28,11 +41,6 @@ import { getRegionItemKey } from "@shiro/ui-shared/region/keyed-diff"
 import {
   isKeyedRegion,
   toRegionKey,
-  type KeyedRegionKind,
-  type LibraryRegion,
-  type LibraryRegionFrame,
-  type RegionItemMap,
-  type RegionKey,
 } from "@shiro/ui-shared/region/types"
 import type { FakeLibrary } from "./fake-library"
 
@@ -117,25 +125,7 @@ export interface RegionHostController {
 function extractCommandErrorPayload(
   error: unknown
 ): CommandErrorPayload | null {
-  if (
-    error instanceof Error &&
-    error.name === "CommandError" &&
-    "payload" in error
-  ) {
-    const payload = (error as { payload?: unknown }).payload
-    if (
-      typeof payload === "object" &&
-      payload !== null &&
-      "operationId" in payload &&
-      "errorId" in payload &&
-      "code" in payload &&
-      "key" in payload &&
-      "itemId" in payload
-    ) {
-      return payload as CommandErrorPayload
-    }
-  }
-  return null
+  return getCommandErrorPayload(error)
 }
 
 export const RUST_ERROR_EVENT = "shiro://error"
@@ -144,6 +134,10 @@ export const RUST_IMPORT_STATE_EVENT = "shiro://import-state"
 export const RUST_SYNC_STATE_EVENT = "shiro://sync-state"
 export const RUST_CLIENT_NOTIFICATION_EVENT = "shiro://client-notification"
 export const RUST_BOOK_EVICTION_EVENT = "shiro://book-eviction"
+export const RUST_READER_SETTINGS_EVENT = "shiro://reader-settings"
+export const RUST_READER_WINDOW_STATE_EVENT = "shiro://reader-window-state"
+export const RUST_READER_TAB_DROP_PREVIEW_EVENT =
+  "shiro://reader-tab-drop-preview"
 
 export function createDefaultBootstrapState(
   overrides: Partial<BootstrapState> = {}
@@ -208,7 +202,11 @@ export type InvokeCall = {
 }
 
 type InvokeHandler = (args?: Record<string, unknown>) => unknown
-type EventListener = (event: { payload: unknown }) => void
+type EventListener = (event: {
+  event?: string
+  id?: number
+  payload: unknown
+}) => void
 type BackListener = () => void
 
 interface HostKeyedCacheEntry {
@@ -256,6 +254,12 @@ class TauriTestHost implements RegionHostController {
 
   onInvoke(command: string, handler: InvokeHandler) {
     this.handlers.set(command, handler)
+  }
+
+  registerHandlers(handlers: Readonly<Record<string, InvokeHandler>>) {
+    for (const [command, handler] of Object.entries(handlers)) {
+      this.handlers.set(command, handler)
+    }
   }
 
   hasInvokeHandler(command: string): boolean {
@@ -739,9 +743,35 @@ class TauriTestHost implements RegionHostController {
     }
   }
 
+  async once(
+    eventName: string,
+    listener: EventListener
+  ): Promise<() => void> {
+    let unlisten: (() => void) | null = null
+    unlisten = await this.listen(eventName, (event) => {
+      unlisten?.()
+      listener(event)
+    })
+    return unlisten
+  }
+
+  async emit(eventName: string, payload?: unknown): Promise<void> {
+    this.emitEvent(eventName, payload)
+  }
+
+  async emitTo(
+    _target: unknown,
+    eventName: string,
+    payload?: unknown
+  ): Promise<void> {
+    this.emitEvent(eventName, payload)
+  }
+
   emitEvent(eventName: string, payload: unknown) {
-    for (const listener of this.eventListeners.get(eventName) ?? []) {
-      listener({ payload })
+    for (const listener of [
+      ...(this.eventListeners.get(eventName) ?? []),
+    ]) {
+      listener({ event: eventName, id: 0, payload })
     }
   }
 
@@ -767,6 +797,18 @@ class TauriTestHost implements RegionHostController {
 
   emitBookEviction(notice: BookEvictionNotice) {
     this.emitEvent(RUST_BOOK_EVICTION_EVENT, notice)
+  }
+
+  emitReaderSettings(snapshot: ReaderSettingsSnapshot) {
+    this.emitEvent(RUST_READER_SETTINGS_EVENT, snapshot)
+  }
+
+  emitReaderWindowState(snapshot: ReaderWindowSnapshot) {
+    this.emitEvent(RUST_READER_WINDOW_STATE_EVENT, snapshot)
+  }
+
+  emitReaderTabDropPreview(preview: TabDropPreviewEvent) {
+    this.emitEvent(RUST_READER_TAB_DROP_PREVIEW_EVENT, preview)
   }
 
   setDeferBackRegistration(deferred: boolean) {

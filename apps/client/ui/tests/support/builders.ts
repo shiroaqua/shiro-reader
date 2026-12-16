@@ -1,11 +1,11 @@
-import type { BookmarkItem } from "@shiro/ui-shared/api/reader-bridge"
+import type { BookmarkItem } from "@shiro/ui-shared/features/reader/contracts/annotations"
 import type {
-  BootstrapState,
-  CommandErrorPayload,
-  ImportPanelSnapshot,
-  StartupDiagnostic,
-  ImportTask,
-} from "@shiro/ui-shared/api/tauri-bridge"
+  BootstrapStateDto_Serialize as BootstrapState,
+  ImportPanelSnapshotDto_Serialize as ImportPanelSnapshot,
+  ImportTaskDto_Serialize as ImportTask,
+  StartupDiagnostic_Serialize as StartupDiagnostic,
+} from "@shiro/ui-shared/api/bindings"
+import type { CommandErrorPayload } from "@shiro/ui-shared/api/ipc-error"
 import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import type { RustErrorEvent } from "@shiro/ui-shared/lib/error-notifications"
 import type { Locale } from "@shiro/ui-shared/lib/i18n"
@@ -644,10 +644,13 @@ const DEFAULT_BOOK_NAV_LOCATOR: BookNavigationLocator = {
 export function makeConflictInboxItem(
   overrides: Partial<ConflictInboxItem> = {}
 ): ConflictInboxItem {
+  const errorKey = overrides.errorKey ?? "library.book.title_conflict"
+  const spec = resolveCatalogError(errorKey)
   return {
-    command_id: overrides.command_id ?? createCommandId(),
-    error_code: "library.book.title_conflict",
-    detected_at: Date.parse("2026-01-20T12:00:00.000Z"),
+    commandId: overrides.commandId ?? createCommandId(),
+    errorCode: spec.code,
+    errorKey,
+    detectedAt: String(Date.parse("2026-01-20T12:00:00.000Z")),
     ...overrides,
   }
 }

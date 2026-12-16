@@ -1,19 +1,26 @@
+import type {
+  BookAnchorDto_Serialize,
+  BookTypeDto,
+  CustomFontMetaDto,
+  EpubNavTargetDto,
+  OpenEpubResponseDto,
+  PdfDestDto_Serialize,
+  ReaderProfileDto_Serialize,
+  ReaderProfilePatchDto_Serialize,
+  ReaderSettingsSnapshotDto_Serialize,
+  ReaderTabRecord_Serialize,
+  ReaderWindowSnapshotDto_Serialize,
+  SystemFontFamilyDto,
+  TabDropPreviewEventDto_Serialize,
+} from "@shiro/ui-shared/api/bindings"
 import {
   BOOK_FILE_ERROR_CODES,
   BOOKMARK_ERROR_CODES,
   HIGHLIGHT_ERROR_CODES,
   LOCATOR_ERROR_CODES,
   READER_ERROR_CODES,
-  type BookmarkItem,
-  type HighlightAppearance,
-  type HighlightItem,
-  type OpenEpubResponse,
-  type ReaderBridge,
-  type ReaderWindowSnapshot,
-  type ReaderWindowTabDto,
-  type TabDropPreviewEvent,
-} from "@shiro/ui-shared/api/reader-bridge"
-import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
+} from "@shiro/ui-shared/api/error-codes"
+import { CommandError } from "@shiro/ui-shared/api/ipc-error"
 import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import type {
   BookEvictionNotice,
@@ -23,19 +30,48 @@ import type {
   UUID,
 } from "@shiro/ui-shared/lib/types"
 import type {
+  AddBookmarkInput,
+  AddHighlightInput,
+  BookmarkItem,
+  HighlightAppearance,
+  HighlightItem,
+} from "@shiro/ui-shared/features/reader/contracts/annotations"
+import type {
   BookNavigationData,
   BookmarkLocator,
   HighlightLocator,
 } from "@shiro/ui-shared/features/reader/contracts/engine"
-import type {
-  CustomFontMeta,
-  ReaderProfile,
-  ReaderProfilePatch,
-  ReaderSettingsSnapshot,
-  SystemFontFamily,
-} from "@shiro/ui-shared/features/reader/contracts/settings"
 import { getDefaultReaderProfile } from "@shiro/ui-shared/features/reader/settings/defaults"
 import { tauriTestHost } from "./mock-tauri"
+
+type OpenEpubResponse = OpenEpubResponseDto
+type ReaderProfile = ReaderProfileDto_Serialize
+type ReaderProfilePatch = ReaderProfilePatchDto_Serialize
+type CustomFontMeta = CustomFontMetaDto
+type ReaderSettingsSnapshot = ReaderSettingsSnapshotDto_Serialize
+type SystemFontFamily = SystemFontFamilyDto
+type ReaderWindowTabDto = ReaderTabRecord_Serialize
+type ReaderWindowSnapshot = ReaderWindowSnapshotDto_Serialize
+type TabDropPreviewEvent = TabDropPreviewEventDto_Serialize
+type NavigationLocator = BookAnchorDto_Serialize<EpubNavTargetDto, PdfDestDto_Serialize>
+
+export interface ReaderOpenBookRequest {
+  readonly bookId: string
+  readonly bookHash?: string | null | undefined
+  readonly title?: string | null | undefined
+  readonly format?: BookTypeDto | string | null | undefined
+  readonly newWindow?: boolean | undefined
+}
+
+export interface ReaderUpdateTabStateRequest {
+  readonly windowId: string
+  readonly tabId: string
+  readonly sessionId?: string | null | undefined
+  readonly currentLocator?: NavigationLocator | null | undefined
+  readonly fraction?: number | null | undefined
+  readonly translationMode?: string | null | undefined
+  readonly targetLanguage?: string | null | undefined
+}
 
 const MAX_MOCK_OPEN_SESSIONS = 8
 
@@ -579,7 +615,7 @@ function isPatchEmpty(patch: ReaderProfilePatch): boolean {
   )
 }
 
-export interface MockReaderBridgeOptions {
+export interface FakeReaderOptions {
   readonly isMobile?: boolean | undefined
   readonly missingLocalFileBookIds?: Iterable<string> | undefined
 }
@@ -589,17 +625,114 @@ export interface RecordedAnnotationCommand {
   readonly commandId: UUID
 }
 
-export interface MockReaderBridge extends ReaderBridge {
+export interface FakeReader {
+  epubOpen(bookId: string): Promise<OpenEpubResponse>
+  epubAttachOrOpen(
+    bookId: string,
+    sessionId: string | null
+  ): Promise<OpenEpubResponse>
+  epubReadEntry(sessionId: string, path: string): Promise<ArrayBuffer>
+  epubClose(sessionId: string): Promise<void>
+  bookNavigation(bookId: string): Promise<BookNavigationData>
+  bookBookmarkAdd(
+    input: AddBookmarkInput,
+    commandId?: UUID
+  ): Promise<void>
+  bookBookmarkLabelChange(
+    bookId: UUID,
+    bookmarkId: UUID,
+    label: string,
+    commandId?: UUID
+  ): Promise<void>
+  bookBookmarkLabelClear(
+    bookId: UUID,
+    bookmarkId: UUID,
+    commandId?: UUID
+  ): Promise<void>
+  bookBookmarkRemove(
+    bookId: UUID,
+    bookmarkId: UUID,
+    commandId?: UUID
+  ): Promise<void>
+  bookHighlightAdd(
+    input: AddHighlightInput,
+    commandId?: UUID
+  ): Promise<void>
+  bookHighlightRestyle(
+    bookId: UUID,
+    highlightId: UUID,
+    appearance: HighlightAppearance,
+    commandId?: UUID
+  ): Promise<void>
+  bookHighlightRemove(
+    bookId: UUID,
+    highlightId: UUID,
+    commandId?: UUID
+  ): Promise<void>
+  readerGetSettings(): Promise<ReaderSettingsSnapshot>
+  readerUpdateGlobalSettings(
+    settings: ReaderProfile
+  ): Promise<ReaderSettingsSnapshot>
+  readerSetBookOverride(
+    bookHash: string,
+    patch: ReaderProfilePatch
+  ): Promise<ReaderSettingsSnapshot>
+  readerResetBookOverride(bookHash: string): Promise<ReaderSettingsSnapshot>
+  readerListSystemFonts(): Promise<SystemFontFamily[]>
+  readerPickAndImportFont(): Promise<ReaderSettingsSnapshot>
+  readerDeleteCustomFont(fontId: string): Promise<ReaderSettingsSnapshot>
+  readerReadCustomFont(fontId: string): Promise<ArrayBuffer>
+  readerOpenBook(req: ReaderOpenBookRequest): Promise<ReaderWindowSnapshot>
+  readerGetWindowSnapshot(windowId: string): Promise<ReaderWindowSnapshot>
+  readerActivateTab(
+    windowId: string,
+    tabId: string
+  ): Promise<ReaderWindowSnapshot>
+  readerReorderTabs(
+    windowId: string,
+    tabIds: string[]
+  ): Promise<ReaderWindowSnapshot>
+  readerCloseTab(
+    windowId: string,
+    tabId: string
+  ): Promise<ReaderWindowSnapshot>
+  readerUpdateTabState(req: ReaderUpdateTabStateRequest): Promise<void>
+  readerReportTabStripMetrics(
+    windowId: string,
+    heightPx: number,
+    dragWidthPx: number
+  ): Promise<void>
+  readerMoveTabToWindow(
+    sourceWindowId: string,
+    tabId: string,
+    targetWindowId: string,
+    targetIndex?: number
+  ): Promise<ReaderWindowSnapshot>
+  readerTearOffTab(
+    sourceWindowId: string,
+    tabId: string
+  ): Promise<ReaderWindowSnapshot>
+  readerDragStart(windowId: string, tabId: string): Promise<void>
+  readerDragOver(
+    windowId: string,
+    clientX: number,
+    clientY: number
+  ): Promise<void>
+  readerDragCommit(
+    windowId: string,
+    clientX: number,
+    clientY: number
+  ): Promise<void>
+  readerDragCancel(windowId: string): Promise<void>
+  readerOpenExternalUrl(url: string): Promise<void>
   readerGetLocalResume(bookId: UUID): Promise<BookLatestPosition | null>
   readerQueryCrossDeviceProgress(
     bookId: UUID
   ): Promise<CrossDeviceProgressPrompt | null>
   readerRecordTelemetry(input: TelemetryEventInput): Promise<void>
   readerFlushBookClose(bookId: UUID, tail: TelemetryEventInput): Promise<void>
-  listenBookEviction(
-    handler: (notice: BookEvictionNotice) => void
-  ): Promise<() => void>
   emitBookEviction(notice: BookEvictionNotice): void
+  emitTabDropPreview(preview: TabDropPreviewEvent): void
   setLocalResume(position: BookLatestPosition | null, bookId?: UUID): void
   setCrossDevicePrompt(
     prompt: CrossDeviceProgressPrompt | null,
@@ -609,9 +742,9 @@ export interface MockReaderBridge extends ReaderBridge {
   getRecordedAnnotationCommands(): RecordedAnnotationCommand[]
 }
 
-export function createMockReaderBridge(
-  options?: MockReaderBridgeOptions
-): MockReaderBridge {
+export function createFakeReader(
+  options?: FakeReaderOptions
+): FakeReader {
   const isMobile = options?.isMobile ?? false
   const missingLocalFileBookIds = new Set(
     options?.missingLocalFileBookIds ?? []
@@ -627,18 +760,6 @@ export function createMockReaderBridge(
   const bookOverrides: Record<string, ReaderProfilePatch> = {}
   const customFonts: CustomFontMeta[] = []
   const customFontBuffers = new Map<string, ArrayBuffer>()
-  const settingsListeners = new Set<
-    (snapshot: ReaderSettingsSnapshot) => void
-  >()
-  const windowStateListeners = new Set<
-    (snapshot: ReaderWindowSnapshot) => void
-  >()
-  const dropPreviewListeners = new Set<
-    (preview: TabDropPreviewEvent) => void
-  >()
-  const bookEvictionListeners = new Set<
-    (notice: BookEvictionNotice) => void
-  >()
   const localResumes = new Map<UUID, BookLatestPosition>()
   const crossDevicePrompts = new Map<UUID, CrossDeviceProgressPrompt>()
   const recordedTelemetry: TelemetryEventInput[] = []
@@ -718,7 +839,7 @@ export function createMockReaderBridge(
   const emitAllWindowSnapshots = () => {
     for (const win of mockWindows.values()) {
       const snap = buildWindowSnapshot(win)
-      windowStateListeners.forEach((listener) => listener(snap))
+      tauriTestHost.emitReaderWindowState(snap)
     }
   }
 
@@ -732,7 +853,7 @@ export function createMockReaderBridge(
 
   const emitSettings = (): ReaderSettingsSnapshot => {
     const snap = buildSnapshot()
-    settingsListeners.forEach((listener) => listener(snap))
+    tauriTestHost.emitReaderSettings(snap)
     return snap
   }
 
@@ -1048,18 +1169,12 @@ export function createMockReaderBridge(
       recordedTelemetry.push(structuredClone(tail))
     },
 
-    async listenBookEviction(handler) {
-      bookEvictionListeners.add(handler)
-      return () => {
-        bookEvictionListeners.delete(handler)
-      }
+    emitBookEviction(notice) {
+      tauriTestHost.emitBookEviction(structuredClone(notice))
     },
 
-    emitBookEviction(notice) {
-      const cloned = structuredClone(notice)
-      for (const listener of [...bookEvictionListeners]) {
-        listener(cloned)
-      }
+    emitTabDropPreview(preview) {
+      tauriTestHost.emitReaderTabDropPreview(structuredClone(preview))
     },
 
     setLocalResume(position, bookId) {
@@ -1186,13 +1301,6 @@ export function createMockReaderBridge(
       return bytes.slice(0)
     },
 
-    async listenReaderSettings(handler) {
-      settingsListeners.add(handler)
-      return () => {
-        settingsListeners.delete(handler)
-      }
-    },
-
     async readerOpenBook(req) {
       assertBookFileAvailable(req.bookId)
       if (req.format && req.format.trim().toUpperCase() !== "EPUB") {
@@ -1234,6 +1342,8 @@ export function createMockReaderBridge(
           sessionId: null,
           currentLocator: null,
           fraction: 0,
+          translationMode: "off",
+          targetLanguage: null,
         }
         targetWin.tabs = [...targetWin.tabs, newTab]
         targetWin.activeTabId = newTab.tabId
@@ -1339,6 +1449,11 @@ export function createMockReaderBridge(
               sessionId: req.sessionId ?? tab.sessionId,
               currentLocator: req.currentLocator ?? tab.currentLocator,
               fraction: req.fraction ?? tab.fraction,
+              translationMode: req.translationMode ?? tab.translationMode,
+              targetLanguage:
+                req.targetLanguage !== undefined
+                  ? req.targetLanguage
+                  : tab.targetLanguage,
             }
       )
     },
@@ -1417,19 +1532,191 @@ export function createMockReaderBridge(
     async readerDragCommit() {},
     async readerDragCancel() {},
     async readerOpenExternalUrl() {},
-
-    async listenReaderWindowState(handler) {
-      windowStateListeners.add(handler)
-      return () => {
-        windowStateListeners.delete(handler)
-      }
-    },
-
-    async listenReaderTabDropPreview(handler) {
-      dropPreviewListeners.add(handler)
-      return () => {
-        dropPreviewListeners.delete(handler)
-      }
-    },
   }
+}
+
+export function attachFakeReader(reader: FakeReader): FakeReader {
+  tauriTestHost.registerHandlers({
+    epub_open: (args) => reader.epubOpen(String(args?.bookId ?? "")),
+    epub_attach_or_open: (args) =>
+      reader.epubAttachOrOpen(
+        String(args?.bookId ?? ""),
+        (args?.sessionId as string | null | undefined) ?? null
+      ),
+    epub_read_entry: (args) =>
+      reader.epubReadEntry(
+        String(args?.sessionId ?? ""),
+        String(args?.path ?? "")
+      ),
+    epub_close: (args) => reader.epubClose(String(args?.sessionId ?? "")),
+    book_navigation: (args) =>
+      reader.bookNavigation(String(args?.id ?? "")),
+    book_bookmark_add: (args) =>
+      reader.bookBookmarkAdd(
+        {
+          id: String(args?.id ?? ""),
+          bookId: String(args?.bookId ?? ""),
+          locator: args?.locator as BookmarkLocator,
+          progression: (args?.progression as number | null | undefined) ?? null,
+          label: (args?.label as string | null | undefined) ?? null,
+        },
+        args?.commandId as UUID | undefined
+      ),
+    book_bookmark_label_change: (args) =>
+      reader.bookBookmarkLabelChange(
+        String(args?.bookId ?? ""),
+        String(args?.bookmarkId ?? ""),
+        String(args?.label ?? ""),
+        args?.commandId as UUID | undefined
+      ),
+    book_bookmark_label_clear: (args) =>
+      reader.bookBookmarkLabelClear(
+        String(args?.bookId ?? ""),
+        String(args?.bookmarkId ?? ""),
+        args?.commandId as UUID | undefined
+      ),
+    book_bookmark_remove: (args) =>
+      reader.bookBookmarkRemove(
+        String(args?.bookId ?? ""),
+        String(args?.bookmarkId ?? ""),
+        args?.commandId as UUID | undefined
+      ),
+    book_highlight_add: (args) =>
+      reader.bookHighlightAdd(
+        {
+          id: String(args?.id ?? ""),
+          bookId: String(args?.bookId ?? ""),
+          locator: args?.locator as HighlightLocator,
+          progression: (args?.progression as number | null | undefined) ?? null,
+          quote: String(args?.quote ?? ""),
+          appearance: args?.appearance as HighlightAppearance,
+        },
+        args?.commandId as UUID | undefined
+      ),
+    book_highlight_restyle: (args) =>
+      reader.bookHighlightRestyle(
+        String(args?.bookId ?? ""),
+        String(args?.highlightId ?? ""),
+        args?.appearance as HighlightAppearance,
+        args?.commandId as UUID | undefined
+      ),
+    book_highlight_remove: (args) =>
+      reader.bookHighlightRemove(
+        String(args?.bookId ?? ""),
+        String(args?.highlightId ?? ""),
+        args?.commandId as UUID | undefined
+      ),
+    reader_get_settings: () => reader.readerGetSettings(),
+    reader_update_global_settings: (args) =>
+      reader.readerUpdateGlobalSettings(args?.settings as ReaderProfile),
+    reader_set_book_override: (args) =>
+      reader.readerSetBookOverride(
+        String(args?.bookHash ?? ""),
+        (args?.patch ?? {}) as ReaderProfilePatch
+      ),
+    reader_reset_book_override: (args) =>
+      reader.readerResetBookOverride(String(args?.bookHash ?? "")),
+    reader_list_system_fonts: () => reader.readerListSystemFonts(),
+    reader_pick_and_import_font: () => reader.readerPickAndImportFont(),
+    reader_delete_custom_font: (args) =>
+      reader.readerDeleteCustomFont(String(args?.fontId ?? "")),
+    reader_read_custom_font: (args) =>
+      reader.readerReadCustomFont(String(args?.fontId ?? "")),
+    reader_open_book: (args) =>
+      reader.readerOpenBook({
+        bookId: String(args?.bookId ?? ""),
+        bookHash: (args?.bookHash as string | null | undefined) ?? null,
+        title: (args?.title as string | null | undefined) ?? null,
+        format: (args?.format as string | null | undefined) ?? null,
+        newWindow: Boolean(args?.newWindow),
+      }),
+    reader_get_window_snapshot: (args) =>
+      reader.readerGetWindowSnapshot(String(args?.windowId ?? "")),
+    reader_activate_tab: (args) =>
+      reader.readerActivateTab(
+        String(args?.windowId ?? ""),
+        String(args?.tabId ?? "")
+      ),
+    reader_reorder_tabs: (args) =>
+      reader.readerReorderTabs(
+        String(args?.windowId ?? ""),
+        (args?.tabIds as string[] | undefined) ?? []
+      ),
+    reader_close_tab: (args) =>
+      reader.readerCloseTab(
+        String(args?.windowId ?? ""),
+        String(args?.tabId ?? "")
+      ),
+    reader_update_tab_state: (args) =>
+      reader.readerUpdateTabState({
+        windowId: String(args?.windowId ?? ""),
+        tabId: String(args?.tabId ?? ""),
+        sessionId: (args?.sessionId as string | null | undefined) ?? null,
+        currentLocator:
+          (args?.currentLocator as NavigationLocator | null | undefined) ??
+          null,
+        fraction: (args?.fraction as number | null | undefined) ?? null,
+        translationMode:
+          (args?.translationMode as string | null | undefined) ?? null,
+        targetLanguage:
+          (args?.targetLanguage as string | null | undefined) ?? null,
+      }),
+    reader_report_tab_strip_metrics: (args) =>
+      reader.readerReportTabStripMetrics(
+        String(args?.windowId ?? ""),
+        Number(args?.heightPx ?? 0),
+        Number(args?.dragWidthPx ?? 0)
+      ),
+    reader_move_tab_to_window: (args) =>
+      reader.readerMoveTabToWindow(
+        String(args?.sourceWindowId ?? ""),
+        String(args?.tabId ?? ""),
+        String(args?.targetWindowId ?? ""),
+        (args?.targetIndex as number | undefined) ?? undefined
+      ),
+    reader_tear_off_tab: (args) =>
+      reader.readerTearOffTab(
+        String(args?.sourceWindowId ?? ""),
+        String(args?.tabId ?? "")
+      ),
+    reader_drag_start: (args) =>
+      reader.readerDragStart(
+        String(args?.windowId ?? ""),
+        String(args?.tabId ?? "")
+      ),
+    reader_drag_over: (args) =>
+      reader.readerDragOver(
+        String(args?.windowId ?? ""),
+        Number(args?.clientX ?? 0),
+        Number(args?.clientY ?? 0)
+      ),
+    reader_drag_commit: (args) =>
+      reader.readerDragCommit(
+        String(args?.windowId ?? ""),
+        Number(args?.clientX ?? 0),
+        Number(args?.clientY ?? 0)
+      ),
+    reader_drag_cancel: (args) =>
+      reader.readerDragCancel(String(args?.windowId ?? "")),
+    reader_open_external_url: (args) =>
+      reader.readerOpenExternalUrl(String(args?.url ?? "")),
+    reader_get_local_resume: (args) =>
+      reader.readerGetLocalResume(String(args?.bookId ?? "")),
+    reader_query_cross_device_progress: (args) =>
+      reader.readerQueryCrossDeviceProgress(String(args?.bookId ?? "")),
+    reader_record_telemetry: (args) =>
+      reader.readerRecordTelemetry(args?.input as TelemetryEventInput),
+    reader_flush_book_close: (args) =>
+      reader.readerFlushBookClose(
+        String(args?.bookId ?? ""),
+        args?.tail as TelemetryEventInput
+      ),
+  })
+  return reader
+}
+
+export function installFakeReader(
+  options?: FakeReaderOptions
+): FakeReader {
+  return attachFakeReader(createFakeReader(options))
 }

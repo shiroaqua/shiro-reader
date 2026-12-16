@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
-import { setReaderBridgeForTest } from "@shiro/ui-shared/api/reader-bridge"
-import { createMockReaderBridge } from "../../../support/fake-reader"
+import { installFakeReader } from "../../../support/fake-reader"
+import { tauriTestHost } from "../../../support/mock-tauri"
 import type { CustomFontMeta } from "@shiro/ui-shared/features/reader/contracts/settings"
 import {
   getDefaultReaderProfile,
@@ -184,9 +184,9 @@ describe("StyleCompiler and reader settings store", () => {
     }
 
     // 1. IPC readerReadCustomFont rejects -> falls back to fetch(url) and caches resolved ArrayBuffer
-    const bridge = createMockReaderBridge()
+    const reader = installFakeReader()
     const ipcReadSpy = vi
-      .spyOn(bridge, "readerReadCustomFont")
+      .spyOn(reader, "readerReadCustomFont")
       .mockRejectedValue(new Error("IPC font read unavailable"))
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
@@ -201,13 +201,11 @@ describe("StyleCompiler and reader settings store", () => {
     try {
       const buf1 = await loadSharedCustomFontBuffer(
         "font-fetch-ok",
-        "http://shiro-font.localhost/font/font-fetch-ok",
-        bridge
+        "http://shiro-font.localhost/font/font-fetch-ok"
       )
       const buf1Cached = await loadSharedCustomFontBuffer(
         "font-fetch-ok",
-        "http://shiro-font.localhost/font/font-fetch-ok",
-        bridge
+        "http://shiro-font.localhost/font/font-fetch-ok"
       )
       expect([...new Uint8Array(buf1)]).toEqual([0x00, 0x01, 0x00, 0x00])
       expect(buf1Cached).toBe(buf1)
@@ -218,15 +216,13 @@ describe("StyleCompiler and reader settings store", () => {
       await expect(
         loadSharedCustomFontBuffer(
           "font-transient-err",
-          "http://shiro-font.localhost/font/font-transient-err",
-          bridge
+          "http://shiro-font.localhost/font/font-transient-err"
         )
       ).rejects.toThrow("Font fetch failed with status 404")
 
       const recovered = await loadSharedCustomFontBuffer(
         "font-transient-err",
-        "http://shiro-font.localhost/font/font-transient-err",
-        bridge
+        "http://shiro-font.localhost/font/font-transient-err"
       )
       expect([...new Uint8Array(recovered)]).toEqual([0x4f, 0x54, 0x54, 0x4f])
       expect(ipcReadSpy).toHaveBeenCalledTimes(3)
@@ -431,10 +427,9 @@ describe("StyleCompiler and reader settings store", () => {
 
   it("provides 0ms optimistic updates and 200ms debounced IPC writes in reader-settings-store", async () => {
     vi.useFakeTimers()
-    const baseBridge = createMockReaderBridge()
-    const updateGlobalSpy = vi.spyOn(baseBridge, "readerUpdateGlobalSettings")
-    const setOverrideSpy = vi.spyOn(baseBridge, "readerSetBookOverride")
-    setReaderBridgeForTest(baseBridge)
+    const reader = installFakeReader()
+    const updateGlobalSpy = vi.spyOn(reader, "readerUpdateGlobalSettings")
+    const setOverrideSpy = vi.spyOn(reader, "readerSetBookOverride")
 
     await ensureReaderSettingsLoaded()
 
@@ -464,21 +459,20 @@ describe("StyleCompiler and reader settings store", () => {
 
   it("clears pending global state and recovers authoritative snapshot when persistence rejects", async () => {
     vi.useFakeTimers()
-    const baseBridge = createMockReaderBridge()
+    const reader = installFakeReader()
     const authoritativeGlobal = getDefaultReaderProfile(false)
     let shouldFail = true
     const updateGlobalSpy = vi
-      .spyOn(baseBridge, "readerUpdateGlobalSettings")
+      .spyOn(reader, "readerUpdateGlobalSettings")
       .mockImplementation(async (profile) => {
         if (shouldFail) {
           throw new Error("simulated IPC failure")
         }
         return {
-          ...(await baseBridge.readerGetSettings()),
+          ...(await reader.readerGetSettings()),
           global: profile,
         }
       })
-    setReaderBridgeForTest(baseBridge)
 
     await ensureReaderSettingsLoaded()
 
@@ -507,8 +501,7 @@ describe("StyleCompiler and reader settings store", () => {
 
   it("rolls back failed resetBookReaderOverrides, normalizes bookHash, sanitizes pending deleted font refs, and evicts peer font buffers", async () => {
     vi.useFakeTimers()
-    const baseBridge = createMockReaderBridge()
-    setReaderBridgeForTest(baseBridge)
+    const reader = installFakeReader()
     await ensureReaderSettingsLoaded()
 
     setBookReaderOverrideField("BOOK-HASH-UPPER", "typography", "fontSizePx", 26)
@@ -519,7 +512,7 @@ describe("StyleCompiler and reader settings store", () => {
     ).toBe(26)
 
     const resetSpy = vi
-      .spyOn(baseBridge, "readerResetBookOverride")
+      .spyOn(reader, "readerResetBookOverride")
       .mockRejectedValueOnce(new Error("simulated reset failure"))
 
     await expect(resetBookReaderOverrides("BOOK-HASH-UPPER")).rejects.toThrow(
@@ -533,8 +526,8 @@ describe("StyleCompiler and reader settings store", () => {
     ).toBe(26)
 
     const fontId = "font-del-1"
-    const baseSnap = await baseBridge.readerGetSettings()
-    vi.spyOn(baseBridge, "readerPickAndImportFont").mockResolvedValueOnce({
+    const baseSnap = await reader.readerGetSettings()
+    vi.spyOn(reader, "readerPickAndImportFont").mockResolvedValueOnce({
       ...baseSnap,
       customFonts: [
         {
@@ -547,9 +540,9 @@ describe("StyleCompiler and reader settings store", () => {
       ],
     })
     const readFontSpy = vi
-      .spyOn(baseBridge, "readerReadCustomFont")
+      .spyOn(reader, "readerReadCustomFont")
       .mockResolvedValue(new Uint8Array([1, 2, 3, 4]).buffer)
-    vi.spyOn(baseBridge, "readerDeleteCustomFont").mockResolvedValueOnce({
+    vi.spyOn(reader, "readerDeleteCustomFont").mockResolvedValueOnce({
       ...baseSnap,
       customFonts: [],
     })
@@ -557,8 +550,7 @@ describe("StyleCompiler and reader settings store", () => {
     await pickAndImportCustomFont()
     await loadSharedCustomFontBuffer(
       fontId,
-      `shiro-font://localhost/font/${fontId}`,
-      baseBridge
+      `shiro-font://localhost/font/${fontId}`
     )
     expect(readFontSpy).toHaveBeenCalledTimes(1)
 
@@ -570,16 +562,15 @@ describe("StyleCompiler and reader settings store", () => {
 
     await loadSharedCustomFontBuffer(
       fontId,
-      `shiro-font://localhost/font/${fontId}`,
-      baseBridge
+      `shiro-font://localhost/font/${fontId}`
     )
     expect(readFontSpy).toHaveBeenCalledTimes(2)
   })
 
   it("prevents stale in-flight commitGlobalSettings from resurrecting a deleted font and shields resetBookReaderOverrides from push events", async () => {
     vi.useFakeTimers()
-    const baseBridge = createMockReaderBridge()
-    const initialSnap = await baseBridge.readerGetSettings()
+    const reader = installFakeReader()
+    const initialSnap = await reader.readerGetSettings()
     const deletedFontId = "font-race-1"
     const withFontSnap = {
       ...initialSnap,
@@ -594,20 +585,8 @@ describe("StyleCompiler and reader settings store", () => {
       ],
     }
 
-    const pushSettingsRef: {
-      current: ((incoming: typeof initialSnap) => void) | null
-    } = { current: null }
-    vi.spyOn(baseBridge, "listenReaderSettings").mockImplementation(
-      async (handler) => {
-        pushSettingsRef.current = handler
-        return () => {
-          pushSettingsRef.current = null
-        }
-      }
-    )
-
     let resolveStaleGlobal!: (snap: typeof initialSnap) => void
-    vi.spyOn(baseBridge, "readerUpdateGlobalSettings").mockImplementation(
+    vi.spyOn(reader, "readerUpdateGlobalSettings").mockImplementation(
       () =>
         new Promise((resolve) => {
           resolveStaleGlobal = resolve
@@ -616,12 +595,12 @@ describe("StyleCompiler and reader settings store", () => {
 
     let serverFonts = [...withFontSnap.customFonts]
     const getSettingsSpy = vi
-      .spyOn(baseBridge, "readerGetSettings")
+      .spyOn(reader, "readerGetSettings")
       .mockImplementation(async () => ({
         ...initialSnap,
         customFonts: serverFonts,
       }))
-    vi.spyOn(baseBridge, "readerDeleteCustomFont").mockImplementation(async () => {
+    vi.spyOn(reader, "readerDeleteCustomFont").mockImplementation(async () => {
       serverFonts = []
       return {
         ...initialSnap,
@@ -629,7 +608,6 @@ describe("StyleCompiler and reader settings store", () => {
       }
     })
 
-    setReaderBridgeForTest(baseBridge)
     await ensureReaderSettingsLoaded()
     expect(getReaderSettingsSnapshot().customFonts).toHaveLength(1)
 
@@ -655,7 +633,7 @@ describe("StyleCompiler and reader settings store", () => {
     await flushPendingReaderSettingsWrites()
 
     let resolveReset!: (snap: typeof initialSnap) => void
-    vi.spyOn(baseBridge, "readerResetBookOverride").mockImplementationOnce(
+    vi.spyOn(reader, "readerResetBookOverride").mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           resolveReset = resolve
@@ -664,7 +642,7 @@ describe("StyleCompiler and reader settings store", () => {
     const resetPromise = resetBookReaderOverrides("race-book")
     expect(getReaderSettingsSnapshot().bookOverrides["race-book"]).toBeUndefined()
 
-    pushSettingsRef.current?.({
+    tauriTestHost.emitReaderSettings({
       ...initialSnap,
       customFonts: [],
       bookOverrides: {

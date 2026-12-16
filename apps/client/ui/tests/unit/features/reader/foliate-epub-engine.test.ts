@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { createMockReaderBridge } from "../../../support/fake-reader"
+import { installFakeReader } from "../../../support/fake-reader"
 import type {
   BookNavigationData,
   NavigationLocator,
@@ -306,7 +306,7 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
   })
 
   it("ignores raw detail.cfi on relocate, emits collapsed point CFI, routes goToLocator through canonicalCfiToRange, and intercepts external-link", async () => {
-    const bridge = createMockReaderBridge()
+    installFakeReader()
     const fakeView = createFakeView()
     const fakeBook = {
       transformTarget: new EventTarget(),
@@ -328,7 +328,6 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
     }
 
     const engine = new FoliateEpubEngine({
-      bridge,
       loadModules: async () => ({
         View: FakeViewCtor as never,
         EPUB: class {
@@ -461,27 +460,26 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
   })
 
   it("cleans up DOM nodes and untracked sessions on StrictMode abort while preserving reattached coordinator session", async () => {
-    const baseBridge = createMockReaderBridge()
-    const epubCloseSpy = vi.fn(async () => {})
-    let resolveOpen!: (res: Awaited<ReturnType<typeof baseBridge.epubOpen>>) => void
-    const bridge = {
-      ...baseBridge,
-      epubOpen: () =>
-        new Promise<Awaited<ReturnType<typeof baseBridge.epubOpen>>>((resolve) => {
+    const reader = installFakeReader()
+    const epubCloseSpy = vi.spyOn(reader, "epubClose").mockResolvedValue(undefined)
+    let resolveOpen!: (res: Awaited<ReturnType<typeof reader.epubOpen>>) => void
+    vi.spyOn(reader, "epubOpen").mockImplementation(
+      () =>
+        new Promise<Awaited<ReturnType<typeof reader.epubOpen>>>((resolve) => {
           resolveOpen = resolve
-        }),
-      epubAttachOrOpen: async (bookId: string, sessionId: string | null) => ({
+        })
+    )
+    vi.spyOn(reader, "epubAttachOrOpen").mockImplementation(
+      async (bookId: string, sessionId: string | null) => ({
         sessionId: sessionId ?? "fallback-new",
         bookId,
         fileSize: 1024,
         entries: {},
-      }),
-      epubClose: epubCloseSpy,
-    }
+      })
+    )
 
-    const makeEngine = (b: typeof bridge) =>
+    const makeEngine = () =>
       new FoliateEpubEngine({
-        bridge: b,
         loadModules: async () => ({
           View: FakeViewCtor as never,
           EPUB: class {
@@ -496,7 +494,7 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
     // 1. Desktop fresh open aborted before onSessionChange -> closes untracked session and cleans container
     const c1 = new AbortController()
     const container1 = document.createElement("div")
-    const p1 = makeEngine(bridge).open({
+    const p1 = makeEngine().open({
       tabId: "tab-desktop-1",
       bookId: "book-1",
       bookHash: "hash-1",
@@ -533,14 +531,13 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
     epubCloseSpy.mockClear()
     const c2 = new AbortController()
     let resolveNav!: (nav: BookNavigationData) => void
-    const bridge2 = {
-      ...bridge,
-      bookNavigation: () =>
+    vi.spyOn(reader, "bookNavigation").mockImplementation(
+      () =>
         new Promise<BookNavigationData>((resolve) => {
           resolveNav = resolve
-        }),
-    }
-    const p2 = makeEngine(bridge2).open({
+        })
+    )
+    const p2 = makeEngine().open({
       tabId: "tab-desktop-2",
       bookId: "book-1",
       bookHash: "hash-1",
@@ -571,7 +568,7 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
   })
 
   it("handles mixed author metadata, non-double-wrapped fake base CFI, bad initialLocator fallback, live scroll unitOffset, and internal link history", async () => {
-    const bridge = createMockReaderBridge()
+    installFakeReader()
     const fakeView = createFakeView()
     fakeView.resolveCFI = () => ({ index: -1, anchor: () => null })
     fakeView.renderer.scrolled = true
@@ -598,7 +595,6 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
     }
 
     const engine = new FoliateEpubEngine({
-      bridge,
       loadModules: async () => ({
         View: FakeViewCtor as never,
         EPUB: class {
@@ -725,19 +721,18 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
   })
 
   it("uses iframe-realm FontFace with variable weight descriptors, guards stale async loads, replaces same-family fonts, and triggers render", async () => {
-    const baseBridge = createMockReaderBridge()
+    const reader = installFakeReader()
     let resolveFontA!: (buf: ArrayBuffer) => void
-    const bridge = {
-      ...baseBridge,
-      readerReadCustomFont: vi.fn((fontId: string) => {
+    vi.spyOn(reader, "readerReadCustomFont").mockImplementation(
+      (fontId: string) => {
         if (fontId === "font-a") {
           return new Promise<ArrayBuffer>((resolve) => {
             resolveFontA = resolve
           })
         }
         return Promise.resolve(new Uint8Array([1, 2, 3, 4]).buffer)
-      }),
-    }
+      }
+    )
 
     const fakeView = createFakeView()
     const fakeBook = {
@@ -753,7 +748,6 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
     }
 
     const engine = new FoliateEpubEngine({
-      bridge,
       loadModules: async () => ({
         View: FakeViewCtor as never,
         EPUB: class {
@@ -861,7 +855,7 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
   })
 
   it("hydrates external TOC URLs from foliate book.toc when backend BookNavigation sets TOC_FLAG_EXTERNAL_LINK", async () => {
-    const baseBridge = createMockReaderBridge()
+    installFakeReader()
     const fakeView = createFakeView()
     const fakeBook = {
       metadata: { title: "Ext Book", language: "en" },
@@ -877,7 +871,6 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
     }
 
     const engine = new FoliateEpubEngine({
-      bridge: baseBridge,
       loadModules: async () => ({
         View: FakeViewCtor as never,
         EPUB: class {
@@ -954,7 +947,7 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
   })
 
   it("skips non-linear spine sections on boundary switch, strips inline publisher backgrounds on reflowable sections, and reattaches on seamlessScroll exit", async () => {
-    const baseBridge = createMockReaderBridge()
+    installFakeReader()
     const view = createFakeView()
     view.renderer.scrolled = true
     view.renderer.start = 500
@@ -1020,7 +1013,6 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
 
     let nowMs = 1000
     const engine = new FoliateEpubEngine({
-      bridge: baseBridge,
       now: () => nowMs,
       loadModules: async () => ({
         View: FakeViewCtor as never,
@@ -1126,7 +1118,6 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
       "第一章 引言"
     )
 
-    const baseBridge = createMockReaderBridge()
     const notesXhtml = `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
   <body>
@@ -1136,25 +1127,27 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
   </body>
 </html>`
 
-    const bridge: typeof baseBridge = {
-      ...baseBridge,
-      async epubOpen(bookId) {
-        const opened = await baseBridge.epubOpen(bookId)
-        return {
-          ...opened,
-          entries: {
-            ...opened.entries,
-            "OEBPS/notes.xhtml": notesXhtml.length,
-          },
-        }
-      },
-      async epubReadEntry(sessionId, path) {
+    const reader = installFakeReader()
+    const origOpen = reader.epubOpen
+    const origReadEntry = reader.epubReadEntry
+    vi.spyOn(reader, "epubOpen").mockImplementation(async (bookId) => {
+      const opened = await origOpen(bookId)
+      return {
+        ...opened,
+        entries: {
+          ...opened.entries,
+          "OEBPS/notes.xhtml": notesXhtml.length,
+        },
+      }
+    })
+    vi.spyOn(reader, "epubReadEntry").mockImplementation(
+      async (sessionId, path) => {
         if (path === "OEBPS/notes.xhtml") {
           return new TextEncoder().encode(notesXhtml).buffer
         }
-        return baseBridge.epubReadEntry(sessionId, path)
-      },
-    }
+        return origReadEntry(sessionId, path)
+      }
+    )
 
     const view = createFakeView()
     const book = {
@@ -1193,7 +1186,6 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
 
     const footnotes: Array<{ readonly text: string; readonly kind: string; readonly html: string }> = []
     const engine = new FoliateEpubEngine({
-      bridge,
       loadModules: async () => ({
         View: FakeViewCtor as never,
         EPUB: class {
@@ -1265,7 +1257,7 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
   })
 
   it("detects EPUB surface in default theme, preserves descendant inline backgrounds, syncs iframe color-scheme, and round-trips preset <-> default without losing detected surface", async () => {
-    const baseBridge = createMockReaderBridge()
+    installFakeReader()
     const view = createFakeView()
 
     const attachFakeFrame = (doc: Document, frame: HTMLIFrameElement) => {
@@ -1319,7 +1311,6 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
     }
 
     const engine = new FoliateEpubEngine({
-      bridge: baseBridge,
       loadModules: async () => ({
         View: FakeViewCtor as never,
         EPUB: class {

@@ -1,8 +1,7 @@
 import "@testing-library/jest-dom/vitest"
 import { cleanup } from "@testing-library/react"
 import { afterEach, vi } from "vitest"
-import { resetReaderBridge } from "@shiro/ui-shared/api/reader-bridge"
-import { setCoverUrlBase } from "@shiro/ui-shared/api/tauri-bridge"
+import { setCoverUrlBase } from "@shiro/ui-shared/api/ipc-helpers"
 import { resetBookImportState } from "@shiro/ui-shared/features/books/book-import-store"
 import { resetBookAnnotationStoreForTest } from "@shiro/ui-shared/features/reader/annotations/book-annotation-store"
 import { resetHighlightColorMemoryForTest } from "@shiro/ui-shared/features/reader/annotations/highlight-color-memory"
@@ -36,8 +35,16 @@ vi.mock("@tauri-apps/api/event", async () => {
   return {
     listen: (
       eventName: string,
-      handler: (event: { payload: unknown }) => void
+      handler: (event: { event?: string; id?: number; payload: unknown }) => void
     ) => host.listen(eventName, handler),
+    once: (
+      eventName: string,
+      handler: (event: { event?: string; id?: number; payload: unknown }) => void
+    ) => host.once(eventName, handler),
+    emit: (eventName: string, payload?: unknown) =>
+      host.emit(eventName, payload),
+    emitTo: (target: unknown, eventName: string, payload?: unknown) =>
+      host.emitTo(target, eventName, payload),
   }
 })
 
@@ -122,7 +129,6 @@ afterEach(() => {
   resetBookImportState()
   setAppLocaleOverride(null)
   setCoverUrlBase("shiro-cover://localhost/book/")
-  resetReaderBridge()
   resetReaderSettingsStoreForTest()
   resetBookAnnotationStoreForTest()
   resetHighlightColorMemoryForTest()

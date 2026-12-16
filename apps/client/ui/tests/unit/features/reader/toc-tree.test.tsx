@@ -1,10 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
-import {
-  resetReaderBridge,
-  setReaderBridgeForTest,
-} from "@shiro/ui-shared/api/reader-bridge"
-import { createMockReaderBridge } from "../../../support/fake-reader"
+import { installFakeReader } from "../../../support/fake-reader"
 import {
   ExternalLinkConfirmDialog,
   isSafeExternalUrl,
@@ -197,60 +193,55 @@ describe("TocTree flat Arena navigation", () => {
     ).toBe(false)
     expect(isSafeExternalUrl("mailto:a@b.com /arg")).toBe(false)
 
-    const mockBridge = createMockReaderBridge()
+    const reader = installFakeReader()
     const openExternalSpy = vi
-      .spyOn(mockBridge, "readerOpenExternalUrl")
+      .spyOn(reader, "readerOpenExternalUrl")
       .mockResolvedValue(undefined)
-    setReaderBridgeForTest(mockBridge)
 
-    try {
-      const onClose = vi.fn()
-      const { rerender } = render(
-        <ExternalLinkConfirmDialog
-          link={{ url: "https://example.com/docs", title: "Documentation" }}
-          onClose={onClose}
-        />
-      )
+    const onClose = vi.fn()
+    const { rerender } = render(
+      <ExternalLinkConfirmDialog
+        link={{ url: "https://example.com/docs", title: "Documentation" }}
+        onClose={onClose}
+      />
+    )
 
-      const urlBox = screen.getByTestId("external-link-target-url")
-      expect(urlBox).toHaveAttribute("dir", "ltr")
-      expect(urlBox).toHaveTextContent("https://example.com/docs")
-      const openBtn = screen.getByRole("button", {
-        name: /Open in Browser|在浏览器中打开/i,
-      })
-      expect(openBtn).not.toBeDisabled()
-      fireEvent.click(openBtn)
-      await waitFor(() => {
-        expect(openExternalSpy).toHaveBeenCalledWith("https://example.com/docs")
-        expect(onClose).toHaveBeenCalledTimes(1)
-      })
+    const urlBox = screen.getByTestId("external-link-target-url")
+    expect(urlBox).toHaveAttribute("dir", "ltr")
+    expect(urlBox).toHaveTextContent("https://example.com/docs")
+    const openBtn = screen.getByRole("button", {
+      name: /Open in Browser|在浏览器中打开/i,
+    })
+    expect(openBtn).not.toBeDisabled()
+    fireEvent.click(openBtn)
+    await waitFor(() => {
+      expect(openExternalSpy).toHaveBeenCalledWith("https://example.com/docs")
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
 
-      // Punycode & userinfo spoofing normalization/highlighting
-      rerender(
-        <ExternalLinkConfirmDialog
-          link={{ url: "https://trusted.com@例え.jp/login" }}
-          onClose={onClose}
-        />
-      )
-      expect(screen.getByTestId("external-link-userinfo")).toHaveTextContent(
-        "trusted.com@"
-      )
-      expect(screen.getByTestId("external-link-host")).toHaveTextContent(
-        "xn--r8jz45g.jp"
-      )
+    // Punycode & userinfo spoofing normalization/highlighting
+    rerender(
+      <ExternalLinkConfirmDialog
+        link={{ url: "https://trusted.com@例え.jp/login" }}
+        onClose={onClose}
+      />
+    )
+    expect(screen.getByTestId("external-link-userinfo")).toHaveTextContent(
+      "trusted.com@"
+    )
+    expect(screen.getByTestId("external-link-host")).toHaveTextContent(
+      "xn--r8jz45g.jp"
+    )
 
-      // Unsafe javascript: scheme disables confirmation action
-      rerender(
-        <ExternalLinkConfirmDialog
-          link={{ url: "javascript:alert(1)" }}
-          onClose={onClose}
-        />
-      )
-      expect(
-        screen.getByRole("button", { name: /Open in Browser|在浏览器中打开/i })
-      ).toBeDisabled()
-    } finally {
-      resetReaderBridge()
-    }
+    // Unsafe javascript: scheme disables confirmation action
+    rerender(
+      <ExternalLinkConfirmDialog
+        link={{ url: "javascript:alert(1)" }}
+        onClose={onClose}
+      />
+    )
+    expect(
+      screen.getByRole("button", { name: /Open in Browser|在浏览器中打开/i })
+    ).toBeDisabled()
   })
 })

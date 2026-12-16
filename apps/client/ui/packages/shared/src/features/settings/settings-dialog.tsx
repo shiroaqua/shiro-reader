@@ -84,14 +84,25 @@ function getSyncStatusLabelKey(connection: SyncConnectionState) {
   }
 }
 
-function formatConflictTime(detectedAt: number, locale: Locale): string {
-  if (!Number.isFinite(detectedAt) || detectedAt <= 0) return "—"
-  const date = new Date(detectedAt < 1_000_000_000_000 ? detectedAt * 1000 : detectedAt)
-  if (Number.isNaN(date.getTime())) return String(detectedAt)
-  return new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(date)
+function formatConflictTime(detectedAt: string, locale: Locale): string {
+  const numeric = Number(detectedAt)
+  if (Number.isFinite(numeric) && numeric > 0) {
+    const date = new Date(numeric < 1_000_000_000_000 ? numeric * 1000 : numeric)
+    if (!Number.isNaN(date.getTime())) {
+      return new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }).format(date)
+    }
+  }
+  const parsed = new Date(detectedAt)
+  if (!Number.isNaN(parsed.getTime())) {
+    return new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(parsed)
+  }
+  return detectedAt.trim().length > 0 ? detectedAt : "—"
 }
 
 function getWorkspaceKey(binding: WorkspaceBindingInfo): string {
@@ -241,7 +252,7 @@ function SettingsForm({
 
   const visibleConflicts = (
     conflictState.liveSynced ? liveConflicts : (conflictState.loaded ?? [])
-  ).filter((item) => !conflictState.dismissedIds.has(item.command_id))
+  ).filter((item) => !conflictState.dismissedIds.has(item.commandId))
   const badgeConflictCount =
     conflictState.liveSynced || conflictState.loaded !== null
       ? visibleConflicts.length
@@ -902,8 +913,8 @@ function ConflictInboxSection({
     setDismissingAll(true)
     try {
       for (const item of items) {
-        await library.conflictInbox.dismiss(item.command_id, createCommandId())
-        onDismissed(item.command_id)
+        await library.conflictInbox.dismiss(item.commandId, createCommandId())
+        onDismissed(item.commandId)
       }
     } catch {
       // Host emits localized error event.
@@ -938,19 +949,19 @@ function ConflictInboxSection({
           </div>
           <ul className="flex flex-col gap-2">
             {items.map((item) => {
-              const busy = dismissingAll || dismissingIds.has(item.command_id)
+              const busy = dismissingAll || dismissingIds.has(item.commandId)
               return (
                 <li
-                  key={item.command_id}
+                  key={item.commandId}
                   className="flex items-start justify-between gap-3 rounded-lg border border-border px-3 py-2.5 text-xs"
                 >
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="font-medium text-foreground break-all">{item.error_code}</span>
+                    <span className="font-medium text-foreground break-all">{item.errorKey}</span>
                     <span className="font-mono text-2xs break-all text-muted-foreground">
-                      {item.command_id}
+                      {item.commandId}
                     </span>
                     <span className="text-2xs text-muted-foreground">
-                      {formatConflictTime(item.detected_at, locale)}
+                      {formatConflictTime(item.detectedAt, locale)}
                     </span>
                   </div>
                   <Button
@@ -958,7 +969,7 @@ function ConflictInboxSection({
                     size="xs"
                     variant="secondary"
                     disabled={busy}
-                    onClick={() => void handleDismiss(item.command_id)}
+                    onClick={() => void handleDismiss(item.commandId)}
                   >
                     {busy && <LoaderCircle className="animate-spin" />}
                     {t("local.conflict_inbox.dismiss")}

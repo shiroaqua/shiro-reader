@@ -1,11 +1,13 @@
 import type { EpubLoader } from "foliate-js/epub.js"
 import {
-  READER_ERROR_CODES,
-  readerBridge,
-  type OpenEpubResponse,
-  type ReaderBridge,
-} from "@shiro/ui-shared/api/reader-bridge"
-import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
+  commands,
+  type OpenEpubResponseDto,
+} from "@shiro/ui-shared/api/bindings"
+import { READER_ERROR_CODES } from "@shiro/ui-shared/api/error-codes"
+import { getCommandErrorCode } from "@shiro/ui-shared/api/ipc-error"
+import { toArrayBuffer } from "@shiro/ui-shared/api/ipc-helpers"
+
+type OpenEpubResponse = OpenEpubResponseDto
 import {
   inferEpubEntryMime,
   lookupEntrySize,
@@ -113,14 +115,13 @@ export async function sha1Bytes(input: string): Promise<Uint8Array> {
 }
 
 function isCommandErrorCode(error: unknown, code: number): boolean {
-  return error instanceof CommandError && error.payload.code === code
+  return getCommandErrorCode(error) === code
 }
 
 export interface EpubIpcLoaderOpenOptions {
   readonly bookId: string
   readonly reattachSessionId?: string | undefined
   readonly manageSessionLifecycleInFrontend?: boolean | undefined
-  readonly bridge?: ReaderBridge | undefined
   readonly signal?: AbortSignal | undefined
   readonly onSessionChange?: ((sessionId: string) => void) | undefined
 }
@@ -204,7 +205,6 @@ export function decodeEpubText(buffer: ArrayBuffer): string {
 export class EpubIpcLoader implements EpubLoader {
   readonly bookId: string
   readonly fileSize: number
-  private readonly bridge: ReaderBridge
   private readonly manageSessionLifecycleInFrontend: boolean
   private readonly signal: AbortSignal | undefined
   private readonly onSessionChange: ((sessionId: string) => void) | undefined
@@ -221,7 +221,6 @@ export class EpubIpcLoader implements EpubLoader {
     this.fileSize = initial.fileSize
     this.currentSessionId = initial.sessionId
     this.currentEntries = initial.entries
-    this.bridge = options.bridge ?? readerBridge
     this.manageSessionLifecycleInFrontend =
       options.manageSessionLifecycleInFrontend ?? true
     this.signal = options.signal
@@ -231,16 +230,15 @@ export class EpubIpcLoader implements EpubLoader {
   static async open(
     options: EpubIpcLoaderOpenOptions
   ): Promise<EpubIpcLoader> {
-    const bridge = options.bridge ?? readerBridge
     const hasReattach =
       typeof options.reattachSessionId === "string" &&
       options.reattachSessionId.length > 0
     const opened = hasReattach
-      ? await bridge.epubAttachOrOpen(
+      ? await commands.epubAttachOrOpen(
           options.bookId,
           options.reattachSessionId ?? null
         )
-      : await bridge.epubOpen(options.bookId)
+      : await commands.epubOpen(options.bookId)
     return new EpubIpcLoader(opened, options)
   }
 
@@ -306,7 +304,7 @@ export class EpubIpcLoader implements EpubLoader {
       (this.manageSessionLifecycleInFrontend ||
         options?.forceCloseUntracked === true)
     ) {
-      await this.bridge.epubClose(sessionToClose)
+      await commands.epubClose(sessionToClose)
     }
   }
 
@@ -319,7 +317,9 @@ export class EpubIpcLoader implements EpubLoader {
 
     const attemptSessionId = this.currentSessionId
     try {
-      return await this.bridge.epubReadEntry(attemptSessionId, resolvedPath)
+      return toArrayBuffer(
+        await commands.epubReadEntry(attemptSessionId, resolvedPath)
+      )
     } catch (error) {
       if (isCommandErrorCode(error, READER_ERROR_CODES.ENTRY_NOT_FOUND)) {
         return null
@@ -337,7 +337,9 @@ export class EpubIpcLoader implements EpubLoader {
       }
 
       try {
-        return await this.bridge.epubReadEntry(nextSessionId, resolvedPath)
+        return toArrayBuffer(
+          await commands.epubReadEntry(nextSessionId, resolvedPath)
+        )
       } catch (retryError) {
         if (
           isCommandErrorCode(retryError, READER_ERROR_CODES.ENTRY_NOT_FOUND)
@@ -358,11 +360,11 @@ export class EpubIpcLoader implements EpubLoader {
     }
 
     const pending = (async (): Promise<string> => {
-      const reopened = await this.bridge.epubOpen(this.bookId)
+      const reopened = await commands.epubOpen(this.bookId)
       if (this.disposed || this.signal?.aborted) {
         // Freshly reopened session was never handed off via onSessionChange;
         // always close it so backend slots do not leak on desktop either.
-        void this.bridge.epubClose(reopened.sessionId).catch(() => {})
+        void commands.epubClose(reopened.sessionId).catch(() => {})
         throw new Error("EPUB loader disposed during session reopen")
       }
       this.currentSessionId = reopened.sessionId

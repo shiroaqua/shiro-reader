@@ -3,10 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   BOOK_FILE_ERROR_CODES,
   READER_ERROR_CODES,
-  setReaderBridgeForTest,
-  type HighlightItem,
-} from "@shiro/ui-shared/api/reader-bridge"
-import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
+} from "@shiro/ui-shared/api/error-codes"
+import { CommandError } from "@shiro/ui-shared/api/ipc-error"
+import type { HighlightItem } from "@shiro/ui-shared/features/reader/contracts/annotations"
 import { aggregateOverlappingSpansByStyle } from "@shiro/ui-shared/features/reader/annotations/locators"
 import { ReaderViewport } from "@shiro/ui-shared/features/reader/components/reader-viewport"
 import type {
@@ -30,7 +29,7 @@ import { setAppLocaleOverride } from "@shiro/ui-shared/lib/i18n"
 import type { TelemetryEventInput } from "@shiro/ui-shared/lib/types"
 import { resetRegionStoreForTest } from "@shiro/ui-shared/region"
 import { makeCommandErrorPayload } from "../../../support/builders"
-import { createMockReaderBridge } from "../../../support/fake-reader"
+import { installFakeReader } from "../../../support/fake-reader"
 import { tauriTestHost } from "../../../support/mock-tauri"
 
 const UUID_V7_REGEX =
@@ -84,7 +83,7 @@ function makeFakeInstance(title: string): ReaderDocumentInstance {
 describe("input-commands and ReaderViewport states", () => {
   beforeEach(() => {
     resetRegionStoreForTest()
-    setReaderBridgeForTest(createMockReaderBridge())
+    installFakeReader()
   })
 
   afterEach(() => {
@@ -662,8 +661,7 @@ describe("input-commands and ReaderViewport states", () => {
   })
 
   it("emits debounced ProgressSample and objective InteractionEvent telemetry on relocation without reading-difficulty fields", async () => {
-    const mockBridge = createMockReaderBridge()
-    setReaderBridgeForTest(mockBridge)
+    const reader = installFakeReader()
 
     let capturedEvents: Parameters<typeof readerEngineRegistry.open>[1]["events"] | null = null
     let resolveOpen!: (inst: ReaderDocumentInstance) => void
@@ -695,19 +693,19 @@ describe("input-commands and ReaderViewport states", () => {
         resolveOpen(makeFakeInstance("Telemetry Book"))
         await Promise.resolve()
       })
-      expect(mockBridge.getRecordedTelemetry(bookId)).toHaveLength(1)
-      expect(mockBridge.getRecordedTelemetry(bookId)[0]?.payload).toEqual({
+      expect(reader.getRecordedTelemetry(bookId)).toHaveLength(1)
+      expect(reader.getRecordedTelemetry(bookId)[0]?.payload).toEqual({
         stream: "interaction_event",
         data: { kind: { event: "session_open" } },
       })
 
       act(() => { capturedEvents?.onRelocate(makeSnap(0.1, 0.15, 1)) })
       act(() => { vi.advanceTimersByTime(500) })
-      expect(mockBridge.getRecordedTelemetry(bookId).filter((e) => e.payload.stream === "progress_sample")).toHaveLength(0)
+      expect(reader.getRecordedTelemetry(bookId).filter((e) => e.payload.stream === "progress_sample")).toHaveLength(0)
 
       // Second relocation emits page_turn immediately and resets ProgressSample debounce timer
       act(() => { capturedEvents?.onRelocate(makeSnap(0.12, 0.25, 2)) })
-      const pageTurns = mockBridge
+      const pageTurns = reader
         .getRecordedTelemetry(bookId)
         .filter((e) => e.payload.stream === "interaction_event" && e.payload.data.kind.event === "page_turn")
       expect(pageTurns).toHaveLength(1)
@@ -717,10 +715,10 @@ describe("input-commands and ReaderViewport states", () => {
       })
 
       act(() => { vi.advanceTimersByTime(600) })
-      expect(mockBridge.getRecordedTelemetry(bookId).filter((e) => e.payload.stream === "progress_sample")).toHaveLength(0)
+      expect(reader.getRecordedTelemetry(bookId).filter((e) => e.payload.stream === "progress_sample")).toHaveLength(0)
 
       act(() => { vi.advanceTimersByTime(450) })
-      const samples = mockBridge.getRecordedTelemetry(bookId).filter((e) => e.payload.stream === "progress_sample")
+      const samples = reader.getRecordedTelemetry(bookId).filter((e) => e.payload.stream === "progress_sample")
       expect(samples).toHaveLength(1)
       expect(samples[0]?.payload).toEqual({
         stream: "progress_sample",
@@ -737,7 +735,7 @@ describe("input-commands and ReaderViewport states", () => {
 
       unmount()
 
-      const recorded = mockBridge.getRecordedTelemetry(bookId)
+      const recorded = reader.getRecordedTelemetry(bookId)
       expect(recorded).toHaveLength(5)
       expect(recorded[3]?.payload).toMatchObject({ stream: "progress_sample", data: { progression: 0.12, is_closing_flush: true } })
       expect(recorded[4]?.payload).toEqual({ stream: "interaction_event", data: { kind: { event: "session_close" } } })
@@ -761,8 +759,7 @@ describe("input-commands and ReaderViewport states", () => {
   })
 
   it("normalizes jump relocations (fractional unitOffset, range CFI, malformed CFI) into u64-safe telemetry payloads", async () => {
-    const mockBridge = createMockReaderBridge()
-    setReaderBridgeForTest(mockBridge)
+    const reader = installFakeReader()
 
     let capturedEvents: Parameters<typeof readerEngineRegistry.open>[1]["events"] | null = null
     let resolveOpen!: (inst: ReaderDocumentInstance) => void
@@ -851,7 +848,7 @@ describe("input-commands and ReaderViewport states", () => {
         vi.advanceTimersByTime(1100)
       })
 
-      const recorded = mockBridge.getRecordedTelemetry(bookId)
+      const recorded = reader.getRecordedTelemetry(bookId)
       const jumpTurn = recorded.find(
         (e) =>
           e.payload.stream === "interaction_event" &&

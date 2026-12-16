@@ -1,9 +1,9 @@
 import { act, renderHook, screen, waitFor } from "@testing-library/react"
 import { describe, expect, it } from "vitest"
 import type {
-  BootstrapState,
+  BootstrapStateDto_Serialize as BootstrapState,
   StartupPhase,
-} from "@shiro/ui-shared/api/tauri-bridge"
+} from "@shiro/ui-shared/api/bindings"
 import {
   useAppRuntime,
   useOptionalAppRuntime,

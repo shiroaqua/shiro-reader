@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { ExternalLink } from "lucide-react"
-import { readerBridge } from "@shiro/ui-shared/api/reader-bridge"
+import { openReaderExternalUrl } from "@shiro/ui-shared/api/ipc-helpers"
 import {
   AlertDialog,
   AlertDialogContent,
@@ -140,7 +140,7 @@ export function ExternalLinkConfirmDialog({
     setOpening(true)
     setOpenError(null)
     try {
-      await readerBridge.readerOpenExternalUrl(parsedUrl.href)
+      await openReaderExternalUrl(parsedUrl.href)
       onClose()
     } catch {
       setOpenError(t("local.reader.external_link.open_failed"))

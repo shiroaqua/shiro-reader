@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react"
 import { Channel } from "@tauri-apps/api/core"
 import type { UnlistenFn } from "@tauri-apps/api/event"
-import { tauriBridge } from "@shiro/ui-shared/api/tauri-bridge"
+import { commands, events } from "@shiro/ui-shared/api/bindings"
 import type {
   ConflictInboxItem,
   CrossDeviceProgressPrompt,
@@ -272,7 +272,7 @@ class RegionStoreController {
         return
       }
       slot.backendSubscribed = false
-      await tauriBridge.libraryUnsubscribe(slot.region)
+      await commands.libraryUnsubscribe(slot.region)
     })
   }
 
@@ -303,7 +303,7 @@ class RegionStoreController {
         }
         slot.backendSubscribed = true
         try {
-          await tauriBridge.librarySubscribe(slot.region)
+          await commands.librarySubscribe(slot.region)
         } catch (error) {
           if (this.epoch === taskEpoch) {
             slot.backendSubscribed = false
@@ -346,7 +346,7 @@ class RegionStoreController {
         const wasBackendSubscribed = slot.backendSubscribed
         slot.backendSubscribed = true
         try {
-          await tauriBridge.librarySubscribe(slot.region)
+          await commands.librarySubscribe(slot.region)
         } catch (error) {
           if (this.epoch === taskEpoch) {
             slot.backendSubscribed = wasBackendSubscribed
@@ -375,7 +375,7 @@ class RegionStoreController {
     this.channel = channel
 
     try {
-      await tauriBridge.librarySessionConnect(channel)
+      await commands.librarySessionConnect(channel)
       if (this.epoch !== taskEpoch || this.channel !== channel) {
         return
       }
@@ -413,7 +413,10 @@ class RegionStoreController {
     if (frame.frame === "snapshot") {
       slot.gapResubscribePending = false
       if (isKeyedRegion(frame.region)) {
-        const kind = frame.region.kind
+        if (!isKeyedRegion(frame.region)) {
+      return
+    }
+    const kind = frame.region.kind
         const items = frame.data as readonly RegionItemMap[KeyedRegionKind][]
         const cache = createKeyedSnapshotState(frame.rev, items, (item) =>
           getRegionItemKey(kind, item)
@@ -458,6 +461,9 @@ class RegionStoreController {
       return
     }
 
+    if (!isKeyedRegion(frame.region)) {
+      return
+    }
     const kind = frame.region.kind
     const currentCache = slot.keyedCache as
       | KeyedCollectionState<RegionItemMap[KeyedRegionKind]>
@@ -541,7 +547,7 @@ const EMPTY_CONFLICT_INBOX: readonly ConflictInboxItem[] = Object.freeze([])
 
 const DEFAULT_CAS_TRANSFER_PROGRESS: CasTransferProgressSnapshot =
   Object.freeze({
-    totalPending: 0,
+    total_pending: 0,
     completed: 0,
   })
 
@@ -693,7 +699,7 @@ class ClientNotificationStoreController {
     this.crossDeviceProgressByBook.clear()
 
     const casChanged =
-      this.casTransferProgress.totalPending !== 0 ||
+      this.casTransferProgress.total_pending !== 0 ||
       this.casTransferProgress.completed !== 0
     this.casTransferProgress = DEFAULT_CAS_TRANSFER_PROGRESS
 
@@ -808,9 +814,9 @@ class ClientNotificationStoreController {
       this.syncStateListenPending = true
       this.attachListener(
         () =>
-          tauriBridge.listenSyncState((status) => {
+          events.shiroSyncState.listen((event) => {
             if (this.listenerEpoch === attachEpoch) {
-              this.applySyncStatus(status)
+              this.applySyncStatus(event.payload)
             }
           }),
         attachEpoch,
@@ -831,9 +837,9 @@ class ClientNotificationStoreController {
       this.clientNotificationsListenPending = true
       this.attachListener(
         () =>
-          tauriBridge.listenClientNotifications((event) => {
+          events.shiroClientNotification.listen((event) => {
             if (this.listenerEpoch === attachEpoch) {
-              this.handleClientNotification(event)
+              this.handleClientNotification(event.payload)
             }
           }),
         attachEpoch,
@@ -856,7 +862,7 @@ class ClientNotificationStoreController {
     const hydrateEpoch = this.dataEpoch
     const hydrateVersion = this.syncStatusVersion
     try {
-      void tauriBridge
+      void commands
         .syncGetStatus()
         .then((snapshot) => {
           if (
@@ -886,7 +892,7 @@ class ClientNotificationStoreController {
     const hydrateEpoch = this.dataEpoch
     const hydrateVersion = this.conflictInboxVersion
     try {
-      void tauriBridge
+      void commands
         .conflictInboxList()
         .then((items) => {
           if (
@@ -956,13 +962,13 @@ class ClientNotificationStoreController {
 
   private applyCasTransferProgress(next: CasTransferProgressSnapshot): void {
     if (
-      this.casTransferProgress.totalPending === next.totalPending &&
+      this.casTransferProgress.total_pending === next.total_pending &&
       this.casTransferProgress.completed === next.completed
     ) {
       return
     }
     this.casTransferProgress = Object.freeze({
-      totalPending: next.totalPending,
+      total_pending: next.total_pending,
       completed: next.completed,
     })
     this.notifyListeners(this.casTransferProgressListeners)

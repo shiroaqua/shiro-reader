@@ -7,7 +7,10 @@ import {
   RotateCcw,
   X,
 } from "lucide-react"
-import type { ImportActiveStage, ImportTask } from "@shiro/ui-shared/api/tauri-bridge"
+import type {
+  ImportActiveStage,
+  ImportTaskDto_Serialize as ImportTask,
+} from "@shiro/ui-shared/api/bindings"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import {
   cancelImportTask,

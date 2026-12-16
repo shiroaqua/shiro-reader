@@ -41,10 +41,10 @@ export function pruneEmptyPatch(
   const behavior = cleanPartialGroup(patch.behavior)
 
   const pruned: {
-    appearance?: ReaderProfilePatch["appearance"]
-    typography?: ReaderProfilePatch["typography"]
-    layout?: ReaderProfilePatch["layout"]
-    behavior?: ReaderProfilePatch["behavior"]
+    appearance?: NonNullable<ReaderProfilePatch["appearance"]>
+    typography?: NonNullable<ReaderProfilePatch["typography"]>
+    layout?: NonNullable<ReaderProfilePatch["layout"]>
+    behavior?: NonNullable<ReaderProfilePatch["behavior"]>
   } = {}
 
   if (appearance) pruned.appearance = appearance

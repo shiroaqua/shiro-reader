@@ -7,31 +7,30 @@ use serde::{Deserialize, Serialize};
 use shiro_client_engine::BookEvictionNotice;
 use shiro_domain::{BookId, BookType};
 use shiro_error_catalog::{CommandErrorPayload, ErrorCode};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 #[cfg(desktop)]
 use tauri::{Manager, PhysicalPosition, Position, WebviewUrl, WebviewWindowBuilder};
+use tauri_specta::Event as _;
 use uuid::Uuid;
 
 use crate::{
-    dto::NavigationLocatorDto,
+    dto::{BookTypeDto, NavigationLocatorDto},
     epub_reader::{EpubSessionId, session::EpubSessionManager},
     runtime::ClientRuntime,
 };
-
-pub const READER_WINDOW_STATE_EVENT: &str = "shiro://reader-window-state";
-pub const READER_TAB_DROP_PREVIEW_EVENT: &str = "shiro://reader-tab-drop-preview";
 
 const DEFAULT_TAB_STRIP_HEIGHT_PX: f64 = 42.0;
 const DEFAULT_TAB_STRIP_DRAG_WIDTH_PX: f64 = 720.0;
 const ESTIMATED_TAB_SLOT_WIDTH_PX: f64 = 160.0;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReaderTabRecord {
     pub tab_id: String,
     pub book_id: String,
     pub book_hash: String,
     pub title: String,
+    #[specta(type = BookTypeDto)]
     pub format: String,
     pub session_id: Option<EpubSessionId>,
     pub current_locator: Option<NavigationLocatorDto>,
@@ -40,7 +39,7 @@ pub struct ReaderTabRecord {
     pub target_language: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct OtherReaderWindowSummaryDto {
     pub window_id: String,
@@ -48,8 +47,9 @@ pub struct OtherReaderWindowSummaryDto {
     pub tab_count: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
+#[tauri_specta(event_name = "shiro://reader-window-state")]
 pub struct ReaderWindowSnapshotDto {
     pub window_id: String,
     pub window_label: String,
@@ -59,8 +59,9 @@ pub struct ReaderWindowSnapshotDto {
     pub can_cross_window_pointer_hit_test: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
+#[tauri_specta(event_name = "shiro://reader-tab-drop-preview")]
 pub struct TabDropPreviewEventDto {
     pub window_id: String,
     pub insert_index: Option<usize>,
@@ -1057,11 +1058,11 @@ pub(crate) trait ReaderWindowHost {
 
 impl ReaderWindowHost for AppHandle {
     fn emit_window_state(&self, window_label: &str, snapshot: &ReaderWindowSnapshotDto) {
-        let _ = self.emit_to(window_label, READER_WINDOW_STATE_EVENT, snapshot);
+        let _ = snapshot.emit_to(self, window_label);
     }
 
     fn emit_drop_preview(&self, window_label: &str, preview: TabDropPreviewEventDto) {
-        let _ = self.emit_to(window_label, READER_TAB_DROP_PREVIEW_EVENT, preview);
+        let _ = preview.emit_to(self, window_label);
     }
 
     fn focus_existing_window(

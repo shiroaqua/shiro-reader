@@ -116,7 +116,6 @@ export function ReaderNavigationPanel({
         bookId,
         bookmarkId,
         editingDraft,
-        undefined,
         createCommandId()
       )
       setEditingBookmarkId(null)
@@ -137,7 +136,6 @@ export function ReaderNavigationPanel({
         bookAnnotationStore.removeBookmark(
           bookId,
           item.id,
-          undefined,
           createCommandId()
         )
       )
@@ -247,7 +245,6 @@ export function ReaderNavigationPanel({
                   void bookAnnotationStore.removeBookmark(
                     bookId,
                     bookmark.id,
-                    undefined,
                     createCommandId()
                   )
                 }}
@@ -421,7 +418,6 @@ export function ReaderNavigationPanel({
                         void bookAnnotationStore.removeHighlight(
                           bookId,
                           highlight.id,
-                          undefined,
                           createCommandId()
                         )
                       }}

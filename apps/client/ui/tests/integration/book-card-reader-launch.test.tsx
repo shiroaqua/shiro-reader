@@ -5,9 +5,9 @@ import {
   resetMobileReaderStoreForTest,
 } from "@shiro/mobile-ui/reader/mobile-reader-store"
 import {
-  readerBridge,
-  type ReaderWindowSnapshot,
-} from "@shiro/ui-shared/api/reader-bridge"
+  commands,
+  type ReaderWindowSnapshotDto_Serialize as ReaderWindowSnapshot,
+} from "@shiro/ui-shared/api/bindings"
 import type { ReaderDocumentInstance } from "@shiro/ui-shared/features/reader/contracts/engine"
 import { readerEngineRegistry } from "@shiro/ui-shared/features/reader/engine/engine-registry"
 import { getErrorNotifications } from "@shiro/ui-shared/lib/error-notifications"
@@ -31,6 +31,8 @@ function mockWindowSnapshot(bookId: string, title: string): ReaderWindowSnapshot
         sessionId: "sess-1",
         currentLocator: null,
         fraction: 0,
+        translationMode: "off",
+        targetLanguage: null,
       },
     ],
     activeTabId: "tab-1",
@@ -86,7 +88,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     const epub2 = makeBook({ id: "epub-2", title: "Stone Story", book_type: "EPUB" })
     const library = new FakeLibrary().seedBooks([epub1, epub2])
     const openBookSpy = vi
-      .spyOn(readerBridge, "readerOpenBook")
+      .spyOn(commands, "readerOpenBook")
       .mockResolvedValue(mockWindowSnapshot("epub-1", "Tea Book"))
 
     const { user } = renderDesktopApp({ library })
@@ -97,13 +99,13 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     // Single click on non-selection card opens in active window (newWindow: false)
     await user.click(card1)
     expect(openBookSpy).toHaveBeenCalledTimes(1)
-    expect(openBookSpy).toHaveBeenLastCalledWith({
-      bookId: "epub-1",
-      bookHash: epub1.file_hash,
-      title: "Tea Book",
-      format: "EPUB",
-      newWindow: false,
-    })
+    expect(openBookSpy).toHaveBeenLastCalledWith(
+      "epub-1",
+      epub1.file_hash,
+      "Tea Book",
+      "EPUB",
+      false
+    )
 
     // Enter selection mode -> clicking card2 selects it and does NOT open reader
     await user.click(screen.getByRole("button", { name: 'Select "Tea Book"' }))
@@ -120,19 +122,19 @@ describe("BookCard reader launch entrypoints and eviction", () => {
     await user.click(openNewWindowItem)
 
     expect(openBookSpy).toHaveBeenCalledTimes(2)
-    expect(openBookSpy).toHaveBeenLastCalledWith({
-      bookId: "epub-1",
-      bookHash: epub1.file_hash,
-      title: "Tea Book",
-      format: "EPUB",
-      newWindow: true,
-    })
+    expect(openBookSpy).toHaveBeenLastCalledWith(
+      "epub-1",
+      epub1.file_hash,
+      "Tea Book",
+      "EPUB",
+      true
+    )
   })
 
   it("blocks PDF launch with unsupported_format notification without opening a window or mobile tab", async () => {
     const pdfBook = makeBook({ id: "pdf-1", title: "Reference PDF", book_type: "PDF" })
     const library = new FakeLibrary().seedBooks([pdfBook])
-    const openBookSpy = vi.spyOn(readerBridge, "readerOpenBook")
+    const openBookSpy = vi.spyOn(commands, "readerOpenBook")
 
     const { user } = renderDesktopApp({ library })
 
@@ -155,8 +157,8 @@ describe("BookCard reader launch entrypoints and eviction", () => {
   it("omits Open and Open in Background Tab from mobile ActionSheet and evicts deleted books", async () => {
     mockLightReaderEngine()
     const epubCloseSpy = vi
-      .spyOn(readerBridge, "epubClose")
-      .mockResolvedValue(undefined)
+      .spyOn(commands, "epubClose")
+      .mockResolvedValue(null)
     tauriTestHost.setPlatform("android")
     tauriTestHost.onInvoke("trigger_long_press_haptic", () => undefined)
 
@@ -245,8 +247,8 @@ describe("BookCard reader launch entrypoints and eviction", () => {
   it("evicts mobile reader tabs on ArchivedBookList purge and exposes Open in New Window in touch ActionSheet", async () => {
     mockLightReaderEngine()
     const epubCloseSpy = vi
-      .spyOn(readerBridge, "epubClose")
-      .mockResolvedValue(undefined)
+      .spyOn(commands, "epubClose")
+      .mockResolvedValue(null)
     tauriTestHost.setPlatform("android")
     tauriTestHost.onInvoke("trigger_long_press_haptic", () => undefined)
 
@@ -315,7 +317,7 @@ describe("BookCard reader launch entrypoints and eviction", () => {
       })
       const desktopLib = new FakeLibrary().seedBooks([desktopBook])
       const openBookSpy = vi
-        .spyOn(readerBridge, "readerOpenBook")
+        .spyOn(commands, "readerOpenBook")
         .mockResolvedValue(mockWindowSnapshot("tablet-1", "Tablet EPUB"))
 
       const { user: desktopUser } = renderDesktopApp({ library: desktopLib })
@@ -349,13 +351,13 @@ describe("BookCard reader launch entrypoints and eviction", () => {
         screen.queryByRole("button", { name: "Open in Background Tab" })
       ).not.toBeInTheDocument()
       await desktopUser.click(openNewWinBtn)
-      expect(openBookSpy).toHaveBeenCalledWith({
-        bookId: "tablet-1",
-        bookHash: desktopBook.file_hash,
-        title: "Tablet EPUB",
-        format: "EPUB",
-        newWindow: true,
-      })
+      expect(openBookSpy).toHaveBeenCalledWith(
+        "tablet-1",
+        desktopBook.file_hash,
+        "Tablet EPUB",
+        "EPUB",
+        true
+      )
     } finally {
       window.matchMedia = prevMatchMedia
     }

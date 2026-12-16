@@ -17,10 +17,9 @@ import {
 import {
   BOOKMARK_ERROR_CODES,
   HIGHLIGHT_ERROR_CODES,
-  setReaderBridgeForTest,
-} from "@shiro/ui-shared/api/reader-bridge"
-import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
-import { createMockReaderBridge } from "../../../support/fake-reader"
+} from "@shiro/ui-shared/api/error-codes"
+import { CommandError } from "@shiro/ui-shared/api/ipc-error"
+import { installFakeReader } from "../../../support/fake-reader"
 import {
   bookAnnotationStore,
   resetBookAnnotationStoreForTest,
@@ -133,7 +132,7 @@ describe("Bookmarks & Highlights UI", () => {
   beforeEach(() => {
     resetBookAnnotationStoreForTest()
     resetHighlightColorMemoryForTest()
-    setReaderBridgeForTest(createMockReaderBridge())
+    installFakeReader()
   })
 
   afterEach(() => {
@@ -162,11 +161,10 @@ describe("Bookmarks & Highlights UI", () => {
         .color
     ).toBe(HIGHLIGHT_COLOR_BLACK)
 
-    const bridge = createMockReaderBridge()
-    const createSpy = vi.spyOn(bridge, "bookHighlightAdd")
-    const changeSpy = vi.spyOn(bridge, "bookHighlightRestyle")
-    const deleteSpy = vi.spyOn(bridge, "bookHighlightRemove")
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
+    const createSpy = vi.spyOn(reader, "bookHighlightAdd")
+    const changeSpy = vi.spyOn(reader, "bookHighlightRestyle")
+    const deleteSpy = vi.spyOn(reader, "bookHighlightRemove")
 
     const clearSpy = vi.fn()
     const clearNativeSpy = vi.fn()
@@ -412,20 +410,19 @@ describe("Bookmarks & Highlights UI", () => {
   })
 
   it("reconciles rapid color and style switches queued while highlight creation is still pending", async () => {
-    const bridge = createMockReaderBridge()
-    const origCreate = bridge.bookHighlightAdd.bind(bridge)
+    const reader = installFakeReader()
+    const origCreate = reader.bookHighlightAdd.bind(reader)
     let releaseCreate!: () => void
     const createGate = new Promise<void>((resolve) => {
       releaseCreate = resolve
     })
     const createSpy = vi
-      .spyOn(bridge, "bookHighlightAdd")
+      .spyOn(reader, "bookHighlightAdd")
       .mockImplementation(async (input, commandId) => {
         await createGate
         return origCreate(input, commandId)
       })
-    const changeSpy = vi.spyOn(bridge, "bookHighlightRestyle")
-    setReaderBridgeForTest(bridge)
+    const changeSpy = vi.spyOn(reader, "bookHighlightRestyle")
 
     const selection: SelectionContext = {
       tabId: "tab-race",
@@ -495,7 +492,7 @@ describe("Bookmarks & Highlights UI", () => {
   })
 
   it("renders translucent highlight and opaque line styles in Overlayer, handles tap hit-testing, and supports unit_offset bookmarks", async () => {
-    const bridge = createMockReaderBridge()
+    const reader = installFakeReader()
     const doc = new DOMParser().parseFromString(
       `<?xml version="1.0" encoding="utf-8"?>
        <html xmlns="http://www.w3.org/1999/xhtml">
@@ -540,7 +537,7 @@ describe("Bookmarks & Highlights UI", () => {
     const h1Id = "00000000-0000-4000-8000-000000000101"
     const h2Id = "00000000-0000-4000-8000-000000000102"
     const hOtherSectionId = "00000000-0000-4000-8000-000000000103"
-    await bridge.bookHighlightAdd(
+    await reader.bookHighlightAdd(
       {
         id: h1Id,
         bookId: "book-ov-1",
@@ -556,7 +553,7 @@ describe("Bookmarks & Highlights UI", () => {
       },
       createCommandId()
     )
-    await bridge.bookHighlightAdd(
+    await reader.bookHighlightAdd(
       {
         id: h2Id,
         bookId: "book-ov-1",
@@ -572,7 +569,7 @@ describe("Bookmarks & Highlights UI", () => {
       },
       createCommandId()
     )
-    await bridge.bookHighlightAdd(
+    await reader.bookHighlightAdd(
       {
         id: hOtherSectionId,
         bookId: "book-ov-1",
@@ -667,7 +664,6 @@ describe("Bookmarks & Highlights UI", () => {
     }
 
     const engine = new FoliateEpubEngine({
-      bridge,
       loadModules: async () => ({
         View: class {} as never,
         EPUB: class {
@@ -774,8 +770,7 @@ describe("Bookmarks & Highlights UI", () => {
       await bookAnnotationStore.restyleHighlight(
         "book-ov-1",
         h1Id,
-        { style: "highlight", color: HIGHLIGHT_PALETTE[1]!.hex },
-        bridge
+        { style: "highlight", color: HIGHLIGHT_PALETTE[1]!.hex }
       )
     })
     tapOverlap()
@@ -784,7 +779,7 @@ describe("Bookmarks & Highlights UI", () => {
 
     // Deleting h1 immediately removes it from Overlayer via store subscription
     await act(async () => {
-      await bookAnnotationStore.removeHighlight("book-ov-1", h1Id, bridge)
+      await bookAnnotationStore.removeHighlight("book-ov-1", h1Id)
     })
     expect(overlayer.element.children.length).toBe(1)
 
@@ -829,13 +824,12 @@ describe("Bookmarks & Highlights UI", () => {
   })
 
   it("renders bottom switcher in ReaderNavigationPanel with TOC, Bookmarks (edit/clear/jump/delete), and Highlights (jump/delete)", async () => {
-    const bridge = createMockReaderBridge()
-    const clearLabelSpy = vi.spyOn(bridge, "bookBookmarkLabelClear")
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
+    const clearLabelSpy = vi.spyOn(reader, "bookBookmarkLabelClear")
 
     const bookmarkId = "00000000-0000-4000-8000-000000000201"
     const highlightId = "00000000-0000-4000-8000-000000000202"
-    await bridge.bookBookmarkAdd(
+    await reader.bookBookmarkAdd(
       {
         id: bookmarkId,
         bookId: "nav-book-1",
@@ -850,7 +844,7 @@ describe("Bookmarks & Highlights UI", () => {
       },
       createCommandId()
     )
-    await bridge.bookHighlightAdd(
+    await reader.bookHighlightAdd(
       {
         id: highlightId,
         bookId: "nav-book-1",
@@ -980,8 +974,7 @@ describe("Bookmarks & Highlights UI", () => {
   })
 
   it("renders mobile secondary toolbar bookmark toggle and desktop tab-strip bookmark toggle", async () => {
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
 
     const openedMobile: OpenDocumentParams[] = []
     vi.spyOn(readerEngineRegistry, "open").mockImplementation(
@@ -1067,7 +1060,7 @@ describe("Bookmarks & Highlights UI", () => {
     })
 
     // Jumping from Mobile TOC / Bookmarks / Highlights closes sheet and hides mobile chrome
-    await bridge.bookBookmarkAdd(
+    await reader.bookBookmarkAdd(
       {
         id: createCommandId(),
         bookId: "mob-bm-1",
@@ -1082,7 +1075,7 @@ describe("Bookmarks & Highlights UI", () => {
       },
       createCommandId()
     )
-    await bridge.bookHighlightAdd(
+    await reader.bookHighlightAdd(
       {
         id: createCommandId(),
         bookId: "mob-bm-1",
@@ -1131,7 +1124,7 @@ describe("Bookmarks & Highlights UI", () => {
     unmount()
 
     // DesktopReaderChrome places Bookmark toggle in top bar right controls without text-primary gray tint
-    const win = await bridge.readerOpenBook({
+    const win = await reader.readerOpenBook({
       bookId: "desk-bm-1",
       bookHash: "c".repeat(64),
       title: "Desktop BM",
@@ -1193,11 +1186,10 @@ describe("Bookmarks & Highlights UI", () => {
   })
 
   it("keeps unified SelectionToolbar open on tapped highlight across no-op touch snap relocates and centers ContinuousScrollRenderer highlight jumps", async () => {
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
 
     const hlId = "00000000-0000-4000-8000-000000000301"
-    await bridge.bookHighlightAdd(
+    await reader.bookHighlightAdd(
       {
         id: hlId,
         bookId: "noop-reloc-book",
@@ -1400,11 +1392,10 @@ describe("Bookmarks & Highlights UI", () => {
   })
 
   it("remembers manual color per style across selections and edits/deletes/dismisses tapped initialHighlight without mutating tab color memory", async () => {
-    const bridge = createMockReaderBridge()
-    const createSpy = vi.spyOn(bridge, "bookHighlightAdd")
-    const changeSpy = vi.spyOn(bridge, "bookHighlightRestyle")
-    const deleteSpy = vi.spyOn(bridge, "bookHighlightRemove")
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
+    const createSpy = vi.spyOn(reader, "bookHighlightAdd")
+    const changeSpy = vi.spyOn(reader, "bookHighlightRestyle")
+    const deleteSpy = vi.spyOn(reader, "bookHighlightRemove")
 
     const clearSpy = vi.fn()
     const makeSelection = (suffix: string): SelectionContext => ({
@@ -1558,8 +1549,7 @@ describe("Bookmarks & Highlights UI", () => {
           style: "underline",
           color: HIGHLIGHT_COLOR_BLUE,
         },
-      },
-      bridge
+      }
     )
     const changeCallsBeforeTap = changeSpy.mock.calls.length
     rerender(
@@ -1636,9 +1626,8 @@ describe("Bookmarks & Highlights UI", () => {
   })
 
   it("isolates style color memory per tab and resets it when closing a book tab or exiting the reader on desktop and mobile", async () => {
-    const bridge = createMockReaderBridge()
-    const createSpy = vi.spyOn(bridge, "bookHighlightAdd")
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
+    const createSpy = vi.spyOn(reader, "bookHighlightAdd")
 
     // 1. Per-tab isolation in SelectionToolbar
     const makeTabSelection = (tabId: string, bookId: string): SelectionContext => ({
@@ -1735,14 +1724,14 @@ describe("Bookmarks & Highlights UI", () => {
       })
     )
 
-    await bridge.readerOpenBook({
+    await reader.readerOpenBook({
       bookId: "desk-mem-1",
       bookHash: "1".repeat(64),
       title: "Desk Book 1",
       format: "EPUB",
       newWindow: true,
     })
-    const win = await bridge.readerOpenBook({
+    const win = await reader.readerOpenBook({
       bookId: "desk-mem-2",
       bookHash: "2".repeat(64),
       title: "Desk Book 2",
@@ -1837,8 +1826,7 @@ describe("Bookmarks & Highlights UI", () => {
   })
 
   it("places color/style panel above actions on top placement and preserves action button coordinates across expand/collapse and edge clamping", async () => {
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
+    installFakeReader()
 
     const origGetRect = HTMLElement.prototype.getBoundingClientRect
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
@@ -2108,8 +2096,7 @@ describe("Bookmarks & Highlights UI", () => {
   })
 
   it("recovers idempotently from annotation conflicts (2355, 2353, 2354, 2408, 2407) and preserves snapshot on backend failures", async () => {
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
 
     const bookId = "book-conflict-1"
     const reloc: RelocationSnapshot = {
@@ -2129,7 +2116,7 @@ describe("Bookmarks & Highlights UI", () => {
 
     // 1. Server already has the bookmark while client store is still empty -> 2355 ALREADY_EXISTS syncs & returns server bookmark
     const serverBookmarkId = "00000000-0000-4000-8000-000000000401"
-    await bridge.bookBookmarkAdd(
+    await reader.bookBookmarkAdd(
       {
         id: serverBookmarkId,
         bookId,
@@ -2146,7 +2133,7 @@ describe("Bookmarks & Highlights UI", () => {
     )
     expect(bookAnnotationStore.getSnapshot(bookId).bookmarks).toHaveLength(0)
 
-    vi.spyOn(bridge, "bookBookmarkAdd").mockRejectedValueOnce(
+    vi.spyOn(reader, "bookBookmarkAdd").mockRejectedValueOnce(
       new CommandError(
         makeCommandErrorPayload({
           code: BOOKMARK_ERROR_CODES.ALREADY_EXISTS,
@@ -2156,8 +2143,7 @@ describe("Bookmarks & Highlights UI", () => {
     )
     const recovered = await bookAnnotationStore.toggleBookmark(
       bookId,
-      reloc,
-      bridge
+      reloc
     )
     expect(recovered?.id).toBe(serverBookmarkId)
     expect(bookAnnotationStore.getSnapshot(bookId).bookmarks).toEqual([
@@ -2168,7 +2154,7 @@ describe("Bookmarks & Highlights UI", () => {
     ])
 
     // 2. 2353 LABEL_UNCHANGED returns existing bookmark without mutating snapshot
-    vi.spyOn(bridge, "bookBookmarkLabelChange").mockRejectedValueOnce(
+    vi.spyOn(reader, "bookBookmarkLabelChange").mockRejectedValueOnce(
       new CommandError(
         makeCommandErrorPayload({
           code: BOOKMARK_ERROR_CODES.LABEL_UNCHANGED,
@@ -2179,13 +2165,12 @@ describe("Bookmarks & Highlights UI", () => {
     const unchangedBm = await bookAnnotationStore.updateBookmarkLabel(
       bookId,
       serverBookmarkId,
-      "Synced From Server",
-      bridge
+      "Synced From Server"
     )
     expect(unchangedBm?.id).toBe(serverBookmarkId)
 
     // 3. removeBookmark: 9002 failure rethrows and keeps bookmark; 2354 NOT_FOUND evicts locally without throwing
-    vi.spyOn(bridge, "bookBookmarkRemove").mockRejectedValueOnce(
+    vi.spyOn(reader, "bookBookmarkRemove").mockRejectedValueOnce(
       new CommandError(
         makeCommandErrorPayload({
           code: 9002,
@@ -2194,11 +2179,11 @@ describe("Bookmarks & Highlights UI", () => {
       )
     )
     await expect(
-      bookAnnotationStore.removeBookmark(bookId, serverBookmarkId, bridge)
-    ).rejects.toThrow()
+      bookAnnotationStore.removeBookmark(bookId, serverBookmarkId)
+    ).rejects.toMatchObject({ code: 9002 })
     expect(bookAnnotationStore.getSnapshot(bookId).bookmarks).toHaveLength(1)
 
-    vi.spyOn(bridge, "bookBookmarkRemove").mockRejectedValueOnce(
+    vi.spyOn(reader, "bookBookmarkRemove").mockRejectedValueOnce(
       new CommandError(
         makeCommandErrorPayload({
           code: BOOKMARK_ERROR_CODES.NOT_FOUND,
@@ -2207,12 +2192,12 @@ describe("Bookmarks & Highlights UI", () => {
       )
     )
     await expect(
-      bookAnnotationStore.removeBookmark(bookId, serverBookmarkId, bridge)
+      bookAnnotationStore.removeBookmark(bookId, serverBookmarkId)
     ).resolves.toBeUndefined()
     expect(bookAnnotationStore.getSnapshot(bookId).bookmarks).toHaveLength(0)
 
     // 4. toggleBookmark add failure (9002) rethrows without leaving ghost bookmark
-    vi.spyOn(bridge, "bookBookmarkAdd").mockRejectedValueOnce(
+    vi.spyOn(reader, "bookBookmarkAdd").mockRejectedValueOnce(
       new CommandError(
         makeCommandErrorPayload({
           code: 9002,
@@ -2221,8 +2206,8 @@ describe("Bookmarks & Highlights UI", () => {
       )
     )
     await expect(
-      bookAnnotationStore.toggleBookmark(bookId, reloc, bridge)
-    ).rejects.toThrow()
+      bookAnnotationStore.toggleBookmark(bookId, reloc)
+    ).rejects.toMatchObject({ code: 9002 })
     expect(bookAnnotationStore.getSnapshot(bookId).bookmarks).toHaveLength(0)
 
     // 5. Highlight restyle & remove: 2407 APPEARANCE_UNCHANGED is idempotent, 9002 rolls back / preserves state, 2408 NOT_FOUND evicts locally
@@ -2239,11 +2224,10 @@ describe("Bookmarks & Highlights UI", () => {
         progression: 0.3,
         quote: "Conflict test quote",
         appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
-      },
-      bridge
+      }
     )
 
-    vi.spyOn(bridge, "bookHighlightRestyle").mockRejectedValueOnce(
+    vi.spyOn(reader, "bookHighlightRestyle").mockRejectedValueOnce(
       new CommandError(
         makeCommandErrorPayload({
           code: HIGHLIGHT_ERROR_CODES.APPEARANCE_UNCHANGED,
@@ -2254,12 +2238,11 @@ describe("Bookmarks & Highlights UI", () => {
     const unchangedHl = await bookAnnotationStore.restyleHighlight(
       bookId,
       hl.id,
-      { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
-      bridge
+      { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR }
     )
     expect(unchangedHl?.id).toBe(hl.id)
 
-    vi.spyOn(bridge, "bookHighlightRestyle").mockRejectedValueOnce(
+    vi.spyOn(reader, "bookHighlightRestyle").mockRejectedValueOnce(
       new CommandError(
         makeCommandErrorPayload({
           code: 9002,
@@ -2271,15 +2254,14 @@ describe("Bookmarks & Highlights UI", () => {
       bookAnnotationStore.restyleHighlight(
         bookId,
         hl.id,
-        { style: "underline", color: HIGHLIGHT_COLOR_RED },
-        bridge
+        { style: "underline", color: HIGHLIGHT_COLOR_RED }
       )
-    ).rejects.toThrow()
+    ).rejects.toMatchObject({ code: 9002 })
     expect(
       bookAnnotationStore.getSnapshot(bookId).highlights[0]?.appearance
     ).toEqual(hl.appearance)
 
-    vi.spyOn(bridge, "bookHighlightRemove").mockRejectedValueOnce(
+    vi.spyOn(reader, "bookHighlightRemove").mockRejectedValueOnce(
       new CommandError(
         makeCommandErrorPayload({
           code: 9002,
@@ -2288,11 +2270,11 @@ describe("Bookmarks & Highlights UI", () => {
       )
     )
     await expect(
-      bookAnnotationStore.removeHighlight(bookId, hl.id, bridge)
-    ).rejects.toThrow()
+      bookAnnotationStore.removeHighlight(bookId, hl.id)
+    ).rejects.toMatchObject({ code: 9002 })
     expect(bookAnnotationStore.getSnapshot(bookId).highlights).toHaveLength(1)
 
-    vi.spyOn(bridge, "bookHighlightRemove").mockRejectedValueOnce(
+    vi.spyOn(reader, "bookHighlightRemove").mockRejectedValueOnce(
       new CommandError(
         makeCommandErrorPayload({
           code: HIGHLIGHT_ERROR_CODES.NOT_FOUND,
@@ -2301,7 +2283,7 @@ describe("Bookmarks & Highlights UI", () => {
       )
     )
     await expect(
-      bookAnnotationStore.removeHighlight(bookId, hl.id, bridge)
+      bookAnnotationStore.removeHighlight(bookId, hl.id)
     ).resolves.toBeUndefined()
     expect(bookAnnotationStore.getSnapshot(bookId).highlights).toHaveLength(0)
   })
@@ -2551,10 +2533,10 @@ describe("Bookmarks & Highlights UI", () => {
   })
 
   it("aligns SelectionToolbar to existing authoritative highlight ID on 2409 ALREADY_EXISTS, retains caller ID across overlapping restyleHighlight merges, and manages RegionStore subscriptions", async () => {
-    const bridge = createMockReaderBridge()
-    const origAdd = bridge.bookHighlightAdd.bind(bridge)
+    const reader = installFakeReader()
+    const origAdd = reader.bookHighlightAdd.bind(reader)
     const addSpy = vi
-      .spyOn(bridge, "bookHighlightAdd")
+      .spyOn(reader, "bookHighlightAdd")
       .mockImplementation(async (input, commandId) => {
         try {
           return await origAdd(input, commandId)
@@ -2573,9 +2555,8 @@ describe("Bookmarks & Highlights UI", () => {
           throw err
         }
       })
-    const restyleSpy = vi.spyOn(bridge, "bookHighlightRestyle")
-    const removeSpy = vi.spyOn(bridge, "bookHighlightRemove")
-    setReaderBridgeForTest(bridge)
+    const restyleSpy = vi.spyOn(reader, "bookHighlightRestyle")
+    const removeSpy = vi.spyOn(reader, "bookHighlightRemove")
 
     const bookId = "book-region-sync-1"
     const sharedLocator = {
@@ -2587,7 +2568,7 @@ describe("Bookmarks & Highlights UI", () => {
 
     // 1. Pre-seed an authoritative yellow highlight on the backend
     const existingYellowId = "00000000-0000-4000-8000-000000000501"
-    await bridge.bookHighlightAdd(
+    await reader.bookHighlightAdd(
       {
         id: existingYellowId,
         bookId,
@@ -2598,7 +2579,7 @@ describe("Bookmarks & Highlights UI", () => {
       },
       createCommandId()
     )
-    await bridge.bookHighlightAdd(
+    await reader.bookHighlightAdd(
       {
         id: "00000000-0000-4000-8000-000000000599",
         bookId,
@@ -2712,7 +2693,7 @@ describe("Bookmarks & Highlights UI", () => {
     // deletes the sibling and retains caller's highlightId across continuous subsequent edits & deletion!
     const callerUnderlineId = "00000000-0000-4000-8000-000000000502"
     await act(async () => {
-      await bridge.bookHighlightAdd(
+      await reader.bookHighlightAdd(
         {
           id: callerUnderlineId,
           bookId,
@@ -2828,10 +2809,9 @@ describe("Bookmarks & Highlights UI", () => {
       href: "OEBPS/ch1.xhtml",
       target: { cfi: "epubcfi(/6/2[ch1]!/4/2,/1:0,/1:10)" },
     }
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
 
-    await bridge.bookHighlightAdd(
+    await reader.bookHighlightAdd(
       {
         id: highlightId,
         bookId,
@@ -2862,7 +2842,7 @@ describe("Bookmarks & Highlights UI", () => {
     ).toBe(false)
 
     // Delete on server while unsubscribed, then reopen -> must not flash deleted highlight
-    await bridge.bookHighlightRemove(bookId, highlightId, createCommandId())
+    await reader.bookHighlightRemove(bookId, highlightId, createCommandId())
     const observedOnReopen: number[] = []
     const unsubscribe2 = bookAnnotationStore.subscribe(bookId, () => {
       observedOnReopen.push(
@@ -2885,7 +2865,7 @@ describe("Bookmarks & Highlights UI", () => {
     vi.useRealTimers()
 
     // 2. Rapid overlapping restyles across an intermediate keyed_diff frame do not flicker back
-    await bridge.bookHighlightAdd(
+    await reader.bookHighlightAdd(
       {
         id: highlightId,
         bookId,
@@ -2911,15 +2891,14 @@ describe("Bookmarks & Highlights UI", () => {
     })
     const seededItem = bookAnnotationStore.getSnapshot(bookId).highlights[0]!
 
-    // Stub bridge restyle to resolve immediately without emitting frames so we control keyed_diff delivery
-    vi.spyOn(bridge, "bookHighlightRestyle").mockResolvedValue(undefined)
+    // Stub reader restyle to resolve immediately without emitting frames so we control keyed_diff delivery
+    vi.spyOn(reader, "bookHighlightRestyle").mockResolvedValue(undefined)
     colorsSeen.length = 0
 
     await bookAnnotationStore.restyleHighlight(
       bookId,
       highlightId,
-      { style: "highlight", color: HIGHLIGHT_COLOR_BLUE },
-      bridge
+      { style: "highlight", color: HIGHLIGHT_COLOR_BLUE }
     )
     expect(
       bookAnnotationStore.getSnapshot(bookId).highlights[0]?.appearance.color
@@ -2928,8 +2907,7 @@ describe("Bookmarks & Highlights UI", () => {
     await bookAnnotationStore.restyleHighlight(
       bookId,
       highlightId,
-      { style: "highlight", color: HIGHLIGHT_COLOR_GREEN },
-      bridge
+      { style: "highlight", color: HIGHLIGHT_COLOR_GREEN }
     )
     expect(
       bookAnnotationStore.getSnapshot(bookId).highlights[0]?.appearance.color
@@ -3014,8 +2992,7 @@ describe("Bookmarks & Highlights UI", () => {
   })
 
   it("throws 2409 ALREADY_EXISTS, preserves error notification, and rolls back SelectionToolbar without restyling when subscribed highlights have no match", async () => {
-    const bridge = createMockReaderBridge()
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
     const bookId = "book-hl-2409-missing"
     const locator = {
       kind: "epub" as const,
@@ -3023,13 +3000,13 @@ describe("Bookmarks & Highlights UI", () => {
       href: "OEBPS/ch1.xhtml",
       target: { cfi: "epubcfi(/6/2[ch1]!/4/2,/1:0,/1:8)" },
     }
-    const restyleSpy = vi.spyOn(bridge, "bookHighlightRestyle")
+    const restyleSpy = vi.spyOn(reader, "bookHighlightRestyle")
     const dupPayload = makeCommandErrorPayload({
       code: HIGHLIGHT_ERROR_CODES.ALREADY_EXISTS,
       key: "library.highlight.already_exists",
       errorId: "err-2409-store",
     })
-    vi.spyOn(bridge, "bookHighlightAdd").mockImplementationOnce(async () => {
+    vi.spyOn(reader, "bookHighlightAdd").mockImplementationOnce(async () => {
       notifyRustError({
         operationId: dupPayload.operationId,
         errorId: dupPayload.errorId,
@@ -3044,19 +3021,16 @@ describe("Bookmarks & Highlights UI", () => {
 
     // 1. Direct store call rethrows 2409 and keeps Rust error notification visible
     await expect(
-      bookAnnotationStore.addHighlight(
-        {
-          id: createCommandId(),
-          bookId,
-          locator,
-          progression: 0.2,
-          quote: "Missing from region",
-          appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
-        },
-        bridge
-      )
+      bookAnnotationStore.addHighlight({
+        id: createCommandId(),
+        bookId,
+        locator,
+        progression: 0.2,
+        quote: "Missing from region",
+        appearance: { style: "highlight", color: DEFAULT_HIGHLIGHT_COLOR },
+      })
     ).rejects.toMatchObject({
-      payload: { code: HIGHLIGHT_ERROR_CODES.ALREADY_EXISTS },
+      code: HIGHLIGHT_ERROR_CODES.ALREADY_EXISTS,
     })
     expect(getErrorNotifications()).toHaveLength(1)
     expect(getErrorNotifications()[0]!.errorId).toBe(dupPayload.errorId)
@@ -3068,7 +3042,7 @@ describe("Bookmarks & Highlights UI", () => {
       key: "library.highlight.already_exists",
       errorId: "err-2409-toolbar",
     })
-    vi.spyOn(bridge, "bookHighlightAdd").mockImplementationOnce(
+    vi.spyOn(reader, "bookHighlightAdd").mockImplementationOnce(
       () =>
         new Promise<void>((_resolve, reject) => {
           rejectToolbarAdd = reject
@@ -3133,9 +3107,8 @@ describe("Bookmarks & Highlights UI", () => {
   })
 
   it("renders concurrent Rule D-13(1) multi-bookmarks at the same locator and removes all with distinct commandIds on toggleBookmark", async () => {
-    const bridge = createMockReaderBridge()
-    const removeBookmarkSpy = vi.spyOn(bridge, "bookBookmarkRemove")
-    setReaderBridgeForTest(bridge)
+    const reader = installFakeReader()
+    const removeBookmarkSpy = vi.spyOn(reader, "bookBookmarkRemove")
 
     const bookId = "book-multi-bm-d13"
     const sharedLocator = {
@@ -3159,7 +3132,7 @@ describe("Bookmarks & Highlights UI", () => {
     expect(concurrentBookmarks[1]!.id).toMatch(UUID_V7_REGEX)
 
     for (const bookmark of concurrentBookmarks) {
-      await bridge.bookBookmarkAdd(
+      await reader.bookBookmarkAdd(
         {
           id: bookmark.id,
           bookId: bookmark.book_id,
@@ -3199,7 +3172,7 @@ describe("Bookmarks & Highlights UI", () => {
       }
     )
 
-    const win = await bridge.readerOpenBook({
+    const win = await reader.readerOpenBook({
       bookId,
       bookHash: "d".repeat(64),
       title: "Multi Bookmark D13 Book",

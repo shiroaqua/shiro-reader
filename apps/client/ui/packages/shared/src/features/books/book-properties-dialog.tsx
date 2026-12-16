@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react"
 import { library } from "@shiro/ui-shared/api/library"
-import { CommandError } from "@shiro/ui-shared/api/tauri-bridge"
+import { getCommandErrorPayload } from "@shiro/ui-shared/api/ipc-error"
 import { Button } from "@shiro/ui-shared/components/ui/button"
 import { shouldCancelUnderlyingModalDismiss } from "@shiro/ui-shared/components/ui/dialog"
 import { Input } from "@shiro/ui-shared/components/ui/input"
@@ -90,10 +90,9 @@ type MetadataFormDraft = {
 }
 
 function isBookUnavailableError(error: unknown): boolean {
+  const key = getCommandErrorPayload(error)?.key
   return (
-    error instanceof CommandError &&
-    (error.payload.key === "library.book.not_found" ||
-      error.payload.key === "library.book.already_archived")
+    key === "library.book.not_found" || key === "library.book.already_archived"
   )
 }
 

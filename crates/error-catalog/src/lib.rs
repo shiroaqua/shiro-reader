@@ -15,6 +15,7 @@ pub trait CatalogMappedError: std::error::Error {
 
 /// Supported application UI & error-message locales.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "lowercase")]
 pub enum AppLocale {
     Zh,
@@ -50,6 +51,7 @@ impl AppLocale {
 /// Shares `operation_id`, `error_id`, and `code` with [`ErrorEventPayload`] so the UI
 /// notification layer deduplicates by `error_id` and never shows duplicate alerts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct CommandErrorPayload {
     pub operation_id: String,
@@ -61,6 +63,7 @@ pub struct CommandErrorPayload {
 
 /// Localized error event pushed from Rust to the UI notification channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorEventPayload {
     pub operation_id: String,

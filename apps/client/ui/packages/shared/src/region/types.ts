@@ -1,4 +1,9 @@
 import type {
+  WireClientNotificationEvent_Serialize,
+  WireLibraryRegion,
+  WireLibraryRegionFrame_Serialize,
+} from "@shiro/ui-shared/api/bindings"
+import type {
   BookmarkItem,
   HighlightItem,
 } from "@shiro/ui-shared/features/reader/contracts/annotations"
@@ -7,22 +12,11 @@ import type {
   Book,
   BookDetail,
   BookTagIndexEntry,
-  ConflictInboxItem,
-  CrossDeviceProgressPrompt,
   GroupTreeNode,
-  SyncStatusSnapshot,
   TagTreeNode,
 } from "@shiro/ui-shared/lib/types"
 
-export type LibraryRegion =
-  | { readonly kind: "bookshelf" }
-  | { readonly kind: "archived_items" }
-  | { readonly kind: "group_tree" }
-  | { readonly kind: "tag_tree" }
-  | { readonly kind: "bookshelf_tag_index" }
-  | { readonly kind: "book_detail"; readonly bookId: string }
-  | { readonly kind: "book_bookmarks"; readonly bookId: string }
-  | { readonly kind: "book_highlights"; readonly bookId: string }
+export type LibraryRegion = WireLibraryRegion
 
 export type LibraryRegionKind = LibraryRegion["kind"]
 
@@ -96,9 +90,7 @@ export type LibraryRegionKeyedDiffFrame<
   }
 }[K]
 
-export type LibraryRegionFrame =
-  | LibraryRegionSnapshotFrame
-  | LibraryRegionKeyedDiffFrame
+export type LibraryRegionFrame = WireLibraryRegionFrame_Serialize
 
 export type RegionKey =
   | "bookshelf"
@@ -202,25 +194,9 @@ export function isKeyedRegion(
   )
 }
 
-export interface CasTransferProgressSnapshot {
-  readonly totalPending: number
-  readonly completed: number
-}
+export type ClientNotificationEvent = WireClientNotificationEvent_Serialize
 
-export type ClientNotificationEvent =
-  | {
-      readonly event: "sync_status_updated"
-      readonly payload: SyncStatusSnapshot
-    }
-  | {
-      readonly event: "conflict_inbox_updated"
-      readonly payload: readonly ConflictInboxItem[]
-    }
-  | {
-      readonly event: "cross_device_progress"
-      readonly payload: CrossDeviceProgressPrompt
-    }
-  | {
-      readonly event: "cas_transfer_progress"
-      readonly payload: CasTransferProgressSnapshot
-    }
+export type CasTransferProgressSnapshot = Extract<
+  ClientNotificationEvent,
+  { event: "cas_transfer_progress" }
+>["payload"]

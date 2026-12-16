@@ -24,12 +24,15 @@ serde_json.workspace = true
 shiro-book-container.workspace = true
 shiro-client-engine.workspace = true
 shiro-domain.workspace = true
-shiro-error-catalog.workspace = true
+shiro-error-catalog = { workspace = true, features = ["specta"] }
 shiro-protocol.workspace = true
-tauri.workspace = true
+specta.workspace = true
+specta-typescript.workspace = true
+tauri = { workspace = true, features = ["specta"] }
 tauri-plugin-dialog.workspace = true
 tauri-plugin-fs.workspace = true
 tauri-plugin-os.workspace = true
+tauri-specta.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "sync", "time"] }

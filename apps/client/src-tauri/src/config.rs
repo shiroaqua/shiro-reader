@@ -25,7 +25,7 @@ pub fn clamp_import_concurrency(value: usize) -> usize {
 }
 
 /// UI color theme persisted in client settings and applied via `data-theme` in the UI.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum AppTheme {
     #[default]
@@ -154,13 +154,15 @@ impl PlatformCapabilities {
 }
 
 /// Host-local active workspace binding anchored strictly by `(server_id, user_id)`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum PersistedWorkspaceSelection {
     #[default]
     UnboundLocal,
     BoundRemote {
+        #[specta(type = String)]
         server_id: ServerId,
+        #[specta(type = String)]
         user_id: UserId,
     },
 }

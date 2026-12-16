@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react"
-import {
-  readerBridge,
-  type ReaderBridge,
-} from "@shiro/ui-shared/api/reader-bridge"
+import { commands, events } from "@shiro/ui-shared/api/bindings"
+import { toArrayBuffer } from "@shiro/ui-shared/api/ipc-helpers"
 import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
 import type {
   ReaderProfile,
@@ -20,21 +18,7 @@ import { getDefaultReaderProfile } from "./defaults"
 const WRITE_DEBOUNCE_MS = 200
 
 const listeners = new Set<() => void>()
-const sharedFontBuffersByBridge = new WeakMap<
-  ReaderBridge,
-  Map<string, Promise<ArrayBuffer>>
->()
-
-function getFontBufferMap(
-  bridge: ReaderBridge
-): Map<string, Promise<ArrayBuffer>> {
-  let map = sharedFontBuffersByBridge.get(bridge)
-  if (!map) {
-    map = new Map<string, Promise<ArrayBuffer>>()
-    sharedFontBuffersByBridge.set(bridge, map)
-  }
-  return map
-}
+const sharedFontBuffers = new Map<string, Promise<ArrayBuffer>>()
 
 export function shouldUseFontFaceFallback(fontUrlBase: string): boolean {
   if (!fontUrlBase.trim().toLowerCase().startsWith("shiro-font://")) {
@@ -47,15 +31,14 @@ export function shouldUseFontFaceFallback(fontUrlBase: string): boolean {
 
 export function loadSharedCustomFontBuffer(
   fontId: string,
-  url: string,
-  bridge: ReaderBridge = readerBridge
+  url: string
 ): Promise<ArrayBuffer> {
-  const cache = getFontBufferMap(bridge)
-  const existing = cache.get(fontId)
+  const existing = sharedFontBuffers.get(fontId)
   if (existing) return existing
 
-  const promise = bridge
+  const promise = commands
     .readerReadCustomFont(fontId)
+    .then(toArrayBuffer)
     .catch(async () => {
       const response = await fetch(url)
       if (!response.ok) {
@@ -64,21 +47,18 @@ export function loadSharedCustomFontBuffer(
       return response.arrayBuffer()
     })
     .catch((err: unknown) => {
-      if (cache.get(fontId) === promise) {
-        cache.delete(fontId)
+      if (sharedFontBuffers.get(fontId) === promise) {
+        sharedFontBuffers.delete(fontId)
       }
       throw err
     })
 
-  cache.set(fontId, promise)
+  sharedFontBuffers.set(fontId, promise)
   return promise
 }
 
-export function evictSharedCustomFontBuffer(
-  fontId: string,
-  bridge: ReaderBridge = readerBridge
-): void {
-  sharedFontBuffersByBridge.get(bridge)?.delete(fontId)
+export function evictSharedCustomFontBuffer(fontId: string): void {
+  sharedFontBuffers.delete(fontId)
 }
 
 let snapshotState: ReaderSettingsSnapshot | null = null
@@ -164,11 +144,9 @@ function sanitizePendingFontReferences(validFontIds: ReadonlySet<string>): void 
 }
 
 function evictRemovedFontBuffers(validFontIds: ReadonlySet<string>): void {
-  const cache = sharedFontBuffersByBridge.get(readerBridge)
-  if (!cache) return
-  for (const cachedId of [...cache.keys()]) {
+  for (const cachedId of [...sharedFontBuffers.keys()]) {
     if (!validFontIds.has(cachedId)) {
-      cache.delete(cachedId)
+      sharedFontBuffers.delete(cachedId)
     }
   }
 }
@@ -200,9 +178,9 @@ function mergeIncomingSnapshot(
 function ensureSubscribedAndLoaded(): void {
   if (!unlistenEvents) {
     unlistenEvents = () => {}
-    void readerBridge
-      .listenReaderSettings((incoming) => {
-        snapshotState = mergeIncomingSnapshot(incoming)
+    void events.shiroReaderSettings
+      .listen((event) => {
+        snapshotState = mergeIncomingSnapshot(event.payload)
         notifyListeners()
       })
       .then((unlisten) => {
@@ -219,7 +197,7 @@ function ensureSubscribedAndLoaded(): void {
   }
 
   if (!snapshotState && !loadPromise) {
-    loadPromise = readerBridge
+    loadPromise = commands
       .readerGetSettings()
       .then((loaded) => {
         snapshotState = mergeIncomingSnapshot(loaded)
@@ -248,7 +226,7 @@ async function refreshAuthoritativeSnapshot(): Promise<void> {
   const startFontsRev = customFontsRevision
   const startSettledRev = fontMutationSettledRevision
   try {
-    const authoritative = await readerBridge.readerGetSettings()
+    const authoritative = await commands.readerGetSettings()
     if (
       startFontsRev !== customFontsRevision ||
       startSettledRev !== fontMutationSettledRevision
@@ -268,7 +246,7 @@ async function commitGlobalSettings(
 ): Promise<void> {
   const startFontsRev = customFontsRevision
   try {
-    const saved = await readerBridge.readerUpdateGlobalSettings(profile)
+    const saved = await commands.readerUpdateGlobalSettings(profile)
     if (globalWriteRevision === revision) {
       pendingGlobalProfile = null
       if (startFontsRev === customFontsRevision) {
@@ -295,8 +273,8 @@ async function commitBookOverride(
   try {
     const saved =
       patch === null
-        ? await readerBridge.readerResetBookOverride(bookHash)
-        : await readerBridge.readerSetBookOverride(bookHash, patch)
+        ? await commands.readerResetBookOverride(bookHash)
+        : await commands.readerSetBookOverride(bookHash, patch)
     if (bookWriteRevision.get(bookHash) === revision) {
       pendingBookPatches.delete(bookHash)
       if (startFontsRev === customFontsRevision) {
@@ -387,7 +365,7 @@ export async function resetGlobalReaderSettings(
   notifyListeners()
 
   try {
-    const saved = await readerBridge.readerUpdateGlobalSettings(defaults)
+    const saved = await commands.readerUpdateGlobalSettings(defaults)
     if (globalWriteRevision === rev) {
       pendingGlobalProfile = null
       if (startFontsRev === customFontsRevision) {
@@ -511,7 +489,7 @@ export async function resetBookReaderOverrides(bookHash: string): Promise<void> 
   }
 
   try {
-    const saved = await readerBridge.readerResetBookOverride(normalizedHash)
+    const saved = await commands.readerResetBookOverride(normalizedHash)
     if (bookWriteRevision.get(normalizedHash) === rev) {
       pendingBookPatches.delete(normalizedHash)
       if (startFontsRev === customFontsRevision) {
@@ -532,7 +510,7 @@ export async function resetBookReaderOverrides(bookHash: string): Promise<void> 
 
 export async function pickAndImportCustomFont(): Promise<ReaderSettingsSnapshot> {
   const myRev = ++customFontsRevision
-  const updated = await readerBridge.readerPickAndImportFont()
+  const updated = await commands.readerPickAndImportFont()
   fontMutationSettledRevision += 1
   if (customFontsRevision === myRev) {
     snapshotState = mergeIncomingSnapshot(updated)
@@ -547,7 +525,7 @@ export async function deleteCustomFont(
   fontId: string
 ): Promise<ReaderSettingsSnapshot> {
   const myRev = ++customFontsRevision
-  const updated = await readerBridge.readerDeleteCustomFont(fontId)
+  const updated = await commands.readerDeleteCustomFont(fontId)
   evictSharedCustomFontBuffer(fontId)
   fontMutationSettledRevision += 1
   if (customFontsRevision === myRev) {
@@ -564,7 +542,7 @@ export async function loadSystemFonts(): Promise<readonly SystemFontFamily[]> {
     return systemFontsState
   }
   if (!systemFontsPromise) {
-    systemFontsPromise = readerBridge
+    systemFontsPromise = commands
       .readerListSystemFonts()
       .then((fonts) => {
         systemFontsState = fonts
@@ -691,5 +669,5 @@ export function resetReaderSettingsStoreForTest(): void {
   systemFontsPromise = null
   inferredIsMobile = null
   listeners.clear()
-  sharedFontBuffersByBridge.get(readerBridge)?.clear()
+  sharedFontBuffers.clear()
 }
