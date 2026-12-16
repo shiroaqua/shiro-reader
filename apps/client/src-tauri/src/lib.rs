@@ -95,7 +95,10 @@ impl ImportSourceOpener for TauriSourceOpener {
             tokio::task::spawn_blocking(move || {
                 commands::open_book_source(&app, file_path)
                     .map(|(reader, size)| (Pin::from(reader), size))
-                    .map_err(|_| ErrorCode::ImportReadFailed)
+                    .map_err(|err| {
+                        tracing::warn!(error = %err, "failed to open import book source");
+                        ErrorCode::ImportReadFailed
+                    })
             })
             .await
             .map_err(|_| ErrorCode::ImportReadFailed)?

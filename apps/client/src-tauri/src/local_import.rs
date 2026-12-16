@@ -151,7 +151,10 @@ impl ImportTarget {
             Ok(Err(_)) if cancelled_flag.load(Ordering::Relaxed) || cancel.is_cancelled() => {
                 Err(ErrorCode::ImportCancelled)
             }
-            Ok(Err(err)) => Err(err.error_code()),
+            Ok(Err(err)) => {
+                warn!(error = %err, "failed to store staged book payload in CAS");
+                Err(err.error_code())
+            }
             Err(_) => Err(ErrorCode::CommonInternalServerError),
         }
     }
@@ -175,7 +178,10 @@ impl ImportTarget {
                 })
                 .await
                 .map_err(|_| ErrorCode::CommonInternalServerError)?
-                .map_err(|err| err.error_code())?;
+                .map_err(|err| {
+                    warn!(error = %err, "failed to extract epub import info");
+                    err.error_code()
+                })?;
 
                 Ok(ExtractedContainerInfo {
                     title: info.title,
@@ -202,7 +208,10 @@ impl ImportTarget {
                 let meta = pdfium
                     .extract_container_metadata(container_path.clone())
                     .await
-                    .map_err(|err| err.error_code())?;
+                    .map_err(|err| {
+                        warn!(error = %err, "failed to extract pdf import info");
+                        err.error_code()
+                    })?;
                 if let Ok(Some((cover_bytes, _mime))) = pdfium
                     .render_container_cover(
                         container_path,

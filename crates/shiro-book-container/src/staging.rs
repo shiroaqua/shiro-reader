@@ -355,15 +355,18 @@ fn promote_verified_inner(
     };
     ensure_target_parent(cas_dir, target_parent)?;
 
-    match fs::hard_link(temp_path, &target_path) {
+    let staged_tmp = tempfile::TempPath::try_from_path(temp_path)
+        .map_err(io_err("prepare_promote_temp_path"))?;
+    match staged_tmp.persist_noclobber(&target_path) {
         Ok(()) => {
             sync_dir(target_parent, "sync_target_dir")?;
             Ok(committed_token(header))
         }
-        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+        Err(err) if err.error.kind() == ErrorKind::AlreadyExists => {
+            drop(err);
             verify_and_sync_existing_target(&target_path, target_parent, header)
         }
-        Err(source) => Err(io_err("promote_hard_link")(source)),
+        Err(err) => Err(io_err("promote_noclobber")(err.error)),
     }
 }
 
@@ -432,5 +435,132 @@ fn remove_staging_file_ignoring_missing(path: &Path) -> Result<(), ContainerIoEr
 fn cleanup_staging_on_error(path: &Path) {
     if let Err(_cleanup_err) = fs::remove_file(path) {
         // Best-effort staging cleanup while preserving the primary error.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Read};
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::ContainerPayloadReader;
+
+    #[test]
+    fn promote_moves_staging_file_into_cas_dir() {
+        let tmp = TempDir::new().unwrap();
+        let cas_dir = CasDir::open_or_create(tmp.path().join("cas"), CasLayout::Flat).unwrap();
+        let staging = tmp.path().join("staging");
+        let payload = b"android-noclobber-epub-payload";
+        let size = FileSize::try_new(payload.len() as u64).unwrap();
+
+        let staged =
+            StagedCasFile::stage_from_payload(&staging, BookType::Epub, size, &mut Cursor::new(payload))
+                .unwrap();
+        let temp_path = staged.temp_path().to_path_buf();
+        assert!(temp_path.exists());
+
+        let token = staged.fsync_data().unwrap().promote_noreplace_and_sync_dir(&cas_dir).unwrap();
+        assert!(!temp_path.exists(), "staging temp file should be moved out after promotion");
+
+        let target_path = cas_dir.container_path(token.content_hash());
+        assert!(target_path.exists());
+
+        let (header, mut reader) = ContainerPayloadReader::open(&target_path).unwrap();
+        assert_eq!(header.content_hash(), token.content_hash());
+        let mut read_back = Vec::new();
+        reader.read_to_end(&mut read_back).unwrap();
+        assert_eq!(read_back, payload);
+    }
+
+    #[test]
+    fn promote_existing_valid_target_preserves_target_and_cleans_staging() {
+        let tmp = TempDir::new().unwrap();
+        let cas_dir = CasDir::open_or_create(tmp.path().join("cas"), CasLayout::Flat).unwrap();
+        let staging = tmp.path().join("staging");
+        let payload = b"dedup-existing-book-payload";
+        let size = FileSize::try_new(payload.len() as u64).unwrap();
+
+        let token1 = StagedCasFile::stage_from_payload(
+            &staging,
+            BookType::Epub,
+            size,
+            &mut Cursor::new(payload),
+        )
+        .unwrap()
+        .fsync_data()
+        .unwrap()
+        .promote_noreplace_and_sync_dir(&cas_dir)
+        .unwrap();
+
+        let target_path = cas_dir.container_path(token1.content_hash());
+        let original_bytes = fs::read(&target_path).unwrap();
+
+        let staged2 = StagedCasFile::stage_from_payload(
+            &staging,
+            BookType::Epub,
+            size,
+            &mut Cursor::new(payload),
+        )
+        .unwrap();
+        let temp_path2 = staged2.temp_path().to_path_buf();
+        assert!(temp_path2.exists());
+
+        let token2 = staged2
+            .fsync_data()
+            .unwrap()
+            .promote_noreplace_and_sync_dir(&cas_dir)
+            .unwrap();
+        assert_eq!(token2, token1);
+        assert!(!temp_path2.exists(), "duplicate staging temp file must be removed");
+        assert_eq!(fs::read(&target_path).unwrap(), original_bytes);
+    }
+
+    #[test]
+    fn promote_existing_corrupt_target_preserves_target_and_cleans_staging() {
+        let tmp = TempDir::new().unwrap();
+        let cas_dir = CasDir::open_or_create(tmp.path().join("cas"), CasLayout::Flat).unwrap();
+        let staging = tmp.path().join("staging");
+        let payload = b"corrupt-target-check-payload";
+        let size = FileSize::try_new(payload.len() as u64).unwrap();
+
+        let staged1 = StagedCasFile::stage_from_payload(
+            &staging,
+            BookType::Pdf,
+            size,
+            &mut Cursor::new(payload),
+        )
+        .unwrap();
+        let expected_hash = staged1.header().content_hash();
+        let target_path = cas_dir.container_path(expected_hash);
+        drop(staged1);
+
+        let mut forged = Vec::with_capacity(BOOK_CONTAINER_HEADER_LEN + payload.len());
+        forged.push(BOOK_CONTAINER_VERSION_V1);
+        forged.push(BookType::Pdf.to_container_byte());
+        forged.extend_from_slice(&[0xAAu8; 32]);
+        forged.extend_from_slice(&(payload.len() as u64).to_be_bytes());
+        forged.extend_from_slice(payload);
+        fs::write(&target_path, &forged).unwrap();
+
+        let staged2 = StagedCasFile::stage_from_payload(
+            &staging,
+            BookType::Pdf,
+            size,
+            &mut Cursor::new(payload),
+        )
+        .unwrap();
+        let temp_path2 = staged2.temp_path().to_path_buf();
+        assert!(temp_path2.exists());
+
+        let err = staged2
+            .fsync_data()
+            .unwrap()
+            .promote_noreplace_and_sync_dir(&cas_dir)
+            .unwrap_err();
+        assert!(matches!(err, ContainerIoError::HashMismatch), "got {err:?}");
+        assert!(!temp_path2.exists(), "staging temp file must be cleaned up on conflict error");
+        assert_eq!(fs::read(&target_path).unwrap(), forged);
     }
 }
