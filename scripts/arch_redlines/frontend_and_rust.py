@@ -19,45 +19,29 @@ from arch_redlines import (
 )
 from arch_redlines.db_and_core import _line_of, _parse_cargo_toml, _read_text, _rel
 
-# 永久前端 KEEP 局部白名单（仅限 00-codebase-inventory.md 第 3 节登记的 2 处不可改 KEEP 文件之指定子规则；
-# 其余全部前端文件及该 2 文件的其余子规则 100% 零豁免；默认与 --strict-client 模式均永久放行，严禁扩张）
-FRONTEND_KEEP_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
+# Scoped frontend sub-rule allowlist (strictly per-file + per-sub-rule; all other files/rules are zero-exemption).
+FRONTEND_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     (
         "apps/client/ui/packages/shared/src/features/reader/engine/epub/overlayer-renderer.ts",
         "ts_explicit_any",
-    ),  # KEEP #189: foliate-js/overlayer.js 泛型回调型变桥接 OverlayerDrawFn<any>
+    ),  # foliate-js/overlayer.js generic callback variance bridge: OverlayerDrawFn<any>
     (
         "apps/client/ui/packages/shared/src/features/reader/settings/reader-settings-store.ts",
         "remote_network_api",
-    ),  # KEEP #199: Linux 本地 Tauri 自定义协议 shiro-font:// 字体字节流回退加载（非远端网络）
+    ),  # Linux local custom Tauri protocol `shiro-font://` fallback fetch (non-remote)
+    (
+        "apps/client/ui/packages/shared/src/api/bindings.ts",
+        "ts_explicit_any",
+    ),  # Auto-generated tauri-specta runtime event helper uses `any`
 })
 
-# 永久动态分发白名单（workspace_contracts.md §1.2, §5；默认与 --strict-client 模式均放行）
-DYN_DISPATCH_PERMANENT_ALLOWLIST: frozenset[str] = frozenset({
+# Scoped dynamic dispatch allowlist for unavoidable framework/trait boundaries.
+DYN_DISPATCH_ALLOWLIST: frozenset[str] = frozenset({
     "crates/shiro-sqlite-models/src/driver.rs",
     "apps/client/src-tauri/src/error_sink.rs",
     "apps/client/src-tauri/src/import_manager.rs",
     "apps/client/src-tauri/src/commands.rs",
-    "apps/client/src-tauri/src/lib.rs",
     "apps/client/src-tauri/src/runtime.rs",
-})
-
-# Phase 2 客户端 ADAPT 存量过渡封闭豁免表（精确相对路径 + 子规则二元组；
-# 仅限尚未进入 Batch 02B/Phase 3 改造的客户端存量过渡项；
-# crates/**、apps/server/** 及未列名客户端文件 100% 零豁免；
-# 传入 --strict-client 或 --deny-todo 时整表失效！）
-PHASE2_CLIENT_ADAPT_EXEMPTIONS: frozenset[tuple[str, str]] = frozenset({
-    ("apps/client/src-tauri/src/reader_windows.rs", "panic_primitives"),
-    ("apps/client/src-tauri/src/runtime.rs", "panic_primitives"),
-    ("apps/client/src-tauri/src/lib.rs", "panic_primitives"),
-    ("apps/client/src-tauri/src/import_manager.rs", "unbounded_channel"),
-    ("apps/client/src-tauri/src/library_scheduler/actor.rs", "unbounded_channel"),
-    ("apps/client/src-tauri/src/import_manager.rs", "shared_arc_lock"),
-    ("apps/client/src-tauri/src/library_scheduler/actor.rs", "shared_arc_lock"),
-    ("apps/client/src-tauri/src/runtime.rs", "shared_arc_lock"),
-    ("apps/client/src-tauri/src/pdfium.rs", "shared_arc_lock"),
-    ("apps/client/src-tauri/src/library_scheduler/actor.rs", "dyn_dispatch"),
-    ("apps/client/src-tauri/src/dto.rs", "dyn_dispatch"),
 })
 
 _TS_COMMENT_OR_STR_RE = re.compile(
@@ -99,15 +83,15 @@ _SINGLE_DEF_LITERALS: tuple[tuple[str, str], ...] = (
 )
 
 _RUST_PROD_RULES: tuple[tuple[str, str, re.Pattern[str], str, bool], ...] = (
-    ("panic_primitives", "R9-PANIC-PRIMITIVES", re.compile(r"\.unwrap\s*\(|\.expect\s*\(|\b(?:panic|unreachable)\s*!\s*[\(\[\{]"), "Prod Rust forbids unwrap/expect/panic!/unreachable! (VETO-5.3)", True),
-    ("unbounded_channel", "R9-UNBOUNDED-CHANNEL", re.compile(r"\bunbounded_channel\b"), "Prod Rust forbids unbounded_channel (VETO-2.5)", True),
-    ("shared_arc_lock", "R9-SHARED-ARC-LOCK", re.compile(r"\bArc\s*<\s*(?:(?:std\s*::\s*sync|parking_lot|tokio\s*::\s*sync)\s*::\s*)?(?:Mutex|RwLock)\s*<"), "Prod Rust forbids Arc<Mutex/RwLock<...>> shared mutable state (VETO-2.1)", True),
-    ("dyn_dispatch", "R9-DYN-DISPATCH", re.compile(r"\b(?:Box|Arc)\s*<\s*dyn\b"), "Prod Rust forbids non-allowlisted Box<dyn>/Arc<dyn> dynamic dispatch (VETO-4.4)", True),
-    ("rc_refcell", "R9-RC-REFCELL", re.compile(r"\b(?:Rc|Weak)\s*<\s*RefCell\s*<"), "Prod Rust forbids Rc<RefCell<...>>/Weak<RefCell<...>> pointer trees (VETO-6.1)", False),
-    ("oop_naming", "R9-OOP-NAMING", re.compile(r"\btrait\s+I[A-Z]|\bAbstract[A-Z]|(?:Service|Repository)Impl\b"), "Prod Rust forbids OOP interface/impl naming (VETO-4.1)", False),
+    ("panic_primitives", "R9-PANIC-PRIMITIVES", re.compile(r"\.unwrap\s*\(|\.expect\s*\(|\b(?:panic|unreachable)\s*!\s*[\(\[\{]"), "Prod Rust forbids unwrap/expect/panic!/unreachable!", False),
+    ("unbounded_channel", "R9-UNBOUNDED-CHANNEL", re.compile(r"\bunbounded_channel\b"), "Prod Rust forbids unbounded_channel", False),
+    ("shared_arc_lock", "R9-SHARED-ARC-LOCK", re.compile(r"\bArc\s*<\s*(?:(?:std\s*::\s*sync|parking_lot|tokio\s*::\s*sync)\s*::\s*)?(?:Mutex|RwLock)\s*<"), "Prod Rust forbids Arc<Mutex/RwLock<...>> shared mutable state", False),
+    ("dyn_dispatch", "R9-DYN-DISPATCH", re.compile(r"\b(?:Box|Arc)\s*<\s*dyn\b"), "Prod Rust forbids non-allowlisted Box<dyn>/Arc<dyn> dynamic dispatch", True),
+    ("rc_refcell", "R9-RC-REFCELL", re.compile(r"\b(?:Rc|Weak)\s*<\s*RefCell\s*<"), "Prod Rust forbids Rc<RefCell<...>>/Weak<RefCell<...>> pointer trees", False),
+    ("oop_naming", "R9-OOP-NAMING", re.compile(r"\btrait\s+I[A-Z]|\bAbstract[A-Z]|(?:Service|Repository)Impl\b"), "Prod Rust forbids OOP interface/impl naming", False),
+    ("todo_macro", "R9-TODO", re.compile(r"\btodo\s*!\s*[\(\[\{]"), "Prod Rust forbids todo!() placeholders", False),
 )
 _BOOL_DEP_RE = re.compile(r"\bis_hard(?:_precondition)?\b|\bis_ordering_barrier\b")
-_TODO_MACRO_RE = re.compile(r"\btodo\s*!\s*[\(\[\{]")
 
 
 def strip_ts_comments(source: str) -> list[tuple[int, str]]:
@@ -147,8 +131,8 @@ def _check_rule7_frontend(root: Path, violations: list[Violation]) -> None:
                     continue
                 rel = _rel(root, path)
                 lines = strip_ts_comments(_read_text(path))
-                for sub_rule, rule_id, pat, msg, allow_keep in _FRONTEND_SOURCE_RULES:
-                    if allow_keep and (rel, sub_rule) in FRONTEND_KEEP_ALLOWLIST:
+                for sub_rule, rule_id, pat, msg, allow_scoped in _FRONTEND_SOURCE_RULES:
+                    if allow_scoped and (rel, sub_rule) in FRONTEND_ALLOWLIST:
                         continue
                     for line_no, line in lines:
                         if m := pat.search(line):
@@ -204,11 +188,11 @@ def _check_rule8_constants(
 ) -> None:
     hlc_path = root / _HLC_RS_REL
     if not hlc_path.is_file():
-        violations.append(Violation("R8-HLC-LOGICAL-MAX", _HLC_RS_REL, 1, "Missing crates/shiro-protocol/src/hlc.rs defining Hlc::LOGICAL_MAX (VETO-3.4)"))
+        violations.append(Violation("R8-HLC-LOGICAL-MAX", _HLC_RS_REL, 1, "Missing crates/shiro-protocol/src/hlc.rs defining Hlc::LOGICAL_MAX"))
     else:
         cleaned_hlc = "\n".join(line for _, line in _strip_by_suffix(hlc_path, rs_cache))
         if not _HLC_CONST_DEF_RE.search(cleaned_hlc):
-            violations.append(Violation("R8-HLC-LOGICAL-MAX", _HLC_RS_REL, 1, "Missing `pub const LOGICAL_MAX: u16 = u16::MAX;` (or 65535) in hlc.rs (VETO-3.4)"))
+            violations.append(Violation("R8-HLC-LOGICAL-MAX", _HLC_RS_REL, 1, "Missing `pub const LOGICAL_MAX: u16 = u16::MAX;` (or 65535) in hlc.rs"))
 
     for path in iter_controlled_files(root, _RULE8_SUFFIXES):
         rel = _rel(root, path)
@@ -218,7 +202,7 @@ def _check_rule8_constants(
         for line_no, line in lines:
             if _HLC_LOGICAL_MAX_RE.search(line):
                 flagged_lines.add(line_no)
-                violations.append(Violation("R8-HLC-LOGICAL-MAX", rel, line_no, "Forbidden hlc_logical_max configurable identifier (VETO-3.4)"))
+                violations.append(Violation("R8-HLC-LOGICAL-MAX", rel, line_no, "Forbidden hlc_logical_max configurable identifier"))
             elif sfx == ".rs":
                 if (
                     _RUST_LOGICAL_MAX_LOWER_RE.search(line)
@@ -226,10 +210,10 @@ def _check_rule8_constants(
                     or (rel != _HLC_RS_REL and _RUST_CONST_LOGICAL_MAX_RE.search(line))
                 ):
                     flagged_lines.add(line_no)
-                    violations.append(Violation("R8-HLC-LOGICAL-MAX", rel, line_no, "Forbidden parameterization or duplicate definition of LOGICAL_MAX (VETO-3.4)"))
+                    violations.append(Violation("R8-HLC-LOGICAL-MAX", rel, line_no, "Forbidden parameterization or duplicate definition of LOGICAL_MAX"))
             elif _NON_RUST_LOGICAL_MAX_RE.search(line):
                 flagged_lines.add(line_no)
-                violations.append(Violation("R8-HLC-LOGICAL-MAX", rel, line_no, "Forbidden LOGICAL_MAX configuration exposure (VETO-3.4)"))
+                violations.append(Violation("R8-HLC-LOGICAL-MAX", rel, line_no, "Forbidden LOGICAL_MAX configuration exposure"))
         if sfx == ".rs":
             cleaned = "\n".join(line for _, line in lines)
             for m in _RUST_LOGICAL_MAX_COLON_RE.finditer(cleaned):
@@ -237,7 +221,7 @@ def _check_rule8_constants(
                     ln = _line_of(cleaned, m.start())
                     if ln not in flagged_lines:
                         flagged_lines.add(ln)
-                        violations.append(Violation("R8-HLC-LOGICAL-MAX", rel, ln, "Forbidden parameterization of LOGICAL_MAX (VETO-3.4)"))
+                        violations.append(Violation("R8-HLC-LOGICAL-MAX", rel, ln, "Forbidden parameterization of LOGICAL_MAX"))
 
     for path in iter_prod_rs_files(root):
         rel = _rel(root, path)
@@ -245,7 +229,7 @@ def _check_rule8_constants(
             for lit, allowed_rel in _SINGLE_DEF_LITERALS:
                 if lit in line and rel != allowed_rel:
                     violations.append(
-                        Violation("R8-CONST-SINGLE-DEF", rel, line_no, f"Forbidden scattered magic literal {lit}; single definition belongs in {allowed_rel} (VETO-3.3)")
+                        Violation("R8-CONST-SINGLE-DEF", rel, line_no, f"Forbidden scattered magic literal {lit}; single definition belongs in {allowed_rel}")
                     )
 
 
@@ -253,56 +237,36 @@ def _check_rule9_rust_philosophy(
     root: Path,
     violations: list[Violation],
     rs_cache: dict[Path, list[tuple[int, str]]],
-    *,
-    deny_todo: bool,
-    effective_strict_client: bool,
 ) -> None:
     for path in iter_prod_rs_files(root):
         rel = _rel(root, path)
         cleaned = "\n".join(line for _, line in _strip_by_suffix(path, rs_cache))
         for sub_rule, rule_id, pat, msg, allow_exempt in _RUST_PROD_RULES:
-            if allow_exempt:
-                if sub_rule == "dyn_dispatch" and rel in DYN_DISPATCH_PERMANENT_ALLOWLIST:
-                    continue
-                if not effective_strict_client and (rel, sub_rule) in PHASE2_CLIENT_ADAPT_EXEMPTIONS:
-                    continue
+            if allow_exempt and sub_rule == "dyn_dispatch" and rel in DYN_DISPATCH_ALLOWLIST:
+                continue
             for m in pat.finditer(cleaned):
                 violations.append(Violation(rule_id, rel, _line_of(cleaned, m.start()), f"{msg}: {m.group(0)!r}"))
-        if deny_todo:
-            for m in _TODO_MACRO_RE.finditer(cleaned):
-                violations.append(Violation("REDLINE-9-TODO", rel, _line_of(cleaned, m.start()), "Forbidden todo!() placeholder in prod Rust (--deny-todo)"))
 
     for path in iter_prod_rs_files(root, ("crates",)):
         rel = _rel(root, path)
         cleaned = "\n".join(line for _, line in _strip_by_suffix(path, rs_cache))
         for m in _BOOL_DEP_RE.finditer(cleaned):
-            violations.append(Violation("R9-BOOL-DEP", rel, _line_of(cleaned, m.start()), f"Forbidden boolean dependency edge naming (use DepKind enum, VETO-1.3): {m.group(0)!r}"))
+            violations.append(Violation("R9-BOOL-DEP", rel, _line_of(cleaned, m.start()), f"Forbidden boolean dependency edge naming (use DepKind enum): {m.group(0)!r}"))
 
     for path in iter_cargo_tomls(root):
         rel = _rel(root, path)
         deps, _ = _parse_cargo_toml(strip_toml_comments(_read_text(path)))
         for crate, line_no in deps:
             if crate == "async-trait":
-                violations.append(Violation("R9-ASYNC-TRAIT", rel, line_no, "Forbidden async-trait dependency (VETO-4.4)"))
+                violations.append(Violation("R9-ASYNC-TRAIT", rel, line_no, "Forbidden async-trait dependency"))
             if crate == "anyhow" and rel.startswith("crates/"):
-                violations.append(Violation("R9-ANYHOW-IN-LIB", rel, line_no, "Forbidden anyhow dependency in library crate (VETO-5.1)"))
+                violations.append(Violation("R9-ANYHOW-IN-LIB", rel, line_no, "Forbidden anyhow dependency in library crate"))
 
 
-def check_frontend_and_rust_redlines(
-    root: Path,
-    deny_todo: bool = False,
-    strict_client: bool = False,
-) -> list[Violation]:
-    effective_strict_client = strict_client or deny_todo
+def check_frontend_and_rust_redlines(root: Path) -> list[Violation]:
     violations: list[Violation] = []
     rs_cache: dict[Path, list[tuple[int, str]]] = {}
     _check_rule7_frontend(root, violations)
     _check_rule8_constants(root, violations, rs_cache)
-    _check_rule9_rust_philosophy(
-        root,
-        violations,
-        rs_cache,
-        deny_todo=deny_todo,
-        effective_strict_client=effective_strict_client,
-    )
+    _check_rule9_rust_philosophy(root, violations, rs_cache)
     return violations

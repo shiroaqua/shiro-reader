@@ -1,4 +1,4 @@
-//! Rule G-7(2), Rule G-9(2), and VETO-6.5 contract & property tests for
+//! Rule G-7(2) and Rule G-9(2) contract & property tests for
 //! [`CanonicalStem`], [`FlatGroupTree`], and [`FlatTagTree`].
 
 use std::collections::HashSet;

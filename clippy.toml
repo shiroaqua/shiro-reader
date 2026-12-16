@@ -1,5 +1,5 @@
-# Workspace 根级 clippy.toml（铁律 5：仅放行 #[cfg(test)] 与 tests/ 中的 4 项断言/索引原语；
-# 并覆盖已封版 L2: shiro-protocol::ws 原样携带 272B CommandEnvelope 的 PushCommandAck / ServerWsFrame 线协议帧）
+# Workspace 根级 clippy.toml：仅放行 #[cfg(test)] 与 tests/ 中的断言/索引原语，
+# 并放宽 `shiro-protocol::ws` 携带 272B `CommandEnvelope` 的 `PushCommandAck` / `ServerWsFrame` 枚举变体大小阈值。
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true

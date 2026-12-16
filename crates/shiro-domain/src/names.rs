@@ -1,4 +1,4 @@
-//! Constrained domain name value objects (`Parse, Don't Validate`, `VETO-3.6`)
+//! Constrained domain name value objects (`Parse, Don't Validate`)
 //! and canonical stem representation (`Rule G-7(2)`).
 
 use std::num::NonZeroU64;

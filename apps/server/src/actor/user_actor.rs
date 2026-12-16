@@ -1,5 +1,5 @@
 //! Single-owner per-user library write & projection coordinator actor (`§1.5.2`, `Rule D-7(3)`,
-//! `Rule D-9(1)-(4)`, `VETO-2.1`, `VETO-2.5`, `VETO-2.6`, `VETO-4.5`).
+//! `Rule D-9(1)-(4)`).
 
 use std::{collections::HashMap, sync::Arc};
 
@@ -279,7 +279,7 @@ impl UserLibraryActor {
 
     /// Consumes the actor to drain pending messages, close LSM/SQLite handles, await
     /// [`shiro_sqlite_models::DrainedSqlitePath::wait_drained`], and run
-    /// [`shiro_sqlite_models::run_wal_checkpoint`] (`§1.5.2`, `VETO-2.6`).
+    /// [`shiro_sqlite_models::run_wal_checkpoint`] (`§1.5.2`).
     pub async fn hibernate_and_drain(self) -> Result<WalCheckpointReport, ServerError> {
         let Self { mut rx, lsm, proj_write, proj_read, mut sessions, .. } = self;
         rx.close();

@@ -1,5 +1,5 @@
 //! Dual-track Content-Addressable Storage (CAS) ingestion gate orchestration (`§1.2.3`, `§1.5.4`,
-//! `Rule G-4(1)`, `workspace_contracts.md §4.8`).
+//! `Rule G-4(1)`).
 //!
 //! Enforces strict disk-before-database admission for staged `.book` containers:
 //! 1. Verifies the 42-byte container header and header-bound content hash in the independent
@@ -27,7 +27,7 @@ use crate::{
     cas::{EpubParserPool, PdfiumProcessPool, ServerCasStore},
 };
 
-/// `§1.5.4` + `workspace_contracts.md §4.8`: Dual-track CAS ingestion gate validation report.
+/// `§1.5.4`: Dual-track CAS ingestion gate validation report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CasIngestionReport {
     /// Verified 42-byte `.book` container header.

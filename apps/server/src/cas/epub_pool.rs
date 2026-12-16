@@ -1,7 +1,7 @@
 //! Dual-limit EPUB decompression sink ([`BoundedSink`]) and bounded in-process `rbook` validation
 //! pool ([`EpubParserPool`]).
 //!
-//! Enforces `§1.5.4`, `Rule G-3(4)`, `附录 B.1`, and `workspace_contracts.md §4.8`:
+//! Enforces `§1.5.4`, `Rule G-3(4)`, and `附录 B.1`:
 //! - Staged `.book` containers are opened strictly through [`ContainerPayloadReader::open`] over
 //!   the bounded `[42 .. 42 + payload_size)` payload slice rather than physical file offset 0.
 //! - Decompression enforces independent per-entry and whole-book byte ceilings via
@@ -27,7 +27,7 @@ use tokio::sync::Semaphore;
 
 use crate::{EpubIngestionLimits, ServerError};
 
-/// `§1.5.4` + `workspace_contracts.md §4.8`: Dual-limit decompression sink blocking ZIP bombs
+/// `§1.5.4`: Dual-limit decompression sink blocking ZIP bombs
 /// (`403 CasPolicyRejected`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundedSink {

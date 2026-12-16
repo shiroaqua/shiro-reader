@@ -1,4 +1,4 @@
-//! Single-owner multi-tenant user actor supervisor (`§1.5.2`, `VETO-2.1`, `VETO-2.5`).
+//! Single-owner multi-tenant user actor supervisor (`§1.5.2`).
 //!
 //! [`ActorManagerActor`] exclusively owns the active `HashMap<UserId, ManagedUserEntry>` table,
 //! lazily wakes per-user [`crate::actor::UserLibraryActor`] instances, enforces idle hibernation

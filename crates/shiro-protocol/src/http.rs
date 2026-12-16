@@ -1,7 +1,6 @@
 //! Shared HTTP identity auth and Content Plane (`/cas/*`) contracts.
 //!
-//! Aligns with `§1.2.3`, `§1.5.1`, `§1.5.4`, `Rule D-8(4)`, and
-//! `workspace_contracts.md §4.4(c)`.
+//! Aligns with `§1.2.3`, `§1.5.1`, `§1.5.4`, and `Rule D-8(4)`.
 
 use serde::{Deserialize, Serialize};
 use shiro_domain::{

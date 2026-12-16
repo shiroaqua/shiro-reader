@@ -15,7 +15,7 @@ use crate::db::{
     read_pool_queries,
 };
 
-/// Rule G-10(2) + VETO-2.4: Privately encapsulated read-only pool
+/// Rule G-10(2): Privately encapsulated read-only pool
 /// (`ModelSet` registers only working/metadata tables, never base snapshot tables).
 #[derive(Clone)]
 pub struct ClientReadPool {

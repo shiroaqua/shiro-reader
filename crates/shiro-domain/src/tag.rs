@@ -1,4 +1,4 @@
-//! Tag color, compiled regex, immutable `TagValueRule` ADT (`VETO-1.1` / `Rule D-1(2)`),
+//! Tag color, compiled regex, immutable `TagValueRule` ADT (`Rule D-1(2)`),
 //! and constrained `TagValue`.
 
 use regex::{Regex, RegexBuilder};
@@ -75,7 +75,7 @@ impl From<CompiledTagRegex> for String {
     fn from(value: CompiledTagRegex) -> Self { value.pattern }
 }
 
-/// Closed ADT for immutable tag value rules (`Rule D-1(2)`, `VETO-1.1`).
+/// Closed ADT for immutable tag value rules (`Rule D-1(2)`).
 /// Eliminates illegal `allows_value == false && value_regex.is_some()` states by construction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "pattern", rename_all = "snake_case")]

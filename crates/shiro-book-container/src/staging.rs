@@ -1,4 +1,4 @@
-//! Power-safe 4-step non-overwriting `fsync` CAS staging typestate (`Rule G-4(1)` / `VETO-2.6`).
+//! Power-safe 4-step non-overwriting `fsync` CAS staging typestate (`Rule G-4(1)`).
 
 use std::{
     fs::{self, File},

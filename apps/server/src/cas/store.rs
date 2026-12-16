@@ -1,8 +1,7 @@
 //! Global cross-user immutable sharded CAS store (`ServerCasStore`) and in-memory
 //! `DashMap`-backed witness index (`CasRegistry`) for `shiro-server`.
 //!
-//! Aligns with `§1.2.3`, `§1.5.3`, `Rule G-4(1)-(3)`, `Rule D-8(4)`, `Appendix B.1`,
-//! and Rust philosophy Iron Laws 2 & 4 (`VETO-2.1`, `VETO-2.6`, `VETO-4.5`).
+//! Aligns with `§1.2.3`, `§1.5.3`, `Rule G-4(1)-(3)`, `Rule D-8(4)`, and `Appendix B.1`.
 
 use std::{
     fs::{self, DirEntry, File, OpenOptions},
@@ -33,7 +32,7 @@ const COVER_FORMATS: [(&str, &str); 4] = [
 static COVER_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Global in-memory server CAS witness index backed by a lock-free sharded [`DashMap`]
-/// (`§1.5.3`, `VETO-2.1`, `VETO-2.6`, `VETO-4.5`).
+/// (`§1.5.3`).
 ///
 /// Implements [`CasLookup`] for zero-disk-I/O static generic gating inside `UserLibraryActor`
 /// (`AddBook` adjudication) and [`CasRegistryInsert`] restricted exclusively to unforgeable

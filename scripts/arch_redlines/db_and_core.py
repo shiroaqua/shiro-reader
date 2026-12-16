@@ -402,7 +402,7 @@ def _check_rule5_restrict_and_archived(root: Path, violations: list[Violation]) 
             lines = list(enumerate(text.replace("\r\n", "\n").splitlines(), start=1))
         for line_no, line in lines:
             if _ARCHIVED_ROOT_RE.search(line):
-                violations.append(Violation("R5-ARCHIVED-ROOT", rel, line_no, "Forbidden archived_root_group_id identifier (VETO-6.5)"))
+                violations.append(Violation("R5-ARCHIVED-ROOT", rel, line_no, "Forbidden archived_root_group_id identifier"))
 
 
 def _check_rule6_core_and_edges(root: Path, violations: list[Violation]) -> None:
@@ -412,7 +412,7 @@ def _check_rule6_core_and_edges(root: Path, violations: list[Violation]) -> None
             deps, _ = _parse_cargo_toml(strip_toml_comments(_read_text(path)))
             for crate, line_no in deps:
                 if crate in _FORBIDDEN_CORE_DEPS:
-                    violations.append(Violation("R6-CORE-DEP", rel_toml, line_no, f"Forbidden dependency in pure core crate: {crate} (VETO-4.2)"))
+                    violations.append(Violation("R6-CORE-DEP", rel_toml, line_no, f"Forbidden dependency in pure core crate: {crate}"))
 
     for subdir, rule_id, patterns in (
         ("crates/shiro-domain/src", "R6-DOMAIN-PURITY", _DOMAIN_FORBIDDEN),
@@ -431,7 +431,7 @@ def _check_rule6_core_and_edges(root: Path, violations: list[Violation]) -> None
             deps, _ = _parse_cargo_toml(strip_toml_comments(_read_text(path)))
             for crate, line_no in deps:
                 if crate in forbidden:
-                    violations.append(Violation("R6-LAYER-EDGE", rel_toml, line_no, f"Forbidden layer dependency edge: {crate} (§1.2)"))
+                    violations.append(Violation("R6-LAYER-EDGE", rel_toml, line_no, f"Forbidden layer dependency edge: {crate}"))
 
 
 def check_db_and_core_redlines(root: Path) -> list[Violation]:

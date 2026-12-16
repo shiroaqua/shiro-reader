@@ -7,7 +7,7 @@ use shiro_domain::{ContentHash, NonEmptyVec};
 
 use crate::PushBatchId;
 
-/// Directed causal dependency edge kind in `outbox_deps` (`Rule D-2(1)`, `VETO-1.3`).
+/// Directed causal dependency edge kind in `outbox_deps` (`Rule D-2(1)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DepKind {
@@ -17,7 +17,7 @@ pub enum DepKind {
     OrderingBarrier,
 }
 
-/// Client outbox node four-state ADT (`Rule D-2(2)`, `VETO-1.1`).
+/// Client outbox node four-state ADT (`Rule D-2(2)`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutboxStatus {
     /// Blocked waiting for one or more required CAS content blobs to be uploaded.

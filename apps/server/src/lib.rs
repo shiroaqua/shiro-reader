@@ -179,7 +179,6 @@ async fn shutdown_signal() {
 /// pools, per-user library actors, Axum HTTP/WebSocket serving, and graceful shutdown draining
 /// with WAL checkpointing.
 pub async fn run_server(config: ServerRuntimeConfig) -> Result<(), ServerError> {
-    db::projection_db::verify_projection_skeleton_refs();
     for (stage, dir) in [
         ("create_data_root", config.data_root().to_path_buf()), ("create_cas_root_dir", config.cas_root_dir()),
         ("create_cas_staging_dir", config.cas_staging_dir()), ("create_cas_covers_dir", config.cas_covers_dir()),

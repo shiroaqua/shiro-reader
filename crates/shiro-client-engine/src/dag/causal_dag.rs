@@ -1,5 +1,5 @@
-//! Flat multi-parent Causal DAG and hard-precondition-only subgraph eviction skeleton
-//! (`Rule G-5(3)`, `Rule D-2(1)-(3)`, `VETO-1.3`, `VETO-6.1`).
+//! Flat multi-parent Causal DAG and hard-precondition-only subgraph eviction
+//! (`Rule G-5(3)`, `Rule D-2(1)-(3)`).
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -67,7 +67,7 @@ pub struct ReadyPushCandidates {
     pub b_new: Vec<OutboxEntryMeta>,
 }
 
-/// Flat multi-parent Causal DAG indexed by `LocalSeq` + adjacency maps (zero pointer trees, VETO-6.1).
+/// Flat multi-parent Causal DAG indexed by `LocalSeq` + adjacency maps (zero pointer trees).
 #[derive(Debug, Clone, Default)]
 pub struct FlatCausalDag {
     entries: BTreeMap<LocalSeq, OutboxEntryMeta>,

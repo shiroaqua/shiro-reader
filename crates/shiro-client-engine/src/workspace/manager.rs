@@ -74,7 +74,7 @@ async fn open_with_state(
     })
 }
 
-/// §1.4.1 + VETO-1.1: Physically isolated workspace identity anchored by `server_id` (never by mutable endpoint URL).
+/// §1.4.1: Physically isolated workspace identity anchored by `server_id` (never by mutable endpoint URL).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceState {
     UnboundLocal {
@@ -198,7 +198,7 @@ impl WorkspaceHandle {
         )
     }
 
-    /// Rule G-10(3) + VETO-2.6: Drains LSM & SQLite pool/write handles, awaits barrier == 0, runs WAL checkpoint.
+    /// Rule G-10(3): Drains LSM & SQLite pool/write handles, awaits barrier == 0, runs WAL checkpoint.
     pub async fn close_and_checkpoint(self) -> Result<WalCheckpointReport, ClientEngineError> {
         let Self { write_db, read_pool, lsm_store, .. } = self;
         lsm_store.close_and_drain()?;

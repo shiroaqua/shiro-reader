@@ -111,7 +111,7 @@ pub struct TagTombstone {
     pub last_parent_id: Option<TagId>,
 }
 
-/// Closed entity tombstone ADT (`VETO-1.1`): each variant carries only the
+/// Closed entity tombstone ADT: each variant carries only the
 /// exact payload valid for its entity class.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]

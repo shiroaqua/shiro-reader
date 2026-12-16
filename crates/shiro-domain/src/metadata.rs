@@ -220,7 +220,7 @@ impl From<BookIdentifier> for String {
 
 /// CQRS read-path display view of book authors without re-running write-side domain validation.
 ///
-/// Decouples query view DTOs from ORM persistence wrapper scalars (`VETO-6.2`).
+/// Decouples query view DTOs from ORM persistence wrapper scalars.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BookAuthorsView(Vec<String>);
 

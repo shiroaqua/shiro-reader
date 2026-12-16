@@ -2,7 +2,7 @@
 //!
 //! Strictly zero Tauri/UI dependencies and zero `Db*` / `*_models::*` ORM leakage to `L6: apps/client/src-tauri`.
 
-// Closed L5 -> L6 re-export whitelist (exact 8 non-ORM symbols per workspace_contracts.md §4.3).
+// Closed L5 -> L6 re-export whitelist (exact 8 non-ORM symbols).
 pub use shiro_sqlite_models::{
     ConnectionDrainBarrier, DbError, DrainedSqlitePath, SqliteDriverConfig,
     WalCheckpointReport, run_wal_checkpoint,

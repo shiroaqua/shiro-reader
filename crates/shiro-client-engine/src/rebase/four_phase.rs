@@ -1,4 +1,4 @@
-//! Four-phase sentinel primary-key differential writeback plan (`Rule D-5(3)(c)`, `VETO-3.3`, `VETO-6.4`).
+//! Four-phase sentinel primary-key differential writeback plan (`Rule D-5(3)(c)`).
 //!
 //! Avoids whole-table `delete + create_many` on `GroupTree` / `TagTree` by planning:
 //! 1. Atomic sentinel staging and foreign-key unbinding via `shiro_domain::temp_sentinel_name`

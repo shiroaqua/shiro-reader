@@ -29,9 +29,7 @@ use shiro_sync_kernel::{
 };
 use shiro_telemetry::{BookCatalogSnapshotRecord, ProjectedWatermark};
 
-use crate::db::{
-    projection_clear::ServerTopologyView, projection_writeback::ServerFourPhasePlan,
-};
+use crate::db::projection_clear::ServerTopologyView;
 
 /// Validated projection metadata row loaded from `ProjectionMetaRecord`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,28 +205,9 @@ impl<'db> ProjectionWriteTx<'db> {
         crate::db::projection_clear::load_projection_topology_impl(&mut self.tx).await
     }
 
-    /// Extracts authoritative 6-field catalog snapshots for live books in `book_ids`.
-    pub(crate) async fn extract_live_catalog_snapshots(
-        &mut self,
-        book_ids: &[BookId],
-        cfg: &ValidatedRuntimeConfig,
-    ) -> Result<Vec<BookCatalogSnapshotRecord>, DbError> {
-        crate::db::projection_clear::extract_live_catalog_snapshots_impl(
-            &mut self.tx,
-            book_ids,
-            cfg,
-        )
-        .await
-    }
-
     /// Commits the write transaction.
     pub(crate) async fn commit(self) -> Result<(), DbError> {
         self.tx.commit().await.map_err(DbError::from)
-    }
-
-    /// Rolls back the write transaction.
-    pub(crate) async fn rollback(self) -> Result<(), DbError> {
-        self.tx.rollback().await.map_err(DbError::from)
     }
 }
 
@@ -729,45 +708,6 @@ fn decode_tombstone(r: pm::TombstoneRecord) -> Result<(String, Tombstone), DbErr
         }
     };
     Ok((r.tombstone_key, tomb))
-}
-
-/// Touches `pub(crate)` projection skeleton items prior to `UserLibraryActor` wiring
-/// (zero `#[allow(dead_code)]`).
-pub(crate) fn verify_projection_skeleton_refs() {
-    let _ = (
-        ProjectionWriteDb::open,
-        ProjectionWriteDb::begin_projection_tx,
-        ProjectionWriteDb::drain_barrier,
-        ProjectionWriteDb::into_drain_barrier,
-        ProjectionWriteTx::<'static>::load_projection_meta,
-        ProjectionWriteTx::<'static>::load_adjudication_slice,
-        ProjectionWriteTx::<'static>::apply_transition_four_phase,
-        ProjectionWriteTx::<'static>::clear_all_proj_tables_leaf_to_root,
-        ProjectionWriteTx::<'static>::update_projection_meta,
-        ProjectionWriteTx::<'static>::load_projection_topology,
-        ProjectionWriteTx::<'static>::extract_live_catalog_snapshots,
-        ProjectionWriteTx::<'static>::commit,
-        ProjectionWriteTx::<'static>::rollback,
-        ProjectionReadPool::open,
-        ProjectionReadPool::checkout,
-        ProjectionReadHandle::begin_read_tx,
-        ProjectionReadTx::<'static>::pin_watermark_first,
-        PinnedProjectionTx::<'static>::collect_tombstoned_book_ids,
-        PinnedProjectionTx::<'static>::export_snapshot_chunks,
-        PinnedProjectionTx::<'static>::finish,
-        |state: ProjectionMetaState| (state.watermark, state.max_hlc),
-        |anchor: PinnedWatermarkAnchor| (anchor.watermark, anchor.max_hlc),
-        |plan: ServerFourPhasePlan| {
-            (
-                plan.sentinel_renames,
-                plan.leaf_to_root_group_deletes,
-                plan.leaf_to_root_tag_deletes,
-                plan.root_to_leaf_group_inserts,
-                plan.root_to_leaf_tag_inserts,
-                plan.affected_live_catalog_book_ids,
-            )
-        },
-    );
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-//! Embedded Tier 2 SQL lifecycle scripts and migration runner skeleton.
+//! Embedded Tier 2 SQL lifecycle scripts and migration runner.
 
 use std::path::Path;
 

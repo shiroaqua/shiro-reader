@@ -1,6 +1,6 @@
 //! Connection drain barrier and WAL truncate checkpoint typestate primitives.
 //!
-//! Enforces `Rule G-10(3)` and `VETO-2.6`: `run_wal_checkpoint` accepts only a
+//! Enforces `Rule G-10(3)`: `run_wal_checkpoint` accepts only a
 //! [`DrainedSqlitePath`] token constructed via [`DrainedSqlitePath::wait_drained`].
 
 use std::{
@@ -161,7 +161,7 @@ pub struct WalCheckpointReport {
     pub checkpointed_frames: i64,
 }
 
-/// Rule G-10(3) + VETO-2.6: Executes Tier 2 `wal_checkpoint.sql` and verifies `busy == 0`.
+/// Rule G-10(3): Executes Tier 2 `wal_checkpoint.sql` and verifies `busy == 0`.
 pub async fn run_wal_checkpoint(drained: DrainedSqlitePath) -> Result<WalCheckpointReport, DbError> {
     tokio::task::spawn_blocking(move || run_wal_checkpoint_blocking(drained))
         .await

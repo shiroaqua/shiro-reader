@@ -199,11 +199,11 @@ class RedlinesTestCase(unittest.TestCase):
             self.assertTrue({"R6-CORE-DEP", "R6-DOMAIN-PURITY", "R6-KERNEL-PURITY", "R6-LAYER-EDGE"} <= ids)
             self.assertEqual(len([v for v in vs if v.rule_id == "R6-LAYER-EDGE"]), 4)
 
-    def test_rule7_frontend_monorepo_and_keep_allowlist_bidirectional(self) -> None:
+    def test_rule7_frontend_monorepo_and_allowlist_bidirectional(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             self._seed_minimal_repo(root)
-            # Compliant monorepo files, comments, test files, and exact 2 KEEP allowlist entries
+            # Compliant monorepo files, comments, test files, and scoped frontend allowlist entries
             self._write(root, "apps/client/ui/package.json", '{"dependencies": {"react": "19.0.0"}}\n')
             self._write(root, "apps/client/ui/packages/desktop/package.json", '{"devDependencies": {"vitest": "2.0.0"}}\n')
             self._write(
@@ -233,12 +233,14 @@ class RedlinesTestCase(unittest.TestCase):
                 "apps/client/ui/packages/shared/src/features/reader/settings/reader-settings-store.ts",
                 'export async function loadFont() { return fetch("shiro-font://local/font.ttf"); }\n',
             )
-            # Default, --strict-client, and --deny-todo all permanently allow the 2 KEEP entries
-            self.assertEqual(_CLI.run_checks(root, strict_client=False, deny_todo=False), [])
-            self.assertEqual(_CLI.run_checks(root, strict_client=True, deny_todo=False), [])
-            self.assertEqual(_CLI.run_checks(root, strict_client=False, deny_todo=True), [])
+            self._write(
+                root,
+                "apps/client/ui/packages/shared/src/api/bindings.ts",
+                "function makeEvent(deserialize?: (payload: any) => unknown) { return deserialize as unknown as Event<any>; }\n",
+            )
+            self.assertEqual(_CLI.run_checks(root), [])
 
-            # Mismatched sub-rules on the 2 KEEP files MUST be intercepted
+            # Mismatched sub-rules on allowlisted files MUST be intercepted
             self._write(
                 root,
                 "apps/client/ui/packages/shared/src/features/reader/engine/epub/overlayer-renderer.ts",
@@ -349,7 +351,7 @@ class RedlinesTestCase(unittest.TestCase):
                 "apps/server/Cargo.toml",
                 '[dependencies]\nanyhow = "1"\n# async-trait = "0.1"\n',
             )
-            self.assertEqual(_CLI.run_checks(root, strict_client=True, deny_todo=True), [])
+            self.assertEqual(_CLI.run_checks(root), [])
 
             # Positive violations across all Rule 9 sub-rules
             self._write(
@@ -369,7 +371,7 @@ class RedlinesTestCase(unittest.TestCase):
             )
             self._write(root, "crates/shiro-protocol/Cargo.toml", '[dependencies]\nanyhow = "1"\n')
             self._write(root, "Cargo.toml", '[workspace.dependencies]\nasync-trait = "0.1"\n')
-            vs = check_frontend_and_rust_redlines(root, deny_todo=True)
+            vs = check_frontend_and_rust_redlines(root)
             expected = {
                 "R9-PANIC-PRIMITIVES",
                 "R9-UNBOUNDED-CHANNEL",
@@ -380,19 +382,23 @@ class RedlinesTestCase(unittest.TestCase):
                 "R9-BOOL-DEP",
                 "R9-ANYHOW-IN-LIB",
                 "R9-ASYNC-TRAIT",
-                "REDLINE-9-TODO",
+                "R9-TODO",
             }
             self.assertTrue(expected <= self._rule_ids(vs), f"Missing rules: {expected - self._rule_ids(vs)}")
 
-    def test_client_transitional_exemptions_bidirectional_and_deny_todo(self) -> None:
+    def test_zero_client_exemptions_and_unconditional_todo_denial(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             self._seed_minimal_repo(root)
-            # Registered transitional exemptions (explicitly covering dto.rs dyn_dispatch) + todo!()
             self._write(
                 root,
                 "apps/client/src-tauri/src/dto.rs",
-                "pub type CoverByteStream = std::pin::Pin<Box<dyn Stream>>;\n",
+                "pub type StreamBox = std::pin::Pin<Box<dyn Stream>>;\n",
+            )
+            self._write(
+                root,
+                "apps/client/src-tauri/src/lib.rs",
+                "pub type DynHook = Box<dyn FnOnce() + Send>;\n",
             )
             self._write(
                 root,
@@ -407,52 +413,21 @@ class RedlinesTestCase(unittest.TestCase):
             self._write(
                 root,
                 "crates/shiro-domain/src/skel.rs",
-                "pub fn placeholder() { todo!(\"phase 5\"); }\n",
+                'pub fn placeholder() { todo!("not implemented"); }\n',
             )
-            # Default mode: transitional exemptions + todo!() allowed
-            self.assertEqual(_CLI.run_checks(root, strict_client=False, deny_todo=False), [])
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(_CLI.main(["--root", str(root)]), 0)
-
-            # --strict-client: transitional exemptions rejected, todo!() still allowed
-            strict_vs = _CLI.run_checks(root, strict_client=True, deny_todo=False)
+            vs = _CLI.run_checks(root)
             self.assertEqual(
-                {(v.path, v.rule_id) for v in strict_vs},
+                {(v.path, v.rule_id) for v in vs},
                 {
                     ("apps/client/src-tauri/src/dto.rs", "R9-DYN-DISPATCH"),
+                    ("apps/client/src-tauri/src/lib.rs", "R9-DYN-DISPATCH"),
                     ("apps/client/src-tauri/src/reader_windows.rs", "R9-PANIC-PRIMITIVES"),
                     ("apps/client/src-tauri/src/pdfium.rs", "R9-SHARED-ARC-LOCK"),
+                    ("crates/shiro-domain/src/skel.rs", "R9-TODO"),
                 },
             )
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(_CLI.main(["--root", str(root), "--strict-client"]), 1)
-
-            # --deny-todo: intercepts todo!() as REDLINE-9-TODO AND implies strict_client=True
-            todo_vs = _CLI.run_checks(root, strict_client=False, deny_todo=True)
-            self.assertIn(("crates/shiro-domain/src/skel.rs", "REDLINE-9-TODO"), {(v.path, v.rule_id) for v in todo_vs})
-            self.assertIn(("apps/client/src-tauri/src/dto.rs", "R9-DYN-DISPATCH"), {(v.path, v.rule_id) for v in todo_vs})
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(_CLI.main(["--root", str(root), "--deny-todo"]), 1)
-
-            # Mismatched sub-rule on registered file & unregistered path MUST fail even in default mode
-            self._write(
-                root,
-                "apps/client/src-tauri/src/dto.rs",
-                "pub type CoverByteStream = std::pin::Pin<Box<dyn Stream>>;\npub fn bad(x: Option<u8>) -> u8 { x.unwrap() }\n",
-            )
-            self._write(
-                root,
-                "apps/client/src-tauri/src/unlisted.rs",
-                "pub fn bad(x: Option<u8>) -> u8 { x.unwrap() }\n",
-            )
-            default_vs = _CLI.run_checks(root, strict_client=False, deny_todo=False)
-            self.assertEqual(
-                {(v.path, v.rule_id) for v in default_vs},
-                {
-                    ("apps/client/src-tauri/src/dto.rs", "R9-PANIC-PRIMITIVES"),
-                    ("apps/client/src-tauri/src/unlisted.rs", "R9-PANIC-PRIMITIVES"),
-                },
-            )
+                self.assertEqual(_CLI.main(["--root", str(root)]), 1)
 
     def test_strip_rust_tests_and_comments_cfg_boundaries(self) -> None:
         src = (
@@ -526,7 +501,7 @@ class RedlinesTestCase(unittest.TestCase):
                 "Cargo.toml",
                 "# sqlx = '0.8'\n# async-trait = '0.1'\n# hlc_logical_max = 1\n# archived_root_group_id = 1\n",
             )
-            self.assertEqual(_CLI.run_checks(root, strict_client=True, deny_todo=True), [])
+            self.assertEqual(_CLI.run_checks(root), [])
 
 
 if __name__ == "__main__":

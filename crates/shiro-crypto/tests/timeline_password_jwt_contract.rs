@@ -1,5 +1,5 @@
 //! Contract tests for `shiro-crypto` timeline domain separation, Argon2id password hashing,
-//! stateless Bearer JWT bounds, and `CatalogMappedError` coverage (`P4-006`).
+//! stateless Bearer JWT bounds, and `CatalogMappedError` coverage.
 
 use std::num::NonZeroU32;
 

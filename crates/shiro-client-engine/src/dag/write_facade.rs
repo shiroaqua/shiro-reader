@@ -1,6 +1,6 @@
 //! Local Write Path A facade (`§1.3.3`, `§1.4.3`, `Rule G-7(1)`, `Rule G-8(1)`, `Rule D-2(1)`).
 //!
-//! Enforces compile-time write-path isolation (`VETO-2.3`): every entrypoint accepts strictly
+//! Enforces compile-time write-path isolation: every entrypoint accepts strictly
 //! `&mut LocalWriteTx<'_>` (sequentially re-borrowing `.base_read()` and `.work_write()`), so
 //! local writes can never mutate the authoritative `base_*` table family.
 //!

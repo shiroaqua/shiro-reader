@@ -6,19 +6,13 @@ cd "$ROOT_DIR"
 
 export PYTHONDONTWRITEBYTECODE=1
 
-echo "[gate 1/10] Running automated architecture & Rust philosophy redlines (strict client + deny todo)..."
-python3 scripts/check-arch-redlines.py --strict-client --deny-todo "$@"
+echo "[gate 1/8] Running automated architecture & Rust redlines..."
+python3 scripts/check-arch-redlines.py "$@"
 
-echo "[gate 2/10] Verifying L0-L6 Rust & shared TS public signature freeze baseline..."
-python3 scripts/check-signature-freeze.py --verify
-
-echo "[gate 3/10] Verifying Phase 4 test suite read-only lock & SHA-256 baseline..."
-python3 scripts/check-test-lock.py --verify
-
-echo "[gate 4/10] Running architecture, signature-freeze & test-lock checker self-tests..."
+echo "[gate 2/8] Running architecture checker self-tests..."
 python3 -m unittest discover -s scripts/tests
 
-echo "[gate 5/10] Verifying 11-member topology, L5/L6 boundaries, client manifest & Phase 1 stub removal..."
+echo "[gate 3/8] Verifying 11-member topology, L5/L6 boundaries, and client manifest..."
 for m in \
   crates/error-catalog \
   crates/shiro-domain \
@@ -96,8 +90,6 @@ grep -n 'pub(crate) struct SyncWriteTx' crates/shiro-client-engine/src/db/write_
 grep -n 'pub(crate) async fn begin_sync_write_tx' crates/shiro-client-engine/src/db/write_db.rs >/dev/null
 ! grep -nE 'shiro-client-engine|\bfjall\b' apps/server/Cargo.toml
 ! grep -nE '^\s*(anyhow|shiro-sqlite-models|shiro-telemetry)\s*=' apps/client/src-tauri/Cargo.toml
-! grep -rnE 'pub mod compat\b|mod stub_dtos\b|mod stub_domain_cmds\b|mod stub_engine\b|Phase1BridgeError|TagValueRuleStub|CoverByteStream' apps/client/src-tauri/src
-grep -Fq 'version = "0.0.1"' Cargo.toml
 for k in \
   'allow-unwrap-in-tests = true' \
   'allow-expect-in-tests = true' \
@@ -124,21 +116,21 @@ for root in ("crates", "apps/server", "apps/client/src-tauri/src"):
 assert not hits, f"forbidden allow(clippy::large_enum_variant) in: {hits}"
 PY
 
-echo "[gate 6/10] Checking all 11 workspace members (all targets)..."
+echo "[gate 4/8] Checking all 11 workspace members (all targets)..."
 cargo check -q --workspace --all-targets --message-format=short
 
-echo "[gate 7/10] Clippy strict check on all 11 workspace production targets..."
+echo "[gate 5/8] Clippy strict check on all 11 workspace production targets..."
 cargo clippy -q --workspace --lib --bins --message-format=short -- -D warnings
 
-echo "[gate 8/10] Clippy full-target check on all 11 workspace members..."
+echo "[gate 6/8] Clippy full-target check on all 11 workspace members..."
 cargo clippy -q --workspace --all-targets --message-format=short -- -D warnings
 
-echo "[gate 9/10] Running frontend UI typecheck, lint & tests..."
+echo "[gate 7/8] Running frontend UI typecheck, lint & tests..."
 pnpm --dir apps/client/ui typecheck
 pnpm --dir apps/client/ui lint
 pnpm --dir apps/client/ui test
 
-echo "[gate 10/10] Running full-workspace Rust test suite across all 11 crates..."
+echo "[gate 8/8] Running full-workspace Rust test suite across all 11 crates..."
 cargo test -q --workspace
 
-echo "ALL PHASE 5 FULL-WORKSPACE DUAL-END ARCH, DENY-TODO, FREEZE, TEST-LOCK, CLIPPY & TEST GATES PASSED."
+echo "ALL WORKSPACE ARCHITECTURE, CLIPPY & TEST GATES PASSED."

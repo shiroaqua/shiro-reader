@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 use crate::ClientEngineError;
 
 /// Reason why one or more opened books must be evicted from active reader sessions
-/// (`Rule G-9(3)` / `§1.4.4` / `workspace_contracts.md §4.8`).
+/// (`Rule G-9(3)` / `§1.4.4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BookEvictionReason {
     EffectivelyArchived,
@@ -27,7 +27,7 @@ pub struct BookEvictionNotice {
     pub reason: BookEvictionReason,
 }
 
-/// Concrete bounded channel handle replacing legacy trait-object eviction callbacks (`VETO-2.5` / `VETO-4.4`).
+/// Concrete bounded channel handle for book eviction notifications.
 #[derive(Debug, Clone)]
 pub struct BookEvictionHandler {
     tx: mpsc::Sender<BookEvictionNotice>,

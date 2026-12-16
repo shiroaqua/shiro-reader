@@ -1,4 +1,4 @@
-//! HTTP Content Plane client and dual-track CAS backfill skeleton (`§1.2.3`, `Rule G-4(1)-(2)`, `Rule D-8(4)`).
+//! HTTP Content Plane client and dual-track CAS backfill (`§1.2.3`, `Rule G-4(1)-(2)`, `Rule D-8(4)`).
 //!
 //! All HTTP route templates and custom response header names are imported strictly from
 //! `L2: shiro_protocol` (zero hardcoded route or header literals). Concurrent CAS uploads,

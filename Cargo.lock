@@ -4489,7 +4489,6 @@ name = "shiro-book-container"
 version = "0.0.1"
 dependencies = [
  "blake3",
- "bytes",
  "proptest",
  "shiro-domain",
  "shiro-error-catalog",
@@ -4535,7 +4534,6 @@ dependencies = [
  "blake3",
  "jsonwebtoken",
  "serde",
- "serde_json",
  "shiro-domain",
  "shiro-error-catalog",
  "thiserror 2.0.21",
@@ -4570,7 +4568,6 @@ dependencies = [
 name = "shiro-protocol"
 version = "0.0.1"
 dependencies = [
- "blake3",
  "proptest",
  "serde",
  "serde_json",
@@ -4680,7 +4677,6 @@ name = "shiro-sync-kernel"
 version = "0.0.1"
 dependencies = [
  "proptest",
- "serde_json",
  "shiro-domain",
  "shiro-error-catalog",
  "shiro-protocol",

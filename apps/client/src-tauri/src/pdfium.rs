@@ -89,7 +89,7 @@ enum PdfiumRequest {
     },
 }
 
-/// Single-owner dedicated OS-thread PDFium handle (VETO-2.1, lock-free ownership).
+/// Single-owner dedicated OS-thread PDFium handle (lock-free ownership).
 #[derive(Debug, Clone)]
 pub struct PdfiumHandle {
     tx: mpsc::Sender<PdfiumRequest>,

@@ -1,6 +1,5 @@
-//! Phase 4 (`P4-004`): Tier P-2 reserved temporary prefix bypass attacks
-//! (`Rule G-7(1)` / `附录 C.2`) and constrained `shiro-domain` value object
-//! boundary rejection tests (`P2-006..P2-010`).
+//! Tier P-2 reserved temporary prefix bypass attacks (`Rule G-7(1)` / `附录 C.2`)
+//! and constrained `shiro-domain` value object boundary rejection tests.
 
 use shiro_domain::{
     ArchiveState, BookAuthor, BookDescription, BookId, BookIdentifier, BookLanguage,

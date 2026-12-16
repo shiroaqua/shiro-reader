@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// Shared Axum application state holding only immutable config, lock-free stores, and bounded
-/// actor handles (zero shared locks per `VETO-2.1`).
+/// actor handles (zero shared locks).
 #[derive(Clone)]
 pub struct ServerAppState {
     pub server_id: ServerId,

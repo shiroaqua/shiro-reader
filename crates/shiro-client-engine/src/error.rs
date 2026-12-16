@@ -1,4 +1,4 @@
-//! Structured error types for `shiro-client-engine` (`VETO-5.1`).
+//! Structured error types for `shiro-client-engine`.
 
 use shiro_book_container::ContainerIoError;
 use shiro_domain::{DomainError, ServerId};

@@ -1,6 +1,6 @@
 //! Custom SQLite driver and dedicated-worker connection for `toasty-core 0.12.0`.
 //!
-//! Hand-desugared without `async-trait` per `VETO-4.4` and `workspace_contracts.md §4.7`.
+//! Hand-desugared without `async-trait`.
 //! This is the sole approved dynamic-async driver boundary in the L0..=L5 shared crates.
 
 use std::{

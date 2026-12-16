@@ -1,7 +1,6 @@
 //! Control Plane WebSocket frames and Path B checkpoint payloads.
 //!
-//! Aligns with `§1.2.2`, `§1.2.4`, `Rule D-7`, `Rule D-8`, `Rule D-9`, and
-//! `workspace_contracts.md §4.4(b)`.
+//! Aligns with `§1.2.2`, `§1.2.4`, `Rule D-7`, `Rule D-8`, and `Rule D-9`.
 
 use serde::{Deserialize, Serialize};
 use shiro_domain::{

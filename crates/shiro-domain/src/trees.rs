@@ -1,7 +1,7 @@
 //! Flat in-memory topology trees for groups and tags (`L1: shiro-domain::trees`).
 //!
 //! Uses flat `BTreeMap` node storage and parent-to-children adjacency lists instead of
-//! pointer trees (`VETO-6.1`, `VETO-6.5`).
+//! pointer trees.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 

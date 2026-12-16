@@ -134,6 +134,7 @@ impl<'db> IdentityWriteTx<'db> {
         Ok(map_system_identity(created))
     }
 
+    #[cfg(test)]
     pub(crate) async fn insert_user(
         &mut self, user_id: UserId, username: &UserName, password_hash: &PasswordHash, now: Timestamp,
     ) -> Result<(), DbError> {

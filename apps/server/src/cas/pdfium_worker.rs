@@ -1,5 +1,4 @@
-//! Subprocess-isolated PDFium sandbox worker (`§1.5.4`, `Rule G-3(4)`,
-//! `workspace_contracts.md §1.2, §4.8`).
+//! Subprocess-isolated PDFium sandbox worker (`§1.5.4`, `Rule G-3(4)`).
 //!
 //! The main `shiro-server` process never loads or invokes `libpdfium`. All PDF parsing, metadata
 //! validation, and cover rendering execute exclusively inside the self-spawned
@@ -24,8 +23,7 @@ use crate::{ServerError, cas::pdfium_ipc};
 /// CLI subcommand used by [`crate::cas::PdfiumSupervisor`] when spawning isolated worker children.
 pub const PDFIUM_WORKER_SUBCOMMAND: &str = "pdfium-worker";
 
-/// Task discriminator dispatched over the parent/worker IPC channel (`§1.5.4`,
-/// `workspace_contracts.md §4.8`).
+/// Task discriminator dispatched over the parent/worker IPC channel (`§1.5.4`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PdfSandboxTaskKind {

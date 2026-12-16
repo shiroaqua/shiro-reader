@@ -1393,17 +1393,28 @@ mod tests {
     }
 
     #[test]
-    fn domain_conversions_compile_for_phase5_activation() {
+    fn domain_conversions_validate_tag_rule_and_metadata_patch() {
         let rule_dto = TagValueRuleDto::RegexConstrained {
             pattern: "^[0-9]+$".to_owned(),
         };
-        let _ = TagValueRule::try_from(&rule_dto);
+        let rule = TagValueRule::try_from(&rule_dto).unwrap();
+        assert_eq!(TagValueRuleDto::from(&rule), rule_dto);
+
+        let invalid_rule = TagValueRuleDto::RegexConstrained {
+            pattern: "[unclosed".to_owned(),
+        };
+        assert!(TagValueRule::try_from(&invalid_rule).is_err());
 
         let patch = DirtyBookMetadataPatchDto {
             subtitle: Some(Some("Sub".to_owned())),
             ..DirtyBookMetadataPatchDto::default()
         };
-        let _ = patch.try_into_field_patches();
+        let patches = patch.try_into_field_patches().unwrap();
+        assert_eq!(patches.len(), 1);
+        assert!(matches!(
+            patches.first(),
+            Some(BookMetadataFieldPatch::Subtitle(Some(sub))) if sub.as_str() == "Sub"
+        ));
     }
 
     #[test]

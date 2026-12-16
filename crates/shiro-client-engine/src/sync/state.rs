@@ -5,7 +5,7 @@ use shiro_domain::{BookId, ChainHash, CommandId, NonEmptySet};
 use shiro_protocol::{NonZeroServerSeq, ServerSeq, TimelineCursor};
 use tokio::time::Instant;
 
-/// §1.2.2 + Rule D-8: WS catch-up path ADT (exact match to `workspace_contracts.md §4.4(a)`).
+/// §1.2.2 + Rule D-8: WS catch-up path ADT.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CatchUpPath {
     PathAIncremental {
@@ -19,7 +19,7 @@ pub enum CatchUpPath {
     },
 }
 
-/// Rule D-9(3) + VETO-1.1: Dual-mode adaptive keepalive with `NonEmptySet` active books.
+/// Rule D-9(3): Dual-mode adaptive keepalive with `NonEmptySet` active books.
 #[derive(Debug, Clone)]
 pub enum KeepaliveMode {
     IdleUi {
@@ -31,7 +31,7 @@ pub enum KeepaliveMode {
     },
 }
 
-/// §1.2.2 + VETO-1.1: Four-phase WS sync finite state machine.
+/// §1.2.2: Four-phase WS sync finite state machine.
 #[derive(Debug)]
 pub enum WsSyncPhase {
     Authenticating,

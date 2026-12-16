@@ -142,6 +142,17 @@ async fn server_error_into_response_encodes_status_and_http_error_response_dto()
 
 #[test]
 fn load_server_config_default_and_error_boundaries_plus_tier_p1_validation() {
+    struct CwdGuard(std::path::PathBuf);
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let _cwd = CwdGuard(std::env::current_dir().unwrap());
+    std::env::set_current_dir(tmp.path()).unwrap();
+
     // 1) Default config (config_path = None) MUST succeed and satisfy all Tier P-1 & path-isolation invariants.
     let cfg = load_server_config(None).expect("default load_server_config(None) must succeed");
     let rt = &cfg.runtime;
@@ -172,7 +183,6 @@ fn load_server_config_default_and_error_boundaries_plus_tier_p1_validation() {
     assert_eq!(cfg.user_lsm_dir(uid), cfg.user_library_root(uid).join("fjall"));
 
     // 2) Explicit missing config file, malformed syntax file, and directory path MUST all fail with non-Unknown ErrorCode!
-    let tmp = TempDir::new().unwrap();
     let missing_path = tmp.path().join("does-not-exist.conf");
     let err_missing = load_server_config(Some(&missing_path)).unwrap_err();
     assert_ne!(err_missing.error_code(), ErrorCode::Unknown);

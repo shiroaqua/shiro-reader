@@ -1,5 +1,5 @@
 //! Cross-workspace immutable local CAS container store and lock-free witness registry
-//! (`§1.4.5`, `Rule G-3(4)`, `Rule G-4(1)-(3)`, `VETO-2.1`, `VETO-2.6`, `VETO-4.5`).
+//! (`§1.4.5`, `Rule G-3(4)`, `Rule G-4(1)-(3)`).
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -26,7 +26,7 @@ use crate::ClientEngineError;
 
 static COVER_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// `§1.4.5` + `VETO-2.1` / `VETO-2.6`: Lock-free in-memory CAS witness registry (`DashMap`).
+/// `§1.4.5`: Lock-free in-memory CAS witness registry (`DashMap`).
 #[derive(Debug, Default)]
 pub struct LocalCasRegistry {
     entries: DashMap<ContentHash, (BookType, FileSize)>,

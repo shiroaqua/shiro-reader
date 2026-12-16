@@ -25,7 +25,7 @@ fn client_write_models() -> toasty::schema::ModelSet {
     )
 }
 
-/// Rule G-10(2) + VETO-2.2: Single-connection exclusive client write handle (STRICTLY non-Clone).
+/// Rule G-10(2): Single-connection exclusive client write handle (STRICTLY non-Clone).
 pub struct ClientWriteDb {
     db: toasty::Db,
     drain: Arc<ConnectionDrainBarrier>,
@@ -33,7 +33,7 @@ pub struct ClientWriteDb {
 }
 
 /// Write Path A guard: sequential reborrow ONLY to read-only `BaseReadView` and `WorkWriteView`.
-/// Deliberately omits `base_write()` at compile time (VETO-2.3).
+/// Deliberately omits `base_write()` at compile time.
 pub struct LocalWriteTx<'db> {
     tx: toasty::Transaction<'db>,
 }
@@ -45,17 +45,6 @@ pub(crate) struct SyncWriteTx<'db> {
 
 impl ClientWriteDb {
     pub async fn open(db_path: &Path, cfg: &SqliteDriverConfig) -> Result<Self, DbError> {
-        let _ = (
-            Self::begin_sync_write_tx,
-            SyncWriteTx::<'static>::base_read,
-            SyncWriteTx::<'static>::base_write,
-            SyncWriteTx::<'static>::work_write,
-            SyncWriteTx::<'static>::commit,
-            SyncWriteTx::<'static>::rollback,
-            BaseWriteView::<'static, 'static>::update_sync_meta,
-            BaseWriteView::<'static, 'static>::apply_base_slice_mutation_four_phase,
-            BaseWriteView::<'static, 'static>::replace_base_from_checkpoint_chunked,
-        );
         apply_tier2_migrations(db_path, SchemaKind::Client, *cfg).await?;
         let drain = ConnectionDrainBarrier::new();
         let driver = ShiroSqliteDriver::open_read_write(db_path, *cfg, Arc::clone(&drain))?;

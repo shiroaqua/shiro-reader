@@ -118,7 +118,7 @@ async fn replay_single_event(
 }
 
 /// Drains LSM and SQLite handles to zero active connections and runs `PRAGMA wal_checkpoint(TRUNCATE)`
-/// (`Rule G-10(3)`, `VETO-2.6`).
+/// (`Rule G-10(3)`).
 pub(crate) async fn run_hibernate_and_drain_impl(
     lsm: ServerLsmStore,
     proj_write: ProjectionWriteDb,

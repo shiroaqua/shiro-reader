@@ -14,7 +14,6 @@ pub mod reader_config;
 pub mod reader_fonts;
 pub mod reader_windows;
 pub mod runtime;
-pub mod tag_value;
 
 #[cfg(test)]
 extern crate self as shiro_reader_client_lib;

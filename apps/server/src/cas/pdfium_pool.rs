@@ -1,5 +1,5 @@
 //! Single-owner OS subprocess pool supervisor and bounded handle for isolated PDFium execution
-//! (`§1.5.4`, `附录 C.1`, `rust_philosophy.md` 铁律 2).
+//! (`§1.5.4`, `附录 C.1`).
 //!
 //! [`PdfiumSupervisor`] exclusively owns the idle child process pool and dispatches up to
 //! [`PdfSandboxLimits::max_workers`] jobs concurrently across independent isolated worker

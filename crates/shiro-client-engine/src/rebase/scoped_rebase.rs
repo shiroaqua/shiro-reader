@@ -1,5 +1,5 @@
 //! Zero-I/O three-path Scoped Rebase and atomic `Prefix Checkpoint` `SnapshotEnd` landing
-//! (`§1.4.3`, `Rule D-4`, `Rule D-5(1)-(4)`, `VETO-2.3`).
+//! (`§1.4.3`, `Rule D-4`, `Rule D-5(1)-(4)`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 

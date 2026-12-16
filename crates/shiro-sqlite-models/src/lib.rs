@@ -1,6 +1,6 @@
 //! L4 pure Toasty relational foundation crate (`shiro-sqlite-models`).
 //!
-//! Populated across `P2-031`..=`P2-038` with:
+//! Provides:
 //! - Persisted `#[derive(toasty::Embed)]` scalar wrappers (`Db*`) and structured errors.
 //! - Declarative `define_library_table_family!` macro for the three library table families
 //!   (`base_*`, `work_*`, `proj_*`) plus client/server meta and identity models.

@@ -1,5 +1,5 @@
 //! Three-gate catch-up planner and adaptive Path A / Path B frame streamer
-//! (`§1.2.2`, `Rule D-8(1)-(3)`, `VETO-6.3`).
+//! (`§1.2.2`, `Rule D-8(1)-(3)`).
 //!
 //! Enforces the mandatory catch-up sequence before streaming frames to a subscribed session:
 //! - Budget pre-check: rejects `ever_sent_cmd_ids.len() > cfg.max_unacked_ever_sent().get()`

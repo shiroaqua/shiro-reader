@@ -63,7 +63,7 @@ pub async fn handle_sync_ws_upgrade(
     Ok(ws.on_upgrade(move |socket| run_ws_connection(socket, state)))
 }
 
-/// Exhaustive match over all 8 [`ClientWsFrame`] variants (`VETO-1.4`: strictly no wildcard arm).
+/// Exhaustive match over all 8 [`ClientWsFrame`] variants (strictly no wildcard arm).
 ///
 /// Receiving any of `Push`, `ResumePush`, `Ping`, `ReadingPulse`, or `TelemetryBatch` immediately
 /// refreshes `idle.last_inbound_at`.

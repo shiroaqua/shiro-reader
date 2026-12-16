@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     ServerError, ServerRuntimeConfig,
-    db::identity_db::{AuthSessionView, IdentityReadPool, IdentityReadTx, IdentityWriteDb, IdentityWriteTx},
+    db::identity_db::{AuthSessionView, IdentityReadPool, IdentityWriteDb},
 };
 
 const ACTOR_NAME: &str = "identity_auth_actor";
@@ -103,11 +103,6 @@ impl IdentityAuthActor {
     pub async fn open_and_channel(
         config: Arc<ServerRuntimeConfig>,
     ) -> Result<(Self, IdentityAuthHandle), ServerError> {
-        let _ = (
-            IdentityWriteTx::<'static>::insert_user,
-            IdentityWriteTx::<'static>::rollback,
-            IdentityReadTx::<'static>::find_system_identity,
-        );
         let db_path = config.identity_db_path();
         let write_db = IdentityWriteDb::open(&db_path, &config.sqlite_driver).await?;
         let drain = write_db.drain_barrier();
