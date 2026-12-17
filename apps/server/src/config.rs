@@ -80,20 +80,13 @@ impl ServerRuntimeConfig {
     }
 
     #[must_use]
-    pub fn user_library_root(&self, user_id: UserId) -> PathBuf {
-        self.data_root
-            .join("libraries")
-            .join(user_id.as_uuid().to_string())
-    }
-
-    #[must_use]
     pub fn user_projection_db_path(&self, user_id: UserId) -> PathBuf {
-        self.user_library_root(user_id).join("library.db")
+        user_dir(&self.data_root, user_id).join("library.db")
     }
 
     #[must_use]
     pub fn user_lsm_dir(&self, user_id: UserId) -> PathBuf {
-        self.user_library_root(user_id).join("lsm")
+        user_dir(&self.data_root, user_id).join("lsm")
     }
 
     #[must_use]
@@ -105,4 +98,8 @@ impl ServerRuntimeConfig {
     pub fn logs_dir(&self) -> PathBuf {
         self.data_root.join("logs")
     }
+}
+
+fn user_dir(data_root: &Path, user_id: UserId) -> PathBuf {
+    data_root.join("users").join(user_id.as_uuid().to_string())
 }

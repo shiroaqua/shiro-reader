@@ -1,5 +1,5 @@
 //! Per-user `Server Projection DB` write handle, read pool, and Rule D-8(2) Gate ② pinned
-//! snapshot typestate (`libraries/<user_id>/library.db`).
+//! snapshot typestate (`users/<user_id>/library.db`).
 //!
 //! Raw `toasty::Db` and `toasty::Transaction` values remain strictly private to this module:
 //! - [`ProjectionWriteDb`] is single-owner (`max_pool_size = 1`), uniquely held by one
@@ -46,7 +46,7 @@ pub(crate) struct PinnedWatermarkAnchor {
     pub max_hlc: Hlc,
 }
 
-/// Single-owner per-user projection write DB (`libraries/<user_id>/library.db`, `max_pool_size = 1`).
+/// Single-owner per-user projection write DB (`users/<user_id>/library.db`, `max_pool_size = 1`).
 /// Intentionally omits any duplication trait so only one actor can hold the write connection.
 pub(crate) struct ProjectionWriteDb {
     db: toasty::Db,
@@ -59,7 +59,7 @@ pub(crate) struct ProjectionWriteTx<'db> {
     tx: toasty::Transaction<'db>,
 }
 
-/// Privately encapsulated multi-connection read-only pool over `libraries/<user_id>/library.db`.
+/// Privately encapsulated multi-connection read-only pool over `users/<user_id>/library.db`.
 #[derive(Clone)]
 pub(crate) struct ProjectionReadPool {
     db: toasty::Db,

@@ -185,13 +185,11 @@ fn load_server_config_default_and_error_boundaries_plus_tier_p1_validation() {
         "covers dir must stay strictly outside <root>/books/ pool hierarchy"
     );
     let uid = user_id(7);
-    assert_eq!(
-        cfg.user_library_root(uid),
-        cfg.data_root().join("libraries").join(uid.as_uuid().to_string())
-    );
+    let expected_user_dir = cfg.data_root().join("users").join(uid.as_uuid().to_string());
+    assert!(!cfg.data_root().join("libraries").exists());
     assert_eq!(cfg.identity_db_path(), cfg.data_root().join("identity.db"));
-    assert_eq!(cfg.user_projection_db_path(uid), cfg.user_library_root(uid).join("library.db"));
-    assert_eq!(cfg.user_lsm_dir(uid), cfg.user_library_root(uid).join("fjall"));
+    assert_eq!(cfg.user_projection_db_path(uid), expected_user_dir.join("library.db"));
+    assert_eq!(cfg.user_lsm_dir(uid), expected_user_dir.join("lsm"));
 
     // 2) Explicit missing config file, malformed syntax file, and directory path MUST all fail with non-Unknown ErrorCode!
     let missing_path = tmp.path().join("does-not-exist.conf");
