@@ -512,7 +512,6 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.sync.clock_drift_paused": "Sync paused due to system clock drift",
   "local.sync.clock_drift_hint": "Calibrate your device clock. Sync will automatically recover once the clock skew returns within the allowed range.",
   "local.sync.clock_drift_recovering": "Clock calibrated, resuming sync…",
-  "local.sync.clock_drift_retry": "Recheck clock and resume",
   "local.conflict_inbox.title": "Conflict inbox",
   "local.conflict_inbox.empty": "No unresolved sync conflicts",
   "local.conflict_inbox.dismiss": "Dismiss",

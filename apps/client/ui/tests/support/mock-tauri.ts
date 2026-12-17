@@ -601,7 +601,7 @@ class TauriTestHost implements RegionHostController {
         return (): SyncStatusSnapshot => ({
           connection: { state: "offline_local_only" },
         })
-      case "sync_trigger_now":
+      case "sync_notify_network_online":
         return () => undefined
       case "sync_discover_server":
         return (args): ServerDiscoveryInfo => ({

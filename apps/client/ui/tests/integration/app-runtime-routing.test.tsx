@@ -612,7 +612,7 @@ describe("App runtime routing and event synchronization", () => {
       })
     })
 
-    it("proxies discoverServer, loginAndBind, triggerSync, switchWorkspace, and logoutToLocal with commandId and resets RegionStore on workspace switch", async () => {
+    it("proxies discoverServer, loginAndBind, automatic network-online wakeup, switchWorkspace, and logoutToLocal with commandId and resets RegionStore on workspace switch", async () => {
       const localLib = new FakeLibrary().seedBooks([
         makeBook({ id: "local-1", title: "Local Workspace Book" }),
       ])
@@ -662,14 +662,6 @@ describe("App runtime routing and event synchronization", () => {
               }}
             >
               Login
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void runtime.triggerSync()
-              }}
-            >
-              Trigger Sync
             </button>
             <button
               type="button"
@@ -744,9 +736,16 @@ describe("App runtime routing and event synchronization", () => {
         tauriTestHost.invokeCalls("library_session_connect").length
       ).toBeGreaterThan(connectsBeforeLogin)
 
-      await user.click(screen.getByRole("button", { name: "Trigger Sync" }))
+      act(() => {
+        window.dispatchEvent(new Event("online"))
+      })
       await waitFor(() => {
-        expect(tauriTestHost.invokeCalls("sync_trigger_now")).toHaveLength(1)
+        expect(
+          tauriTestHost.invokeCalls("sync_notify_network_online")
+        ).toHaveLength(1)
+        expect(screen.getByTestId("sync")).toHaveTextContent(
+          "online_full_duplex"
+        )
       })
 
       const secondLib = new FakeLibrary().seedBooks([
@@ -784,6 +783,16 @@ describe("App runtime routing and event synchronization", () => {
       expect(
         tauriTestHost.invokeCalls("library_session_connect").length
       ).toBeGreaterThan(connectsBeforeLogout)
+
+      const onlineCallsBeforeLocalEvent = tauriTestHost.invokeCalls(
+        "sync_notify_network_online"
+      ).length
+      act(() => {
+        window.dispatchEvent(new Event("online"))
+      })
+      expect(
+        tauriTestHost.invokeCalls("sync_notify_network_online")
+      ).toHaveLength(onlineCallsBeforeLocalEvent)
 
       unsubscribe()
     })

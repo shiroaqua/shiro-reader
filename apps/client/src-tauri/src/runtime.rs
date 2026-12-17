@@ -44,7 +44,7 @@ use shiro_protocol::{
 };
 use tokio::{
     io::AsyncRead,
-    sync::{Mutex as AsyncMutex, mpsc, watch},
+    sync::{Mutex as AsyncMutex, Notify, mpsc, watch},
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
@@ -215,6 +215,7 @@ pub struct ClientRuntime {
     library_scheduler: LibrarySchedulerHandle,
     epub_sessions: Arc<EpubSessionManager>,
     remote_bearer_token: RwLock<Option<String>>,
+    network_online_notify: Arc<Notify>,
     self_weak: OnceLock<Weak<Self>>,
     started_at: Instant,
 }
@@ -409,6 +410,7 @@ impl ClientRuntime {
             library_scheduler,
             epub_sessions,
             remote_bearer_token: RwLock::new(initial_bearer_token),
+            network_online_notify: Arc::new(Notify::new()),
             self_weak: OnceLock::new(),
             started_at: Instant::now(),
         });
@@ -934,13 +936,18 @@ impl ClientRuntime {
         }
     }
 
-    pub async fn trigger_sync_now(&self) -> Result<(), CommandErrorPayload> {
-        let sync_engine = self.require_sync_engine()?;
-        self.maybe_refresh_expiring_bound_token().await;
-        sync_engine
-            .trigger_sync_cycle()
-            .await
-            .map_err(|err| self.dispatch_engine_error(err))
+    pub async fn notify_network_online(&self) {
+        let is_bound_ready = {
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            matches!(
+                &guard.state,
+                ActiveRuntimeState::Ready(ready)
+                    if ready.workspace_state.bound_identity().is_some()
+            )
+        };
+        if is_bound_ready {
+            self.network_online_notify.notify_one();
+        }
     }
 
     pub async fn list_conflict_inbox(
@@ -1798,6 +1805,7 @@ impl ClientRuntime {
             workspace_state: ready.workspace_state.clone(),
             workspace_meta_path: ready.workspace_meta_path.clone(),
             initial_expires_at_ms: ready.access_expires_at_ms,
+            network_online_notify: Arc::clone(&self.network_online_notify),
         };
         ready.status_refresh_task = Some(tokio::spawn(run_status_and_auth_refresh_loop(ctx)));
     }
@@ -1900,59 +1908,6 @@ impl ClientRuntime {
         self.set_remote_bearer_token(Some(pair.access_token.clone()));
         sync_engine.update_bearer_token(pair.access_token).await?;
         Ok(next_exp_ms)
-    }
-
-    async fn maybe_refresh_expiring_bound_token(&self) {
-        let maybe_req = {
-            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-            let ActiveRuntimeState::Ready(ready) = &guard.state else {
-                return;
-            };
-            let Some((server_id, user_id)) = ready.workspace_state.bound_identity() else {
-                return;
-            };
-            let Some(client) = ready.content_client.clone() else {
-                return;
-            };
-            let Some(profile) = guard.config.find_server_profile(server_id, user_id) else {
-                return;
-            };
-            let now_ms = current_wall_timestamp().as_millis();
-            let resolved_expires_at_ms = ready.access_expires_at_ms.or_else(|| {
-                profile
-                    .access_token
-                    .as_deref()
-                    .and_then(extract_jwt_expires_at_ms)
-            });
-            let needs_refresh = profile.access_token.is_none()
-                || resolved_expires_at_ms.is_none_or(|exp| {
-                    now_ms.saturating_add(ACCESS_TOKEN_REFRESH_LEAD_MS) >= exp
-                });
-            if !needs_refresh {
-                return;
-            }
-            let Some(refresh_token) = profile.refresh_token.clone() else {
-                return;
-            };
-            Some((
-                client,
-                BoundRefreshTarget {
-                    server_id,
-                    user_id,
-                    device_id: guard.config.device_id,
-                    refresh_token,
-                },
-                ready.sync_engine.clone(),
-                ready.workspace_meta_path.clone(),
-            ))
-        };
-        if let Some((client, target, sync_engine, meta_path)) = maybe_req
-            && let Err(err) = self
-                .rotate_and_persist_bound_tokens(&client, &sync_engine, &meta_path, target)
-                .await
-        {
-            warn!(error = %err, "proactive bound token refresh before sync failed");
-        }
     }
 
     fn cas_store_or_open_from_config(&self) -> Result<Arc<LocalCasStore>, CommandErrorPayload> {
@@ -3997,6 +3952,7 @@ struct StatusAuthTaskCtx {
     workspace_state: WorkspaceState,
     workspace_meta_path: PathBuf,
     initial_expires_at_ms: Option<i64>,
+    network_online_notify: Arc<Notify>,
 }
 
 struct BoundRefreshTarget {
@@ -4288,13 +4244,45 @@ async fn run_status_and_auth_refresh_loop(mut ctx: StatusAuthTaskCtx) {
                             permanent_refresh_failure = true;
                         } else {
                             consecutive_failures = consecutive_failures.saturating_add(1);
-                            let retry_secs = 5u64
-                                .saturating_mul(1u64.checked_shl(consecutive_failures.min(5)).unwrap_or(32))
-                                .min(300);
+                            let retry_secs = 2u64
+                                .saturating_mul(1u64.checked_shl(consecutive_failures.min(4)).unwrap_or(16))
+                                .min(30);
                             refresh_deadline =
                                 Some(tokio::time::Instant::now() + Duration::from_secs(retry_secs));
                         }
                     }
+                }
+            }
+            _ = ctx.network_online_notify.notified() => {
+                if ctx.workspace_state.bound_identity().is_none() || ctx.content_client.is_none() {
+                    continue;
+                }
+                let Some(rt) = ctx.runtime_weak.upgrade() else {
+                    break;
+                };
+                expires_at_ms = rt
+                    .read_ready_access_expires_at_ms(&ctx.workspace_state)
+                    .or(expires_at_ms);
+                let (has_access, has_refresh) = rt
+                    .read_bound_profile_flags(&ctx.workspace_state)
+                    .unwrap_or((false, false));
+                let now_ms = current_wall_timestamp().as_millis();
+                let token_needs_refresh = !permanent_refresh_failure
+                    && has_refresh
+                    && (!has_access
+                        || consecutive_failures > 0
+                        || expires_at_ms.is_none_or(|exp| {
+                            now_ms.saturating_add(ACCESS_TOKEN_REFRESH_LEAD_MS) >= exp
+                        }));
+                if token_needs_refresh {
+                    consecutive_failures = 0;
+                    disconnect_attempts_since_online = 0;
+                    refresh_deadline = Some(tokio::time::Instant::now());
+                } else if !matches!(
+                    *ctx.sync_status_rx.borrow(),
+                    SyncConnectionSnapshot::OnlineFullDuplex { .. }
+                ) && let Err(err) = ctx.sync_engine.trigger_sync_cycle().await {
+                    warn!(error = %err, "failed to wake sync engine on network online");
                 }
             }
         }

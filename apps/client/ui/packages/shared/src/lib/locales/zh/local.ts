@@ -489,7 +489,6 @@ export const zhLocal = {
   "local.sync.clock_drift_paused": "检测到系统时钟漂移，同步已熔断暂停",
   "local.sync.clock_drift_hint": "请校准设备系统时间，时钟偏差恢复至允许范围后同步将自动自愈恢复。",
   "local.sync.clock_drift_recovering": "时钟已校准，正在自动恢复同步…",
-  "local.sync.clock_drift_retry": "重新检测时钟并恢复",
   "local.conflict_inbox.title": "冲突收件箱",
   "local.conflict_inbox.empty": "暂无待处理的同步冲突",
   "local.conflict_inbox.dismiss": "忽略",

@@ -1882,7 +1882,7 @@ export class FakeLibrary implements LibraryRegionProvider {
     return this.buildBootstrapState()
   }
 
-  syncTriggerNow = async (): Promise<void> => {
+  syncNotifyNetworkOnline = async (): Promise<void> => {
     if (this.workspaceBinding.mode === "bound_remote") {
       this.emitSyncStatus({
         connection: {
@@ -2312,7 +2312,7 @@ export class FakeLibrary implements LibraryRegionProvider {
           requireWireCommandId("sync_switch_workspace", args?.commandId)
         )
       ),
-      sync_trigger_now: wrap(() => this.syncTriggerNow()),
+      sync_notify_network_online: wrap(() => this.syncNotifyNetworkOnline()),
       sync_get_status: wrap(() => this.syncGetStatus()),
       import_get_state: wrap(() => this.importGetState()),
       import_pick_and_enqueue: wrap(() => this.importPickAndEnqueue()),

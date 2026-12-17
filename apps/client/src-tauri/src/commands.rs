@@ -1383,10 +1383,11 @@ pub async fn sync_switch_workspace(
 }
 
 #[tauri::command]
-pub async fn sync_trigger_now(
+pub async fn sync_notify_network_online(
     state: State<'_, ClientAppState>,
 ) -> Result<(), CommandErrorPayload> {
-    state.runtime.trigger_sync_now().await
+    state.runtime.notify_network_online().await;
+    Ok(())
 }
 
 #[tauri::command]

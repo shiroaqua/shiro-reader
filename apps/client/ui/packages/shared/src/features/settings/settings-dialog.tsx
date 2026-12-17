@@ -9,7 +9,6 @@ import {
   LoaderCircle,
   LogOut,
   Power,
-  RefreshCw,
 } from "lucide-react"
 import { library } from "@shiro/ui-shared/api/library"
 import { Alert, AlertDescription } from "@shiro/ui-shared/components/ui/alert"
@@ -44,7 +43,7 @@ import { cn } from "cn"
 
 export type SettingsSection = "general" | "sync" | "conflicts"
 
-type SyncBusyAction = "discover" | "bind" | "sync" | "switch" | "logout" | null
+type SyncBusyAction = "discover" | "bind" | "switch" | "logout" | null
 type SyncConfirmAction = "switch_local" | "logout"
 type SyncNoticeKey = "local.sync.server.switched_local" | "local.sync.workspace.switched"
 
@@ -504,7 +503,6 @@ function SyncSettingsSection() {
     loginAndBind,
     logoutToLocal,
     switchWorkspace,
-    triggerSync,
   } = useAppRuntime()
   const [serverUrlId, usernameId, passwordId, upgradeId] = [useId(), useId(), useId(), useId()]
 
@@ -766,18 +764,6 @@ function SyncSettingsSection() {
               <AlertDescription className="flex flex-col gap-2">
                 <span className="font-medium">{t("local.sync.clock_drift_paused")}</span>
                 <span>{t("local.sync.clock_drift_hint")}</span>
-                <div>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="secondary"
-                    disabled={isBusy}
-                    onClick={() => void runAction("sync", triggerSync)}
-                  >
-                    <RefreshCw className={cn(busyAction === "sync" && "animate-spin")} />
-                    {t("local.sync.clock_drift_retry")}
-                  </Button>
-                </div>
               </AlertDescription>
             </Alert>
           )}
@@ -792,18 +778,6 @@ function SyncSettingsSection() {
           )}
 
           <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              size="xs"
-              variant="secondary"
-              disabled={isBusy}
-              onClick={() => void runAction("sync", triggerSync)}
-            >
-              <RefreshCw className={cn(busyAction === "sync" && "animate-spin")} />
-              {busyAction === "sync"
-                ? t("local.sync.status.catching_up")
-                : t("local.common.reload")}
-            </Button>
             <Button
               type="button"
               size="xs"

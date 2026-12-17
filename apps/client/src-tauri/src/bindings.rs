@@ -100,7 +100,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::sync_login,
             commands::sync_logout,
             commands::sync_switch_workspace,
-            commands::sync_trigger_now,
+            commands::sync_notify_network_online,
             commands::sync_get_status,
             commands::reader_get_local_resume,
             commands::reader_query_cross_device_progress,

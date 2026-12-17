@@ -53,6 +53,8 @@ const IDLE_CAS_BACKFILL_INTERVAL: Duration = Duration::from_millis(50);
 const IDLE_CAS_BACKFILL_ROTATE_DELAY: Duration = Duration::from_millis(250);
 const IDLE_CAS_BACKFILL_BACKOFF_BASE: Duration = Duration::from_millis(500);
 const IDLE_CAS_BACKFILL_BACKOFF_MAX: Duration = Duration::from_secs(30);
+const RECONNECT_BACKOFF_BASE_SECS: u64 = 1;
+const RECONNECT_BACKOFF_MAX_SECS: u64 = 30;
 
 /// Tier P-1 boundary validator for `L6: apps/client/src-tauri` (which cannot depend on `L4: shiro-sqlite-models`).
 /// Binds `shiro_sqlite_models::MAX_COLS_PER_MODEL` internally without exporting `MAX_COLS_PER_MODEL` across `L5 -> L6`.
@@ -208,6 +210,14 @@ impl SyncEngineActor {
             } else {
                 None
             };
+            let next_reconnect = if rt.session.is_none()
+                && rt.connect_task.is_none()
+                && self.can_auto_connect()
+            {
+                rt.reconnect_deadline
+            } else {
+                None
+            };
 
             tokio::select! {
                 maybe_ws = ws_in_rx.recv() => {
@@ -223,6 +233,10 @@ impl SyncEngineActor {
                 () = sleep_until_opt(next_keepalive) => self.handle_keepalive_tick(&mut rt).await,
                 () = sleep_until_opt(next_query_dl) => rt.expire_queries(Instant::now()),
                 () = sleep_until_opt(next_backfill) => self.start_idle_backfill(&mut rt).await,
+                () = sleep_until_opt(next_reconnect) => {
+                    rt.reconnect_deadline = None;
+                    self.start_connect_task(&mut rt).await;
+                }
                 maybe_msg = self.rx.recv() => {
                     let Some(msg) = maybe_msg else {
                         self.graceful_shutdown(&mut rt, &mut ws_in_rx).await;
@@ -254,11 +268,13 @@ impl SyncEngineActor {
                         }
                         SyncEngineMsg::UpdateBearerToken { access_token } => {
                             self.access_token = Some(access_token);
+                            rt.reset_reconnect();
                             if rt.session.is_none() && rt.connect_task.is_none() {
                                 self.start_connect_task(&mut rt).await;
                             }
                         }
                         SyncEngineMsg::TriggerSyncCycle => {
+                            rt.reset_reconnect();
                             if rt.session.is_none() {
                                 if rt.connect_task.is_none() {
                                     self.start_connect_task(&mut rt).await;
@@ -313,8 +329,8 @@ impl SyncEngineActor {
                     Ok(prepared) => self.finish_connect_and_enter_full_duplex(rt, prepared).await,
                     Err(err) => {
                         tracing::warn!(%err, "ws connect_and_catchup failed");
-                        self.phase = None;
-                        self.status_tx.send_replace(SyncConnectionSnapshot::OfflineLocalOnly);
+                        let retry = !matches!(err, ClientEngineError::ServerIdMismatch { .. });
+                        self.mark_offline_and_schedule_reconnect(rt, retry);
                     }
                 }
             }
@@ -763,6 +779,22 @@ impl SyncEngineActor {
         }
     }
 
+    fn can_auto_connect(&self) -> bool {
+        self.workspace.state().bound_identity().is_some()
+            && self.content_client.is_some()
+            && self.access_token.is_some()
+    }
+
+    fn mark_offline_and_schedule_reconnect(&mut self, rt: &mut ActorRuntime, retry: bool) {
+        self.phase = None;
+        self.status_tx.send_replace(SyncConnectionSnapshot::OfflineLocalOnly);
+        if retry {
+            rt.schedule_reconnect(self.can_auto_connect());
+        } else {
+            rt.reset_reconnect();
+        }
+    }
+
     async fn start_connect_task(&mut self, rt: &mut ActorRuntime) {
         let Some((bound_server_id, bound_user_id)) = self.workspace.state().bound_identity() else {
             return;
@@ -776,8 +808,7 @@ impl SyncEngineActor {
                 Ok(pair) => pair,
                 Err(err) => {
                     tracing::warn!(%err, "failed to load subscribe cursor for connect");
-                    self.phase = None;
-                    self.status_tx.send_replace(SyncConnectionSnapshot::OfflineLocalOnly);
+                    self.mark_offline_and_schedule_reconnect(rt, true);
                     return;
                 }
             };
@@ -829,11 +860,11 @@ impl SyncEngineActor {
             }
             Err(err) => {
                 tracing::warn!(%err, "ws catchup local commit failed");
-                self.phase = None;
-                self.status_tx.send_replace(SyncConnectionSnapshot::OfflineLocalOnly);
+                self.mark_offline_and_schedule_reconnect(rt, true);
                 return;
             }
         }
+        rt.reset_reconnect();
         tracing::debug!(
             bound_server_id = ?prepared.bound_server_id,
             bound_user_id = ?prepared.bound_user_id,
@@ -954,8 +985,7 @@ impl SyncEngineActor {
         rt.backfill_failed_this_round.clear();
         rt.backfill_consecutive_failures = 0;
         rt.clear_queries();
-        self.phase = None;
-        self.status_tx.send_replace(SyncConnectionSnapshot::OfflineLocalOnly);
+        self.mark_offline_and_schedule_reconnect(rt, true);
     }
 
     async fn graceful_shutdown(
@@ -997,6 +1027,7 @@ impl SyncEngineActor {
             session.reader_task.abort();
             session.writer_task.abort();
         }
+        rt.reset_reconnect();
         self.phase = None;
         rt.clear_queries();
         if let Err(err) = self.workspace.lsm_store().flush_sync() {
@@ -1039,6 +1070,8 @@ struct ActorRuntime {
     idle_backfill_deadline: Option<Instant>,
     backfill_failed_this_round: HashSet<BookId>,
     backfill_consecutive_failures: u32,
+    reconnect_deadline: Option<Instant>,
+    reconnect_consecutive_failures: u32,
 }
 
 impl ActorRuntime {
@@ -1066,7 +1099,25 @@ impl ActorRuntime {
             idle_backfill_deadline: None,
             backfill_failed_this_round: HashSet::new(),
             backfill_consecutive_failures: 0,
+            reconnect_deadline: None,
+            reconnect_consecutive_failures: 0,
         }
+    }
+
+    fn schedule_reconnect(&mut self, can_connect: bool) {
+        if !can_connect {
+            self.reset_reconnect();
+            return;
+        }
+        let delay = reconnect_exponential_backoff(self.reconnect_consecutive_failures);
+        self.reconnect_consecutive_failures =
+            self.reconnect_consecutive_failures.saturating_add(1);
+        self.reconnect_deadline = Some(Instant::now() + delay);
+    }
+
+    fn reset_reconnect(&mut self) {
+        self.reconnect_deadline = None;
+        self.reconnect_consecutive_failures = 0;
     }
 
     fn abort_background_session_tasks(&mut self) {
@@ -1118,6 +1169,14 @@ fn backfill_exponential_backoff(consecutive_failures: u32) -> Duration {
     IDLE_CAS_BACKFILL_BACKOFF_BASE
         .saturating_mul(factor)
         .min(IDLE_CAS_BACKFILL_BACKOFF_MAX)
+}
+
+fn reconnect_exponential_backoff(consecutive_failures: u32) -> Duration {
+    let shift = consecutive_failures.min(5);
+    let secs = RECONNECT_BACKOFF_BASE_SECS
+        .saturating_mul(1u64.checked_shl(shift).unwrap_or(32))
+        .min(RECONNECT_BACKOFF_MAX_SECS);
+    Duration::from_secs(secs)
 }
 
 fn duration_ms_i64(d: Duration) -> i64 {

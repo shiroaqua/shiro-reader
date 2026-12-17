@@ -106,7 +106,6 @@ export interface AppRuntimeContextValue {
   readonly loginAndBind: (input: SyncLoginInput) => Promise<void>
   readonly logoutToLocal: () => Promise<void>
   readonly switchWorkspace: (target: WorkspaceSwitchTarget) => Promise<void>
-  readonly triggerSync: () => Promise<void>
   updateSettings: (request: UpdateSettingsRequest) => Promise<BootstrapState>
   changeLocale: (locale: Locale) => Promise<BootstrapState>
   changeTheme: (theme: AppTheme) => Promise<BootstrapState>
@@ -469,14 +468,29 @@ export function AppRuntimeProvider({
     [applyBootstrap]
   )
 
-  const triggerSync = useCallback(async () => {
-    await runRuntimeCommand(() => commands.syncTriggerNow())
-  }, [])
-
   const exitApp = useCallback(() => runRuntimeCommand(() => commands.exitApp()), [])
 
   const workspaceBinding: WorkspaceBindingInfo =
     bootstrap?.workspaceBinding ?? DEFAULT_WORKSPACE_BINDING
+
+  useEffect(() => {
+    if (workspaceBinding.mode !== "bound_remote") return
+    const notifyOnline = () => {
+      void commands.syncNotifyNetworkOnline().catch(() => {})
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible" && navigator.onLine) {
+        notifyOnline()
+      }
+    }
+    window.addEventListener("online", notifyOnline)
+    document.addEventListener("visibilitychange", onVisibilityChange)
+    return () => {
+      window.removeEventListener("online", notifyOnline)
+      document.removeEventListener("visibilitychange", onVisibilityChange)
+    }
+  }, [workspaceBinding.mode])
+
   const hasLiveStoreSync =
     !syncTracker.pendingReset &&
     (syncTracker.liveStoreActive || syncTracker.prevStore !== storeSyncStatus)
@@ -506,7 +520,6 @@ export function AppRuntimeProvider({
         loginAndBind,
         logoutToLocal,
         switchWorkspace,
-        triggerSync,
         updateSettings,
         changeLocale,
         changeTheme,
