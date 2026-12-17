@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use shiro_error_catalog::{AppLocale, CatalogMappedError, ErrorCode, PairedClientError};
+use error_catalog::{AppLocale, CatalogMappedError, ErrorCode, PairedClientError};
 
 const V21_NEW_CODES: &[(ErrorCode, u32, &str)] = &[
     (ErrorCode::ReservedNamePrefix, 4001, "sync.adjudication.reserved_name_prefix"),

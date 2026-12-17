@@ -10,12 +10,12 @@ use pdfium_render::prelude::{
     PdfAction, PdfBookmark, PdfDestinationViewSettings, PdfDocument, PdfDocumentMetadataTagType,
     PdfRenderConfig, Pdfium, PdfiumError as PdfiumLibError,
 };
-use shiro_book_container::{ContainerIoError, ContainerPayloadReader};
-use shiro_domain::{
+use book_container::{ContainerIoError, ContainerPayloadReader};
+use domain::{
     BookAuthor, BookDescription, BookMetadataSnapshot, BookPublishedDate, BookTitle, BookType,
     NavigationLocator, PageCount, PdfDestination as DomainPdfDestination,
 };
-use shiro_error_catalog::{CatalogMappedError, ErrorCode};
+use error_catalog::{CatalogMappedError, ErrorCode};
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};

@@ -5,8 +5,8 @@ mod tests {
         io::{Cursor, Write},
         process::Command,
     };
-    use shiro_book_container::{CasDir, CasLayout, StagedCasFile};
-    use shiro_domain::{BookType, FileSize};
+    use book_container::{CasDir, CasLayout, StagedCasFile};
+    use domain::{BookType, FileSize};
     use tempfile::TempDir;
     use super::super::{
         PDFIUM_WORKER_SUBCOMMAND, PdfSandboxIpcRequest, PdfSandboxIpcResponse, PdfSandboxTaskKind,

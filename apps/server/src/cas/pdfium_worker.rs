@@ -15,8 +15,8 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use shiro_book_container::ContainerPayloadReader;
-use shiro_domain::{BookType, PageCount};
+use book_container::ContainerPayloadReader;
+use domain::{BookType, PageCount};
 
 use crate::{ServerError, cas::pdfium_ipc};
 

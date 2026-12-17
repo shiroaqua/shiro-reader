@@ -7,18 +7,18 @@ mod tests {
         sync::{Arc, atomic::{AtomicBool, Ordering}},
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
-    use shiro_crypto::{Argon2Params, JwtSigningKey, JwtVerifyingKey};
-    use shiro_domain::{
+    use crypto::{Argon2Params, JwtSigningKey, JwtVerifyingKey};
+    use domain::{
         ChainHash, CommandId, DeviceId, GroupId, GroupName, SessionId, Timestamp, UserId,
     };
-    use shiro_error_catalog::{CatalogMappedError, ErrorCode};
-    use shiro_protocol::{
+    use error_catalog::{CatalogMappedError, ErrorCode};
+    use protocol::{
         CommandEnvelope, Hlc, LibraryCommand, NonZeroDuration, NonZeroServerSeq, PushBatchId,
         PushCommandAck, RawRuntimeConfig, ServerSeq, ServerWsFrame, TimelineCursor,
         ValidatedRuntimeConfig,
     };
-    use shiro_sqlite_models::{ConnectionDrainBarrier, SqliteDriverConfig};
-    use shiro_telemetry::{ProjectedWatermark, ServerLsmStore};
+    use sqlite_models::{ConnectionDrainBarrier, SqliteDriverConfig};
+    use telemetry::{ProjectedWatermark, ServerLsmStore};
     use tempfile::TempDir;
     use tokio::sync::mpsc;
     use uuid::Uuid;

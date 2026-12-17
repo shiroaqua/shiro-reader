@@ -2,10 +2,10 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use shiro_crypto::{CryptoError, verify_access_jwt};
-use shiro_domain::{DeviceId, SessionId, Timestamp, UserId};
-use shiro_error_catalog::{CatalogMappedError, ErrorCode};
-use shiro_protocol::{ClientWsFrame, ServerWsFrame};
+use crypto::{CryptoError, verify_access_jwt};
+use domain::{DeviceId, SessionId, Timestamp, UserId};
+use error_catalog::{CatalogMappedError, ErrorCode};
+use protocol::{ClientWsFrame, ServerWsFrame};
 use tokio::{sync::mpsc, time::Instant};
 use uuid::Uuid;
 

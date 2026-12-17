@@ -9,9 +9,9 @@ use axum::{
     http::{HeaderMap, header::AUTHORIZATION},
     response::Response,
 };
-use shiro_crypto::{CryptoError, verify_access_jwt};
-use shiro_error_catalog::CatalogMappedError;
-use shiro_protocol::{ClientWsFrame, ServerWsFrame};
+use crypto::{CryptoError, verify_access_jwt};
+use error_catalog::CatalogMappedError;
+use protocol::{ClientWsFrame, ServerWsFrame};
 use tokio::time::Instant;
 
 use crate::{

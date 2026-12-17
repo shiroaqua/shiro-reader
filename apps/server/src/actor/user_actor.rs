@@ -3,14 +3,14 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use shiro_domain::{BookId, DeviceId, DeviceModel, ServerId, SessionId, Timestamp, UserId};
-use shiro_error_catalog::{CatalogMappedError, ErrorCode};
-use shiro_protocol::{
+use domain::{BookId, DeviceId, DeviceModel, ServerId, SessionId, Timestamp, UserId};
+use error_catalog::{CatalogMappedError, ErrorCode};
+use protocol::{
     BookLatestPosition, ClientPlatform, CommandEnvelope, DeviceBookProgressDto, PauseEpoch,
     PushBatchId, PushCommandAck, QueryId, ServerWsFrame, TelemetryRecord,
 };
-use shiro_sqlite_models::WalCheckpointReport;
-use shiro_telemetry::ServerLsmStore;
+use sqlite_models::WalCheckpointReport;
+use telemetry::ServerLsmStore;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
@@ -278,8 +278,8 @@ impl UserLibraryActor {
     }
 
     /// Consumes the actor to drain pending messages, close LSM/SQLite handles, await
-    /// [`shiro_sqlite_models::DrainedSqlitePath::wait_drained`], and run
-    /// [`shiro_sqlite_models::run_wal_checkpoint`] (`§1.5.2`).
+    /// [`sqlite_models::DrainedSqlitePath::wait_drained`], and run
+    /// [`sqlite_models::run_wal_checkpoint`] (`§1.5.2`).
     pub async fn hibernate_and_drain(self) -> Result<WalCheckpointReport, ServerError> {
         let Self { mut rx, lsm, proj_write, proj_read, mut sessions, .. } = self;
         rx.close();
@@ -415,14 +415,14 @@ mod round1_actor_tests {
         time::Duration,
     };
 
-    use shiro_crypto::{Argon2Params, JwtSigningKey, JwtVerifyingKey};
-    use shiro_domain::{CommandId, DeviceId, GroupId, GroupName, SessionId, Timestamp, UserId};
-    use shiro_error_catalog::ErrorCode;
-    use shiro_protocol::{
+    use crypto::{Argon2Params, JwtSigningKey, JwtVerifyingKey};
+    use domain::{CommandId, DeviceId, GroupId, GroupName, SessionId, Timestamp, UserId};
+    use error_catalog::ErrorCode;
+    use protocol::{
         CommandEnvelope, Hlc, LibraryCommand, NonZeroDuration, PushBatchId, PushCommandAck,
         QueryId, RawRuntimeConfig, ServerSeq, ServerWsFrame,
     };
-    use shiro_sqlite_models::SqliteDriverConfig;
+    use sqlite_models::SqliteDriverConfig;
     use tokio::sync::mpsc;
     use uuid::Uuid;
 
@@ -533,7 +533,7 @@ mod round1_actor_tests {
                 sid1,
                 did,
                 QueryId::from_uuid(Uuid::now_v7()),
-                shiro_domain::BookId::from_uuid(Uuid::now_v7()),
+                domain::BookId::from_uuid(Uuid::now_v7()),
             )
             .await?;
 

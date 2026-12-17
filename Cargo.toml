@@ -2,14 +2,14 @@
 resolver = "2"
 members = [
     "crates/error-catalog",
-    "crates/shiro-domain",
-    "crates/shiro-crypto",
-    "crates/shiro-book-container",
-    "crates/shiro-protocol",
-    "crates/shiro-sync-kernel",
-    "crates/shiro-sqlite-models",
-    "crates/shiro-telemetry",
-    "crates/shiro-client-engine",
+    "crates/domain",
+    "crates/crypto",
+    "crates/book-container",
+    "crates/protocol",
+    "crates/sync-kernel",
+    "crates/sqlite-models",
+    "crates/telemetry",
+    "crates/client-engine",
     "apps/client/src-tauri",
     "apps/server",
 ]
@@ -49,15 +49,15 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 specta = { version = "=2.0.0-rc.29", features = ["derive", "uuid1"] }
 specta-typescript = "0.0.16"
-shiro-book-container = { path = "crates/shiro-book-container" }
-shiro-client-engine = { path = "crates/shiro-client-engine" }
-shiro-crypto = { path = "crates/shiro-crypto" }
-shiro-domain = { path = "crates/shiro-domain" }
-shiro-error-catalog = { path = "crates/error-catalog" }
-shiro-protocol = { path = "crates/shiro-protocol" }
-shiro-sqlite-models = { path = "crates/shiro-sqlite-models" }
-shiro-sync-kernel = { path = "crates/shiro-sync-kernel" }
-shiro-telemetry = { path = "crates/shiro-telemetry" }
+book-container = { path = "crates/book-container" }
+client-engine = { path = "crates/client-engine" }
+crypto = { path = "crates/crypto" }
+domain = { path = "crates/domain" }
+error-catalog = { path = "crates/error-catalog" }
+protocol = { path = "crates/protocol" }
+sqlite-models = { path = "crates/sqlite-models" }
+sync-kernel = { path = "crates/sync-kernel" }
+telemetry = { path = "crates/telemetry" }
 tauri = { version = "2.13.0", features = [] }
 tauri-build = { version = "2.8.0", features = [] }
 tauri-plugin-dialog = "2.9.0"

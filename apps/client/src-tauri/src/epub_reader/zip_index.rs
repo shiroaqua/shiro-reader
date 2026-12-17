@@ -6,7 +6,7 @@ use std::{
 
 use bytes::Bytes;
 use flate2::{Crc, CrcReader, read::DeflateDecoder};
-use shiro_error_catalog::ErrorCode;
+use error_catalog::ErrorCode;
 
 use super::{
     MAX_CENTRAL_DIR_BYTES, MAX_DEFLATE_PREALLOC_BYTES, MAX_ENTRY_COMPRESSED_BYTES,

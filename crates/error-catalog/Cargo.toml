@@ -1,5 +1,5 @@
 [package]
-name = "shiro-error-catalog"
+name = "error-catalog"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

@@ -7,9 +7,9 @@ use axum::{
     extract::State,
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
 };
-use shiro_crypto::{AccessTokenClaims, verify_access_jwt};
-use shiro_domain::Timestamp;
-use shiro_protocol::{
+use crypto::{AccessTokenClaims, verify_access_jwt};
+use domain::Timestamp;
+use protocol::{
     AuthTokenPairDto, LoginRequestDto, LogoutRequestDto, ProtocolVersion, RefreshTokenRequestDto,
     SystemInfoDto,
 };

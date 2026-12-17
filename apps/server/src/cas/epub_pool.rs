@@ -21,8 +21,8 @@ use std::{
 };
 
 use rbook::epub::manifest::EpubManifestEntry;
-use shiro_book_container::{ContainerPayloadReader, VerifiedContainerHeader};
-use shiro_domain::{BookType, PageCount};
+use book_container::{ContainerPayloadReader, VerifiedContainerHeader};
+use domain::{BookType, PageCount};
 use tokio::sync::Semaphore;
 
 use crate::{EpubIngestionLimits, ServerError};

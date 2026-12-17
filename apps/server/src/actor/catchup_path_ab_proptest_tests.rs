@@ -2,24 +2,24 @@
 mod tests {
     use std::{collections::{BTreeMap, BTreeSet}, num::NonZeroUsize, sync::Arc, time::Duration};
     use proptest::prelude::*;
-    use shiro_book_container::{BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, parse_container_header};
-    use shiro_crypto::{compute_chain_step_bytes, compute_genesis_chain_hash};
-    use shiro_domain::{
+    use book_container::{BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, parse_container_header};
+    use crypto::{compute_chain_step_bytes, compute_genesis_chain_hash};
+    use domain::{
         BookAuthor, BookId, BookProgression, BookTitle, BookType, BookmarkId, BookmarkLabel,
         BookmarkLocator, CommandId, ContentHash, DeviceId, FileSize, GroupId, GroupName,
         HighlightAppearance, HighlightColor, HighlightLocator, NormalizedRect, PageCount,
         PdfDestination, PdfPageRects, PdfSelectionTarget, ServerId, SpanId, SpanQuote, TagColor,
         TagId, TagName, TagValueRule, Timestamp, UserId,
     };
-    use shiro_error_catalog::ErrorCode;
-    use shiro_protocol::{
+    use error_catalog::ErrorCode;
+    use protocol::{
         AppliedCommandReceipt, BookMetadataFieldPatch, CommandEnvelope, Hlc, LibraryCommand,
         NonZeroDuration, NonZeroServerSeq, RawRuntimeConfig, ServerSeq, ServerWsFrame,
         SnapshotChunkPayload, TimelineCursor, ValidatedRuntimeConfig,
     };
-    use shiro_sqlite_models::{ConnectionDrainBarrier, SqliteDriverConfig};
-    use shiro_sync_kernel::{AdjudicationOutcome, AttrHlcMap, DomainSliceSnapshot, StateTransitionEffect, TombstoneDelta, TombstoneSet, apply_command};
-    use shiro_telemetry::{AuthoritativeEventBatch, BookCatalogSnapshotRecord, ProjectedWatermark, ServerEventRecord, ServerLsmStore};
+    use sqlite_models::{ConnectionDrainBarrier, SqliteDriverConfig};
+    use sync_kernel::{AdjudicationOutcome, AttrHlcMap, DomainSliceSnapshot, StateTransitionEffect, TombstoneDelta, TombstoneSet, apply_command};
+    use telemetry::{AuthoritativeEventBatch, BookCatalogSnapshotRecord, ProjectedWatermark, ServerEventRecord, ServerLsmStore};
     use tempfile::TempDir;
     use tokio::sync::mpsc;
     use uuid::Uuid;

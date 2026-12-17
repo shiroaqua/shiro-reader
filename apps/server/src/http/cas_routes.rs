@@ -12,9 +12,9 @@ use axum::{
 };
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
-use shiro_book_container::{BOOK_CONTAINER_HEADER_LEN, StagedCasFile};
-use shiro_domain::{BookType, ContentHash};
-use shiro_protocol::{CasUploadResponseDto, HEADER_SHIRO_BOOK_TYPE, HEADER_SHIRO_PAYLOAD_SIZE};
+use book_container::{BOOK_CONTAINER_HEADER_LEN, StagedCasFile};
+use domain::{BookType, ContentHash};
+use protocol::{CasUploadResponseDto, HEADER_SHIRO_BOOK_TYPE, HEADER_SHIRO_PAYLOAD_SIZE};
 use tokio::{io::{AsyncReadExt, AsyncSeekExt}, sync::mpsc};
 
 use crate::{ServerAppState, ServerError, cas::CasIngestionOutcome, http::auth_routes::extract_bearer_claims};

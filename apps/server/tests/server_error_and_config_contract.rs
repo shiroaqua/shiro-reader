@@ -5,14 +5,14 @@ mod common;
 use std::fs;
 use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
 use common::{default_raw_cfg, user_id};
-use shiro_book_container::ContainerIoError;
-use shiro_crypto::CryptoError;
-use shiro_domain::DomainError;
-use shiro_error_catalog::{CatalogMappedError, ErrorCode};
-use shiro_protocol::{ConfigError, HttpErrorResponseDto, ProtocolError, ServerWsFrame};
-use shiro_server::{ServerError, ServerRuntimeConfig, load_server_config};
-use shiro_sqlite_models::{DbError, MAX_COLS_PER_MODEL};
-use shiro_telemetry::TelemetryStoreError;
+use book_container::ContainerIoError;
+use crypto::CryptoError;
+use domain::DomainError;
+use error_catalog::{CatalogMappedError, ErrorCode};
+use protocol::{ConfigError, HttpErrorResponseDto, ProtocolError, ServerWsFrame};
+use server::{ServerError, ServerRuntimeConfig, load_server_config};
+use sqlite_models::{DbError, MAX_COLS_PER_MODEL};
+use telemetry::TelemetryStoreError;
 use tempfile::TempDir;
 
 #[test]

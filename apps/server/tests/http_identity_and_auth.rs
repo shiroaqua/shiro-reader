@@ -10,10 +10,10 @@ use common::{
     TestServerHandle, default_raw_cfg, dev_model, device_id, seed_identity_user, server_id,
     session_id, test_server_config, ts, uname, user_id,
 };
-use shiro_crypto::{AccessTokenClaims, sign_access_jwt, verify_access_jwt};
-use shiro_domain::{ContentHash, Timestamp};
-use shiro_error_catalog::ErrorCode;
-use shiro_protocol::{
+use crypto::{AccessTokenClaims, sign_access_jwt, verify_access_jwt};
+use domain::{ContentHash, Timestamp};
+use error_catalog::ErrorCode;
+use protocol::{
     AuthTokenPairDto, ClientPlatform, HttpErrorResponseDto, LoginRequestDto, LogoutRequestDto,
     NonZeroDuration, ProtocolVersion, ROUTE_AUTH_LOGIN, ROUTE_AUTH_LOGOUT, ROUTE_AUTH_REFRESH,
     ROUTE_SYSTEM_INFO, RefreshTokenRequestDto, SystemInfoDto,

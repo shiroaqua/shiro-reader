@@ -22,8 +22,8 @@ use std::{
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 
-use shiro_domain::PageCount;
-use shiro_protocol::ValidatedRuntimeConfig;
+use domain::PageCount;
+use protocol::ValidatedRuntimeConfig;
 use tokio::{
     process::{Child, Command},
     sync::{mpsc, oneshot},

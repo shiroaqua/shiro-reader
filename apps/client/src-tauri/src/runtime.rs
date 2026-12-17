@@ -12,11 +12,11 @@ use std::{
 
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
-use shiro_client_engine::db::{
+use client_engine::db::{
     ClientReadPool, query_book_detail, query_book_spans, query_conflict_inbox, query_group_tree,
     query_tag_tree,
 };
-use shiro_client_engine::{
+use client_engine::{
     BookEvictionHandler, BookEvictionNotice, BookEvictionReason, ClientEngineError, ClientLsmStore,
     ClientNotificationEvent, ContentPlaneClient, ContentPlaneLimits,
     LibrarySchedulerActor as EngineLibrarySchedulerActor,
@@ -25,7 +25,7 @@ use shiro_client_engine::{
     SyncEngineHandle, WorkspaceHandle, WorkspaceState, dag::LocalWriteOutcome,
     default_client_runtime_config, map_footprint_to_regions,
 };
-use shiro_domain::{
+use domain::{
     BookId, BookProgression, BookTitle, BookType, BookmarkId, BookmarkLabel, BookmarkLocator,
     CommandId, ContentHash, DeviceAlias, DeviceId, DeviceModel, DomainError, EpubFragment,
     EpubPointCfi, EpubPointTarget, EpubRangeCfi, EpubResourcePath, FileSize, GroupId, GroupName,
@@ -34,10 +34,10 @@ use shiro_domain::{
     SessionId, SpanId, SpanQuote, TagColor, TagId, TagName, TagValue, TagValueRule, Timestamp,
     UserName,
 };
-use shiro_error_catalog::{
+use error_catalog::{
     AppLocale, CatalogMappedError, CommandErrorPayload, ErrorCode, PairedClientError,
 };
-use shiro_protocol::{
+use protocol::{
     BookMetadataFieldPatch, ClientPlatform, LibraryCommand, LocalTelemetryHeader, LoginRequestDto,
     LogoutRequestDto, MonotonicMillis, NonZeroDuration, RefreshTokenRequestDto, TelemetryPayload,
     TzOffsetMinutes, ValidatedRuntimeConfig,
@@ -201,7 +201,7 @@ struct RuntimeInner {
 }
 
 /// Client runtime orchestrating workspace lifecycle, settings persistence,
-/// localized error dispatch, and `L5: shiro-client-engine` operations.
+/// localized error dispatch, and `L5: client-engine` operations.
 pub struct ClientRuntime {
     config_store: ConfigStore,
     reader_config: ReaderConfigStore,
@@ -623,7 +623,7 @@ impl ClientRuntime {
             locator,
             progression,
             chapter_index,
-            render_mode: shiro_protocol::ReaderRenderMode::Paginated,
+            render_mode: protocol::ReaderRenderMode::Paginated,
             visible_start_offset: None,
             visible_end_offset: None,
             is_closing_flush: true,
@@ -3956,8 +3956,8 @@ struct StatusAuthTaskCtx {
 }
 
 struct BoundRefreshTarget {
-    server_id: shiro_domain::ServerId,
-    user_id: shiro_domain::UserId,
+    server_id: domain::ServerId,
+    user_id: domain::UserId,
     device_id: DeviceId,
     refresh_token: String,
 }
@@ -4497,7 +4497,7 @@ fn current_wall_timestamp() -> Timestamp {
 /// Computes the host OS local UTC offset in minutes without requiring external timezone crates
 /// (`[S5-F06]`): uses standard POSIX `localtime_r`/`gmtime_r` on Unix and `GetTimeZoneInformation`
 /// on Windows, falling back to UTC `0` only if the OS query fails or is out of range.
-fn current_local_tz_offset() -> Result<TzOffsetMinutes, shiro_protocol::ProtocolError> {
+fn current_local_tz_offset() -> Result<TzOffsetMinutes, protocol::ProtocolError> {
     let raw_minutes = query_host_tz_offset_minutes().unwrap_or(0);
     TzOffsetMinutes::try_new(raw_minutes).or_else(|_| TzOffsetMinutes::try_new(0))
 }
@@ -4947,7 +4947,7 @@ fn normalize_epub_href(raw: &str) -> String {
 // -----------------------------------------------------------------------------
 
 fn collect_postorder_group_subtrees(
-    groups: &[shiro_client_engine::db::GroupTreeNodeView],
+    groups: &[client_engine::db::GroupTreeNodeView],
     roots: &[GroupId],
 ) -> (Vec<GroupId>, HashSet<GroupId>) {
     let mut children_map: HashMap<GroupId, Vec<GroupId>> = HashMap::new();
@@ -4982,7 +4982,7 @@ fn collect_postorder_group_subtrees(
 }
 
 fn collect_postorder_tag_subtree(
-    tags: &[shiro_client_engine::db::TagTreeNodeView],
+    tags: &[client_engine::db::TagTreeNodeView],
     root: TagId,
 ) -> Vec<TagId> {
     let mut children_map: HashMap<TagId, Vec<TagId>> = HashMap::new();

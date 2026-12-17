@@ -1,22 +1,22 @@
 use serde::{Deserialize, Deserializer, Serialize};
-use shiro_client_engine::db::{
+use client_engine::db::{
     BookDetailView, BookSpanItemView, BookTagBindingView, BookmarkItemView, BookshelfCardView,
     ConflictInboxItemView, GroupTreeNodeView, TagTreeNodeView,
 };
-use shiro_client_engine::{
+use client_engine::{
     BookEvictionNotice, BookEvictionReason, CrossDeviceProgressPrompt, SyncConnectionSnapshot,
     WorkspaceState,
 };
-use shiro_domain::{
+use domain::{
     BookAuthor, BookDescription, BookIdentifier, BookLanguage, BookPublishedDate, BookPublisher,
     BookSubtitle, CompiledTagRegex, DomainError, HighlightAppearance, HighlightStyle,
     TagValueRule, Timestamp,
 };
-use shiro_protocol::{
+use protocol::{
     BookLatestPosition, BookMetadataFieldPatch, ClientPlatform, DeviceBookProgressDto,
     SystemInfoDto, TelemetryPayload,
 };
-use shiro_error_catalog::{AppLocale, ErrorEventPayload};
+use error_catalog::{AppLocale, ErrorEventPayload};
 
 use crate::config::AppTheme;
 
@@ -388,10 +388,10 @@ pub type NavigationLocatorDto = BookAnchorDto<EpubNavTargetDto, PdfDestDto>;
 pub type BookmarkLocatorDto = BookAnchorDto<EpubPointTargetDto, PdfDestDto>;
 pub type HighlightLocatorDto = BookAnchorDto<EpubRangeTargetDto, PdfSelectionTargetDto>;
 
-fn pdf_dest_parts(dest: &shiro_domain::PdfDestination) -> (u32, PdfDestDto) {
+fn pdf_dest_parts(dest: &domain::PdfDestination) -> (u32, PdfDestDto) {
     match dest {
-        shiro_domain::PdfDestination::PageOnly { page_index } => (*page_index, PdfDestDto::PageOnly),
-        shiro_domain::PdfDestination::Xyz {
+        domain::PdfDestination::PageOnly { page_index } => (*page_index, PdfDestDto::PageOnly),
+        domain::PdfDestination::Xyz {
             page_index,
             left,
             top,
@@ -405,19 +405,19 @@ fn pdf_dest_parts(dest: &shiro_domain::PdfDestination) -> (u32, PdfDestDto) {
                 normalized_top: None,
             },
         ),
-        shiro_domain::PdfDestination::FitH { page_index, top } => (
+        domain::PdfDestination::FitH { page_index, top } => (
             *page_index,
             PdfDestDto::FitH {
                 top: *top,
                 normalized_top: None,
             },
         ),
-        shiro_domain::PdfDestination::FitPage { page_index } => (*page_index, PdfDestDto::FitPage),
+        domain::PdfDestination::FitPage { page_index } => (*page_index, PdfDestDto::FitPage),
     }
 }
 
-impl From<&shiro_domain::NormalizedRect> for NormalizedRectDto {
-    fn from(rect: &shiro_domain::NormalizedRect) -> Self {
+impl From<&domain::NormalizedRect> for NormalizedRectDto {
+    fn from(rect: &domain::NormalizedRect) -> Self {
         Self {
             left: rect.x(),
             top: rect.y(),
@@ -427,19 +427,19 @@ impl From<&shiro_domain::NormalizedRect> for NormalizedRectDto {
     }
 }
 
-impl From<&shiro_domain::NavigationLocator> for NavigationLocatorDto {
-    fn from(locator: &shiro_domain::NavigationLocator) -> Self {
+impl From<&domain::NavigationLocator> for NavigationLocatorDto {
+    fn from(locator: &domain::NavigationLocator) -> Self {
         match locator {
-            shiro_domain::NavigationLocator::Epub {
+            domain::NavigationLocator::Epub {
                 resource_path,
                 fragment,
                 target,
             } => {
                 let nav_target = match target {
-                    shiro_domain::EpubPointTarget::Cfi(cfi) => EpubNavTargetDto::Cfi {
+                    domain::EpubPointTarget::Cfi(cfi) => EpubNavTargetDto::Cfi {
                         cfi: cfi.as_str().to_owned(),
                     },
-                    shiro_domain::EpubPointTarget::UnitOffset(_) => match fragment {
+                    domain::EpubPointTarget::UnitOffset(_) => match fragment {
                         Some(frag) => EpubNavTargetDto::Fragment {
                             fragment: frag.as_str().to_owned(),
                         },
@@ -452,7 +452,7 @@ impl From<&shiro_domain::NavigationLocator> for NavigationLocatorDto {
                     target: nav_target,
                 }
             }
-            shiro_domain::NavigationLocator::Pdf { destination } => {
+            domain::NavigationLocator::Pdf { destination } => {
                 let (page_index, target) = pdf_dest_parts(destination);
                 Self::Pdf { page_index, target }
             }
@@ -460,10 +460,10 @@ impl From<&shiro_domain::NavigationLocator> for NavigationLocatorDto {
     }
 }
 
-impl From<&shiro_domain::BookmarkLocator> for BookmarkLocatorDto {
-    fn from(locator: &shiro_domain::BookmarkLocator) -> Self {
+impl From<&domain::BookmarkLocator> for BookmarkLocatorDto {
+    fn from(locator: &domain::BookmarkLocator) -> Self {
         match locator {
-            shiro_domain::BookmarkLocator::Epub {
+            domain::BookmarkLocator::Epub {
                 resource_path,
                 fragment: _,
                 target,
@@ -471,17 +471,17 @@ impl From<&shiro_domain::BookmarkLocator> for BookmarkLocatorDto {
                 spine_index: None,
                 href: resource_path.as_str().to_owned(),
                 target: match target {
-                    shiro_domain::EpubPointTarget::Cfi(cfi) => EpubPointTargetDto::Cfi {
+                    domain::EpubPointTarget::Cfi(cfi) => EpubPointTargetDto::Cfi {
                         cfi: cfi.as_str().to_owned(),
                     },
-                    shiro_domain::EpubPointTarget::UnitOffset(offset) => {
+                    domain::EpubPointTarget::UnitOffset(offset) => {
                         EpubPointTargetDto::UnitOffset {
                             offset: offset.get(),
                         }
                     }
                 },
             },
-            shiro_domain::BookmarkLocator::Pdf { destination } => {
+            domain::BookmarkLocator::Pdf { destination } => {
                 let (page_index, target) = pdf_dest_parts(destination);
                 Self::Pdf { page_index, target }
             }
@@ -489,10 +489,10 @@ impl From<&shiro_domain::BookmarkLocator> for BookmarkLocatorDto {
     }
 }
 
-impl From<&shiro_domain::HighlightLocator> for HighlightLocatorDto {
-    fn from(locator: &shiro_domain::HighlightLocator) -> Self {
+impl From<&domain::HighlightLocator> for HighlightLocatorDto {
+    fn from(locator: &domain::HighlightLocator) -> Self {
         match locator {
-            shiro_domain::HighlightLocator::Epub {
+            domain::HighlightLocator::Epub {
                 resource_path,
                 range_cfi,
             } => Self::Epub {
@@ -502,7 +502,7 @@ impl From<&shiro_domain::HighlightLocator> for HighlightLocatorDto {
                     cfi: range_cfi.as_str().to_owned(),
                 },
             },
-            shiro_domain::HighlightLocator::Pdf { selection } => {
+            domain::HighlightLocator::Pdf { selection } => {
                 if let Some((first, rest)) = selection.pages.split_first() {
                     let extra_pages = rest
                         .iter()
@@ -1354,9 +1354,9 @@ mod tests {
         let id1 = uuid::Uuid::now_v7();
         let id2 = uuid::Uuid::now_v7();
         let notice = BookEvictionNotice {
-            book_ids: shiro_domain::NonEmptyVec::new(
-                shiro_domain::BookId::from_uuid(id1),
-                vec![shiro_domain::BookId::from_uuid(id2)],
+            book_ids: domain::NonEmptyVec::new(
+                domain::BookId::from_uuid(id1),
+                vec![domain::BookId::from_uuid(id2)],
             ),
             reason: BookEvictionReason::EffectivelyArchived,
         };
@@ -1510,11 +1510,11 @@ mod tests {
 
     #[test]
     fn mirror_dtos_roundtrip_exact_wire_shapes_for_cross_crate_types() {
-        use shiro_domain::{
+        use domain::{
             BookType, EpubFragment, EpubPointCfi, EpubPointTarget, EpubResourcePath,
             NavigationLocator, PdfDestination, ReadingUnitOffset, ServerId,
         };
-        use shiro_protocol::{
+        use protocol::{
             AnnotationActionKind, InteractionEventKind, LocationFixTrigger, PageTurnDirection,
             ProtocolVersion, ReaderRenderMode, ServerSeq,
         };
@@ -1589,7 +1589,7 @@ mod tests {
                     ),
                 },
                 chapter_index: Some(0),
-                progression: shiro_domain::BookProgression::try_new(0.25).unwrap(),
+                progression: domain::BookProgression::try_new(0.25).unwrap(),
                 visible_start_offset: Some(10),
                 visible_end_offset: None,
                 render_mode: ReaderRenderMode::Paginated,
@@ -1602,7 +1602,7 @@ mod tests {
                     target: EpubPointTarget::UnitOffset(ReadingUnitOffset::try_new(0.5).unwrap()),
                 },
                 chapter_index: None,
-                progression: shiro_domain::BookProgression::try_new(0.75).unwrap(),
+                progression: domain::BookProgression::try_new(0.75).unwrap(),
                 visible_start_offset: None,
                 visible_end_offset: Some(99),
                 render_mode: ReaderRenderMode::ContinuousScroll,
@@ -1618,7 +1618,7 @@ mod tests {
                     },
                 },
                 chapter_index: None,
-                progression: shiro_domain::BookProgression::try_new(0.1).unwrap(),
+                progression: domain::BookProgression::try_new(0.1).unwrap(),
                 visible_start_offset: None,
                 visible_end_offset: None,
                 render_mode: ReaderRenderMode::FixedPage,
@@ -1629,7 +1629,7 @@ mod tests {
                     destination: PdfDestination::PageOnly { page_index: 1 },
                 },
                 chapter_index: None,
-                progression: shiro_domain::BookProgression::try_new(0.0).unwrap(),
+                progression: domain::BookProgression::try_new(0.0).unwrap(),
                 visible_start_offset: None,
                 visible_end_offset: None,
                 render_mode: ReaderRenderMode::FixedPage,
@@ -1643,7 +1643,7 @@ mod tests {
                     },
                 },
                 chapter_index: None,
-                progression: shiro_domain::BookProgression::try_new(0.5).unwrap(),
+                progression: domain::BookProgression::try_new(0.5).unwrap(),
                 visible_start_offset: None,
                 visible_end_offset: None,
                 render_mode: ReaderRenderMode::FixedPage,
@@ -1654,7 +1654,7 @@ mod tests {
                     destination: PdfDestination::FitPage { page_index: 4 },
                 },
                 chapter_index: None,
-                progression: shiro_domain::BookProgression::try_new(1.0).unwrap(),
+                progression: domain::BookProgression::try_new(1.0).unwrap(),
                 visible_start_offset: None,
                 visible_end_offset: None,
                 render_mode: ReaderRenderMode::FixedPage,

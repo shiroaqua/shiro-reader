@@ -1,8 +1,8 @@
 use std::{fs, io::Write, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
-use shiro_domain::{DeviceId, ServerId, SessionId, UserId};
-use shiro_error_catalog::{AppLocale, CatalogMappedError, ErrorCode};
+use domain::{DeviceId, ServerId, SessionId, UserId};
+use error_catalog::{AppLocale, CatalogMappedError, ErrorCode};
 use tempfile::NamedTempFile;
 use thiserror::Error;
 use uuid::Uuid;

@@ -316,6 +316,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "book-container"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "domain",
+ "error-catalog",
+ "proptest",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "borrow-or-share"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -564,6 +576,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "client-engine"
+version = "0.0.1"
+dependencies = [
+ "book-container",
+ "bytes",
+ "crypto",
+ "dashmap",
+ "domain",
+ "error-catalog",
+ "futures-util",
+ "proptest",
+ "protocol",
+ "rbook",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlite-models",
+ "sync-kernel",
+ "telemetry",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toasty",
+ "toasty-core",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -760,6 +802,20 @@ name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
+
+[[package]]
+name = "crypto"
+version = "0.0.1"
+dependencies = [
+ "argon2",
+ "blake3",
+ "domain",
+ "error-catalog",
+ "jsonwebtoken",
+ "serde",
+ "thiserror 2.0.21",
+ "uuid",
+]
 
 [[package]]
 name = "crypto-bigint"
@@ -1110,6 +1166,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "domain"
+version = "0.0.1"
+dependencies = [
+ "error-catalog",
+ "jiff 1.1.0",
+ "proptest",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "dotenvy"
 version = "0.15.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1283,6 +1353,16 @@ checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "error-catalog"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "specta",
+ "uuid",
 ]
 
 [[package]]
@@ -3593,6 +3673,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "protocol"
+version = "0.0.1"
+dependencies = [
+ "crypto",
+ "domain",
+ "error-catalog",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4440,6 +4534,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "server"
+version = "0.0.1"
+dependencies = [
+ "axum",
+ "book-container",
+ "bytes",
+ "crypto",
+ "dashmap",
+ "domain",
+ "dotenvy",
+ "error-catalog",
+ "flate2",
+ "futures-util",
+ "proptest",
+ "protocol",
+ "rand 0.10.5",
+ "rbook",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlite-models",
+ "sync-kernel",
+ "telemetry",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toasty",
+ "toasty-core",
+ "tokio",
+ "tokio-tungstenite",
+ "tower",
+ "tower-http 0.7.1",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "servo_arc"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4491,118 +4623,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "shiro-book-container"
-version = "0.0.1"
-dependencies = [
- "blake3",
- "proptest",
- "shiro-domain",
- "shiro-error-catalog",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "shiro-client-engine"
-version = "0.0.1"
-dependencies = [
- "bytes",
- "dashmap",
- "futures-util",
- "proptest",
- "rbook",
- "reqwest",
- "serde",
- "serde_json",
- "shiro-book-container",
- "shiro-crypto",
- "shiro-domain",
- "shiro-error-catalog",
- "shiro-protocol",
- "shiro-sqlite-models",
- "shiro-sync-kernel",
- "shiro-telemetry",
- "tempfile",
- "thiserror 2.0.21",
- "toasty",
- "toasty-core",
- "tokio",
- "tokio-tungstenite",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "shiro-crypto"
-version = "0.0.1"
-dependencies = [
- "argon2",
- "blake3",
- "jsonwebtoken",
- "serde",
- "shiro-domain",
- "shiro-error-catalog",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
-name = "shiro-domain"
-version = "0.0.1"
-dependencies = [
- "jiff 1.1.0",
- "proptest",
- "regex",
- "serde",
- "serde_json",
- "shiro-error-catalog",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
-name = "shiro-error-catalog"
-version = "0.0.1"
-dependencies = [
- "serde",
- "serde_json",
- "specta",
- "uuid",
-]
-
-[[package]]
-name = "shiro-protocol"
-version = "0.0.1"
-dependencies = [
- "proptest",
- "serde",
- "serde_json",
- "shiro-crypto",
- "shiro-domain",
- "shiro-error-catalog",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
 name = "shiro-reader-client"
 version = "0.0.1"
 dependencies = [
  "blake3",
+ "book-container",
  "bytes",
+ "client-engine",
+ "domain",
+ "error-catalog",
  "flate2",
  "fontdb",
  "futures-util",
  "jni 0.21.1",
  "pdfium-render",
+ "protocol",
  "rbook",
  "serde",
  "serde_json",
- "shiro-book-container",
- "shiro-client-engine",
- "shiro-domain",
- "shiro-error-catalog",
- "shiro-protocol",
  "specta",
  "specta-typescript",
  "tauri",
@@ -4620,92 +4658,6 @@ dependencies = [
  "tracing-subscriber",
  "ttf-parser",
  "url",
- "uuid",
-]
-
-[[package]]
-name = "shiro-server"
-version = "0.0.1"
-dependencies = [
- "axum",
- "bytes",
- "dashmap",
- "dotenvy",
- "flate2",
- "futures-util",
- "proptest",
- "rand 0.10.5",
- "rbook",
- "reqwest",
- "serde",
- "serde_json",
- "shiro-book-container",
- "shiro-crypto",
- "shiro-domain",
- "shiro-error-catalog",
- "shiro-protocol",
- "shiro-sqlite-models",
- "shiro-sync-kernel",
- "shiro-telemetry",
- "tempfile",
- "thiserror 2.0.21",
- "toasty",
- "toasty-core",
- "tokio",
- "tokio-tungstenite",
- "tower",
- "tower-http 0.7.1",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "shiro-sqlite-models"
-version = "0.0.1"
-dependencies = [
- "rusqlite",
- "serde",
- "serde_json",
- "shiro-domain",
- "shiro-error-catalog",
- "shiro-protocol",
- "shiro-sync-kernel",
- "tempfile",
- "thiserror 2.0.21",
- "toasty",
- "toasty-core",
- "toasty-sql",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "shiro-sync-kernel"
-version = "0.0.1"
-dependencies = [
- "proptest",
- "shiro-domain",
- "shiro-error-catalog",
- "shiro-protocol",
- "uuid",
-]
-
-[[package]]
-name = "shiro-telemetry"
-version = "0.0.1"
-dependencies = [
- "fjall",
- "serde",
- "serde_json",
- "shiro-crypto",
- "shiro-domain",
- "shiro-error-catalog",
- "shiro-protocol",
- "tempfile",
- "thiserror 2.0.21",
  "uuid",
 ]
 
@@ -4913,6 +4865,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "sqlite-models"
+version = "0.0.1"
+dependencies = [
+ "domain",
+ "error-catalog",
+ "protocol",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sync-kernel",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toasty",
+ "toasty-core",
+ "toasty-sql",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "sqlite-wasm-rs"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5009,6 +4982,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "sync-kernel"
+version = "0.0.1"
+dependencies = [
+ "domain",
+ "error-catalog",
+ "proptest",
+ "protocol",
+ "uuid",
 ]
 
 [[package]]
@@ -5446,6 +5430,22 @@ dependencies = [
  "dunce",
  "embed-resource",
  "toml",
+]
+
+[[package]]
+name = "telemetry"
+version = "0.0.1"
+dependencies = [
+ "crypto",
+ "domain",
+ "error-catalog",
+ "fjall",
+ "protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

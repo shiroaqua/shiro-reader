@@ -11,14 +11,14 @@ use std::{
 };
 
 use dashmap::DashMap;
-use shiro_book_container::{
+use book_container::{
     BOOK_CONTAINER_HEADER_LEN, CasDir, CasLayout, CasRegistryInsert, CommittedCasToken,
     ContainerIoError, ContainerPayloadReader, StagedCasFile, Unfsynced, VerifiedContainerHeader,
     parse_container_header,
 };
-use shiro_domain::{BookType, ContentHash, FileSize};
-use shiro_protocol::CasHeadMetadata;
-use shiro_sync_kernel::CasLookup;
+use domain::{BookType, ContentHash, FileSize};
+use protocol::CasHeadMetadata;
+use sync_kernel::CasLookup;
 
 use crate::ServerError;
 

@@ -13,21 +13,21 @@ use std::{
     sync::Arc,
 };
 
-use shiro_domain::{self as dom, BookId, ChainHash};
-use shiro_protocol::{
+use domain::{self as dom, BookId, ChainHash};
+use protocol::{
     AttrKey, Hlc, NonZeroServerSeq, ServerSeq, SnapshotChunkPayload, Tombstone,
     ValidatedRuntimeConfig,
 };
-use shiro_sqlite_models::{
+use sqlite_models::{
     ConnectionDrainBarrier, DbError, PersistedScalarError, SchemaKind, ShiroSqliteDriver,
     SqliteDriverConfig, apply_tier2_migrations, proj_models as pm, scalars as sc,
     server_proj_meta_models::ProjectionMetaRecord,
 };
-use shiro_sync_kernel::{
+use sync_kernel::{
     AttrHlcMap, DomainSliceSnapshot, Footprint, RichGroupTombstone, StateTransitionEffect,
     TagTombstone, TombstoneSet,
 };
-use shiro_telemetry::{BookCatalogSnapshotRecord, ProjectedWatermark};
+use telemetry::{BookCatalogSnapshotRecord, ProjectedWatermark};
 
 use crate::db::projection_clear::ServerTopologyView;
 
@@ -714,17 +714,17 @@ fn decode_tombstone(r: pm::TombstoneRecord) -> Result<(String, Tombstone), DbErr
 mod tests {
     use std::{collections::BTreeSet, num::NonZeroUsize, sync::Arc, time::Duration};
 
-    use shiro_domain as dom;
-    use shiro_protocol::{
+    use domain as dom;
+    use protocol::{
         AttrKey, CommandEnvelope, Hlc, LibraryCommand, NonZeroDuration, NonZeroServerSeq,
         RawRuntimeConfig, ServerSeq, SnapshotChunkPayload, Tombstone, ValidatedRuntimeConfig,
     };
-    use shiro_sqlite_models::SqliteDriverConfig;
-    use shiro_sync_kernel::{
+    use sqlite_models::SqliteDriverConfig;
+    use sync_kernel::{
         AdjudicationOutcome, AttrHlcMap, DomainSliceSnapshot, RichGroupTombstone,
         StateTransitionEffect, TagTombstone, TombstoneSet, apply_command,
     };
-    use shiro_telemetry::ProjectedWatermark;
+    use telemetry::ProjectedWatermark;
     use tempfile::TempDir;
     use uuid::Uuid;
 

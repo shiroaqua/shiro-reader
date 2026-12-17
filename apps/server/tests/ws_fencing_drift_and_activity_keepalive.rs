@@ -11,13 +11,13 @@ use common::{
     group_id, hlc, query_id, record_id, session_id, sign_user_jwt, test_server_config, ts, user_id,
 };
 use futures_util::{SinkExt, StreamExt};
-use shiro_error_catalog::ErrorCode;
-use shiro_protocol::{
+use error_catalog::ErrorCode;
+use protocol::{
     ClientPlatform, ClientWsFrame, CommandEnvelope, InteractionEventKind, LibraryCommand, LocalSeq,
     MonotonicMillis, PauseEpoch, PushCommandAck, ServerSeq, ServerWsFrame, TelemetryCommonHeader,
     TelemetryPayload, TelemetryRecord, TelemetryStreamKind, TzOffsetMinutes,
 };
-use shiro_server::ws::{WsConnectionIdleTracker, dispatch_client_ws_frame};
+use server::ws::{WsConnectionIdleTracker, dispatch_client_ws_frame};
 use tempfile::TempDir;
 use tokio::time::{Instant, timeout};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -66,7 +66,7 @@ fn group_envelope(n: u128, dev_n: u128, wall_ms: u64, name: &str) -> CommandEnve
 async fn auth_and_subscribe_genesis(
     ws: &mut WsStream,
     jwt: String,
-    srv_id: shiro_domain::ServerId,
+    srv_id: domain::ServerId,
     dev_n: u128,
     model: &str,
     platform: ClientPlatform,

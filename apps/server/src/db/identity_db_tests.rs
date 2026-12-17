@@ -1,10 +1,10 @@
 #[cfg(test)]
 mod tests {
     use std::{num::{NonZeroU32, NonZeroUsize}, sync::Arc, time::Duration};
-    use shiro_crypto::{Argon2Params, hash_password, verify_password};
-    use shiro_domain::{ContentHash, DeviceId, ServerId, SessionId, Timestamp, UserId, UserName};
-    use shiro_protocol::NonZeroDuration;
-    use shiro_sqlite_models::{
+    use crypto::{Argon2Params, hash_password, verify_password};
+    use domain::{ContentHash, DeviceId, ServerId, SessionId, Timestamp, UserId, UserName};
+    use protocol::NonZeroDuration;
+    use sqlite_models::{
         ConnectionDrainBarrier, DrainedSqlitePath, SqliteDriverConfig, run_wal_checkpoint,
     };
     use tempfile::TempDir;

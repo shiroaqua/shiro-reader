@@ -8,7 +8,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use shiro_domain::UserId;
+use domain::UserId;
 use tokio::{
     sync::{mpsc, oneshot},
     time::Instant,

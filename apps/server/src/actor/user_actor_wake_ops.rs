@@ -3,15 +3,15 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use shiro_domain::{BookId, DeviceId, DeviceModel, Timestamp};
-use shiro_error_catalog::ErrorCode;
-use shiro_protocol::{
+use domain::{BookId, DeviceId, DeviceModel, Timestamp};
+use error_catalog::ErrorCode;
+use protocol::{
     BookLatestPosition, ClientPlatform, DeviceBookProgressDto, Hlc, ServerSeq, ServerWsFrame,
     TelemetryRecord, ValidatedRuntimeConfig,
 };
-use shiro_sqlite_models::{DrainedSqlitePath, WalCheckpointReport, run_wal_checkpoint};
-use shiro_sync_kernel::AdjudicationOutcome;
-use shiro_telemetry::{
+use sqlite_models::{DrainedSqlitePath, WalCheckpointReport, run_wal_checkpoint};
+use sync_kernel::AdjudicationOutcome;
+use telemetry::{
     DeviceRegistration, ProjectionWakeReconcilePlan, ServerEventRecord, ServerLsmSnapshot,
     ServerLsmStore, ServerTelemetryIngestBatch,
 };
@@ -100,9 +100,9 @@ async fn replay_single_event(
     max_hlc: &mut Hlc,
 ) -> Result<(), ServerError> {
     let topo = tx.load_projection_topology().await?;
-    let footprint = shiro_sync_kernel::compute_footprint(&ev.envelope.command, &topo);
+    let footprint = sync_kernel::compute_footprint(&ev.envelope.command, &topo);
     let (before, hlcs, tombs) = tx.load_adjudication_slice(&footprint, cfg).await?;
-    match shiro_sync_kernel::apply_command(&before, &hlcs, &tombs, cas_registry, &ev.envelope) {
+    match sync_kernel::apply_command(&before, &hlcs, &tombs, cas_registry, &ev.envelope) {
         AdjudicationOutcome::OrthogonalMerge(eff)
         | AdjudicationOutcome::SemanticReconciliation { effect: Some(eff), .. } => {
             tx.apply_transition_four_phase(&before, &eff, cfg).await?;

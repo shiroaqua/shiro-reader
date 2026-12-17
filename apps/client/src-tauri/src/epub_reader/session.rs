@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use shiro_client_engine::{BookEvictionNotice, BookEvictionReason};
+use client_engine::{BookEvictionNotice, BookEvictionReason};
 use tracing::debug;
 
 use super::{EpubSessionId, MAX_OPEN_SESSIONS, byte_source::BookByteSource, zip_index::ZipIndex};
@@ -248,7 +248,7 @@ mod tests {
 
     #[tokio::test]
     async fn evict_notice_releases_target_sessions_for_book_scoped_reasons() {
-        use shiro_domain::{BookId, NonEmptyVec};
+        use domain::{BookId, NonEmptyVec};
         use uuid::Uuid;
 
         let manager = EpubSessionManager::new();
@@ -316,7 +316,7 @@ mod tests {
 
     #[tokio::test]
     async fn evict_notice_handles_multi_book_and_workspace_switch() {
-        use shiro_domain::{BookId, NonEmptyVec};
+        use domain::{BookId, NonEmptyVec};
         use uuid::Uuid;
 
         let manager = EpubSessionManager::new();

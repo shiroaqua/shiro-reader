@@ -11,11 +11,11 @@ use std::{
 };
 use axum::http::StatusCode;
 use common::default_raw_cfg;
-use shiro_book_container::{CasDir, CasLayout, StagedCasFile};
-use shiro_domain::{BookType, FileSize};
-use shiro_error_catalog::{CatalogMappedError, ErrorCode};
-use shiro_protocol::NonZeroDuration;
-use shiro_server::{
+use book_container::{CasDir, CasLayout, StagedCasFile};
+use domain::{BookType, FileSize};
+use error_catalog::{CatalogMappedError, ErrorCode};
+use protocol::NonZeroDuration;
+use server::{
     PdfSandboxLimits, PdfiumProcessPool, PdfiumSupervisor, ServerError, ServerRuntimeConfig,
 };
 use tempfile::TempDir;
@@ -64,7 +64,7 @@ fn spawn_pool_with_idle(
         max_workers: NonZeroUsize::new(1).unwrap(),
         idle_scale_down: NonZeroDuration::try_new(idle_scale_down).unwrap(),
     };
-    let worker_exe = PathBuf::from(env!("CARGO_BIN_EXE_shiro-server"));
+    let worker_exe = PathBuf::from(env!("CARGO_BIN_EXE_server"));
     let (sup, pool) = PdfiumSupervisor::new(runtime, limits, worker_exe, NonZeroUsize::new(8).unwrap());
     let task = tokio::spawn(sup.run());
     (pool, task)
@@ -76,7 +76,7 @@ fn spawn_pool(timeout_ms: u64, rotation_quota: usize) -> (PdfiumProcessPool, tok
 
 #[cfg(target_os = "linux")]
 fn find_child_worker_pids() -> Vec<u32> {
-    use shiro_server::PDFIUM_WORKER_SUBCOMMAND;
+    use server::PDFIUM_WORKER_SUBCOMMAND;
     let my_pid = std::process::id().to_string();
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir("/proc") else { return out };

@@ -14,7 +14,7 @@ use std::{
 };
 
 use flate2::{Compression, Crc, write::DeflateEncoder};
-use shiro_error_catalog::ErrorEventPayload;
+use error_catalog::ErrorEventPayload;
 use shiro_reader_client_lib::{
     config::PlatformCapabilities,
     dto::{

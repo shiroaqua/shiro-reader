@@ -8,20 +8,20 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use shiro_crypto::{
+use crypto::{
     AccessTokenClaims, Argon2Params, JwtSigningKey, JwtVerifyingKey, hash_password, sign_access_jwt,
 };
-use shiro_domain::{
+use domain::{
     BookId, BookTitle, CommandId, DeviceId, DeviceModel, FileSize, GroupId, GroupName, RecordId,
     ServerId, SessionId, TagId, Timestamp, UserId, UserName,
 };
-use shiro_protocol::{Hlc, NonZeroDuration, PushBatchId, QueryId, RawRuntimeConfig};
-use shiro_server::{
+use protocol::{Hlc, NonZeroDuration, PushBatchId, QueryId, RawRuntimeConfig};
+use server::{
     ActorManagerActor, CasIngestionGate, EpubIngestionLimits, EpubParserPool, IdentityAuthActor,
     PdfSandboxLimits, PdfiumProcessPool, PdfiumSupervisor, ServerAppState, ServerCasStore,
     ServerLoggingConfig, ServerRuntimeConfig, build_router,
 };
-use shiro_sqlite_models::{
+use sqlite_models::{
     ConnectionDrainBarrier, SchemaKind, ShiroSqliteDriver, SqliteDriverConfig,
     apply_tier2_migrations, scalars::{DbTimestamp, DbUserId}, server_identity_models,
 };
@@ -136,7 +136,7 @@ impl TestServerHandle {
         id_handle.ensure_default_user().await.unwrap();
         let cas_store = Arc::new(ServerCasStore::open_and_scan_formal_pool(cfg.cas_root_dir(), cfg.cas_staging_dir(), cfg.cas_covers_dir()).unwrap());
         let epub_pool = EpubParserPool::new(cfg.epub_limits);
-        let (pdf_sup, pdf_pool) = PdfiumSupervisor::new(cfg.runtime.clone(), cfg.pdf_limits, PathBuf::from(env!("CARGO_BIN_EXE_shiro-server")), NonZeroUsize::new(16).unwrap());
+        let (pdf_sup, pdf_pool) = PdfiumSupervisor::new(cfg.runtime.clone(), cfg.pdf_limits, PathBuf::from(env!("CARGO_BIN_EXE_server")), NonZeroUsize::new(16).unwrap());
         let pdf_task = tokio::spawn(pdf_sup.run());
         let gate = Arc::new(CasIngestionGate::new(Arc::clone(&cas_store), epub_pool, pdf_pool.clone()));
         let (mgr_actor, mgr_handle) = ActorManagerActor::new(Arc::clone(&cfg), cas_store.registry_arc());

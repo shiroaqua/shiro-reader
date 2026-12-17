@@ -15,15 +15,15 @@ use common::{
     ts, user_id,
 };
 use flate2::{Compression, write::{DeflateEncoder, ZlibEncoder}};
-use shiro_book_container::{
+use book_container::{
     BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, StagedCasFile, compute_header_bound_hash,
 };
-use shiro_crypto::{AccessTokenClaims, sign_access_jwt};
-use shiro_domain::{BookType, ContentHash, FileSize};
-use shiro_error_catalog::{CatalogMappedError, ErrorCode};
-use shiro_protocol::{CasUploadResponseDto, HttpErrorResponseDto};
-use shiro_server::{BoundedSink, EpubIngestionLimits, EpubParserPool, ServerError};
-use shiro_sync_kernel::CasLookup;
+use crypto::{AccessTokenClaims, sign_access_jwt};
+use domain::{BookType, ContentHash, FileSize};
+use error_catalog::{CatalogMappedError, ErrorCode};
+use protocol::{CasUploadResponseDto, HttpErrorResponseDto};
+use server::{BoundedSink, EpubIngestionLimits, EpubParserPool, ServerError};
+use sync_kernel::CasLookup;
 use tempfile::TempDir;
 
 fn crc32_ieee(data: &[u8]) -> u32 {

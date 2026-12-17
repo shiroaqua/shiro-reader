@@ -5,8 +5,8 @@ mod support;
 use std::{collections::BTreeMap, fs, io::Cursor, sync::Arc};
 
 use futures_util::future::join_all;
-use shiro_domain::{BookId, BookType, CommandId, ContentHash, FileSize};
-use shiro_error_catalog::{AppLocale, ErrorCode};
+use domain::{BookId, BookType, CommandId, ContentHash, FileSize};
+use error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{
     config::PlatformCapabilities,
     dto::StartupPhase,

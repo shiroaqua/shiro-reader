@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use shiro_client_engine::LocalCasStore;
-use shiro_domain::{ContentHash, FileSize};
-use shiro_error_catalog::{CatalogMappedError, ErrorCode};
+use client_engine::LocalCasStore;
+use domain::{ContentHash, FileSize};
+use error_catalog::{CatalogMappedError, ErrorCode};
 
 /// Immutable random-access byte source backed by bounded `[42..42+size)` CAS container reads.
 #[derive(Clone)]

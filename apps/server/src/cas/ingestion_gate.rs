@@ -18,9 +18,9 @@
 
 use std::{io, sync::Arc};
 
-use shiro_book_container::{StagedCasFile, Unfsynced, VerifiedContainerHeader};
-use shiro_domain::{BookType, ContentHash, PageCount};
-use shiro_protocol::CasUploadResponseDto;
+use book_container::{StagedCasFile, Unfsynced, VerifiedContainerHeader};
+use domain::{BookType, ContentHash, PageCount};
+use protocol::CasUploadResponseDto;
 
 use crate::{
     ServerError,
@@ -186,9 +186,9 @@ mod tests {
     use std::future::Future;
     use std::sync::Arc;
 
-    use shiro_book_container::{StagedCasFile, Unfsynced, VerifiedContainerHeader};
-    use shiro_domain::{ContentHash, PageCount};
-    use shiro_protocol::CasUploadResponseDto;
+    use book_container::{StagedCasFile, Unfsynced, VerifiedContainerHeader};
+    use domain::{ContentHash, PageCount};
+    use protocol::CasUploadResponseDto;
 
     use crate::{
         ServerError,

@@ -12,10 +12,10 @@ use common::{
     ts, user_id,
 };
 use futures_util::{SinkExt, StreamExt};
-use shiro_crypto::{AccessTokenClaims, sign_access_jwt};
-use shiro_domain::{BookProgression, ChainHash, NavigationLocator, PdfDestination};
-use shiro_error_catalog::ErrorCode;
-use shiro_protocol::{
+use crypto::{AccessTokenClaims, sign_access_jwt};
+use domain::{BookProgression, ChainHash, NavigationLocator, PdfDestination};
+use error_catalog::ErrorCode;
+use protocol::{
     BookLatestPosition, ClientPlatform, ClientWsFrame, CommandEnvelope, InteractionEventKind,
     LibraryCommand, LocalSeq, LocationFixTrigger, MonotonicMillis, PageTurnDirection,
     PushCommandAck, ReaderRenderMode, ServerSeq, ServerWsFrame, TelemetryCommonHeader,
@@ -48,7 +48,7 @@ async fn recv_frame(ws: &mut WsStream) -> Option<ServerWsFrame> {
 async fn auth_and_subscribe(
     ws: &mut WsStream,
     jwt: String,
-    srv_id: shiro_domain::ServerId,
+    srv_id: domain::ServerId,
     dev_n: u128,
     model: &str,
     platform: ClientPlatform,

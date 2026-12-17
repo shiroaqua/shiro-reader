@@ -6,13 +6,13 @@ use std::{
     time::Duration,
 };
 
-use shiro_crypto::{compute_chain_step_bytes, compute_genesis_chain_hash};
-use shiro_domain::{BookId, ChainHash, CommandId, DeviceId, ServerId, SessionId, Timestamp, UserId};
-use shiro_error_catalog::ErrorCode;
-use shiro_protocol as proto;
-use shiro_sqlite_models::ConnectionDrainBarrier;
-use shiro_sync_kernel as sk;
-use shiro_telemetry as tel;
+use crypto::{compute_chain_step_bytes, compute_genesis_chain_hash};
+use domain::{BookId, ChainHash, CommandId, DeviceId, ServerId, SessionId, Timestamp, UserId};
+use error_catalog::ErrorCode;
+use protocol as proto;
+use sqlite_models::ConnectionDrainBarrier;
+use sync_kernel as sk;
+use telemetry as tel;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 

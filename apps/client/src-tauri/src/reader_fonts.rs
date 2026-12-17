@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use shiro_error_catalog::ErrorCode;
+use error_catalog::ErrorCode;
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncRead, AsyncReadExt};
 #[cfg(not(target_os = "android"))]

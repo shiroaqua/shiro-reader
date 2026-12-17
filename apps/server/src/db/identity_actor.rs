@@ -3,10 +3,10 @@
 use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 
 use rand::distr::{Alphanumeric, SampleString};
-use shiro_crypto::AccessTokenClaims;
-use shiro_domain::{ChainHash, CommandId, ContentHash, DeviceId, ServerId, SessionId, Timestamp, UserId, UserName};
-use shiro_protocol::{AuthTokenPairDto, LoginRequestDto, LogoutRequestDto, NonZeroDuration, RefreshTokenRequestDto};
-use shiro_sqlite_models::{DrainedSqlitePath, WalCheckpointReport, run_wal_checkpoint};
+use crypto::AccessTokenClaims;
+use domain::{ChainHash, CommandId, ContentHash, DeviceId, ServerId, SessionId, Timestamp, UserId, UserName};
+use protocol::{AuthTokenPairDto, LoginRequestDto, LogoutRequestDto, NonZeroDuration, RefreshTokenRequestDto};
+use sqlite_models::{DrainedSqlitePath, WalCheckpointReport, run_wal_checkpoint};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -64,7 +64,7 @@ fn add_ttl(now: Timestamp, ttl: NonZeroDuration) -> Result<Timestamp, ServerErro
 }
 
 fn derive_refresh_hash(raw_token: &str) -> ContentHash {
-    let digest = shiro_crypto::compute_chain_step_bytes(
+    let digest = crypto::compute_chain_step_bytes(
         ChainHash::from_bytes(REFRESH_HASH_DOMAIN_SEED),
         0u64.to_be_bytes(),
         CommandId::from_uuid(Uuid::from_u128(1)),
@@ -97,7 +97,7 @@ fn issue_tokens(
     let refresh_token = generate_refresh_token();
     let refresh_hash = derive_refresh_hash(&refresh_token);
     let claims = AccessTokenClaims { server_id, user_id, device_id, session_id, issued_at: now, expires_at: access_expires_at };
-    let access_token = shiro_crypto::sign_access_jwt(&claims, &config.jwt_signing_key)?;
+    let access_token = crypto::sign_access_jwt(&claims, &config.jwt_signing_key)?;
     Ok((
         refresh_hash,
         AuthTokenPairDto { server_id, user_id, session_id, access_token, access_expires_at, refresh_token, refresh_expires_at },
@@ -180,7 +180,7 @@ impl IdentityAuthActor {
         let argon2 = self.config.argon2;
         let password_to_hash = plain_password.clone();
         let password_hash = tokio::task::spawn_blocking(move || {
-            shiro_crypto::hash_password(&password_to_hash, &argon2)
+            crypto::hash_password(&password_to_hash, &argon2)
         })
         .await
         .map_err(|err| internal_io("argon2_hash", err.to_string()))??;
@@ -225,7 +225,7 @@ impl IdentityAuthActor {
         };
         let Some(user) = user else { return Err(unauthorized("invalid credentials")); };
         let (password, stored_hash) = (req.password, user.password_hash);
-        let verify_res = tokio::task::spawn_blocking(move || shiro_crypto::verify_password(&password, &stored_hash))
+        let verify_res = tokio::task::spawn_blocking(move || crypto::verify_password(&password, &stored_hash))
             .await
             .map_err(|err| internal_io("argon2_verify", err.to_string()))?;
         if let Err(err) = verify_res {

@@ -1,0 +1,23 @@
+[package]
+name = "telemetry"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Client and server fjall LSM keyspace storage engines for telemetry streams and authoritative event logs"
+
+[dependencies]
+fjall.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+crypto.workspace = true
+domain.workspace = true
+error-catalog.workspace = true
+protocol.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

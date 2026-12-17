@@ -4,9 +4,9 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use shiro_client_engine::BookEvictionNotice;
-use shiro_domain::{BookId, BookType};
-use shiro_error_catalog::{CommandErrorPayload, ErrorCode};
+use client_engine::BookEvictionNotice;
+use domain::{BookId, BookType};
+use error_catalog::{CommandErrorPayload, ErrorCode};
 use tauri::AppHandle;
 #[cfg(desktop)]
 use tauri::{Manager, PhysicalPosition, Position, WebviewUrl, WebviewWindowBuilder};
@@ -2921,8 +2921,8 @@ mod tests {
     #[test]
     fn open_book_with_resume_and_tail_snapshots_preserve_open_positions() {
         let mut core = CoordinatorCore::new(true);
-        let book_a = shiro_domain::BookId::from_uuid(uuid::Uuid::new_v4());
-        let book_b = shiro_domain::BookId::from_uuid(uuid::Uuid::new_v4());
+        let book_a = domain::BookId::from_uuid(uuid::Uuid::new_v4());
+        let book_b = domain::BookId::from_uuid(uuid::Uuid::new_v4());
         let resumed_locator = NavigationLocatorDto::Epub {
             spine_index: Some(3),
             href: "ch3.xhtml".to_owned(),

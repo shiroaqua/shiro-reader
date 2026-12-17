@@ -3,14 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use shiro_domain as dom;
-use shiro_protocol::{Hlc, ServerSeq, ValidatedRuntimeConfig};
-use shiro_sqlite_models::{
+use domain as dom;
+use protocol::{Hlc, ServerSeq, ValidatedRuntimeConfig};
+use sqlite_models::{
     DbError, PersistedScalarError, proj_models as pm, scalars as sc,
     server_proj_meta_models::ProjectionMetaRecord,
 };
-use shiro_sync_kernel::FootprintTopologyLookup;
-use shiro_telemetry::BookCatalogSnapshotRecord;
+use sync_kernel::FootprintTopologyLookup;
+use telemetry::BookCatalogSnapshotRecord;
 use toasty::stmt::in_list;
 
 const PROJECTION_META_SINGLETON_ID: u32 = 1;

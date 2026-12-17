@@ -3,12 +3,12 @@
 
 use std::collections::VecDeque;
 
-use shiro_domain::{BookId, ChainHash, CommandId, DeviceId, DeviceModel, SessionId, Timestamp};
-use shiro_protocol::{
+use domain::{BookId, ChainHash, CommandId, DeviceId, DeviceModel, SessionId, Timestamp};
+use protocol::{
     BookLatestPosition, ClientPlatform, CommandEnvelope, DeviceBookProgressDto, PauseEpoch,
     PushBatchId, PushCommandAck, QueryId, ServerSeq, ServerWsFrame, TelemetryRecord,
 };
-use shiro_sqlite_models::WalCheckpointReport;
+use sqlite_models::WalCheckpointReport;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::ServerError;

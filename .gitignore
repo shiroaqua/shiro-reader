@@ -174,5 +174,5 @@ apps/client/src-tauri/gen/android/app/src/main/assets/native/
 # Docment
 # =========================
 *.md
-*.epub
+*.typ
 docs/

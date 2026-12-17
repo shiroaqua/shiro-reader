@@ -10,8 +10,8 @@ use axum::{
     Router,
     routing::{get, head, post},
 };
-use shiro_domain::ServerId;
-use shiro_protocol::{
+use domain::ServerId;
+use protocol::{
     ROUTE_AUTH_LOGIN, ROUTE_AUTH_LOGOUT, ROUTE_AUTH_REFRESH, ROUTE_CAS_BLOB, ROUTE_CAS_COVER,
     ROUTE_SYNC_WS, ROUTE_SYSTEM_INFO,
 };
@@ -35,7 +35,7 @@ pub struct ServerAppState {
 }
 
 /// Builds the Axum HTTP router covering instance discovery, Identity Auth, and CAS blob/cover
-/// endpoints using shared `shiro_protocol` route constants.
+/// endpoints using shared `protocol` route constants.
 pub fn build_http_routes() -> Router<ServerAppState> {
     Router::new()
         .route(ROUTE_SYSTEM_INFO, get(auth_routes::handle_system_info))

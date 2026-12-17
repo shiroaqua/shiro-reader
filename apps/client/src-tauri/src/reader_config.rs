@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use shiro_error_catalog::{CatalogMappedError, ErrorCode};
+use error_catalog::{CatalogMappedError, ErrorCode};
 use tempfile::NamedTempFile;
 use thiserror::Error;
 use tracing::warn;

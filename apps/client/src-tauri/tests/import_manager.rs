@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use shiro_error_catalog::{AppLocale, ErrorCode};
+use error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{
     config::{AppTheme, ConfigStore, PlatformCapabilities},
     dto::{

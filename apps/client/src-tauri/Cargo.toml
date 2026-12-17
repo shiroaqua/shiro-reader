@@ -21,11 +21,11 @@ pdfium-render.workspace = true
 rbook.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-shiro-book-container.workspace = true
-shiro-client-engine.workspace = true
-shiro-domain.workspace = true
-shiro-error-catalog = { workspace = true, features = ["specta"] }
-shiro-protocol.workspace = true
+book-container.workspace = true
+client-engine.workspace = true
+domain.workspace = true
+error-catalog = { workspace = true, features = ["specta"] }
+protocol.workspace = true
 specta.workspace = true
 specta-typescript.workspace = true
 tauri = { workspace = true, features = ["specta"] }

@@ -10,8 +10,8 @@ use std::{
 };
 
 use pdfium_render::prelude::Pdfium;
-use shiro_book_container::{CasDir, CasLayout, StagedCasFile};
-use shiro_domain::{
+use book_container::{CasDir, CasLayout, StagedCasFile};
+use domain::{
     BookPublishedDate, BookType, FileSize, NavigationLocator, PageCount, PdfDestination,
 };
 use shiro_reader_client_lib::pdfium::PdfiumHandle;

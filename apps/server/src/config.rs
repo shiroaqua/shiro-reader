@@ -10,10 +10,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use shiro_crypto::{Argon2Params, JwtSigningKey, JwtVerifyingKey};
-use shiro_domain::UserId;
-use shiro_protocol::{NonZeroDuration, RawRuntimeConfig, ValidatedRuntimeConfig};
-use shiro_sqlite_models::{MAX_COLS_PER_MODEL, SqliteDriverConfig};
+use crypto::{Argon2Params, JwtSigningKey, JwtVerifyingKey};
+use domain::UserId;
+use protocol::{NonZeroDuration, RawRuntimeConfig, ValidatedRuntimeConfig};
+use sqlite_models::{MAX_COLS_PER_MODEL, SqliteDriverConfig};
 
 use crate::ServerError;
 

@@ -9,7 +9,7 @@ use std::{
     process::ExitCode,
 };
 
-use shiro_server::{
+use server::{
     PDFIUM_WORKER_SUBCOMMAND, ServerError, ServerRuntimeConfig, load_server_config,
     run_pdfium_worker_process, run_server,
 };

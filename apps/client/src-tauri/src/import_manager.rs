@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use shiro_error_catalog::{
+use error_catalog::{
     AppLocale, CommandErrorPayload, ErrorCode, ErrorEventPayload, PairedClientError,
 };
 use tokio::{

@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, RwLock};
 
-use shiro_error_catalog::{
+use error_catalog::{
     AppLocale, BoundedErrorBuffer, CommandErrorPayload, ErrorCode, ErrorEventPayload,
     PairedClientError,
 };

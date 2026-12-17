@@ -28,7 +28,7 @@ use std::{
     sync::Arc,
 };
 
-use shiro_error_catalog::{AppLocale, ErrorCode, ErrorEventPayload};
+use error_catalog::{AppLocale, ErrorCode, ErrorEventPayload};
 use tauri::{AppHandle, Manager, RunEvent};
 use tauri_plugin_dialog::FilePath;
 use tauri_specta::Event as _;
@@ -491,7 +491,7 @@ mod tests {
         sync::Arc,
     };
 
-    use shiro_error_catalog::AppLocale;
+    use error_catalog::AppLocale;
 
     use tauri::http::Method;
 

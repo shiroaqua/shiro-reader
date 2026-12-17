@@ -6,18 +6,18 @@ use std::{
     time::Duration,
 };
 
-use shiro_client_engine::db::{
+use client_engine::db::{
     BookTagBindingView, BookshelfCardView, ClientReadPool, GroupTreeNodeView, TagTreeNodeView,
     query_book_bookmarks, query_book_detail, query_book_spans, query_book_tag_index,
     query_bookshelf_cards, query_group_tree, query_tag_tree,
 };
-use shiro_client_engine::{
+use client_engine::{
     BookEvictionHandler as EngineBookEvictionHandler, BookEvictionNotice, BookEvictionReceiver,
     LibrarySchedulerHandle as EngineLibrarySchedulerHandle, RegionFrame, RegionKind,
     RegionSubscriptionId,
 };
-use shiro_domain::{BookId, GroupId};
-use shiro_protocol::ValidatedRuntimeConfig;
+use domain::{BookId, GroupId};
+use protocol::ValidatedRuntimeConfig;
 use tokio::{
     sync::{mpsc, oneshot},
     time::Instant,
@@ -51,7 +51,7 @@ const BOOK_EVICTION_CHANNEL_CAPACITY_NZ: NonZeroUsize =
         None => NonZeroUsize::MIN,
     };
 
-/// Zero-hydration `L5: shiro-client-engine` read pool and bounded invalidation/eviction handles
+/// Zero-hydration `L5: client-engine` read pool and bounded invalidation/eviction handles
 /// attached to [`LibrarySchedulerActor`].
 pub struct AttachedEnginePool {
     pub read_pool: ClientReadPool,
@@ -326,7 +326,7 @@ impl LibrarySchedulerHandle {
         }
     }
 
-    /// Attaches an `L5: shiro-client-engine` [`ClientReadPool`] with its validated runtime config,
+    /// Attaches an `L5: client-engine` [`ClientReadPool`] with its validated runtime config,
     /// bounded dirty-region stream, and eviction channel, immediately replaying initial snapshots
     /// for all active subscriptions.
     pub async fn attach_engine_pool(&self, pool: AttachedEnginePool) {
@@ -341,7 +341,7 @@ impl LibrarySchedulerHandle {
         }
     }
 
-    /// Detaches the `L5: shiro-client-engine` read pool and clears cached region state while
+    /// Detaches the `L5: client-engine` read pool and clears cached region state while
     /// preserving window sessions and subscriptions for subsequent reattachment.
     pub async fn detach_engine_pool(&self) {
         let (ack_tx, ack_rx) = oneshot::channel();
@@ -468,7 +468,7 @@ impl LibrarySchedulerHandle {
         }
     }
 
-    /// Bridges an `L5: shiro-client-engine` reactive scheduler so remote sync invalidations
+    /// Bridges an `L5: client-engine` reactive scheduler so remote sync invalidations
     /// (`ServerDelta`, `PrefixCheckpoint`, `ScopedRebase`, `Clock-Heal`, `CAS` eviction)
     /// automatically mark matching subscribed UI regions dirty.
     pub(crate) async fn bind_engine_scheduler(
@@ -2029,8 +2029,8 @@ async fn recv_dirty_regions(attached_engine: &mut Option<EnginePoolState>) -> Ve
 
 #[cfg(test)]
 mod tests {
-    use shiro_client_engine::BookEvictionReason;
-    use shiro_domain::NonEmptyVec;
+    use client_engine::BookEvictionReason;
+    use domain::NonEmptyVec;
 
     use super::*;
 
@@ -2131,16 +2131,16 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use std::io::Cursor;
 
-        use shiro_client_engine::{
+        use client_engine::{
             LibrarySchedulerActor as EngineSchedulerActor, LocalCasStore, SqliteDriverConfig,
             WorkspaceHandle,
             dag::{LocalWriteClockInput, submit_local_command},
             default_client_runtime_config,
         };
-        use shiro_domain::{
+        use domain::{
             BookTitle, BookType, CommandId, DeviceId, FileSize, GroupName, PageCount, Timestamp,
         };
-        use shiro_protocol::{LibraryCommand, NonZeroDuration};
+        use protocol::{LibraryCommand, NonZeroDuration};
 
         let tmp = tempfile::tempdir()?;
         let driver_cfg = SqliteDriverConfig {

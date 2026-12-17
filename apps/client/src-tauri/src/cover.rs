@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use bytes::Bytes;
-use shiro_domain::BookId;
-use shiro_error_catalog::ErrorCode;
+use domain::BookId;
+use error_catalog::ErrorCode;
 use tauri::http::Response;
 use tokio::io::AsyncReadExt;
 use tracing::warn;

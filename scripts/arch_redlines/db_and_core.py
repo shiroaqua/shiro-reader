@@ -62,35 +62,35 @@ _FORBIDDEN_CORE_DEPS: frozenset[str] = frozenset({
     "axum", "tauri", "async-trait", "reqwest", "anyhow",
 })
 _LAYER_FORBIDDEN_EDGES: tuple[tuple[str, frozenset[str]], ...] = (
-    ("apps/client/src-tauri/Cargo.toml", frozenset({"shiro-sqlite-models", "shiro-telemetry"})),
-    ("apps/server/Cargo.toml", frozenset({"shiro-client-engine", "fjall"})),
+    ("apps/client/src-tauri/Cargo.toml", frozenset({"sqlite-models", "telemetry"})),
+    ("apps/server/Cargo.toml", frozenset({"client-engine", "fjall"})),
 )
 
 _DOMAIN_FORBIDDEN: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\bHlc\b"), "shiro-domain forbids Hlc"),
-    (re.compile(r"\bServerSeq\b"), "shiro-domain forbids ServerSeq"),
-    (re.compile(r"\bLocalSeq\b"), "shiro-domain forbids LocalSeq"),
-    (re.compile(r"\bCommandEnvelope\b"), "shiro-domain forbids CommandEnvelope"),
-    (re.compile(r"\basync\b"), "shiro-domain forbids async"),
-    (re.compile(r"\.await\b"), "shiro-domain forbids .await"),
-    (re.compile(r"\bSystemTime\s*::\s*now\b"), "shiro-domain forbids SystemTime::now"),
-    (re.compile(r"\bInstant\s*::\s*now\b"), "shiro-domain forbids Instant::now"),
-    (re.compile(r"\bstd\s*::\s*fs\b"), "shiro-domain forbids std::fs"),
-    (re.compile(r"\btoasty\s*::"), "shiro-domain forbids toasty::"),
-    (re.compile(r"\bUuid\s*::\s*now_v7\b"), "shiro-domain forbids Uuid::now_v7"),
+    (re.compile(r"\bHlc\b"), "domain forbids Hlc"),
+    (re.compile(r"\bServerSeq\b"), "domain forbids ServerSeq"),
+    (re.compile(r"\bLocalSeq\b"), "domain forbids LocalSeq"),
+    (re.compile(r"\bCommandEnvelope\b"), "domain forbids CommandEnvelope"),
+    (re.compile(r"\basync\b"), "domain forbids async"),
+    (re.compile(r"\.await\b"), "domain forbids .await"),
+    (re.compile(r"\bSystemTime\s*::\s*now\b"), "domain forbids SystemTime::now"),
+    (re.compile(r"\bInstant\s*::\s*now\b"), "domain forbids Instant::now"),
+    (re.compile(r"\bstd\s*::\s*fs\b"), "domain forbids std::fs"),
+    (re.compile(r"\btoasty\s*::"), "domain forbids toasty::"),
+    (re.compile(r"\bUuid\s*::\s*now_v7\b"), "domain forbids Uuid::now_v7"),
 )
 
 _KERNEL_FORBIDDEN: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\basync\b"), "shiro-sync-kernel forbids async"),
-    (re.compile(r"\.await\b"), "shiro-sync-kernel forbids .await"),
-    (re.compile(r"\bSystemTime\s*::\s*now\b"), "shiro-sync-kernel forbids SystemTime::now"),
-    (re.compile(r"\bInstant\s*::\s*now\b"), "shiro-sync-kernel forbids Instant::now"),
-    (re.compile(r"\bstd\s*::\s*fs\b"), "shiro-sync-kernel forbids std::fs"),
-    (re.compile(r"\btoasty\s*::"), "shiro-sync-kernel forbids toasty::"),
-    (re.compile(r"\bdyn\s+(?:[A-Za-z_]\w*\s*::\s*)*CasLookup\b"), "shiro-sync-kernel forbids dyn CasLookup"),
+    (re.compile(r"\basync\b"), "sync-kernel forbids async"),
+    (re.compile(r"\.await\b"), "sync-kernel forbids .await"),
+    (re.compile(r"\bSystemTime\s*::\s*now\b"), "sync-kernel forbids SystemTime::now"),
+    (re.compile(r"\bInstant\s*::\s*now\b"), "sync-kernel forbids Instant::now"),
+    (re.compile(r"\bstd\s*::\s*fs\b"), "sync-kernel forbids std::fs"),
+    (re.compile(r"\btoasty\s*::"), "sync-kernel forbids toasty::"),
+    (re.compile(r"\bdyn\s+(?:[A-Za-z_]\w*\s*::\s*)*CasLookup\b"), "sync-kernel forbids dyn CasLookup"),
     (
         re.compile(r"\bdyn\s+(?:[A-Za-z_]\w*\s*::\s*)*FootprintTopologyLookup\b"),
-        "shiro-sync-kernel forbids dyn FootprintTopologyLookup",
+        "sync-kernel forbids dyn FootprintTopologyLookup",
     ),
 )
 
@@ -269,7 +269,7 @@ def _check_rule1_sql(root: Path, violations: list[Violation]) -> None:
             else:
                 i += 1
 
-    sql_root = root / "crates/shiro-sqlite-models/sql"
+    sql_root = root / "crates/sqlite-models/sql"
     for path in _walk_dir(sql_root, SKIP_DIRS):
         if path.suffix.lower() != ".sql":
             continue
@@ -320,7 +320,7 @@ def _check_rule4_table_macros(root: Path, violations: list[Violation]) -> None:
             if _TABLE_PREFIX_RE.search(line):
                 violations.append(Violation("R4-TABLE-PREFIX", rel, line_no, "Forbidden table_name_prefix dual-pool pattern"))
 
-    for path in iter_prod_rs_files(root, ("crates/shiro-sqlite-models/src",)):
+    for path in iter_prod_rs_files(root, ("crates/sqlite-models/src",)):
         rel = _rel(root, path)
         cleaned = "\n".join(line for _, line in strip_rust_tests_and_comments(_read_text(path)))
         seen: set[tuple[int, str]] = set()
@@ -353,7 +353,7 @@ def _check_rule4_table_macros(root: Path, violations: list[Violation]) -> None:
 
 
 def _check_rule5_restrict_and_archived(root: Path, violations: list[Violation]) -> None:
-    for path in iter_prod_rs_files(root, ("crates/shiro-sqlite-models/src",)):
+    for path in iter_prod_rs_files(root, ("crates/sqlite-models/src",)):
         rel = _rel(root, path)
         cleaned = "\n".join(line for _, line in strip_rust_tests_and_comments(_read_text(path)))
         n = len(cleaned)
@@ -406,7 +406,7 @@ def _check_rule5_restrict_and_archived(root: Path, violations: list[Violation]) 
 
 
 def _check_rule6_core_and_edges(root: Path, violations: list[Violation]) -> None:
-    for rel_toml in ("crates/shiro-domain/Cargo.toml", "crates/shiro-sync-kernel/Cargo.toml"):
+    for rel_toml in ("crates/domain/Cargo.toml", "crates/sync-kernel/Cargo.toml"):
         path = root / rel_toml
         if path.is_file():
             deps, _ = _parse_cargo_toml(strip_toml_comments(_read_text(path)))
@@ -415,8 +415,8 @@ def _check_rule6_core_and_edges(root: Path, violations: list[Violation]) -> None
                     violations.append(Violation("R6-CORE-DEP", rel_toml, line_no, f"Forbidden dependency in pure core crate: {crate}"))
 
     for subdir, rule_id, patterns in (
-        ("crates/shiro-domain/src", "R6-DOMAIN-PURITY", _DOMAIN_FORBIDDEN),
-        ("crates/shiro-sync-kernel/src", "R6-KERNEL-PURITY", _KERNEL_FORBIDDEN),
+        ("crates/domain/src", "R6-DOMAIN-PURITY", _DOMAIN_FORBIDDEN),
+        ("crates/sync-kernel/src", "R6-KERNEL-PURITY", _KERNEL_FORBIDDEN),
     ):
         for path in iter_prod_rs_files(root, (subdir,)):
             rel = _rel(root, path)

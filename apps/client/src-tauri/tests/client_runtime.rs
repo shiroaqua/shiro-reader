@@ -4,8 +4,8 @@ mod support;
 
 use std::{fs, io::Cursor, sync::Arc};
 
-use shiro_domain::{BookId, BookmarkId, CommandId, ContentHash, GroupId, SpanId, TagId};
-use shiro_error_catalog::{AppLocale, ErrorCode};
+use domain::{BookId, BookmarkId, CommandId, ContentHash, GroupId, SpanId, TagId};
+use error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{
     config::{AppTheme, ConfigStore},
     dto::{

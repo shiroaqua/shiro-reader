@@ -1,7 +1,7 @@
 use std::{io, path::PathBuf};
 
-use shiro_domain::{BookId, BookmarkId, CommandId, GroupId, SpanId, TagId};
-use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorCode};
+use domain::{BookId, BookmarkId, CommandId, GroupId, SpanId, TagId};
+use error_catalog::{AppLocale, CommandErrorPayload, ErrorCode};
 #[cfg(target_os = "android")]
 use tauri::Manager;
 use tauri::{AppHandle, State};
@@ -2017,8 +2017,8 @@ mod tests {
             sync::{Arc, Mutex},
         };
 
-        use shiro_domain::{BookId, CommandId, GroupId};
-        use shiro_error_catalog::{AppLocale, CommandErrorPayload, ErrorCode};
+        use domain::{BookId, CommandId, GroupId};
+        use error_catalog::{AppLocale, CommandErrorPayload, ErrorCode};
         use uuid::Uuid;
 
         use crate::{

@@ -15,21 +15,21 @@ python3 -m unittest discover -s scripts/tests
 echo "[gate 3/8] Verifying 11-member topology, L5/L6 boundaries, and client manifest..."
 for m in \
   crates/error-catalog \
-  crates/shiro-domain \
-  crates/shiro-crypto \
-  crates/shiro-book-container \
-  crates/shiro-protocol \
-  crates/shiro-sync-kernel \
-  crates/shiro-sqlite-models \
-  crates/shiro-telemetry \
-  crates/shiro-client-engine \
+  crates/domain \
+  crates/crypto \
+  crates/book-container \
+  crates/protocol \
+  crates/sync-kernel \
+  crates/sqlite-models \
+  crates/telemetry \
+  crates/client-engine \
   apps/server \
   apps/client/src-tauri; do
   test -f "$m/Cargo.toml"
 done
 python3 - <<'PY'
 import pathlib, re, tomllib
-code = pathlib.Path("crates/shiro-client-engine/src/lib.rs").read_text(encoding="utf-8")
+code = pathlib.Path("crates/client-engine/src/lib.rs").read_text(encoding="utf-8")
 while True:
     nxt = re.sub(r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/", " ", code)
     if nxt == code:
@@ -53,15 +53,15 @@ def expand(tree, prefix=()):
         else: buf.append(ch)
     if "".join(buf).strip(): parts.append("".join(buf).strip())
     return [p for part in parts for p in expand(part, cur)]
-assert not re.search(r"\buse\s+(?:::)?(?:shiro_sqlite_models|shiro_telemetry)\s+as\b", code), "aliased L4 import forbidden"
+assert not re.search(r"\buse\s+(?:::)?(?:sqlite_models|telemetry)\s+as\b", code), "aliased L4 import forbidden"
 by_root = {}
 for m in re.finditer(r"\bpub\s+use\s+([^;]+);", code, re.S):
     for path in expand(m.group(1)):
         by_root.setdefault(path[0], set()).add("::".join(path[1:]))
 for bad_root in ("toasty", "toasty_core", "rusqlite", "fjall"):
     assert bad_root not in by_root, f"forbidden pub use root: {bad_root}"
-assert by_root.get("shiro_sqlite_models") == {"ConnectionDrainBarrier", "DbError", "DrainedSqlitePath", "SqliteDriverConfig", "WalCheckpointReport", "run_wal_checkpoint"}, f"shiro_sqlite_models re-export mismatch: {by_root.get('shiro_sqlite_models')!r}"
-assert by_root.get("shiro_telemetry") == {"ClientLsmStore", "TelemetryStoreError"}, f"shiro_telemetry re-export mismatch: {by_root.get('shiro_telemetry')!r}"
+assert by_root.get("sqlite_models") == {"ConnectionDrainBarrier", "DbError", "DrainedSqlitePath", "SqliteDriverConfig", "WalCheckpointReport", "run_wal_checkpoint"}, f"sqlite_models re-export mismatch: {by_root.get('sqlite_models')!r}"
+assert by_root.get("telemetry") == {"ClientLsmStore", "TelemetryStoreError"}, f"telemetry re-export mismatch: {by_root.get('telemetry')!r}"
 bad_db = sorted({t for t in re.findall(r"\bDb[A-Z][A-Za-z0-9_]*\b", code) if t != "DbError"})
 assert not bad_db, f"forbidden Db* symbols in lib.rs: {bad_db}"
 banned = re.findall(r"\b(?:base|work|proj|client_meta|server_proj_meta|server_identity)_models\b|\b(?:ShiroSqliteDriver|ShiroSqliteConnection|ServerLsmStore|ServerLsmSnapshot|MAX_COLS_PER_MODEL|SyncWriteTx|BaseWriteView|begin_sync_write_tx|toasty)\b", code)
@@ -69,7 +69,7 @@ assert not banned, f"forbidden ORM/internal symbols in lib.rs: {sorted(set(banne
 
 client_manifest = tomllib.loads(pathlib.Path("apps/client/src-tauri/Cargo.toml").read_text(encoding="utf-8"))
 assert client_manifest.get("lints", {}).get("workspace") is True, "apps/client/src-tauri/Cargo.toml must inherit [lints] workspace = true"
-forbidden_client_deps = {"anyhow", "shiro-sqlite-models", "shiro-telemetry"}
+forbidden_client_deps = {"anyhow", "sqlite-models", "telemetry"}
 dep_tables = [
     client_manifest.get("dependencies", {}),
     client_manifest.get("dev-dependencies", {}),
@@ -85,11 +85,11 @@ for target_cfg in client_manifest.get("target", {}).values():
 found_forbidden = sorted({dep for tbl in dep_tables if isinstance(tbl, dict) for dep in tbl if dep in forbidden_client_deps})
 assert not found_forbidden, f"forbidden dependencies in apps/client/src-tauri/Cargo.toml: {found_forbidden}"
 PY
-! grep -n 'pub fn new' crates/shiro-client-engine/src/db/views.rs
-grep -n 'pub(crate) struct SyncWriteTx' crates/shiro-client-engine/src/db/write_db.rs >/dev/null
-grep -n 'pub(crate) async fn begin_sync_write_tx' crates/shiro-client-engine/src/db/write_db.rs >/dev/null
-! grep -nE 'shiro-client-engine|\bfjall\b' apps/server/Cargo.toml
-! grep -nE '^\s*(anyhow|shiro-sqlite-models|shiro-telemetry)\s*=' apps/client/src-tauri/Cargo.toml
+! grep -n 'pub fn new' crates/client-engine/src/db/views.rs
+grep -n 'pub(crate) struct SyncWriteTx' crates/client-engine/src/db/write_db.rs >/dev/null
+grep -n 'pub(crate) async fn begin_sync_write_tx' crates/client-engine/src/db/write_db.rs >/dev/null
+! grep -nE 'client-engine|\bfjall\b' apps/server/Cargo.toml
+! grep -nE '^\s*(anyhow|sqlite-models|telemetry)\s*=' apps/client/src-tauri/Cargo.toml
 for k in \
   'allow-unwrap-in-tests = true' \
   'allow-expect-in-tests = true' \

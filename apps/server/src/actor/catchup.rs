@@ -15,14 +15,14 @@
 
 use std::collections::BTreeSet;
 
-use shiro_domain::{BookId, ChainHash, CommandId, Timestamp};
-use shiro_error_catalog::ErrorCode;
-use shiro_protocol::{
+use domain::{BookId, ChainHash, CommandId, Timestamp};
+use error_catalog::ErrorCode;
+use protocol::{
     AppliedCommandReceipt, ChunkIndex, HistoricalCasManifestEntry, Hlc, LibraryCommand,
     NonZeroServerSeq, ServerSeq, ServerWsFrame, TimelineCursor, ValidatedRuntimeConfig,
 };
-use shiro_sync_kernel::CasLookup;
-use shiro_telemetry::{ProjectedWatermark, ServerLsmSnapshot};
+use sync_kernel::CasLookup;
+use telemetry::{ProjectedWatermark, ServerLsmSnapshot};
 use tokio::sync::mpsc;
 
 use crate::{

@@ -44,7 +44,7 @@ class RedlinesTestCase(unittest.TestCase):
     def _seed_minimal_repo(self, root: Path) -> None:
         self._write(
             root,
-            "crates/shiro-protocol/src/hlc.rs",
+            "crates/protocol/src/hlc.rs",
             "pub struct Hlc;\nimpl Hlc {\n    pub const LOGICAL_MAX: u16 = u16::MAX;\n}\n",
         )
 
@@ -57,7 +57,7 @@ class RedlinesTestCase(unittest.TestCase):
             self._seed_minimal_repo(root)
             self._write(
                 root,
-                "crates/shiro-sqlite-models/sql/migrations/001_init.sql",
+                "crates/sqlite-models/sql/migrations/001_init.sql",
                 (
                     "-- INSERT INTO books VALUES (1);\n"
                     "/* SELECT * FROM books; */\n"
@@ -71,20 +71,20 @@ class RedlinesTestCase(unittest.TestCase):
             )
             self._write(
                 root,
-                "crates/shiro-client-engine/src/lib.rs",
+                "crates/client-engine/src/lib.rs",
                 "// SELECT * FROM books\npub fn clean() -> &'static str { \"ok\" }\n",
             )
             self.assertEqual(_CLI.run_checks(root), [])
 
             self._write(
                 root,
-                "crates/shiro-client-engine/src/bad.rs",
+                "crates/client-engine/src/bad.rs",
                 'pub const Q: &str = "SELECT id FROM books";\n'
                 'pub const M: &str = "\nINSERT\nINTO books VALUES (1)";\n',
             )
             self._write(
                 root,
-                "crates/shiro-sqlite-models/sql/migrations/002_bad.sql",
+                "crates/sqlite-models/sql/migrations/002_bad.sql",
                 (
                     "INSERT INTO books VALUES ('1');\n"
                     "UPDATE books SET id = '2';\n"
@@ -103,12 +103,12 @@ class RedlinesTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             self._seed_minimal_repo(root)
-            self._write(root, "crates/shiro-client-engine/src/ok.rs", "pub fn f() { let _ = toasty::stmt::in_list([1]); }\n")
+            self._write(root, "crates/client-engine/src/ok.rs", "pub fn f() { let _ = toasty::stmt::in_list([1]); }\n")
             self.assertEqual(_CLI.run_checks(root), [])
 
             self._write(
                 root,
-                "crates/shiro-client-engine/src/bad.rs",
+                "crates/client-engine/src/bad.rs",
                 "use toasty::sql::{query};\npub fn g() { let _ = toasty::sql::statement(\"x\"); }\n",
             )
             vs = check_db_and_core_redlines(root)
@@ -120,7 +120,7 @@ class RedlinesTestCase(unittest.TestCase):
             self._seed_minimal_repo(root)
             self._write(
                 root,
-                "crates/shiro-sqlite-models/Cargo.toml",
+                "crates/sqlite-models/Cargo.toml",
                 '[dependencies]\ntoasty = { version = "0.12.0", default-features = false }\n'
                 'rusqlite = "0.32"\n# sqlx = "0.8"\n# toasty-driver-sqlite = "0.12"\n',
             )
@@ -128,7 +128,7 @@ class RedlinesTestCase(unittest.TestCase):
 
             self._write(
                 root,
-                "crates/shiro-sqlite-models/Cargo.toml",
+                "crates/sqlite-models/Cargo.toml",
                 '[dependencies]\ntoasty = { version = "0.12.0", features = ["sqlite"] }\n'
                 'sqlx = "0.8"\ndrv = { package = "toasty-driver-sqlite", version = "0.12" }\n',
             )
@@ -141,7 +141,7 @@ class RedlinesTestCase(unittest.TestCase):
             self._seed_minimal_repo(root)
             self._write(
                 root,
-                "crates/shiro-sqlite-models/src/models.rs",
+                "crates/sqlite-models/src/models.rs",
                 'macro_rules! define_library_table_family { ($tbl:tt) => { #[table = $tbl] struct T; }; }\n'
                 'define_library_table_family!("base_books");\n',
             )
@@ -149,7 +149,7 @@ class RedlinesTestCase(unittest.TestCase):
 
             self._write(
                 root,
-                "crates/shiro-sqlite-models/src/bad.rs",
+                "crates/sqlite-models/src/bad.rs",
                 'pub const P: &str = "table_name_prefix";\n'
                 '#[table = concat!("base_", "books")] struct Bad;\n'
                 'macro_rules! bad_m { ($t:literal) => { concat!("x", $t) }; }\n',
@@ -164,14 +164,14 @@ class RedlinesTestCase(unittest.TestCase):
             self._seed_minimal_repo(root)
             self._write(
                 root,
-                "crates/shiro-sqlite-models/src/models.rs",
+                "crates/sqlite-models/src/models.rs",
                 "// archived_root_group_id\nstruct BookRecord { #[belongs_to] group: String }\n",
             )
             self.assertEqual(_CLI.run_checks(root), [])
 
             self._write(
                 root,
-                "crates/shiro-sqlite-models/src/models.rs",
+                "crates/sqlite-models/src/models.rs",
                 "struct BookGroupRecord { #[has_many] books: Vec<String>, archived_root_group_id: Option<String> }\n",
             )
             vs = check_db_and_core_redlines(root)
@@ -182,18 +182,18 @@ class RedlinesTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             self._seed_minimal_repo(root)
-            self._write(root, "crates/shiro-domain/Cargo.toml", '[dependencies]\nthiserror = "2"\n')
-            self._write(root, "crates/shiro-sync-kernel/Cargo.toml", '[dependencies]\nshiro-domain = { path = "../shiro-domain" }\n')
-            self._write(root, "crates/shiro-sync-kernel/src/lib.rs", "pub fn apply(cas: &impl CasLookup) { let _ = cas; }\n")
-            self._write(root, "apps/client/src-tauri/Cargo.toml", '[dependencies]\nshiro-client-engine = { path = "../../../crates/shiro-client-engine" }\n')
-            self._write(root, "apps/server/Cargo.toml", '[dependencies]\nshiro-telemetry = { path = "../../crates/shiro-telemetry" }\n')
+            self._write(root, "crates/domain/Cargo.toml", '[dependencies]\nthiserror = "2"\n')
+            self._write(root, "crates/sync-kernel/Cargo.toml", '[dependencies]\ndomain = { path = "../domain" }\n')
+            self._write(root, "crates/sync-kernel/src/lib.rs", "pub fn apply(cas: &impl CasLookup) { let _ = cas; }\n")
+            self._write(root, "apps/client/src-tauri/Cargo.toml", '[dependencies]\nclient-engine = { path = "../../../crates/client-engine" }\n')
+            self._write(root, "apps/server/Cargo.toml", '[dependencies]\ntelemetry = { path = "../../crates/telemetry" }\n')
             self.assertEqual(_CLI.run_checks(root), [])
 
-            self._write(root, "crates/shiro-domain/Cargo.toml", '[dependencies]\ntokio = "1"\n')
-            self._write(root, "crates/shiro-domain/src/lib.rs", "pub async fn bad() { let _ = SystemTime::now(); let _: Hlc = todo!(); }\n")
-            self._write(root, "crates/shiro-sync-kernel/src/lib.rs", "pub fn bad(c: &dyn CasLookup) { let _ = c; }\n")
-            self._write(root, "apps/client/src-tauri/Cargo.toml", '[dependencies]\nshiro-sqlite-models = "0.0.1"\nshiro-telemetry = "0.0.1"\n')
-            self._write(root, "apps/server/Cargo.toml", '[dependencies]\nshiro-client-engine = "0.0.1"\nfjall = "2"\n')
+            self._write(root, "crates/domain/Cargo.toml", '[dependencies]\ntokio = "1"\n')
+            self._write(root, "crates/domain/src/lib.rs", "pub async fn bad() { let _ = SystemTime::now(); let _: Hlc = todo!(); }\n")
+            self._write(root, "crates/sync-kernel/src/lib.rs", "pub fn bad(c: &dyn CasLookup) { let _ = c; }\n")
+            self._write(root, "apps/client/src-tauri/Cargo.toml", '[dependencies]\nsqlite-models = "0.0.1"\ntelemetry = "0.0.1"\n')
+            self._write(root, "apps/server/Cargo.toml", '[dependencies]\nclient-engine = "0.0.1"\nfjall = "2"\n')
             vs = check_db_and_core_redlines(root)
             ids = self._rule_ids(vs)
             self.assertTrue({"R6-CORE-DEP", "R6-DOMAIN-PURITY", "R6-KERNEL-PURITY", "R6-LAYER-EDGE"} <= ids)
@@ -306,22 +306,22 @@ class RedlinesTestCase(unittest.TestCase):
             # Missing hlc.rs MUST be flagged
             self.assertIn("R8-HLC-LOGICAL-MAX", self._rule_ids(check_frontend_and_rust_redlines(root)))
 
-            self._write(root, "crates/shiro-protocol/src/hlc.rs", "impl Hlc { pub const LOGICAL_MAX: u16 = 65535; }\n")
-            self._write(root, "crates/shiro-protocol/src/use_hlc.rs", "pub fn max() -> u16 { Hlc::LOGICAL_MAX }\n")
-            self._write(root, "crates/shiro-domain/src/constants.rs", 'pub const RESERVED: &str = "__shiro_tmp_";\n')
-            self._write(root, "crates/shiro-crypto/src/timeline.rs", 'pub const TAG: &[u8] = b"shiro-timeline-chain";\n')
-            self._write(root, "crates/shiro-book-container/src/constants.rs", 'pub const MAGIC: &[u8] = b"shiro-book-v1";\n')
+            self._write(root, "crates/protocol/src/hlc.rs", "impl Hlc { pub const LOGICAL_MAX: u16 = 65535; }\n")
+            self._write(root, "crates/protocol/src/use_hlc.rs", "pub fn max() -> u16 { Hlc::LOGICAL_MAX }\n")
+            self._write(root, "crates/domain/src/constants.rs", 'pub const RESERVED: &str = "__shiro_tmp_";\n')
+            self._write(root, "crates/crypto/src/timeline.rs", 'pub const TAG: &[u8] = b"shiro-timeline-chain";\n')
+            self._write(root, "crates/book-container/src/constants.rs", 'pub const MAGIC: &[u8] = b"shiro-book-v1";\n')
             self.assertEqual(_CLI.run_checks(root), [])
 
             # Break HLC::LOGICAL_MAX, parameterize it, and scatter magic literals
-            self._write(root, "crates/shiro-protocol/src/hlc.rs", "impl Hlc { pub const LOGICAL_MAX: u16 = 1024; }\n")
+            self._write(root, "crates/protocol/src/hlc.rs", "impl Hlc { pub const LOGICAL_MAX: u16 = 1024; }\n")
             self._write(
                 root,
-                "crates/shiro-protocol/src/config.rs",
+                "crates/protocol/src/config.rs",
                 "pub struct Cfg {\n    pub hlc_logical_max: u16,\n    pub LOGICAL_MAX: u16,\n    pub logical_max: u16,\n}\n",
             )
-            self._write(root, "crates/shiro-protocol/config.json", '{"hlc_logical_max": 100}\n')
-            self._write(root, "crates/shiro-sync-kernel/src/bad.rs", 'pub const A: &str = "__shiro_tmp_";\npub const B: &str = "shiro-timeline-chain";\npub const C: &str = "shiro-book-v1";\n')
+            self._write(root, "crates/protocol/config.json", '{"hlc_logical_max": 100}\n')
+            self._write(root, "crates/sync-kernel/src/bad.rs", 'pub const A: &str = "__shiro_tmp_";\npub const B: &str = "shiro-timeline-chain";\npub const C: &str = "shiro-book-v1";\n')
             vs = check_frontend_and_rust_redlines(root)
             self.assertEqual(len([v for v in vs if v.rule_id == "R8-HLC-LOGICAL-MAX"]), 5)
             self.assertEqual(len([v for v in vs if v.rule_id == "R8-CONST-SINGLE-DEF"]), 3)
@@ -333,7 +333,7 @@ class RedlinesTestCase(unittest.TestCase):
             # Permanent dyn_dispatch allowlist & compliant patterns
             self._write(
                 root,
-                "crates/shiro-sqlite-models/src/driver.rs",
+                "crates/sqlite-models/src/driver.rs",
                 "pub type Fut = std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>;\n",
             )
             self._write(
@@ -343,7 +343,7 @@ class RedlinesTestCase(unittest.TestCase):
             )
             self._write(
                 root,
-                "crates/shiro-protocol/Cargo.toml",
+                "crates/protocol/Cargo.toml",
                 '[dependencies]\nthiserror = "2"\n# anyhow = "1"\n# async-trait = "0.1"\n',
             )
             self._write(
@@ -356,7 +356,7 @@ class RedlinesTestCase(unittest.TestCase):
             # Positive violations across all Rule 9 sub-rules
             self._write(
                 root,
-                "crates/shiro-protocol/src/bad.rs",
+                "crates/protocol/src/bad.rs",
                 "pub trait IBookService {}\n"
                 "pub struct AbstractRepo;\n"
                 "pub struct BookServiceImpl;\n"
@@ -369,7 +369,7 @@ class RedlinesTestCase(unittest.TestCase):
                 "    panic!(\"boom\");\n"
                 "}\n",
             )
-            self._write(root, "crates/shiro-protocol/Cargo.toml", '[dependencies]\nanyhow = "1"\n')
+            self._write(root, "crates/protocol/Cargo.toml", '[dependencies]\nanyhow = "1"\n')
             self._write(root, "Cargo.toml", '[workspace.dependencies]\nasync-trait = "0.1"\n')
             vs = check_frontend_and_rust_redlines(root)
             expected = {
@@ -412,7 +412,7 @@ class RedlinesTestCase(unittest.TestCase):
             )
             self._write(
                 root,
-                "crates/shiro-domain/src/skel.rs",
+                "crates/domain/src/skel.rs",
                 'pub fn placeholder() { todo!("not implemented"); }\n',
             )
             vs = _CLI.run_checks(root)
@@ -423,7 +423,7 @@ class RedlinesTestCase(unittest.TestCase):
                     ("apps/client/src-tauri/src/lib.rs", "R9-DYN-DISPATCH"),
                     ("apps/client/src-tauri/src/reader_windows.rs", "R9-PANIC-PRIMITIVES"),
                     ("apps/client/src-tauri/src/pdfium.rs", "R9-SHARED-ARC-LOCK"),
-                    ("crates/shiro-domain/src/skel.rs", "R9-TODO"),
+                    ("crates/domain/src/skel.rs", "R9-TODO"),
                 },
             )
             with contextlib.redirect_stdout(io.StringIO()):
@@ -465,7 +465,7 @@ class RedlinesTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             self._seed_minimal_repo(root)
-            self._write(root, "crates/shiro-domain/src/cfg_mix.rs", src)
+            self._write(root, "crates/domain/src/cfg_mix.rs", src)
             vs = check_frontend_and_rust_redlines(root)
             self.assertEqual([v.line for v in vs if v.rule_id == "R9-PANIC-PRIMITIVES"], [19, 21])
 
@@ -490,8 +490,8 @@ class RedlinesTestCase(unittest.TestCase):
                 "apps/client/src-tauri/gen/x.rs",
                 "apps/client/src-tauri/staging/x.rs",
                 "ShiroReader-v21.typ",
-                "crates/shiro-domain/tests/integration.rs",
-                "crates/shiro-domain/benches/perf.rs",
+                "crates/domain/tests/integration.rs",
+                "crates/domain/benches/perf.rs",
             ]
             for rel in ignored_paths:
                 content = '{"dependencies": {"axios": "1", "@tanstack/react-query": "5"}}' if rel.endswith(".json") else poison

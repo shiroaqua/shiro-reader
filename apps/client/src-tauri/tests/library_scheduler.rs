@@ -6,21 +6,21 @@ use std::{
     collections::HashMap, io::Cursor, num::NonZeroUsize, path::Path, sync::Arc, time::Duration,
 };
 
-use shiro_book_container::CommittedCasToken;
-use shiro_client_engine::{
+use book_container::CommittedCasToken;
+use client_engine::{
     BookEvictionHandler, BookEvictionNotice, BookEvictionReason, LocalCasStore, RegionKind,
     SqliteDriverConfig, WalCheckpointReport, WorkspaceHandle,
     dag::{LocalWriteClockInput, LocalWriteOutcome, submit_single_tx_fanout},
     default_client_runtime_config, map_footprint_to_regions,
 };
-use shiro_domain::{
+use domain::{
     BookAuthor, BookId, BookLanguage, BookProgression, BookSubtitle, BookTitle, BookType,
     BookmarkId, BookmarkLabel, BookmarkLocator, CommandId, DeviceId, EpubPointCfi,
     EpubPointTarget, EpubRangeCfi, EpubResourcePath, FileSize, GroupId, GroupName,
     HighlightAppearance, HighlightColor, HighlightLocator, PageCount, SpanId, SpanQuote, TagColor,
     TagId, TagName, TagValueRule, Timestamp,
 };
-use shiro_protocol::{BookMetadataFieldPatch, LibraryCommand, NonZeroDuration, ValidatedRuntimeConfig};
+use protocol::{BookMetadataFieldPatch, LibraryCommand, NonZeroDuration, ValidatedRuntimeConfig};
 use shiro_reader_client_lib::{
     dto::{ArchivedItemDto, HighlightStyleDto},
     library_scheduler::{
@@ -47,7 +47,7 @@ struct EngineSchedulerCtx {
     device_id: DeviceId,
     now_ms: i64,
     dirty_tx: mpsc::Sender<Vec<RegionKind>>,
-    _eviction_rx: shiro_client_engine::BookEvictionReceiver,
+    _eviction_rx: client_engine::BookEvictionReceiver,
 }
 
 impl EngineSchedulerCtx {
@@ -132,7 +132,7 @@ impl EngineSchedulerCtx {
             .begin_local_write_tx()
             .await
             .expect("begin local write tx");
-        let outcome = shiro_client_engine::dag::submit_local_command(
+        let outcome = client_engine::dag::submit_local_command(
             &mut tx,
             self.cas.registry(),
             &self.cfg,

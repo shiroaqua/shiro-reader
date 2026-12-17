@@ -6,13 +6,13 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use shiro_book_container::ContainerIoError;
-use shiro_crypto::CryptoError;
-use shiro_domain::DomainError;
-use shiro_error_catalog::{CatalogMappedError, ErrorCode};
-use shiro_protocol::{ConfigError, HttpErrorResponseDto, ProtocolError, ServerWsFrame};
-use shiro_sqlite_models::DbError;
-use shiro_telemetry::TelemetryStoreError;
+use book_container::ContainerIoError;
+use crypto::CryptoError;
+use domain::DomainError;
+use error_catalog::{CatalogMappedError, ErrorCode};
+use protocol::{ConfigError, HttpErrorResponseDto, ProtocolError, ServerWsFrame};
+use sqlite_models::DbError;
+use telemetry::TelemetryStoreError;
 use thiserror::Error;
 
 /// Top-level structured error enum for `shiro-server`.

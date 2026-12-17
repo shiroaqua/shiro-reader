@@ -12,14 +12,14 @@ use common::{
     TestServerHandle, default_raw_cfg, device_id, session_id, sign_user_jwt, test_server_config,
     ts, user_id,
 };
-use shiro_book_container::{
+use book_container::{
     BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, StagedCasFile, compute_header_bound_hash,
 };
-use shiro_crypto::{AccessTokenClaims, sign_access_jwt};
-use shiro_domain::{BookType, ContentHash, FileSize};
-use shiro_protocol::{HEADER_SHIRO_BOOK_TYPE, HEADER_SHIRO_PAYLOAD_SIZE};
-use shiro_server::ServerCasStore;
-use shiro_sync_kernel::CasLookup;
+use crypto::{AccessTokenClaims, sign_access_jwt};
+use domain::{BookType, ContentHash, FileSize};
+use protocol::{HEADER_SHIRO_BOOK_TYPE, HEADER_SHIRO_PAYLOAD_SIZE};
+use server::ServerCasStore;
+use sync_kernel::CasLookup;
 use tempfile::TempDir;
 
 fn build_raw_container_bytes(version: u8, book_type_byte: u8, hash: ContentHash, declared_size: u64, payload: &[u8]) -> Vec<u8> {

@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use shiro_domain::BookId;
+use domain::BookId;
 
 use crate::{
     dto::{

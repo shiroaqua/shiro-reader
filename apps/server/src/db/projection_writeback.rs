@@ -1,14 +1,14 @@
 //! Four-phase sentinel primary-key writeback planning for `Server Projection DB`.
 //!
 //! Translates an authoritative [`SliceMutation`] into chunked, FK-safe write phases using
-//! [`shiro_domain::temp_sentinel_name`] without duplicating reserved prefix literals.
+//! [`domain::temp_sentinel_name`] without duplicating reserved prefix literals.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use shiro_domain::{BookId, EntityRef, GroupId, TagId, temp_sentinel_name};
-use shiro_protocol::ValidatedRuntimeConfig;
-use shiro_sync_kernel::{DomainSliceSnapshot, SliceMutation};
+use domain::{BookId, EntityRef, GroupId, TagId, temp_sentinel_name};
+use protocol::ValidatedRuntimeConfig;
+use sync_kernel::{DomainSliceSnapshot, SliceMutation};
 
 /// Deterministic four-phase writeback plan for applying a [`SliceMutation`] to `proj_models::*`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -222,7 +222,7 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use super::*;
-    use shiro_domain::{
+    use domain::{
         ArchiveState, BookMetadataSnapshot, BookSnapshot, BookTitle, BookType, ContentHash,
         FileSize, GroupName, GroupSnapshot, PageCount, TagColor, TagName, TagSnapshot,
         TagValueRule, Timestamp,

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize, Serializer};
-use shiro_domain::BookId;
-use shiro_error_catalog::ErrorCode;
+use domain::BookId;
+use error_catalog::ErrorCode;
 use uuid::Uuid;
 
 use crate::dto::{
@@ -235,7 +235,7 @@ pub struct SchedulerDiagnostics {
 
 #[cfg(test)]
 mod tests {
-    use shiro_client_engine::SyncConnectionSnapshot;
+    use client_engine::SyncConnectionSnapshot;
     use uuid::Uuid;
 
     use super::*;
@@ -604,7 +604,7 @@ mod tests {
                     device_id: Uuid::now_v7().to_string(),
                     device_model: "Pixel 9".to_owned(),
                     device_alias: Some("Phone".to_owned()),
-                    platform: shiro_protocol::ClientPlatform::Android,
+                    platform: protocol::ClientPlatform::Android,
                     updated_at: "1700000000000".to_owned(),
                     locator: NavigationLocatorDto::Epub {
                         spine_index: Some(0),

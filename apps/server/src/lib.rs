@@ -1,9 +1,9 @@
 //! Self-hosted single-binary sync, CAS, and telemetry server (`L6: apps/server`).
 //!
 //! This crate hosts the server application layer built strictly on top of the `L0`–`L4` shared
-//! workspace crates (`shiro-error-catalog`, `shiro-domain`, `shiro-crypto`,
-//! `shiro-book-container`, `shiro-protocol`, `shiro-sync-kernel`, `shiro-sqlite-models`, and
-//! `shiro-telemetry`).
+//! workspace crates (`error-catalog`, `domain`, `crypto`,
+//! `book-container`, `protocol`, `sync-kernel`, `sqlite-models`, and
+//! `telemetry`).
 
 pub mod actor;
 pub mod cas;
@@ -24,9 +24,9 @@ use std::{
     time::Duration,
 };
 use serde::Deserialize;
-use shiro_crypto::{Argon2Params, JwtSigningKey, JwtVerifyingKey};
-use shiro_protocol::{NonZeroDuration, RawRuntimeConfig, ValidatedRuntimeConfig};
-use shiro_sqlite_models::{MAX_COLS_PER_MODEL, SqliteDriverConfig};
+use crypto::{Argon2Params, JwtSigningKey, JwtVerifyingKey};
+use protocol::{NonZeroDuration, RawRuntimeConfig, ValidatedRuntimeConfig};
+use sqlite_models::{MAX_COLS_PER_MODEL, SqliteDriverConfig};
 use uuid::Uuid;
 
 pub use actor::{
@@ -343,29 +343,29 @@ mod tests {
         let cfg_path = tmp.path().join("server.json");
         fs::write(
             &cfg_path,
-            r#"{"log_to_file": true, "log_filter": "warn,shiro_server=debug"}"#,
+            r#"{"log_to_file": true, "log_filter": "warn,server=debug"}"#,
         )
         .unwrap();
 
         let from_file =
             load_server_config_with_env(Some(&cfg_path), empty_env(&data_root)).unwrap();
         assert!(from_file.logging.log_to_file);
-        assert_eq!(from_file.logging.filter, "warn,shiro_server=debug");
+        assert_eq!(from_file.logging.filter, "warn,server=debug");
 
         let mut env_override_off = empty_env(&data_root);
         env_override_off.log_to_file = Ok("false".to_owned());
-        env_override_off.rust_log = Ok("shiro_server=trace,axum=info".to_owned());
+        env_override_off.rust_log = Ok("server=trace,axum=info".to_owned());
         let overridden_off =
             load_server_config_with_env(Some(&cfg_path), env_override_off).unwrap();
         assert!(!overridden_off.logging.log_to_file);
-        assert_eq!(overridden_off.logging.filter, "shiro_server=trace,axum=info");
+        assert_eq!(overridden_off.logging.filter, "server=trace,axum=info");
 
         let mut env_blank = empty_env(&data_root);
         env_blank.log_to_file = Ok("   ".to_owned());
         env_blank.rust_log = Ok("  ".to_owned());
         let blank_fallback = load_server_config_with_env(Some(&cfg_path), env_blank).unwrap();
         assert!(blank_fallback.logging.log_to_file);
-        assert_eq!(blank_fallback.logging.filter, "warn,shiro_server=debug");
+        assert_eq!(blank_fallback.logging.filter, "warn,server=debug");
 
         let cfg_false_path = tmp.path().join("server-off.json");
         fs::write(&cfg_false_path, r#"{"log_to_file": false}"#).unwrap();

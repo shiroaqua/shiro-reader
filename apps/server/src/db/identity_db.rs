@@ -2,9 +2,9 @@
 
 use std::{path::{Path, PathBuf}, sync::Arc};
 
-use shiro_crypto::PasswordHash;
-use shiro_domain::{ContentHash, DeviceId, ServerId, SessionId, Timestamp, UserId, UserName};
-use shiro_sqlite_models::{
+use crypto::PasswordHash;
+use domain::{ContentHash, DeviceId, ServerId, SessionId, Timestamp, UserId, UserName};
+use sqlite_models::{
     ConnectionDrainBarrier, DbError, PersistedScalarError, SchemaKind, ShiroSqliteDriver,
     SqliteDriverConfig, apply_tier2_migrations,
     scalars::{DbContentHash, DbDeviceId, DbServerId, DbSessionId, DbTimestamp, DbUserId},

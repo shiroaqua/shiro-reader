@@ -37,7 +37,7 @@ FRONTEND_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
 
 # Scoped dynamic dispatch allowlist for unavoidable framework/trait boundaries.
 DYN_DISPATCH_ALLOWLIST: frozenset[str] = frozenset({
-    "crates/shiro-sqlite-models/src/driver.rs",
+    "crates/sqlite-models/src/driver.rs",
     "apps/client/src-tauri/src/error_sink.rs",
     "apps/client/src-tauri/src/import_manager.rs",
     "apps/client/src-tauri/src/commands.rs",
@@ -65,7 +65,7 @@ _FRONTEND_SOURCE_RULES: tuple[tuple[str, str, re.Pattern[str], str, bool], ...] 
     ("ts_explicit_any", "R7-TS-EXPLICIT-ANY", re.compile(r":\s*any\b|\bas\s+any\b|<\s*any\s*>"), "Frontend TypeScript forbids explicit `any`", True),
 )
 
-_HLC_RS_REL = "crates/shiro-protocol/src/hlc.rs"
+_HLC_RS_REL = "crates/protocol/src/hlc.rs"
 _HLC_CONST_DEF_RE = re.compile(r"\bpub\s+const\s+LOGICAL_MAX\s*:\s*u16\s*=\s*(?:u16\s*::\s*MAX|65_?535)\s*;")
 _HLC_LOGICAL_MAX_RE = re.compile(r"\bhlc[_-]?logical[_-]?max\b", re.IGNORECASE)
 _RUST_LOGICAL_MAX_LOWER_RE = re.compile(r"\blogical_max\b")
@@ -77,9 +77,9 @@ _NON_RUST_LOGICAL_MAX_RE = re.compile(r"\b(?:hlc[_-]?)?logical[_-]?max\b", re.IG
 _RULE8_SUFFIXES: frozenset[str] = DEFAULT_CONTROLLED_SUFFIXES | frozenset({".json"})
 
 _SINGLE_DEF_LITERALS: tuple[tuple[str, str], ...] = (
-    ('"__shiro_tmp_"', "crates/shiro-domain/src/constants.rs"),
-    ('"shiro-timeline-chain"', "crates/shiro-crypto/src/timeline.rs"),
-    ('"shiro-book-v1"', "crates/shiro-book-container/src/constants.rs"),
+    ('"__shiro_tmp_"', "crates/domain/src/constants.rs"),
+    ('"shiro-timeline-chain"', "crates/crypto/src/timeline.rs"),
+    ('"shiro-book-v1"', "crates/book-container/src/constants.rs"),
 )
 
 _RUST_PROD_RULES: tuple[tuple[str, str, re.Pattern[str], str, bool], ...] = (
@@ -188,7 +188,7 @@ def _check_rule8_constants(
 ) -> None:
     hlc_path = root / _HLC_RS_REL
     if not hlc_path.is_file():
-        violations.append(Violation("R8-HLC-LOGICAL-MAX", _HLC_RS_REL, 1, "Missing crates/shiro-protocol/src/hlc.rs defining Hlc::LOGICAL_MAX"))
+        violations.append(Violation("R8-HLC-LOGICAL-MAX", _HLC_RS_REL, 1, "Missing crates/protocol/src/hlc.rs defining Hlc::LOGICAL_MAX"))
     else:
         cleaned_hlc = "\n".join(line for _, line in _strip_by_suffix(hlc_path, rs_cache))
         if not _HLC_CONST_DEF_RE.search(cleaned_hlc):

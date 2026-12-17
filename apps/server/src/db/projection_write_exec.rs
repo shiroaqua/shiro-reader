@@ -1,10 +1,10 @@
 //! Server projection 10-table slice loader and 4-phase sentinel writeback executor.
 
 use std::collections::{BTreeMap, BTreeSet};
-use shiro_domain as dom;
-use shiro_protocol::{Hlc, ValidatedRuntimeConfig};
-use shiro_sqlite_models::{DbError, PersistedScalarError, proj_models as pm, scalars as sc};
-use shiro_sync_kernel as sk;
+use domain as dom;
+use protocol::{Hlc, ValidatedRuntimeConfig};
+use sqlite_models::{DbError, PersistedScalarError, proj_models as pm, scalars as sc};
+use sync_kernel as sk;
 use toasty::stmt::in_list;
 use crate::db::projection_writeback::ServerFourPhasePlan;
 

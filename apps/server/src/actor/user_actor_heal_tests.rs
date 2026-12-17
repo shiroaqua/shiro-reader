@@ -8,12 +8,12 @@ mod tests {
         sync::Arc,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
-    use shiro_book_container::{CasDir, CasLayout, CasRegistryInsert, StagedCasFile};
-    use shiro_crypto::{
+    use book_container::{CasDir, CasLayout, CasRegistryInsert, StagedCasFile};
+    use crypto::{
         Argon2Params, JwtSigningKey, JwtVerifyingKey, compute_chain_step_bytes,
         compute_genesis_chain_hash,
     };
-    use shiro_domain::{
+    use domain::{
         ArchiveState, BookAuthor, BookId, BookLanguage, BookProgression, BookTitle, BookType,
         BookmarkId, BookmarkLabel, BookmarkLocator, ChainHash, CommandId, ContentHash, DeviceId,
         DeviceModel, FileSize, GroupId, GroupName, GroupSnapshot, HighlightAppearance,
@@ -21,17 +21,17 @@ mod tests {
         PdfSelectionTarget, SectionKey, ServerId, SessionId, SpanId, SpanQuote, TagColor, TagId,
         TagName, TagValue, TagValueRule, Timestamp, UserId,
     };
-    use shiro_error_catalog::ErrorCode;
-    use shiro_protocol::{
+    use error_catalog::ErrorCode;
+    use protocol::{
         AppliedCommandReceipt, BookMetadataFieldPatch, ClientPlatform, CommandEnvelope, Hlc,
         LibraryCommand, NonZeroDuration, NonZeroServerSeq, PauseEpoch, PushBatchId, PushCommandAck,
         RawRuntimeConfig, ServerSeq, ServerWsFrame, SnapshotChunkPayload, TimelineCursor, Tombstone,
     };
-    use shiro_sqlite_models::SqliteDriverConfig;
-    use shiro_sync_kernel::{
+    use sqlite_models::SqliteDriverConfig;
+    use sync_kernel::{
         DomainSliceSnapshot, HlcDelta, SliceMutation, StateTransitionEffect, TombstoneDelta,
     };
-    use shiro_telemetry::{
+    use telemetry::{
         AuthoritativeEventBatch, BookCatalogSnapshotRecord, ProjectedWatermark, ServerEventRecord,
         ServerLsmStore,
     };
@@ -128,7 +128,7 @@ mod tests {
     }
 
     async fn read_projection_state(proj_path: &Path, cfg: &ServerRuntimeConfig) -> (ProjectedWatermark, Vec<SnapshotChunkPayload>) {
-        let ro_barrier = shiro_sqlite_models::ConnectionDrainBarrier::new();
+        let ro_barrier = sqlite_models::ConnectionDrainBarrier::new();
         let rpool = ProjectionReadPool::open(proj_path, &cfg.sqlite_driver, Arc::clone(&ro_barrier)).await.unwrap();
         let mut rh = rpool.checkout();
         let (anchor, mut ptx) = rh.begin_read_tx().await.unwrap().pin_watermark_first().await.unwrap();

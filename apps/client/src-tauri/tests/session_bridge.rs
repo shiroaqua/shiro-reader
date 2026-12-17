@@ -4,18 +4,18 @@ mod support;
 
 use std::{fs, io::Cursor, num::NonZeroUsize, path::Path, sync::Arc, time::Duration};
 
-use shiro_client_engine::{
+use client_engine::{
     BookEvictionHandler, BookEvictionReceiver, LocalCasStore, RegionKind, SqliteDriverConfig,
     WorkspaceHandle,
     dag::{LocalWriteClockInput, submit_local_command},
     default_client_runtime_config,
 };
-use shiro_domain::{
+use domain::{
     BookId, BookTitle, BookType, BookmarkId, CommandId, DeviceId, FileSize, PageCount, SpanId,
     TagId, Timestamp,
 };
-use shiro_error_catalog::{AppLocale, ErrorCode};
-use shiro_protocol::{LibraryCommand, NonZeroDuration};
+use error_catalog::{AppLocale, ErrorCode};
+use protocol::{LibraryCommand, NonZeroDuration};
 use shiro_reader_client_lib::{
     dto::{
         BookmarkLocatorDto, DirtyBookMetadataPatchDto, EpubPointTargetDto, EpubRangeTargetDto,

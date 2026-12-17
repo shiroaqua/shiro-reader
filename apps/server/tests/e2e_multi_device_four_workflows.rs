@@ -10,14 +10,14 @@ use common::{
 };
 use flate2::{Compression, write::DeflateEncoder};
 use futures_util::{SinkExt, StreamExt};
-use shiro_book_container::{
+use book_container::{
     BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, compute_header_bound_hash,
 };
-use shiro_domain::{
+use domain::{
     BookProgression, BookType, ChainHash, CommandId, ContentHash, FileSize, NavigationLocator,
     PageCount, PdfDestination,
 };
-use shiro_protocol::{
+use protocol::{
     AuthTokenPairDto, BookLatestPosition, CasUploadResponseDto, ClientPlatform, ClientWsFrame,
     CommandEnvelope, HEADER_SHIRO_BOOK_TYPE, HEADER_SHIRO_PAYLOAD_SIZE, HistoricalCasManifestEntry,
     Hlc, InteractionEventKind, LibraryCommand, LocalSeq, LocationFixTrigger, LoginRequestDto,
@@ -130,8 +130,8 @@ struct PathBCapture {
     chain_hash_k: ChainHash,
     max_hlc_k: Hlc,
     historical_cas_manifests: Vec<HistoricalCasManifestEntry>,
-    groups: Vec<shiro_domain::GroupId>,
-    books: Vec<shiro_domain::BookId>,
+    groups: Vec<domain::GroupId>,
+    books: Vec<domain::BookId>,
     tombstones: Vec<Tombstone>,
 }
 

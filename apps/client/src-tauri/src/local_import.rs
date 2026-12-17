@@ -7,13 +7,13 @@ use std::{
     },
 };
 
-use shiro_book_container::{CommittedCasToken, compute_header_bound_hash};
-use shiro_client_engine::{LocalCasStore, RegionKind, SyncEngineHandle, map_footprint_to_regions};
-use shiro_domain::{
+use book_container::{CommittedCasToken, compute_header_bound_hash};
+use client_engine::{LocalCasStore, RegionKind, SyncEngineHandle, map_footprint_to_regions};
+use domain::{
     BookId, BookMetadataSnapshot, BookTitle, BookType, CommandId, ContentHash, FileSize, PageCount,
 };
-use shiro_error_catalog::{CatalogMappedError, ErrorCode};
-use shiro_protocol::{BookMetadataFieldPatch, LibraryCommand};
+use error_catalog::{CatalogMappedError, ErrorCode};
+use protocol::{BookMetadataFieldPatch, LibraryCommand};
 use tokio::{
     fs::File,
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
@@ -174,7 +174,7 @@ impl ImportTarget {
                     {
                         warn!(error = %err, "failed to write epub cover cache");
                     }
-                    Ok::<_, shiro_client_engine::ClientEngineError>(extracted)
+                    Ok::<_, client_engine::ClientEngineError>(extracted)
                 })
                 .await
                 .map_err(|_| ErrorCode::CommonInternalServerError)?
