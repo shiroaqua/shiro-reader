@@ -80,7 +80,7 @@ async fn e2e_server_id_mismatch_blocks_ws_upgrade_and_sync_connection() {
         }
     });
 
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
     let ws = WorkspaceHandle::open_bound(&tmp.path().join("workspaces"), expected_sid, uid, &driver_cfg()).await.unwrap();
     let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
     let (sched, sched_h, _nrx) = LibrarySchedulerActor::spawn_channel(ws.read_pool().clone(), cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
@@ -117,7 +117,7 @@ async fn e2e_server_id_mismatch_blocks_ws_upgrade_and_sync_connection() {
 #[tokio::test]
 async fn e2e_inbound_server_delta_add_book_strong_gates_cas_get_before_work_commit() {
     let tmp = TempDir::new().unwrap();
-    let (ws_root, staging_dir, cfg) = (tmp.path().join("workspaces"), tmp.path().join("staging"), default_cfg());
+    let (ws_root, cfg) = (tmp.path().join("workspaces"), default_cfg());
     let (sid, uid, remote_bid) = (server_id(101), user_id(101), book_id(50));
 
     let remote_payload = b"PK\x03\x04inbound-remote-server-delta-book-payload";
@@ -194,7 +194,7 @@ async fn e2e_inbound_server_delta_add_book_strong_gates_cas_get_before_work_comm
         }
     });
 
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), staging_dir.clone(), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
     let ws = WorkspaceHandle::open_bound(&ws_root, sid, uid, &driver_cfg()).await.unwrap();
     let read_pool = ws.read_pool().clone();
     let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
@@ -237,7 +237,7 @@ async fn e2e_inbound_server_delta_add_book_strong_gates_cas_get_before_work_comm
 
     assert!(cas.container_path(remote_hash).exists());
     assert_eq!(cas.registry().lookup(remote_hash), Some((BookType::Epub, remote_sz)));
-    assert_eq!(std::fs::read_dir(&staging_dir).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(cas.staging_dir()).unwrap().count(), 0);
     let (_, mut reader) = cas.open_payload_reader_lazy(remote_hash).unwrap();
     let mut read_back = Vec::new();
     reader.read_to_end(&mut read_back).unwrap();

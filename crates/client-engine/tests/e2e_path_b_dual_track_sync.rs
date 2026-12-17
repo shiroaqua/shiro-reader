@@ -65,7 +65,7 @@ fn limits() -> ContentPlaneLimits {
 #[tokio::test]
 async fn e2e_path_b_snapshot_strong_gates_live_book_and_nonblocking_backfills_historical_cas() {
     let tmp = TempDir::new().unwrap();
-    let (ws_root, staging_dir, cfg) = (tmp.path().join("workspaces"), tmp.path().join("staging"), default_cfg());
+    let (ws_root, cfg) = (tmp.path().join("workspaces"), default_cfg());
     let (sid, uid) = (server_id(201), user_id(201));
     let (live_bid, hist_bid) = (book_id(201), book_id(202));
 
@@ -240,11 +240,7 @@ async fn e2e_path_b_snapshot_strong_gates_live_book_and_nonblocking_backfills_hi
         }
     });
 
-    let cas = Arc::new(LocalCasStore::open_or_create(
-        tmp.path().join("cas"),
-        staging_dir.clone(),
-        tmp.path().join("covers"),
-    ).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
     let ws = WorkspaceHandle::open_bound(&ws_root, sid, uid, &driver_cfg()).await.unwrap();
     let read_pool = ws.read_pool().clone();
     let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
@@ -338,7 +334,7 @@ async fn e2e_path_b_snapshot_strong_gates_live_book_and_nonblocking_backfills_hi
 
     assert!(cas.container_path(hist_hash).exists());
     assert_eq!(cas.registry().lookup(hist_hash), Some((BookType::Pdf, hist_sz)));
-    assert_eq!(std::fs::read_dir(&staging_dir).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(cas.staging_dir()).unwrap().count(), 0);
     let (_, mut hist_reader) = cas.open_payload_reader_lazy(hist_hash).unwrap();
     let mut hist_read_back = Vec::new();
     hist_reader.read_to_end(&mut hist_read_back).unwrap();

@@ -167,12 +167,22 @@ fn load_server_config_default_and_error_boundaries_plus_tier_p1_validation() {
         "batch chunk size * MAX_COLS_PER_MODEL must fit within db_max_bind_params"
     );
     assert!(cfg.epub_limits.max_entry_bytes.get() <= cfg.epub_limits.max_total_bytes.get());
-    assert_eq!(cfg.cas_root_dir(), cfg.data_root().join("cas"));
     assert_eq!(cfg.logs_dir(), cfg.data_root().join("logs"));
+    let cas_store = server::ServerCasStore::open_and_scan_formal_pool(cfg.data_root())
+        .expect("fixed {books,staging,covers} initialization must succeed");
+    assert!(!cfg.data_root().join("cas").exists());
+    assert_eq!(cas_store.books_dir(), cfg.data_root().join("books"));
+    assert_eq!(cas_store.staging_dir(), cfg.data_root().join("staging"));
+    assert_eq!(cas_store.covers_dir(), cfg.data_root().join("covers"));
     assert!(
-        !cfg.cas_staging_dir().starts_with(cfg.cas_root_dir())
-            && !cfg.cas_root_dir().starts_with(cfg.cas_staging_dir()),
-        "staging dir must stay strictly outside <root>/cas/ pool hierarchy"
+        !cas_store.staging_dir().starts_with(cas_store.books_dir())
+            && !cas_store.books_dir().starts_with(cas_store.staging_dir()),
+        "staging dir must stay strictly outside <root>/books/ pool hierarchy"
+    );
+    assert!(
+        !cas_store.covers_dir().starts_with(cas_store.books_dir())
+            && !cas_store.books_dir().starts_with(cas_store.covers_dir()),
+        "covers dir must stay strictly outside <root>/books/ pool hierarchy"
     );
     let uid = user_id(7);
     assert_eq!(

@@ -330,16 +330,20 @@ impl CasRegistryInsert for MockRegistry {
 #[test]
 fn cas_staging_typestate_intercepts_hash_mismatch_and_promotes_flat_and_sharded() {
     let dir = TempDir::new().unwrap();
-    let staging = dir.path().join("staging");
-    std::fs::create_dir_all(&staging).unwrap();
     let payload = b"cas-staging-verified-epub-payload";
     let size = FileSize::try_new(payload.len() as u64).unwrap();
 
     for (sub, layout) in [("flat", CasLayout::Flat), ("sharded", CasLayout::Sharded)] {
-        let cas_dir = CasDir::open_or_create(dir.path().join(sub), layout).unwrap();
+        let parent = dir.path().join(sub);
+        let cas_dir = CasDir::open_or_create(&parent, layout).unwrap();
         assert_eq!(cas_dir.layout(), layout);
-        let staged = StagedCasFile::<Unfsynced>::stage_from_payload(&staging, BookType::Epub, size, &mut Cursor::new(payload)).unwrap();
-        assert!(staged.temp_path().starts_with(&staging));
+        assert!(!parent.join("cas").exists());
+        assert_eq!(cas_dir.books_dir(), parent.join("books"));
+        assert_eq!(cas_dir.staging_dir(), parent.join("staging"));
+        assert_eq!(cas_dir.covers_dir(), parent.join("covers"));
+
+        let staged = StagedCasFile::<Unfsynced>::stage_from_payload(&cas_dir, BookType::Epub, size, &mut Cursor::new(payload)).unwrap();
+        assert!(staged.temp_path().starts_with(cas_dir.staging_dir()));
         assert_eq!(staged.header().payload_size(), size);
 
         let token = staged.fsync_data().unwrap().promote_noreplace_and_sync_dir(&cas_dir).unwrap();
@@ -349,10 +353,10 @@ fn cas_staging_typestate_intercepts_hash_mismatch_and_promotes_flat_and_sharded(
         let target = cas_dir.container_path(token.content_hash());
         let hex = content_hash_hex(token.content_hash());
         let expected_file = format!("{hex}.book");
-        assert!(target.exists() && target.starts_with(cas_dir.root()));
+        assert!(target.exists() && target.starts_with(cas_dir.books_dir()));
         assert_eq!(target.file_name().and_then(|n| n.to_str()), Some(expected_file.as_str()));
         match layout {
-            CasLayout::Flat => assert_eq!(target.parent(), Some(cas_dir.root())),
+            CasLayout::Flat => assert_eq!(target.parent(), Some(cas_dir.books_dir())),
             CasLayout::Sharded => assert_eq!(target.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()), hex.get(..2)),
         }
 
@@ -361,7 +365,7 @@ fn cas_staging_typestate_intercepts_hash_mismatch_and_promotes_flat_and_sharded(
         reader.read_to_end(&mut roundtrip).unwrap();
         assert_eq!(roundtrip.as_slice(), payload);
 
-        let staged2 = StagedCasFile::<Unfsynced>::stage_from_payload(&staging, BookType::Epub, size, &mut Cursor::new(payload)).unwrap();
+        let staged2 = StagedCasFile::<Unfsynced>::stage_from_payload(&cas_dir, BookType::Epub, size, &mut Cursor::new(payload)).unwrap();
         assert_eq!(staged2.fsync_data().unwrap().promote_noreplace_and_sync_dir(&cas_dir).unwrap(), token);
 
         let reg = MockRegistry(Mutex::new(Vec::new()));
@@ -372,8 +376,8 @@ fn cas_staging_typestate_intercepts_hash_mismatch_and_promotes_flat_and_sharded(
     let (container_path, real_hash) = write_valid_container_file(&dir, "wire.book", BookType::Epub, payload).unwrap();
     let raw_bytes = std::fs::read(&container_path).unwrap();
 
-    let stream_cas = CasDir::open_or_create(dir.path().join("stream_cas"), CasLayout::Flat).unwrap();
-    let stream_token = StagedCasFile::<Unfsynced>::stage_from_container_stream(&staging, real_hash, &mut Cursor::new(&raw_bytes))
+    let stream_cas = CasDir::open_or_create(dir.path().join("stream"), CasLayout::Flat).unwrap();
+    let stream_token = StagedCasFile::<Unfsynced>::stage_from_container_stream(&stream_cas, real_hash, &mut Cursor::new(&raw_bytes))
         .unwrap().fsync_data().unwrap().promote_noreplace_and_sync_dir(&stream_cas).unwrap();
     assert_eq!((stream_token.content_hash(), stream_token.book_type(), stream_token.payload_size()), (real_hash, BookType::Epub, size));
 
@@ -398,52 +402,52 @@ fn cas_staging_typestate_intercepts_hash_mismatch_and_promotes_flat_and_sharded(
         (real_hash, forged_hdr_hash_end),
     ] {
         assert!(matches!(
-            StagedCasFile::<Unfsynced>::stage_from_container_stream(&staging, expected, &mut Cursor::new(&bytes)),
+            StagedCasFile::<Unfsynced>::stage_from_container_stream(&stream_cas, expected, &mut Cursor::new(&bytes)),
             Err(ContainerIoError::HashMismatch)
         ));
     }
 
     // Container stream structural & exact `42 + payload_size == stream_len` guards.
     assert!(matches!(
-        StagedCasFile::<Unfsynced>::stage_from_container_stream(&staging, real_hash, &mut Cursor::new(&raw_bytes[..20])),
+        StagedCasFile::<Unfsynced>::stage_from_container_stream(&stream_cas, real_hash, &mut Cursor::new(&raw_bytes[..20])),
         Err(ContainerIoError::HeaderTruncated { expected: 42, actual: 20 })
     ));
     for bad_ver in [0x02u8, b's'] {
         let mut bad_ver_stream = raw_bytes.clone();
         bad_ver_stream[0] = bad_ver;
         assert!(matches!(
-            StagedCasFile::<Unfsynced>::stage_from_container_stream(&staging, real_hash, &mut Cursor::new(&bad_ver_stream)),
+            StagedCasFile::<Unfsynced>::stage_from_container_stream(&stream_cas, real_hash, &mut Cursor::new(&bad_ver_stream)),
             Err(ContainerIoError::UnsupportedVersion { found }) if found == bad_ver
         ));
     }
     let mut bad_type_stream = raw_bytes.clone();
     bad_type_stream[1] = 0x02;
     assert!(matches!(
-        StagedCasFile::<Unfsynced>::stage_from_container_stream(&staging, real_hash, &mut Cursor::new(&bad_type_stream)),
+        StagedCasFile::<Unfsynced>::stage_from_container_stream(&stream_cas, real_hash, &mut Cursor::new(&bad_type_stream)),
         Err(ContainerIoError::UnsupportedBookType { found: 2 })
     ));
 
     let truncated_stream = &raw_bytes[..raw_bytes.len() - 1];
     assert!(matches!(
-        StagedCasFile::<Unfsynced>::stage_from_container_stream(&staging, real_hash, &mut Cursor::new(truncated_stream)),
+        StagedCasFile::<Unfsynced>::stage_from_container_stream(&stream_cas, real_hash, &mut Cursor::new(truncated_stream)),
         Err(ContainerIoError::LengthMismatch { declared, actual }) if declared != actual
     ));
     let mut trailing_dirty_stream = raw_bytes.clone();
     trailing_dirty_stream.push(0xAA);
     assert!(matches!(
-        StagedCasFile::<Unfsynced>::stage_from_container_stream(&staging, real_hash, &mut Cursor::new(&trailing_dirty_stream)),
+        StagedCasFile::<Unfsynced>::stage_from_container_stream(&stream_cas, real_hash, &mut Cursor::new(&trailing_dirty_stream)),
         Err(ContainerIoError::LengthMismatch { declared, actual }) if declared != actual
     ));
 
     // `stage_from_payload` MUST reject stream length mismatch (+1B or -1B relative to declared `payload_size`).
     let larger_size = FileSize::try_new((payload.len() + 1) as u64).unwrap();
     assert!(matches!(
-        StagedCasFile::<Unfsynced>::stage_from_payload(&staging, BookType::Epub, larger_size, &mut Cursor::new(payload)),
+        StagedCasFile::<Unfsynced>::stage_from_payload(&stream_cas, BookType::Epub, larger_size, &mut Cursor::new(payload)),
         Err(ContainerIoError::LengthMismatch { declared, actual }) if declared != actual
     ));
     let smaller_size = FileSize::try_new((payload.len() - 1) as u64).unwrap();
     assert!(matches!(
-        StagedCasFile::<Unfsynced>::stage_from_payload(&staging, BookType::Epub, smaller_size, &mut Cursor::new(payload)),
+        StagedCasFile::<Unfsynced>::stage_from_payload(&stream_cas, BookType::Epub, smaller_size, &mut Cursor::new(payload)),
         Err(ContainerIoError::LengthMismatch { declared, actual }) if declared != actual
     ));
 }

@@ -145,8 +145,11 @@ fn minimal_valid_epub_with_cover(cover_png: &[u8]) -> Vec<u8> {
 #[test]
 fn local_cas_extract_epub_import_info_and_atomic_cover_cache() {
     let tmp = TempDir::new().unwrap();
-    let covers = tmp.path().join("covers");
-    let cas = LocalCasStore::open_or_create(tmp.path().join("cas"), tmp.path().join("staging"), covers.clone()).unwrap();
+    let cas = LocalCasStore::open_or_create(tmp.path()).unwrap();
+    assert!(!tmp.path().join("cas").exists());
+    assert_eq!(cas.books_dir(), tmp.path().join("books"));
+    assert_eq!(cas.staging_dir(), tmp.path().join("staging"));
+    assert_eq!(cas.covers_dir(), tmp.path().join("covers"));
 
     let cover_png = minimal_1x1_png();
     let epub_bytes = minimal_valid_epub_with_cover(&cover_png);
@@ -176,5 +179,5 @@ fn local_cas_extract_epub_import_info_and_atomic_cover_cache() {
     let written2 = cas.write_cover_cache_atomic(tok.content_hash(), updated).unwrap();
     assert_eq!(written2, expected_path);
     assert_eq!(std::fs::read(&expected_path).unwrap(), updated);
-    assert_eq!(std::fs::read_dir(&covers).unwrap().count(), 1, "atomic cover write must leave zero temp files");
+    assert_eq!(std::fs::read_dir(cas.covers_dir()).unwrap().count(), 1, "atomic cover write must leave zero temp files");
 }

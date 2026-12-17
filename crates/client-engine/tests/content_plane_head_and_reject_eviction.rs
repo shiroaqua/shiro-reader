@@ -136,7 +136,7 @@ fn test_limits() -> ContentPlaneLimits {
 #[tokio::test]
 async fn head_instant_dedup_verifies_all_three_headers_independently_and_rejects_missing_headers() {
     let tmp = TempDir::new().unwrap();
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
     let raw = b"PK\x03\x04head-dedup-instant-upload-bytes";
     let sz = FileSize::try_new(raw.len() as u64).unwrap();
     let mut cur = Cursor::new(raw);
@@ -201,7 +201,7 @@ async fn head_instant_dedup_verifies_all_three_headers_independently_and_rejects
 #[tokio::test]
 async fn put_accepted_201_200_and_reject_403_422_verify_auth_full_container_body_and_dag_eviction() {
     let tmp = TempDir::new().unwrap();
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
     let raw = b"PK\x03\x04content-plane-upload-and-rejection-payload";
     let sz = FileSize::try_new(raw.len() as u64).unwrap();
     let mut cur = Cursor::new(raw);

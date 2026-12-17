@@ -181,7 +181,7 @@ async fn dual_mode_keepalive_and_cross_device_progress_prompt_with_timeout_silen
         }
     });
 
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
     let mut ws = WorkspaceHandle::open_bound(&ws_root, sid, uid, &driver_cfg()).await.unwrap();
     ws.lsm_store_mut().upsert_local_book_latest_monotonic(&BookLatestPosition {
         book_id: bid, updated_at: ts(1_700_000_010_000),
@@ -305,7 +305,7 @@ async fn assert_sync_engine_reconnect_resume(
     let ws_root = tmp.path().join("workspaces");
     let cfg = short_keepalive_cfg();
     let (sid, uid, bid) = (server_id(42), user_id(42), book_id(42));
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
 
     let phase = Arc::new(AtomicUsize::new(1));
     let p1_records = Arc::new(Mutex::new(Vec::<(TelemetryStreamKind, LocalSeq, UserId)>::new()));

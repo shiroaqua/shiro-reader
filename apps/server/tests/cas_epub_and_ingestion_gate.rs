@@ -16,7 +16,8 @@ use common::{
 };
 use flate2::{Compression, write::{DeflateEncoder, ZlibEncoder}};
 use book_container::{
-    BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, StagedCasFile, compute_header_bound_hash,
+    BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, CasDir, CasLayout, StagedCasFile,
+    compute_header_bound_hash,
 };
 use crypto::{AccessTokenClaims, sign_access_jwt};
 use domain::{BookType, ContentHash, FileSize};
@@ -219,7 +220,7 @@ fn pack_container(bt: BookType, payload: &[u8]) -> (ContentHash, FileSize, Vec<u
 
 fn assert_staging_empty(srv: &TestServerHandle) {
     let leftover = fs::read_dir(srv.state.cas_store.staging_dir()).unwrap().count();
-    assert_eq!(leftover, 0, "cas_staging must contain zero leftover temp files");
+    assert_eq!(leftover, 0, "staging must contain zero leftover temp files");
 }
 
 #[test]
@@ -247,6 +248,7 @@ fn bounded_sink_enforces_entry_and_total_limits_with_403_policy_rejected() {
 #[tokio::test]
 async fn epub_pool_enforces_eager_multi_entry_crc_missing_items_cumulative_bomb_and_header_gate() {
     let tmp = TempDir::new().unwrap();
+    let cas_dir = CasDir::open_or_create(tmp.path(), CasLayout::Sharded).unwrap();
     let pool = EpubParserPool::new(EpubIngestionLimits {
         max_entry_bytes: NonZeroUsize::new(32 * 1024).unwrap(),
         max_total_bytes: NonZeroUsize::new(64 * 1024).unwrap(),
@@ -256,7 +258,7 @@ async fn epub_pool_enforces_eager_multi_entry_crc_missing_items_cumulative_bomb_
     // 1. Valid multi-entry non-strict EPUB (chap1 + chap2 + non-spine cover.png).
     let valid = build_multi_entry_epub(&EpubSpec::default());
     let mut cur_ok = Cursor::new(&valid);
-    let st_ok = StagedCasFile::stage_from_payload(tmp.path(), BookType::Epub, FileSize::try_new(valid.len() as u64).unwrap(), &mut cur_ok).unwrap();
+    let st_ok = StagedCasFile::stage_from_payload(&cas_dir, BookType::Epub, FileSize::try_new(valid.len() as u64).unwrap(), &mut cur_ok).unwrap();
     let ok_res = pool.validate_and_extract(st_ok.temp_path()).await.unwrap();
     assert_eq!(ok_res.header.book_type(), BookType::Epub);
     let (cover_bytes, cover_mime) = ok_res.cover_bytes.expect("cover image must be extracted");
@@ -275,7 +277,7 @@ async fn epub_pool_enforces_eager_multi_entry_crc_missing_items_cumulative_bomb_
     ] {
         let epub = build_multi_entry_epub(&spec);
         let mut cur = Cursor::new(&epub);
-        let st = StagedCasFile::stage_from_payload(tmp.path(), BookType::Epub, FileSize::try_new(epub.len() as u64).unwrap(), &mut cur).unwrap();
+        let st = StagedCasFile::stage_from_payload(&cas_dir, BookType::Epub, FileSize::try_new(epub.len() as u64).unwrap(), &mut cur).unwrap();
         let err = pool.validate_and_extract(st.temp_path()).await.unwrap_err();
         assert!(matches!(err, ServerError::CasCorruptBook { .. }), "expected 422 CasCorruptBook, got {err:?}");
         assert_eq!(err.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -290,7 +292,7 @@ async fn epub_pool_enforces_eager_multi_entry_crc_missing_items_cumulative_bomb_
         let single_bomb = build_multi_entry_epub(&spec);
         assert!(single_bomb.len() < 4096, "deflated single-entry bomb should stay tiny on wire");
         let mut cur_sb = Cursor::new(&single_bomb);
-        let st_sb = StagedCasFile::stage_from_payload(tmp.path(), BookType::Epub, FileSize::try_new(single_bomb.len() as u64).unwrap(), &mut cur_sb).unwrap();
+        let st_sb = StagedCasFile::stage_from_payload(&cas_dir, BookType::Epub, FileSize::try_new(single_bomb.len() as u64).unwrap(), &mut cur_sb).unwrap();
         let err_sb = pool.validate_and_extract(st_sb.temp_path()).await.unwrap_err();
         assert!(matches!(err_sb, ServerError::CasPolicyRejected { .. }));
         assert_eq!(err_sb.http_status(), StatusCode::FORBIDDEN);
@@ -315,7 +317,7 @@ async fn epub_pool_enforces_eager_multi_entry_crc_missing_items_cumulative_bomb_
         let cum_bomb = build_multi_entry_epub(&spec);
         assert!(cum_bomb.len() < 8192, "deflated cumulative bomb should stay compact on wire");
         let mut cur_cb = Cursor::new(&cum_bomb);
-        let st_cb = StagedCasFile::stage_from_payload(tmp.path(), BookType::Epub, FileSize::try_new(cum_bomb.len() as u64).unwrap(), &mut cur_cb).unwrap();
+        let st_cb = StagedCasFile::stage_from_payload(&cas_dir, BookType::Epub, FileSize::try_new(cum_bomb.len() as u64).unwrap(), &mut cur_cb).unwrap();
         let err_cb = pool.validate_and_extract(st_cb.temp_path()).await.unwrap_err();
         assert!(matches!(err_cb, ServerError::CasPolicyRejected { .. }));
         assert_eq!(err_cb.http_status(), StatusCode::FORBIDDEN);
@@ -347,7 +349,7 @@ async fn http_put_cas_blob_enforces_epub_pdf_tracks_covers_and_zero_staging_resi
     let http = reqwest::Client::new();
 
     // §1.5.1: PUT /cas/blobs/{hash} MUST reject missing, malformed, and expired Bearer JWTs with
-    // 401 Unauthorized before touching CasRegistry or leaving any residue in cas_staging.
+    // 401 Unauthorized before touching CasRegistry or leaving any residue in staging.
     let (valid_h, valid_sz, valid_body) = pack_container(BookType::Epub, &build_multi_entry_epub(&EpubSpec::default()));
     let valid_put_url = format!("{}/cas/blobs/{}", srv.base_url, valid_h.to_hex());
     let now_wall_ms = SystemTime::now()
@@ -388,7 +390,7 @@ async fn http_put_cas_blob_enforces_epub_pdf_tracks_covers_and_zero_staging_resi
     assert_staging_empty(&srv);
 
     // 403 Forbidden on ZIP bombs: (a) 3-chapter cumulative bomb, (b) ordinary manifest CSS single-entry bomb,
-    // and (c) 2 chapters + ordinary manifest CSS cumulative bomb — all must leave CasRegistry & cas_staging clean.
+    // and (c) 2 chapters + ordinary manifest CSS cumulative bomb — all must leave CasRegistry & staging clean.
     for spec in [
         EpubSpec {
             chap1_pad: 24 * 1024,

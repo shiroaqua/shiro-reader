@@ -102,12 +102,7 @@ async fn open_local_workspace_pool(
     let workspace = WorkspaceHandle::open_local(&root.join("workspaces"), &test_driver_config())
         .await
         .expect("open local workspace");
-    let cas = LocalCasStore::open_or_create(
-        root.join("cas"),
-        root.join("staging"),
-        root.join("covers"),
-    )
-    .expect("open local cas");
+    let cas = LocalCasStore::open_or_create(root).expect("open local cas");
     let cfg = default_client_runtime_config().expect("default runtime config");
     let (dirty_tx, dirty_regions_rx) = mpsc::channel(64);
     let (eviction, eviction_rx) = BookEvictionHandler::bounded_channel(
@@ -646,12 +641,7 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
         )
         .await
         .unwrap();
-        let cas = LocalCasStore::open_or_create(
-            repaired_root.join("cas"),
-            repaired_root.join("staging"),
-            repaired_root.join("covers"),
-        )
-        .unwrap();
+        let cas = LocalCasStore::open_or_create(&repaired_root).unwrap();
         let _ = seed_book_in_workspace(
             &mut workspace,
             &cas,

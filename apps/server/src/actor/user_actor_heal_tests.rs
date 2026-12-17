@@ -112,12 +112,10 @@ mod tests {
     }
 
     fn register_cas_blob(root: &Path, cas: &CasRegistry, bt: BookType, payload: &[u8]) -> (ContentHash, FileSize) {
-        let cas_dir = CasDir::open_or_create(root.join("cas"), CasLayout::Sharded).unwrap();
-        let staging = root.join("cas_staging");
-        std::fs::create_dir_all(&staging).unwrap();
+        let cas_dir = CasDir::open_or_create(root, CasLayout::Sharded).unwrap();
         let sz = FileSize::try_new(payload.len() as u64).unwrap();
         let mut cur = Cursor::new(payload);
-        let tok = StagedCasFile::stage_from_payload(&staging, bt, sz, &mut cur)
+        let tok = StagedCasFile::stage_from_payload(&cas_dir, bt, sz, &mut cur)
             .unwrap()
             .fsync_data()
             .unwrap()

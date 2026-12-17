@@ -141,7 +141,7 @@ async fn e2e_workflow1_inner_loop_g7_merge_g8_dissolve_and_g2_zero_network() {
 
     let tmp = TempDir::new().unwrap();
     let ws_root = tmp.path().join("workspaces");
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
     let mut ws = WorkspaceHandle::open_local(&ws_root, &driver_cfg()).await.unwrap();
     let read_pool = ws.read_pool().clone();
     let cfg = default_cfg();
@@ -278,7 +278,7 @@ async fn e2e_workflow1_inner_loop_g7_merge_g8_dissolve_and_g2_zero_network() {
 async fn e2e_workflows_2_3_4_workspace_upgrade_cas_push_and_telemetry_cycle() {
     let tmp = TempDir::new().unwrap();
     let (ws_root, cfg, sid, uid, bid) = (tmp.path().join("workspaces"), default_cfg(), server_id(7), user_id(7), book_id(20));
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
     let raw_book = b"PK\x03\x04e2e-offline-bound-upgrade-book";
     let book_sz = FileSize::try_new(raw_book.len() as u64).unwrap();
     let book_hash = cas.import_payload_fsync(BookType::Epub, book_sz, &mut Cursor::new(raw_book)).unwrap().content_hash();

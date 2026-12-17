@@ -17,34 +17,65 @@ use crate::{
 const STREAM_COPY_CHUNK_LEN: usize = 16 * 1024;
 const STAGING_FILE_PREFIX: &str = ".stage-";
 const STAGING_FILE_SUFFIX: &str = ".tmp";
+const CAS_BOOKS_SUBDIR: &str = "books";
+const CAS_STAGING_SUBDIR: &str = "staging";
+const CAS_COVERS_SUBDIR: &str = "covers";
 
 /// Physical directory layout for committed CAS `.book` containers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CasLayout {
-    /// Client-side flat layout: `<local_cas>/<blake3>.book`.
+    /// Client-side flat layout: `<root>/books/<blake3>.book`.
     Flat,
-    /// Server-side 2-hex-char prefix sharded layout: `<root>/cas/<xx>/<blake3>.book`.
+    /// Server-side 2-hex-char prefix sharded layout: `<root>/books/<xx>/<blake3>.book`.
     Sharded,
 }
 
-/// Validated handle to a committed CAS root directory (isolated from staging directories).
+/// Validated handle to a fixed `<root>/{books,staging,covers}` directory hierarchy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CasDir {
-    root: PathBuf,
+    books_dir: PathBuf,
+    staging_dir: PathBuf,
+    covers_dir: PathBuf,
     layout: CasLayout,
 }
 
 impl CasDir {
-    /// Opens or creates the CAS root directory with the requested physical layout.
-    pub fn open_or_create(root: PathBuf, layout: CasLayout) -> Result<Self, ContainerIoError> {
-        fs::create_dir_all(&root).map_err(io_err("create_cas_root"))?;
-        sync_dir(&root, "sync_cas_root")?;
-        Ok(Self { root, layout })
+    /// Opens or creates the fixed `<root>/{books,staging,covers}` hierarchy with the
+    /// requested physical layout for `.book` containers.
+    pub fn open_or_create(
+        root_dir: impl AsRef<Path>,
+        layout: CasLayout,
+    ) -> Result<Self, ContainerIoError> {
+        let root = root_dir.as_ref();
+        let books_dir = root.join(CAS_BOOKS_SUBDIR);
+        let staging_dir = root.join(CAS_STAGING_SUBDIR);
+        let covers_dir = root.join(CAS_COVERS_SUBDIR);
+        fs::create_dir_all(&books_dir).map_err(io_err("create_cas_books_dir"))?;
+        fs::create_dir_all(&staging_dir).map_err(io_err("create_cas_staging_dir"))?;
+        fs::create_dir_all(&covers_dir).map_err(io_err("create_cas_covers_dir"))?;
+        sync_dir(root, "sync_cas_root")?;
+        sync_dir(&books_dir, "sync_cas_books_dir")?;
+        Ok(Self {
+            books_dir,
+            staging_dir,
+            covers_dir,
+            layout,
+        })
     }
 
-    /// Returns the root path of this CAS directory.
-    pub fn root(&self) -> &Path {
-        &self.root
+    /// Returns the `<root>/books` formal container directory path.
+    pub fn books_dir(&self) -> &Path {
+        &self.books_dir
+    }
+
+    /// Returns the `<root>/staging` temporary staging directory path.
+    pub fn staging_dir(&self) -> &Path {
+        &self.staging_dir
+    }
+
+    /// Returns the `<root>/covers` cover artifact directory path.
+    pub fn covers_dir(&self) -> &Path {
+        &self.covers_dir
     }
 
     /// Returns the physical layout of this CAS directory.
@@ -52,12 +83,17 @@ impl CasDir {
         self.layout
     }
 
+    /// Creates an anonymous temporary file inside `<root>/staging`.
+    pub fn create_staging_tempfile(&self) -> Result<File, ContainerIoError> {
+        tempfile::tempfile_in(&self.staging_dir).map_err(io_err("create_staging_file"))
+    }
+
     /// Computes the target `.book` container path for `hash` under this layout.
     pub fn container_path(&self, hash: ContentHash) -> PathBuf {
         let filename = format!("{}.book", hash.to_hex());
         match self.layout {
-            CasLayout::Flat => self.root.join(filename),
-            CasLayout::Sharded => self.root.join(hash.shard_prefix()).join(filename),
+            CasLayout::Flat => self.books_dir.join(filename),
+            CasLayout::Sharded => self.books_dir.join(hash.shard_prefix()).join(filename),
         }
     }
 }
@@ -119,15 +155,15 @@ impl<State> StagedCasFile<State> {
 }
 
 impl StagedCasFile<Unfsynced> {
-    /// Streams raw payload bytes into an isolated staging file, computes the header-bound
+    /// Streams raw payload bytes into `<root>/staging`, computes the header-bound
     /// `BLAKE3` hash, and writes the 42-byte `.book` header.
     pub fn stage_from_payload(
-        staging_dir: &Path,
+        cas_dir: &CasDir,
         book_type: BookType,
         payload_size: FileSize,
         payload: &mut impl Read,
     ) -> Result<Self, ContainerIoError> {
-        let mut named_tmp = create_staging_tempfile(staging_dir)?;
+        let mut named_tmp = create_staging_tempfile(cas_dir)?;
         named_tmp
             .as_file_mut()
             .write_all(&[0u8; BOOK_CONTAINER_HEADER_LEN])
@@ -152,9 +188,9 @@ impl StagedCasFile<Unfsynced> {
     }
 
     /// Verifies and writes an already-encapsulated 42-byte `.book` container stream into
-    /// an isolated staging file against `expected_hash`.
+    /// `<root>/staging` against `expected_hash`.
     pub fn stage_from_container_stream(
-        staging_dir: &Path,
+        cas_dir: &CasDir,
         expected_hash: ContentHash,
         stream: &mut impl Read,
     ) -> Result<Self, ContainerIoError> {
@@ -168,7 +204,7 @@ impl StagedCasFile<Unfsynced> {
             return Err(ContainerIoError::HashMismatch);
         }
 
-        let mut named_tmp = create_staging_tempfile(staging_dir)?;
+        let mut named_tmp = create_staging_tempfile(cas_dir)?;
         named_tmp
             .as_file_mut()
             .write_all(&header_buf)
@@ -250,12 +286,11 @@ const fn committed_token(header: &VerifiedContainerHeader) -> CommittedCasToken 
     }
 }
 
-fn create_staging_tempfile(staging_dir: &Path) -> Result<tempfile::NamedTempFile, ContainerIoError> {
-    fs::create_dir_all(staging_dir).map_err(io_err("create_staging_dir"))?;
+fn create_staging_tempfile(cas_dir: &CasDir) -> Result<tempfile::NamedTempFile, ContainerIoError> {
     tempfile::Builder::new()
         .prefix(STAGING_FILE_PREFIX)
         .suffix(STAGING_FILE_SUFFIX)
-        .tempfile_in(staging_dir)
+        .tempfile_in(cas_dir.staging_dir())
         .map_err(io_err("create_staging_file"))
 }
 
@@ -390,18 +425,10 @@ fn verify_and_sync_existing_target(
 fn ensure_target_parent(cas_dir: &CasDir, target_parent: &Path) -> Result<(), ContainerIoError> {
     match cas_dir.layout() {
         CasLayout::Sharded => match fs::create_dir(target_parent) {
-            Ok(()) => sync_dir(cas_dir.root(), "sync_cas_root_dir"),
+            Ok(()) => sync_dir(cas_dir.books_dir(), "sync_cas_books_dir"),
             Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(()),
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                fs::create_dir_all(target_parent).map_err(io_err("create_shard_dir"))?;
-                sync_dir(cas_dir.root(), "sync_cas_root_dir")
-            }
             Err(source) => Err(io_err("create_shard_dir")(source)),
         },
-        CasLayout::Flat if !target_parent.exists() => {
-            fs::create_dir_all(target_parent).map_err(io_err("create_cas_root"))?;
-            sync_dir(target_parent, "sync_cas_root")
-        }
         CasLayout::Flat => Ok(()),
     }
 }
@@ -450,13 +477,12 @@ mod tests {
     #[test]
     fn promote_moves_staging_file_into_cas_dir() {
         let tmp = TempDir::new().unwrap();
-        let cas_dir = CasDir::open_or_create(tmp.path().join("cas"), CasLayout::Flat).unwrap();
-        let staging = tmp.path().join("staging");
+        let cas_dir = CasDir::open_or_create(tmp.path(), CasLayout::Flat).unwrap();
         let payload = b"android-noclobber-epub-payload";
         let size = FileSize::try_new(payload.len() as u64).unwrap();
 
         let staged =
-            StagedCasFile::stage_from_payload(&staging, BookType::Epub, size, &mut Cursor::new(payload))
+            StagedCasFile::stage_from_payload(&cas_dir, BookType::Epub, size, &mut Cursor::new(payload))
                 .unwrap();
         let temp_path = staged.temp_path().to_path_buf();
         assert!(temp_path.exists());
@@ -477,13 +503,12 @@ mod tests {
     #[test]
     fn promote_existing_valid_target_preserves_target_and_cleans_staging() {
         let tmp = TempDir::new().unwrap();
-        let cas_dir = CasDir::open_or_create(tmp.path().join("cas"), CasLayout::Flat).unwrap();
-        let staging = tmp.path().join("staging");
+        let cas_dir = CasDir::open_or_create(tmp.path(), CasLayout::Flat).unwrap();
         let payload = b"dedup-existing-book-payload";
         let size = FileSize::try_new(payload.len() as u64).unwrap();
 
         let token1 = StagedCasFile::stage_from_payload(
-            &staging,
+            &cas_dir,
             BookType::Epub,
             size,
             &mut Cursor::new(payload),
@@ -498,7 +523,7 @@ mod tests {
         let original_bytes = fs::read(&target_path).unwrap();
 
         let staged2 = StagedCasFile::stage_from_payload(
-            &staging,
+            &cas_dir,
             BookType::Epub,
             size,
             &mut Cursor::new(payload),
@@ -520,13 +545,12 @@ mod tests {
     #[test]
     fn promote_existing_corrupt_target_preserves_target_and_cleans_staging() {
         let tmp = TempDir::new().unwrap();
-        let cas_dir = CasDir::open_or_create(tmp.path().join("cas"), CasLayout::Flat).unwrap();
-        let staging = tmp.path().join("staging");
+        let cas_dir = CasDir::open_or_create(tmp.path(), CasLayout::Flat).unwrap();
         let payload = b"corrupt-target-check-payload";
         let size = FileSize::try_new(payload.len() as u64).unwrap();
 
         let staged1 = StagedCasFile::stage_from_payload(
-            &staging,
+            &cas_dir,
             BookType::Pdf,
             size,
             &mut Cursor::new(payload),
@@ -545,7 +569,7 @@ mod tests {
         fs::write(&target_path, &forged).unwrap();
 
         let staged2 = StagedCasFile::stage_from_payload(
-            &staging,
+            &cas_dir,
             BookType::Pdf,
             size,
             &mut Cursor::new(payload),

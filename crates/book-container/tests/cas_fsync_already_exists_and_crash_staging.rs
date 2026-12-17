@@ -13,13 +13,12 @@ use tempfile::TempDir;
 
 fn stage_and_promote(
     cas_dir: &CasDir,
-    staging_dir: &std::path::Path,
     bt: BookType,
     payload: &[u8],
 ) -> Result<book_container::CommittedCasToken, ContainerIoError> {
     let size = FileSize::try_new(payload.len() as u64).unwrap();
     let mut cursor = Cursor::new(payload);
-    let staged = StagedCasFile::stage_from_payload(staging_dir, bt, size, &mut cursor)?;
+    let staged = StagedCasFile::stage_from_payload(cas_dir, bt, size, &mut cursor)?;
     let synced = staged.fsync_data()?;
     synced.promote_noreplace_and_sync_dir(cas_dir)
 }
@@ -28,17 +27,15 @@ fn stage_and_promote(
 fn fsync_four_step_non_overwrite_and_idempotent_already_exists_both_layouts() {
     for layout in [CasLayout::Flat, CasLayout::Sharded] {
         let tmp = TempDir::new().unwrap();
-        let cas_dir = CasDir::open_or_create(tmp.path().join("cas"), layout).unwrap();
-        let staging = tmp.path().join("staging");
-        fs::create_dir_all(&staging).unwrap();
+        let cas_dir = CasDir::open_or_create(tmp.path(), layout).unwrap();
         let payload = b"PK\x03\x04shiro-rule-g4-epub-payload-bytes";
 
-        let tok1 = stage_and_promote(&cas_dir, &staging, BookType::Epub, payload).unwrap();
+        let tok1 = stage_and_promote(&cas_dir, BookType::Epub, payload).unwrap();
         let formal_path = cas_dir.container_path(tok1.content_hash());
         let expected_path = match layout {
-            CasLayout::Flat => cas_dir.root().join(format!("{}.book", tok1.content_hash().to_hex())),
+            CasLayout::Flat => cas_dir.books_dir().join(format!("{}.book", tok1.content_hash().to_hex())),
             CasLayout::Sharded => cas_dir
-                .root()
+                .books_dir()
                 .join(tok1.content_hash().shard_prefix())
                 .join(format!("{}.book", tok1.content_hash().to_hex())),
         };
@@ -63,29 +60,27 @@ fn fsync_four_step_non_overwrite_and_idempotent_already_exists_both_layouts() {
 
         // Rule G-4(1): Second promote hitting AlreadyExists MUST verify 42B header + total len,
         // fsync existing target & parent dir, clean temp file, preserve inode, and return identical token.
-        let tok2 = stage_and_promote(&cas_dir, &staging, BookType::Epub, payload).unwrap();
+        let tok2 = stage_and_promote(&cas_dir, BookType::Epub, payload).unwrap();
         assert_eq!(tok2, tok1);
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
             assert_eq!(fs::metadata(&formal_path).unwrap().ino(), ino_before);
         }
-        assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(cas_dir.staging_dir()).unwrap().count(), 0);
     }
 }
 
 #[test]
 fn already_exists_with_corrupt_header_or_truncated_len_hard_blocks_without_overwrite() {
     let tmp = TempDir::new().unwrap();
-    let cas_dir = CasDir::open_or_create(tmp.path().join("cas"), CasLayout::Sharded).unwrap();
-    let staging = tmp.path().join("staging");
-    fs::create_dir_all(&staging).unwrap();
+    let cas_dir = CasDir::open_or_create(tmp.path(), CasLayout::Sharded).unwrap();
     let payload = b"%PDF-1.4 shiro-corrupt-existing-guard";
 
     // Discover canonical hash & formal path via a clean staging pass in a separate temp dir.
     let probe_dir = TempDir::new().unwrap();
-    let probe_cas = CasDir::open_or_create(probe_dir.path().join("cas"), CasLayout::Sharded).unwrap();
-    let expected = stage_and_promote(&probe_cas, &staging, BookType::Pdf, payload).unwrap();
+    let probe_cas = CasDir::open_or_create(probe_dir.path(), CasLayout::Sharded).unwrap();
+    let expected = stage_and_promote(&probe_cas, BookType::Pdf, payload).unwrap();
     let target_path = cas_dir.container_path(expected.content_hash());
     fs::create_dir_all(target_path.parent().unwrap()).unwrap();
 
@@ -98,7 +93,7 @@ fn already_exists_with_corrupt_header_or_truncated_len_hard_blocks_without_overw
     truncated_bytes.extend_from_slice(&(payload.len() as u64).to_be_bytes());
     truncated_bytes.extend_from_slice(&payload[..payload.len() - 1]);
     fs::write(&target_path, &truncated_bytes).unwrap();
-    let err_trunc = stage_and_promote(&cas_dir, &staging, BookType::Pdf, payload).unwrap_err();
+    let err_trunc = stage_and_promote(&cas_dir, BookType::Pdf, payload).unwrap_err();
     assert!(matches!(err_trunc, ContainerIoError::LengthMismatch { .. }), "got {err_trunc:?}");
     assert_eq!(fs::read(&target_path).unwrap(), truncated_bytes);
 
@@ -112,7 +107,7 @@ fn already_exists_with_corrupt_header_or_truncated_len_hard_blocks_without_overw
     bloated_bytes.extend_from_slice(payload);
     bloated_bytes.push(0x99);
     fs::write(&target_path, &bloated_bytes).unwrap();
-    let err_bloat = stage_and_promote(&cas_dir, &staging, BookType::Pdf, payload).unwrap_err();
+    let err_bloat = stage_and_promote(&cas_dir, BookType::Pdf, payload).unwrap_err();
     assert!(matches!(err_bloat, ContainerIoError::LengthMismatch { .. }), "got {err_bloat:?}");
     assert_eq!(fs::read(&target_path).unwrap(), bloated_bytes);
 
@@ -124,7 +119,7 @@ fn already_exists_with_corrupt_header_or_truncated_len_hard_blocks_without_overw
     bad_bytes.extend_from_slice(&(payload.len() as u64).to_be_bytes());
     bad_bytes.extend_from_slice(payload);
     fs::write(&target_path, &bad_bytes).unwrap();
-    let err2 = stage_and_promote(&cas_dir, &staging, BookType::Pdf, payload).unwrap_err();
+    let err2 = stage_and_promote(&cas_dir, BookType::Pdf, payload).unwrap_err();
     assert!(matches!(err2, ContainerIoError::HashMismatch), "got {err2:?}");
     assert_eq!(fs::read(&target_path).unwrap(), bad_bytes);
 
@@ -139,7 +134,7 @@ fn already_exists_with_corrupt_header_or_truncated_len_hard_blocks_without_overw
     forged_file.extend_from_slice(&(payload.len() as u64).to_be_bytes());
     forged_file.extend_from_slice(payload);
     fs::write(&target_path, &forged_file).unwrap();
-    let err3 = stage_and_promote(&cas_dir, &staging, BookType::Pdf, payload).unwrap_err();
+    let err3 = stage_and_promote(&cas_dir, BookType::Pdf, payload).unwrap_err();
     assert!(matches!(err3, ContainerIoError::HashMismatch), "got {err3:?}");
     assert_eq!(fs::read(&target_path).unwrap(), forged_file);
 
@@ -148,7 +143,7 @@ fn already_exists_with_corrupt_header_or_truncated_len_hard_blocks_without_overw
     for short_bytes in [Vec::new(), vec![BOOK_CONTAINER_VERSION_V1; 20]] {
         let expected_actual = short_bytes.len();
         fs::write(&target_path, &short_bytes).unwrap();
-        let err_short = stage_and_promote(&cas_dir, &staging, BookType::Pdf, payload).unwrap_err();
+        let err_short = stage_and_promote(&cas_dir, BookType::Pdf, payload).unwrap_err();
         assert!(
             matches!(
                 err_short,
@@ -171,7 +166,7 @@ fn already_exists_with_corrupt_header_or_truncated_len_hard_blocks_without_overw
     bad_ver.extend_from_slice(&(payload.len() as u64).to_be_bytes());
     bad_ver.extend_from_slice(payload);
     fs::write(&target_path, &bad_ver).unwrap();
-    let err_ver = stage_and_promote(&cas_dir, &staging, BookType::Pdf, payload).unwrap_err();
+    let err_ver = stage_and_promote(&cas_dir, BookType::Pdf, payload).unwrap_err();
     assert!(
         matches!(err_ver, ContainerIoError::UnsupportedVersion { found: 0x02 }),
         "got {err_ver:?}"
@@ -187,7 +182,7 @@ fn already_exists_with_corrupt_header_or_truncated_len_hard_blocks_without_overw
     bad_bt.extend_from_slice(&(payload.len() as u64).to_be_bytes());
     bad_bt.extend_from_slice(payload);
     fs::write(&target_path, &bad_bt).unwrap();
-    let err_bt = stage_and_promote(&cas_dir, &staging, BookType::Pdf, payload).unwrap_err();
+    let err_bt = stage_and_promote(&cas_dir, BookType::Pdf, payload).unwrap_err();
     assert!(
         matches!(err_bt, ContainerIoError::UnsupportedBookType { found: 0x02 }),
         "got {err_bt:?}"
@@ -198,14 +193,12 @@ fn already_exists_with_corrupt_header_or_truncated_len_hard_blocks_without_overw
 #[test]
 fn unpromoted_crash_staging_never_leaks_into_formal_pool() {
     let tmp = TempDir::new().unwrap();
-    let cas_dir = CasDir::open_or_create(tmp.path().join("cas"), CasLayout::Flat).unwrap();
-    let staging = tmp.path().join("staging");
-    fs::create_dir_all(&staging).unwrap();
+    let cas_dir = CasDir::open_or_create(tmp.path(), CasLayout::Flat).unwrap();
     let payload = b"unfinished-crash-book-payload";
     let size = FileSize::try_new(payload.len() as u64).unwrap();
 
     let mut cur = Cursor::new(payload);
-    let staged = StagedCasFile::stage_from_payload(&staging, BookType::Epub, size, &mut cur).unwrap();
+    let staged = StagedCasFile::stage_from_payload(&cas_dir, BookType::Epub, size, &mut cur).unwrap();
     let staged_hash = staged.header().content_hash();
     let staged_temp = staged.temp_path().to_path_buf();
     assert!(staged_temp.exists());
@@ -224,7 +217,7 @@ fn unpromoted_crash_staging_never_leaks_into_formal_pool() {
     bad_container.extend_from_slice(&size.as_u64().to_be_bytes());
     bad_container.extend_from_slice(payload);
     let mut bad_cur = Cursor::new(bad_container);
-    let err = StagedCasFile::stage_from_container_stream(&staging, wrong_hash, &mut bad_cur).unwrap_err();
+    let err = StagedCasFile::stage_from_container_stream(&cas_dir, wrong_hash, &mut bad_cur).unwrap_err();
     assert!(matches!(err, ContainerIoError::HashMismatch));
     assert!(File::open(cas_dir.container_path(wrong_hash)).is_err());
 }

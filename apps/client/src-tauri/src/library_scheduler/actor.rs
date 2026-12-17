@@ -2150,11 +2150,7 @@ mod tests {
                 .ok_or_else(|| "pool size must be non-zero".to_owned())?,
         };
         let mut workspace = WorkspaceHandle::open_local(tmp.path(), &driver_cfg).await?;
-        let cas_store = LocalCasStore::open_or_create(
-            tmp.path().join("cas"),
-            tmp.path().join("staging"),
-            tmp.path().join("covers"),
-        )?;
+        let cas_store = LocalCasStore::open_or_create(tmp.path())?;
         let runtime_cfg = default_client_runtime_config()?;
 
         let scheduler = LibrarySchedulerHandle::new(None);

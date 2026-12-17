@@ -43,7 +43,7 @@ use tokio_tungstenite::{accept_async, tungstenite::Message};
 #[tokio::test]
 async fn e2e_workflow1_reading_time_archive_and_delete_eviction_flushes_tail_and_retains_cas() {
     let tmp = TempDir::new().unwrap();
-    let cas = LocalCasStore::open_or_create(tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers")).unwrap();
+    let cas = LocalCasStore::open_or_create(tmp.path()).unwrap();
     let mut ws = WorkspaceHandle::open_local(&tmp.path().join("workspaces"), &driver_cfg()).await.unwrap();
     let cfg = default_cfg();
 
@@ -140,11 +140,7 @@ async fn sync_engine_online_facade_submit_fanout_and_remote_server_delta_reading
     let tmp = TempDir::new().unwrap();
     let ws_root = tmp.path().join("workspaces");
     let (sid, uid, cfg) = (server_id(91), user_id(91), default_cfg());
-    let cas = Arc::new(LocalCasStore::open_or_create(
-        tmp.path().join("cas"),
-        tmp.path().join("staging"),
-        tmp.path().join("covers"),
-    ).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
     let ws = WorkspaceHandle::open_bound(&ws_root, sid, uid, &driver_cfg()).await.unwrap();
     let read_pool = ws.read_pool().clone();
 

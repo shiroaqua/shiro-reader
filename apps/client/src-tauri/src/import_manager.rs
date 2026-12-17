@@ -1214,7 +1214,7 @@ async fn run_import_worker(
             });
         };
         stage_book(
-            &target.staging_temp_dir(),
+            &target.cas_store,
             reader,
             &cancel,
             Some(&mut stage_cb as ImportProgressCallback<'_>),

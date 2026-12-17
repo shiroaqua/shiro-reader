@@ -55,12 +55,7 @@ impl EngineSchedulerCtx {
         let workspace = WorkspaceHandle::open_local(&root.join("workspaces"), &test_driver_config())
             .await
             .expect("open local workspace");
-        let cas = LocalCasStore::open_or_create(
-            root.join("cas"),
-            root.join("staging"),
-            root.join("covers"),
-        )
-        .expect("open local cas store");
+        let cas = LocalCasStore::open_or_create(root).expect("open local cas store");
         let cfg = default_client_runtime_config().expect("default client runtime config");
         let (dirty_tx, dirty_regions_rx) = mpsc::channel(64);
         let (eviction, eviction_rx) = BookEvictionHandler::bounded_channel(

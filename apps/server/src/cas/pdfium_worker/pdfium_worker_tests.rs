@@ -168,21 +168,19 @@ mod tests {
     fn os_sandbox_isolation_subprocess_probe_passes_end_to_end() {
         assert_eq!(PDFIUM_WORKER_SUBCOMMAND, "pdfium-worker");
         let tmp = TempDir::new().unwrap();
-        let cas_dir = CasDir::open_or_create(tmp.path().join("cas"), CasLayout::Sharded).unwrap();
-        let staging = tmp.path().join("staging");
-        fs::create_dir_all(&staging).unwrap();
+        let cas_dir = CasDir::open_or_create(tmp.path(), CasLayout::Sharded).unwrap();
 
         let pdf_bytes = minimal_valid_pdf_bytes();
         let pdf_sz = FileSize::try_new(pdf_bytes.len() as u64).unwrap();
         let mut cur = Cursor::new(&pdf_bytes);
-        let staged = StagedCasFile::stage_from_payload(&staging, BookType::Pdf, pdf_sz, &mut cur).unwrap();
+        let staged = StagedCasFile::stage_from_payload(&cas_dir, BookType::Pdf, pdf_sz, &mut cur).unwrap();
         let tok = staged.fsync_data().unwrap().promote_noreplace_and_sync_dir(&cas_dir).unwrap();
         let container_path = cas_dir.container_path(tok.content_hash());
 
         let corrupt_payload = b"NOT-A-VALID-PDF-BODY-0123456789";
         let corrupt_sz = FileSize::try_new(corrupt_payload.len() as u64).unwrap();
         let mut c_cur = Cursor::new(corrupt_payload);
-        let c_staged = StagedCasFile::stage_from_payload(&staging, BookType::Pdf, corrupt_sz, &mut c_cur).unwrap();
+        let c_staged = StagedCasFile::stage_from_payload(&cas_dir, BookType::Pdf, corrupt_sz, &mut c_cur).unwrap();
         let c_tok = c_staged.fsync_data().unwrap().promote_noreplace_and_sync_dir(&cas_dir).unwrap();
         let corrupt_path = cas_dir.container_path(c_tok.content_hash());
 

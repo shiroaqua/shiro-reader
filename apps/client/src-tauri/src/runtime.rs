@@ -1918,7 +1918,7 @@ impl ClientRuntime {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             guard.config.effective_local_root(&self.capabilities)
         };
-        LocalCasStore::open_or_create(root.join("cas"), root.join("staging"), root.join("covers"))
+        LocalCasStore::open_or_create(&root)
             .map(Arc::new)
             .map_err(|err| self.dispatch_engine_error(err))
     }
@@ -3717,14 +3717,7 @@ async fn assemble_engine_workspace(
         explicit_access_expires_at,
     } = input;
     let runtime_cfg = default_client_runtime_config()?;
-    let cas_root = library_root.join("cas");
-    let staging_dir = library_root.join("staging");
-    let cover_cache_dir = library_root.join("covers");
-    let cas_store = Arc::new(LocalCasStore::open_or_create(
-        cas_root,
-        staging_dir.clone(),
-        cover_cache_dir,
-    )?);
+    let cas_store = Arc::new(LocalCasStore::open_or_create(&library_root)?);
 
     let workspace_state = workspace.state().clone();
     let workspace_meta_path = workspace_state
@@ -3910,7 +3903,6 @@ async fn assemble_engine_workspace(
         cas_store: Arc::clone(&cas_store),
         sync_engine: sync_engine.clone(),
         pdfium,
-        staging_dir,
         dirty_regions_tx: dirty_regions_tx.clone(),
     };
 

@@ -80,16 +80,14 @@ struct ContainerFixture {
 
 fn build_pdf_container_fixture(relative: &str) -> ContainerFixture {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let staging_dir = tmp.path().join("staging");
-    std::fs::create_dir_all(&staging_dir).expect("create staging dir");
-    let cas_dir = CasDir::open_or_create(tmp.path().join("cas"), CasLayout::Flat)
+    let cas_dir = CasDir::open_or_create(tmp.path(), CasLayout::Flat)
         .expect("create cas dir");
     let bytes = std::fs::read(workspace_root().join(relative))
         .unwrap_or_else(|err| panic!("read fixture {relative}: {err}"));
     let payload_size = FileSize::try_new(bytes.len() as u64).expect("non-empty pdf fixture");
     let mut reader = Cursor::new(&bytes);
     let staged = StagedCasFile::stage_from_payload(
-        &staging_dir,
+        &cas_dir,
         BookType::Pdf,
         payload_size,
         &mut reader,

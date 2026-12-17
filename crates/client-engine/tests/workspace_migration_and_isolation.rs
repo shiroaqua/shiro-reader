@@ -38,9 +38,7 @@ fn progress_sample(page: u32, prog: f64) -> TelemetryPayload {
 async fn local_workspace_upgrades_to_bound_preserving_library_and_unbound_offline_telemetry() {
     let dir = tempdir().unwrap();
     let ws_root = dir.path().join("workspaces");
-    let cas_store = LocalCasStore::open_or_create(
-        dir.path().join("cas"), dir.path().join("staging"), dir.path().join("covers"),
-    ).unwrap();
+    let cas_store = LocalCasStore::open_or_create(dir.path()).unwrap();
     let mut raw: &[u8] = b"workspace-upgrade-book-payload";
     let token = cas_store
         .import_payload_fsync(BookType::Epub, FileSize::try_new(raw.len() as u64).unwrap(), &mut raw)
@@ -156,9 +154,7 @@ async fn local_workspace_upgrades_to_bound_preserving_library_and_unbound_offlin
 async fn switching_account_or_server_enforces_physical_isolation_drain_and_cross_tenant_rejection() {
     let dir = tempdir().unwrap();
     let ws_root = dir.path().join("workspaces");
-    let cas_store = LocalCasStore::open_or_create(
-        dir.path().join("cas"), dir.path().join("staging"), dir.path().join("covers"),
-    ).unwrap();
+    let cas_store = LocalCasStore::open_or_create(dir.path()).unwrap();
     let mut raw: &[u8] = b"shared-immutable-cas-payload";
     let token = cas_store
         .import_payload_fsync(BookType::Epub, FileSize::try_new(raw.len() as u64).unwrap(), &mut raw)

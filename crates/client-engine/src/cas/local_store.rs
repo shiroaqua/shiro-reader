@@ -76,25 +76,15 @@ pub struct ExtractedEpubImportInfo {
 #[derive(Debug)]
 pub struct LocalCasStore {
     cas_dir: CasDir,
-    staging_dir: PathBuf,
-    cover_cache_dir: PathBuf,
     registry: Arc<LocalCasRegistry>,
     committed_tokens: DashMap<ContentHash, CommittedCasToken>,
 }
 
 impl LocalCasStore {
-    pub fn open_or_create(
-        cas_root: PathBuf,
-        staging_dir: PathBuf,
-        cover_cache_dir: PathBuf,
-    ) -> Result<Self, ClientEngineError> {
-        let cas_dir = CasDir::open_or_create(cas_root, CasLayout::Flat)?;
-        fs::create_dir_all(&staging_dir).map_err(io_err("create_cas_staging_dir"))?;
-        fs::create_dir_all(&cover_cache_dir).map_err(io_err("create_cover_cache_dir"))?;
+    pub fn open_or_create(root_dir: impl AsRef<Path>) -> Result<Self, ClientEngineError> {
+        let cas_dir = CasDir::open_or_create(root_dir, CasLayout::Flat)?;
         Ok(Self {
             cas_dir,
-            staging_dir,
-            cover_cache_dir,
             registry: Arc::new(LocalCasRegistry::new()),
             committed_tokens: DashMap::new(),
         })
@@ -108,12 +98,31 @@ impl LocalCasStore {
         Arc::clone(&self.registry)
     }
 
+    pub fn books_dir(&self) -> &Path {
+        self.cas_dir.books_dir()
+    }
+
+    pub fn staging_dir(&self) -> &Path {
+        self.cas_dir.staging_dir()
+    }
+
+    pub fn covers_dir(&self) -> &Path {
+        self.cas_dir.covers_dir()
+    }
+
     pub fn container_path(&self, hash: ContentHash) -> PathBuf {
         self.cas_dir.container_path(hash)
     }
 
     pub fn cover_cache_path(&self, hash: ContentHash) -> PathBuf {
-        self.cover_cache_dir.join(hash.to_hex())
+        self.cas_dir.covers_dir().join(hash.to_hex())
+    }
+
+    /// Creates an anonymous temporary file inside `<root>/staging`.
+    pub fn create_staging_tempfile(&self) -> Result<File, ClientEngineError> {
+        self.cas_dir
+            .create_staging_tempfile()
+            .map_err(ClientEngineError::from)
     }
 
     /// `Rule G-4(1)`: Stages raw book payload, computes header-bound hash, executes 4-step fsync, registers token.
@@ -124,7 +133,7 @@ impl LocalCasStore {
         payload: &mut impl Read,
     ) -> Result<CommittedCasToken, ClientEngineError> {
         let staged = StagedCasFile::<Unfsynced>::stage_from_payload(
-            &self.staging_dir,
+            &self.cas_dir,
             book_type,
             payload_size,
             payload,
@@ -142,7 +151,7 @@ impl LocalCasStore {
         stream: &mut impl Read,
     ) -> Result<CommittedCasToken, ClientEngineError> {
         let staged = StagedCasFile::<Unfsynced>::stage_from_container_stream(
-            &self.staging_dir,
+            &self.cas_dir,
             expected_hash,
             stream,
         )?;
@@ -262,16 +271,16 @@ impl LocalCasStore {
         hash: ContentHash,
         bytes: &[u8],
     ) -> Result<PathBuf, ClientEngineError> {
-        fs::create_dir_all(&self.cover_cache_dir).map_err(io_err("create_cover_cache_dir"))?;
+        let cover_cache_dir = self.cas_dir.covers_dir();
         let target = self.cover_cache_path(hash);
-        let (temp_path, mut temp_file) = create_unique_cover_temp(&self.cover_cache_dir, hash)?;
+        let (temp_path, mut temp_file) = create_unique_cover_temp(cover_cache_dir, hash)?;
         let mut guard = TempCoverGuard { path: &temp_path, active: true };
         temp_file.write_all(bytes).map_err(io_err("write_cover_cache_temp"))?;
         temp_file.sync_all().map_err(io_err("fsync_cover_cache_temp"))?;
         drop(temp_file);
         fs::rename(&temp_path, &target).map_err(io_err("rename_cover_cache"))?;
         guard.active = false;
-        sync_cover_dir(&self.cover_cache_dir)?;
+        sync_cover_dir(cover_cache_dir)?;
         Ok(target)
     }
 }

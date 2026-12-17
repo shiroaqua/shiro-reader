@@ -51,7 +51,7 @@ async fn rule_d9_cross_device_progress_offline_and_triple_filter_negative_cases(
     let tmp = TempDir::new().unwrap();
     let cfg = short_keepalive_cfg();
     let (sid, uid, bid, local_ts) = (server_id(81), user_id(81), book_id(81), 1_700_000_050_000i64);
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
 
     // 1) OfflineLocalOnly -> silent Ok(None) without blocking!
     {
@@ -226,7 +226,7 @@ async fn rule_d9_multi_book_keepalive_switch_and_reading_pulse_ack_cursor_advanc
         }
     });
 
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
     let ws = WorkspaceHandle::open_bound(&ws_root, sid, uid, &driver_cfg()).await.unwrap();
     let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
     let (sched, sched_h, _nrx) = LibrarySchedulerActor::spawn_channel(ws.read_pool().clone(), cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());

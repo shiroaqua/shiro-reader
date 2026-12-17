@@ -84,7 +84,7 @@ async fn run_sync_engine_cas_reject_closed_loop(reject_status: &'static str, exp
     let tmp = TempDir::new().unwrap();
     let cfg = default_cfg();
     let (sid, uid, b_bad, b_good) = (server_id(41), user_id(41), book_id(41), book_id(42));
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
 
     let bad_raw = b"PK\x03\x04bad-book-payload-rejected-by-server";
     let bad_sz = FileSize::try_new(bad_raw.len() as u64).unwrap();
@@ -243,11 +243,7 @@ async fn sync_engine_head_instant_hit_unlocks_with_zero_put_and_triple_mismatch_
     {
         let tmp = TempDir::new().unwrap();
         let (sid, uid, cfg) = (server_id(81), user_id(81), default_cfg());
-        let cas = Arc::new(LocalCasStore::open_or_create(
-            tmp.path().join("cas"),
-            tmp.path().join("staging"),
-            tmp.path().join("covers"),
-        ).unwrap());
+        let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
         let mut ws = WorkspaceHandle::open_bound(&tmp.path().join("workspaces"), sid, uid, &driver_cfg()).await.unwrap();
         let read_pool = ws.read_pool().clone();
 
@@ -387,11 +383,7 @@ async fn sync_engine_head_instant_hit_unlocks_with_zero_put_and_triple_mismatch_
     {
         let tmp = TempDir::new().unwrap();
         let (sid, uid, cfg) = (server_id(82), user_id(82), default_cfg());
-        let cas = Arc::new(LocalCasStore::open_or_create(
-            tmp.path().join("cas"),
-            tmp.path().join("staging"),
-            tmp.path().join("covers"),
-        ).unwrap());
+        let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
         let mut ws = WorkspaceHandle::open_bound(&tmp.path().join("workspaces"), sid, uid, &driver_cfg()).await.unwrap();
         let read_pool = ws.read_pool().clone();
 

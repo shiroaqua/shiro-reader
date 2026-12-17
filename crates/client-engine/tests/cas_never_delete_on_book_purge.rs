@@ -16,8 +16,7 @@ use tempfile::TempDir;
 #[tokio::test]
 async fn rule_g4_archive_then_delete_book_and_cold_reopen_never_physically_delete_cas_container() {
     let tmp = TempDir::new().unwrap();
-    let (cas_root, staging, covers) = (tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers"));
-    let cas = LocalCasStore::open_or_create(cas_root.clone(), staging.clone(), covers.clone()).unwrap();
+    let cas = LocalCasStore::open_or_create(tmp.path()).unwrap();
     let mut ws = WorkspaceHandle::open_local(&tmp.path().join("workspaces"), &driver_cfg()).await.unwrap();
     let cfg = default_cfg();
 
@@ -94,7 +93,7 @@ async fn rule_g4_archive_then_delete_book_and_cold_reopen_never_physically_delet
     // Physical .book file remains intact on disk, and cold LocalCasStore lazily verifies + reads it!
     assert!(formal_path.exists());
     assert_eq!(cas.registry().lookup(token.content_hash()), Some((BookType::Epub, payload_size)));
-    let cold_cas = LocalCasStore::open_or_create(cas_root, staging, covers).unwrap();
+    let cold_cas = LocalCasStore::open_or_create(tmp.path()).unwrap();
     assert!(cold_cas.registry().is_empty());
     let (hdr, mut reader) = cold_cas.open_payload_reader_lazy(token.content_hash()).unwrap();
     assert_eq!(hdr.content_hash(), token.content_hash());
@@ -109,8 +108,7 @@ async fn rule_g4_archive_then_delete_book_and_cold_reopen_never_physically_delet
 #[tokio::test]
 async fn rule_g4_unsent_add_book_then_delete_book_compaction_retains_cas_container() {
     let tmp = TempDir::new().unwrap();
-    let (cas_root, staging, covers) = (tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers"));
-    let cas = LocalCasStore::open_or_create(cas_root.clone(), staging.clone(), covers.clone()).unwrap();
+    let cas = LocalCasStore::open_or_create(tmp.path()).unwrap();
     let mut ws = WorkspaceHandle::open_local(&tmp.path().join("workspaces"), &driver_cfg()).await.unwrap();
     let cfg = default_cfg();
 
@@ -153,7 +151,7 @@ async fn rule_g4_unsent_add_book_then_delete_book_compaction_retains_cas_contain
     assert!(query_bookshelf_cards(ws.read_pool()).await.unwrap().is_empty());
     assert!(formal_path.exists(), "Rule G-4(3): compacted unsent DeleteBook must NEVER delete .book file");
     assert_eq!(cas.registry().lookup(token.content_hash()), Some((BookType::Pdf, payload_size)));
-    let cold_cas = LocalCasStore::open_or_create(cas_root, staging, covers).unwrap();
+    let cold_cas = LocalCasStore::open_or_create(tmp.path()).unwrap();
     let (hdr, mut reader) = cold_cas.open_payload_reader_lazy(token.content_hash()).unwrap();
     assert_eq!(hdr.book_type(), BookType::Pdf);
     let mut read_back = Vec::new();

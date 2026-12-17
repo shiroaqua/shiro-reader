@@ -90,46 +90,38 @@ impl CasRegistryInsert for CasRegistry {
 
 /// Global cross-user immutable sharded CAS store (`CasLayout::Sharded`, `Appendix B.1`).
 ///
-/// Physical layout:
-/// - Formal pool: `<root>/cas/<xx>/<blake3>.book` (managed by [`CasDir`])
-/// - Staging directory: isolated outside `<root>/cas/` and strictly ignored during startup scans
-/// - Derived covers directory: static cover cache served via `GET /cas/covers/{hash}`
+/// Physical layout under the caller-supplied root directory:
+/// - Formal pool: `<root>/books/<xx>/<blake3>.book` (managed by [`CasDir`])
+/// - Staging directory: `<root>/staging/` (strictly ignored during startup scans)
+/// - Derived covers directory: `<root>/covers/` (static cover cache served via `GET /cas/covers/{hash}`)
 ///
 /// Per `Rule G-4(3)`, committed `.book` containers are immutable and permanent: this store
 /// intentionally exposes zero deletion operations for formal CAS container files.
 #[derive(Debug)]
 pub struct ServerCasStore {
     cas_dir: CasDir,
-    staging_dir: PathBuf,
-    covers_dir: PathBuf,
     registry: Arc<CasRegistry>,
 }
 
 impl ServerCasStore {
-    /// Opens the sharded formal CAS directory and scans ONLY the formal
-    /// `<root>/cas/<xx>/<hash>.book` pool (strictly ignoring `staging_dir`), validating each
-    /// 42-byte container header (`Version == 0x01`, valid [`BookType`], and
+    /// Opens the fixed `<root>/{books,staging,covers}` hierarchy and scans ONLY the formal
+    /// `<root>/books/<xx>/<hash>.book` pool (strictly ignoring `staging/` and `covers/`),
+    /// validating each 42-byte container header (`Version == 0x01`, valid [`BookType`], and
     /// `42 + payload_size == stat.len()`) to populate the resident [`CasRegistry`].
     ///
     /// # Errors
     ///
-    /// Returns [`ServerError`] if the formal pool, staging directory, or covers directory cannot
-    /// be initialized or scanned, or if container metadata inspection fails.
-    pub fn open_and_scan_formal_pool(
-        cas_root: PathBuf,
-        staging_dir: PathBuf,
-        covers_dir: PathBuf,
-    ) -> Result<Self, ServerError> {
-        let cas_dir = CasDir::open_or_create(cas_root, CasLayout::Sharded)?;
-        fs::create_dir_all(&staging_dir).map_err(io_err("create_cas_staging_dir"))?;
-        fs::create_dir_all(&covers_dir).map_err(io_err("create_cas_covers_dir"))?;
+    /// Returns [`ServerError`] if the CAS directories cannot be initialized or scanned, or if
+    /// container metadata inspection fails.
+    pub fn open_and_scan_formal_pool(root_dir: impl AsRef<Path>) -> Result<Self, ServerError> {
+        let cas_dir = CasDir::open_or_create(root_dir, CasLayout::Sharded)?;
 
         let registry = Arc::new(CasRegistry::new());
-        for entry_res in fs::read_dir(cas_dir.root()).map_err(io_err("scan_cas_root"))? {
+        for entry_res in fs::read_dir(cas_dir.books_dir()).map_err(io_err("scan_cas_books"))? {
             let entry = match entry_res {
                 Ok(entry) => entry,
                 Err(err) => {
-                    tracing::warn!(error = %err, "skipping unreadable CAS root entry");
+                    tracing::warn!(error = %err, "skipping unreadable CAS books entry");
                     continue;
                 }
             };
@@ -137,7 +129,7 @@ impl ServerCasStore {
             let is_dir = match entry.file_type() {
                 Ok(ft) => ft.is_dir(),
                 Err(err) => {
-                    tracing::warn!(path = %shard_path.display(), error = %err, "skipping CAS root entry");
+                    tracing::warn!(path = %shard_path.display(), error = %err, "skipping CAS books entry");
                     continue;
                 }
             };
@@ -146,11 +138,11 @@ impl ServerCasStore {
                 Some(shard) if is_dir && is_valid_shard_dir_name(shard) => {
                     scan_shard_dir(&shard_path, shard, &registry);
                 }
-                _ => tracing::warn!(path = %shard_path.display(), "skipping non-shard CAS root entry"),
+                _ => tracing::warn!(path = %shard_path.display(), "skipping non-shard CAS books entry"),
             }
         }
 
-        Ok(Self { cas_dir, staging_dir, covers_dir, registry })
+        Ok(Self { cas_dir, registry })
     }
 
     /// Returns a shared reference to the resident in-memory [`CasRegistry`].
@@ -165,13 +157,25 @@ impl ServerCasStore {
         Arc::clone(&self.registry)
     }
 
-    /// Returns the isolated CAS staging directory path (physically outside the formal CAS pool).
+    /// Returns the `<root>/books` formal container directory path.
     #[must_use]
-    pub fn staging_dir(&self) -> &Path {
-        &self.staging_dir
+    pub fn books_dir(&self) -> &Path {
+        self.cas_dir.books_dir()
     }
 
-    /// Computes the deterministic sharded path `<root>/cas/<xx>/<hash>.book` for `hash`.
+    /// Returns the isolated `<root>/staging` directory path.
+    #[must_use]
+    pub fn staging_dir(&self) -> &Path {
+        self.cas_dir.staging_dir()
+    }
+
+    /// Returns the `<root>/covers` derived cover directory path.
+    #[must_use]
+    pub fn covers_dir(&self) -> &Path {
+        self.cas_dir.covers_dir()
+    }
+
+    /// Computes the deterministic sharded path `<root>/books/<xx>/<hash>.book` for `hash`.
     #[must_use]
     pub fn container_path(&self, hash: ContentHash) -> PathBuf {
         self.cas_dir.container_path(hash)
@@ -184,6 +188,36 @@ impl ServerCasStore {
         let (book_type, payload_size) = self.registry.lookup(hash)?;
         let content_length = payload_size.as_u64().checked_add(BOOK_CONTAINER_HEADER_LEN as u64)?;
         Some(CasHeadMetadata { content_length, book_type, payload_size })
+    }
+
+    /// Stages a raw payload stream into `<root>/staging` as an unfsynced `.book` candidate.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] if staging fails or the payload length mismatches `payload_size`.
+    pub fn stage_from_payload(
+        &self,
+        book_type: BookType,
+        payload_size: FileSize,
+        payload: &mut impl Read,
+    ) -> Result<StagedCasFile<Unfsynced>, ServerError> {
+        StagedCasFile::stage_from_payload(&self.cas_dir, book_type, payload_size, payload)
+            .map_err(ServerError::from)
+    }
+
+    /// Stages and verifies an already-encapsulated `.book` container stream into
+    /// `<root>/staging` against `expected_hash`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] if the container header, length, or hash verification fails.
+    pub fn stage_from_container_stream(
+        &self,
+        expected_hash: ContentHash,
+        stream: &mut impl Read,
+    ) -> Result<StagedCasFile<Unfsynced>, ServerError> {
+        StagedCasFile::stage_from_container_stream(&self.cas_dir, expected_hash, stream)
+            .map_err(ServerError::from)
     }
 
     /// `Rule G-4(1)`: Executes the 4-step power-loss-safe `fsync` promotion barrier
@@ -254,10 +288,10 @@ impl ServerCasStore {
         mime_type: &'static str,
     ) -> Result<PathBuf, ServerError> {
         let ext = extension_for_cover_mime(mime_type)?;
-        fs::create_dir_all(&self.covers_dir).map_err(io_err("create_derived_covers_dir"))?;
+        let covers_dir = self.cas_dir.covers_dir();
         let hex = hash.to_hex();
-        let target_path = self.covers_dir.join(format!("{hex}.{ext}"));
-        let (temp_path, mut temp_file) = create_temp_cover_file(&self.covers_dir, &hex)?;
+        let target_path = covers_dir.join(format!("{hex}.{ext}"));
+        let (temp_path, mut temp_file) = create_temp_cover_file(covers_dir, &hex)?;
 
         let write_res = temp_file
             .write_all(cover_bytes)
@@ -272,7 +306,7 @@ impl ServerCasStore {
             cleanup_temp_cover(&temp_path);
             return Err(io_err("rename_derived_cover")(source));
         }
-        sync_covers_dir(&self.covers_dir)?;
+        sync_covers_dir(covers_dir)?;
         Ok(target_path)
     }
 
@@ -287,8 +321,9 @@ impl ServerCasStore {
         hash: ContentHash,
     ) -> Result<Option<(bytes::Bytes, &'static str)>, ServerError> {
         let hex = hash.to_hex();
+        let covers_dir = self.cas_dir.covers_dir();
         for (mime_type, ext) in COVER_FORMATS {
-            let path = self.covers_dir.join(format!("{hex}.{ext}"));
+            let path = covers_dir.join(format!("{hex}.{ext}"));
             match fs::read(&path) {
                 Ok(buf) => return Ok(Some((bytes::Bytes::from(buf), mime_type))),
                 Err(err) if err.kind() == ErrorKind::NotFound => continue,

@@ -134,7 +134,7 @@ impl TestServerHandle {
         let id_task = tokio::spawn(async move { let _ = id_actor.run().await; });
         let sid = id_handle.ensure_server_id().await.unwrap();
         id_handle.ensure_default_user().await.unwrap();
-        let cas_store = Arc::new(ServerCasStore::open_and_scan_formal_pool(cfg.cas_root_dir(), cfg.cas_staging_dir(), cfg.cas_covers_dir()).unwrap());
+        let cas_store = Arc::new(ServerCasStore::open_and_scan_formal_pool(cfg.data_root()).unwrap());
         let epub_pool = EpubParserPool::new(cfg.epub_limits);
         let (pdf_sup, pdf_pool) = PdfiumSupervisor::new(cfg.runtime.clone(), cfg.pdf_limits, PathBuf::from(env!("CARGO_BIN_EXE_server")), NonZeroUsize::new(16).unwrap());
         let pdf_task = tokio::spawn(pdf_sup.run());

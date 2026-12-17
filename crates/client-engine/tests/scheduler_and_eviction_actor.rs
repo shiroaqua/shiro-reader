@@ -188,9 +188,7 @@ async fn book_eviction_flushes_tail_progress_bypassing_debounce_before_emitting_
     let mut ws = WorkspaceHandle::open_local(&dir.path().join("workspaces"), &driver_cfg()).await.unwrap();
     // PROGRESS_SAMPLE_DEBOUNCE = 1_500..2_000ms (custom_cfg default)
     let cfg = custom_cfg(500, 15, 30_000, 512);
-    let cas_store = std::sync::Arc::new(LocalCasStore::open_or_create(
-        dir.path().join("cas"), dir.path().join("staging"), dir.path().join("covers"),
-    ).unwrap());
+    let cas_store = std::sync::Arc::new(LocalCasStore::open_or_create(dir.path()).unwrap());
     register_in_memory_cas(cas_store.registry(), BookType::Epub, hash_b(7), 1024);
     register_in_memory_cas(cas_store.registry(), BookType::Epub, hash_b(8), 1024);
     let (g1, b1, b_direct) = (group_id(7), book_id(7), book_id(8));

@@ -80,21 +80,6 @@ impl ServerRuntimeConfig {
     }
 
     #[must_use]
-    pub fn cas_root_dir(&self) -> PathBuf {
-        self.data_root.join("cas")
-    }
-
-    #[must_use]
-    pub fn cas_staging_dir(&self) -> PathBuf {
-        self.data_root.join("cas_staging")
-    }
-
-    #[must_use]
-    pub fn cas_covers_dir(&self) -> PathBuf {
-        self.data_root.join("cas_covers")
-    }
-
-    #[must_use]
     pub fn user_library_root(&self, user_id: UserId) -> PathBuf {
         self.data_root
             .join("libraries")
@@ -108,7 +93,7 @@ impl ServerRuntimeConfig {
 
     #[must_use]
     pub fn user_lsm_dir(&self, user_id: UserId) -> PathBuf {
-        self.user_library_root(user_id).join("fjall")
+        self.user_library_root(user_id).join("lsm")
     }
 
     #[must_use]

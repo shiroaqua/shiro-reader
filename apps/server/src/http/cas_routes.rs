@@ -12,7 +12,7 @@ use axum::{
 };
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
-use book_container::{BOOK_CONTAINER_HEADER_LEN, StagedCasFile};
+use book_container::BOOK_CONTAINER_HEADER_LEN;
 use domain::{BookType, ContentHash};
 use protocol::{CasUploadResponseDto, HEADER_SHIRO_BOOK_TYPE, HEADER_SHIRO_PAYLOAD_SIZE};
 use tokio::{io::{AsyncReadExt, AsyncSeekExt}, sync::mpsc};
@@ -61,11 +61,11 @@ pub async fn handle_cas_put(
     body: Body,
 ) -> Result<(StatusCode, Json<CasUploadResponseDto>), ServerError> {
     let expected_hash = authorize_and_parse_hash(&headers, &state, &hash_hex)?;
-    let staging_dir = state.cas_store.staging_dir().to_path_buf();
+    let cas_store = Arc::clone(&state.cas_store);
     let (tx, rx) = mpsc::channel::<Result<Bytes, String>>(CAS_UPLOAD_CHANNEL_CAPACITY);
     let stage_task = tokio::task::spawn_blocking(move || {
         let mut reader = ChannelChunkReader { rx, current: None };
-        StagedCasFile::stage_from_container_stream(&staging_dir, expected_hash, &mut reader)
+        cas_store.stage_from_container_stream(expected_hash, &mut reader)
     });
 
     let mut data_stream = body.into_data_stream();

@@ -163,9 +163,7 @@ fn unsent_add_book_absorption_guard_rewrites_payload_and_blocks_on_external_deps
 #[tokio::test]
 async fn create_then_delete_cancellation_emits_eviction_preserves_cas_and_facade_rejects_invalid_writes() {
     let dir = tempdir().unwrap();
-    let cas_store = LocalCasStore::open_or_create(
-        dir.path().join("cas"), dir.path().join("staging"), dir.path().join("covers"),
-    ).unwrap();
+    let cas_store = LocalCasStore::open_or_create(dir.path()).unwrap();
     let mut payload_bytes: &[u8] = b"mock-epub-payload-bytes";
     let token = cas_store.import_payload_fsync(
         BookType::Epub, domain::FileSize::try_new(payload_bytes.len() as u64).unwrap(), &mut payload_bytes,

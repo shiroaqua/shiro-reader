@@ -43,7 +43,7 @@ async fn read_http_req(stream: &mut TcpStream) -> (String, String, Vec<u8>) {
 #[tokio::test]
 async fn content_plane_client_system_info_auth_lifecycle_and_derived_cover() {
     let tmp = TempDir::new().unwrap();
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), tmp.path().join("staging"), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
     let (sid, uid, sess_id) = (server_id(40), user_id(40), session_id(40));
     let (cover_hit, cover_miss) = (hash_b(0x7A), hash_b(0x7B));
     let cover_png = b"\x89PNG\r\n\x1a\nderived-cover-payload".to_vec();

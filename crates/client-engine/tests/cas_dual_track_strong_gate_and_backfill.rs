@@ -83,8 +83,8 @@ fn limits() -> ContentPlaneLimits {
 #[tokio::test]
 async fn rule_g4_live_book_strong_gate_vs_historical_tombstone_nonblocking_idle_backfill() {
     let tmp = TempDir::new().unwrap();
-    let staging_dir = tmp.path().join("staging");
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), staging_dir.clone(), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
+    let staging_dir = cas.staging_dir().to_path_buf();
     let mut ws = WorkspaceHandle::open_local(&tmp.path().join("workspaces"), &driver_cfg()).await.unwrap();
     let cfg = default_cfg();
 
@@ -163,8 +163,8 @@ async fn rule_g4_live_book_strong_gate_vs_historical_tombstone_nonblocking_idle_
 #[tokio::test]
 async fn rule_g4_inbound_dual_track_rejects_corrupted_bytes_and_metadata_mismatch_with_zero_staging_leak() {
     let tmp = TempDir::new().unwrap();
-    let staging_dir = tmp.path().join("staging");
-    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path().join("cas"), staging_dir.clone(), tmp.path().join("covers")).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
+    let staging_dir = cas.staging_dir().to_path_buf();
     let served: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
     let get_counts: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
 
@@ -241,12 +241,8 @@ async fn rule_g4_inbound_dual_track_rejects_corrupted_bytes_and_metadata_mismatc
 #[tokio::test]
 async fn local_cas_ingest_container_stream_fsync_and_download_cas_blob_fsync_http_range_resume() {
     let tmp = TempDir::new().unwrap();
-    let staging_dir = tmp.path().join("staging");
-    let cas = Arc::new(LocalCasStore::open_or_create(
-        tmp.path().join("cas"),
-        staging_dir.clone(),
-        tmp.path().join("covers"),
-    ).unwrap());
+    let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
+    let staging_dir = cas.staging_dir().to_path_buf();
 
     // 1) Direct LocalCasStore::ingest_container_stream_fsync: valid stream promotes + registers; corrupted hash rejects cleanly.
     let direct_payload = b"%PDF-1.4 direct-ingest-container-stream-fsync-bytes";

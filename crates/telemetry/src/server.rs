@@ -50,7 +50,7 @@ pub struct ServerLsmSnapshot {
 }
 
 impl ServerLsmStore {
-    /// Opens or creates `libraries/<user_id>/fjall/` with all 10 server keyspaces, enforcing
+    /// Opens or creates `libraries/<user_id>/lsm/` with all 10 server keyspaces, enforcing
     /// `CompressionPolicy::all(fjall::CompressionType::Lz4)` across the 4 `ks_stream_*` keyspaces.
     pub fn open(dir: &Path, owner_user_id: UserId) -> Result<Self, TelemetryStoreError> {
         let db = Database::builder(dir).open()?;

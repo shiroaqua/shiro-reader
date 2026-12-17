@@ -248,17 +248,14 @@ async fn shutdown_signal() {
 /// pools, per-user library actors, Axum HTTP/WebSocket serving, and graceful shutdown draining
 /// with WAL checkpointing.
 pub async fn run_server(config: ServerRuntimeConfig) -> Result<(), ServerError> {
-    for (stage, dir) in [
-        ("create_data_root", config.data_root().to_path_buf()), ("create_cas_root_dir", config.cas_root_dir()),
-        ("create_cas_staging_dir", config.cas_staging_dir()), ("create_cas_covers_dir", config.cas_covers_dir()),
-    ] { fs::create_dir_all(&dir).map_err(io_err(stage))?; }
+    fs::create_dir_all(config.data_root()).map_err(io_err("create_data_root"))?;
     let worker_exe = std::env::current_exe().map_err(io_err("resolve_current_exe"))?;
     let cfg = Arc::new(config);
     let (id_actor, id_handle) = IdentityAuthActor::open_and_channel(Arc::clone(&cfg)).await?;
     let id_task = tokio::spawn(id_actor.run());
     let server_id = id_handle.ensure_server_id().await?;
     id_handle.ensure_default_user().await?;
-    let cas_store = Arc::new(ServerCasStore::open_and_scan_formal_pool(cfg.cas_root_dir(), cfg.cas_staging_dir(), cfg.cas_covers_dir())?);
+    let cas_store = Arc::new(ServerCasStore::open_and_scan_formal_pool(cfg.data_root())?);
     let (pdf_sup, pdf_pool) = PdfiumSupervisor::new(cfg.runtime.clone(), cfg.pdf_limits, worker_exe, cfg.actor_mailbox_capacity);
     let pdf_task = tokio::spawn(pdf_sup.run());
     let ingestion_gate = Arc::new(CasIngestionGate::new(Arc::clone(&cas_store), EpubParserPool::new(cfg.epub_limits), pdf_pool.clone()));

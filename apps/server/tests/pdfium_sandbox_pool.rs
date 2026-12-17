@@ -41,12 +41,10 @@ fn minimal_valid_pdf_bytes() -> Vec<u8> {
 }
 
 fn create_pdf_container(dir: &Path, payload: &[u8]) -> PathBuf {
-    let cas_dir = CasDir::open_or_create(dir.join("cas"), CasLayout::Sharded).unwrap();
-    let staging = dir.join("staging");
-    fs::create_dir_all(&staging).unwrap();
+    let cas_dir = CasDir::open_or_create(dir, CasLayout::Sharded).unwrap();
     let sz = FileSize::try_new(payload.len() as u64).unwrap();
     let mut cur = Cursor::new(payload);
-    let staged = StagedCasFile::stage_from_payload(&staging, BookType::Pdf, sz, &mut cur).unwrap();
+    let staged = StagedCasFile::stage_from_payload(&cas_dir, BookType::Pdf, sz, &mut cur).unwrap();
     let tok = staged.fsync_data().unwrap().promote_noreplace_and_sync_dir(&cas_dir).unwrap();
     cas_dir.container_path(tok.content_hash())
 }

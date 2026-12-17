@@ -1,6 +1,5 @@
 use std::{
     io::{self, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -55,7 +54,6 @@ pub(crate) struct ImportTarget {
     pub(crate) cas_store: Arc<LocalCasStore>,
     pub(crate) sync_engine: SyncEngineHandle,
     pub(crate) pdfium: Option<PdfiumHandle>,
-    pub(crate) staging_dir: PathBuf,
     pub(crate) dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
 }
 
@@ -66,10 +64,6 @@ struct ExtractedContainerInfo {
 }
 
 impl ImportTarget {
-    pub(crate) fn staging_temp_dir(&self) -> PathBuf {
-        self.staging_dir.clone()
-    }
-
     pub(crate) async fn probe_file(&self, hash: ContentHash) -> Result<FileProbeStatus, ErrorCode> {
         let cas_store = Arc::clone(&self.cas_store);
         let result = tokio::task::spawn_blocking(move || cas_store.open_payload_reader_lazy(hash))
@@ -724,7 +718,7 @@ pub(crate) struct StagedBook {
 }
 
 pub(crate) async fn stage_book<R>(
-    temp_dir: &Path,
+    cas_store: &LocalCasStore,
     mut reader: R,
     cancel: &CancellationToken,
     mut on_progress: Option<ImportProgressCallback<'_>>,
@@ -732,9 +726,10 @@ pub(crate) async fn stage_book<R>(
 where
     R: AsyncRead + Unpin + Send,
 {
-    std::fs::create_dir_all(temp_dir).map_err(|_| ErrorCode::CommonInternalServerError)?;
     let mut file = File::from_std(
-        tempfile::tempfile_in(temp_dir).map_err(|_| ErrorCode::CommonInternalServerError)?,
+        cas_store
+            .create_staging_tempfile()
+            .map_err(|_| ErrorCode::CommonInternalServerError)?,
     );
 
     let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
@@ -813,8 +808,7 @@ where
     let uncancelled = CancellationToken::new();
     let cancel = cancel.unwrap_or(&uncancelled);
     let _ = derive_book_title(file_name)?;
-    let temp_dir = target.staging_temp_dir();
-    let staged = stage_book(&temp_dir, reader, cancel, on_progress).await?;
+    let staged = stage_book(&target.cas_store, reader, cancel, on_progress).await?;
     let StagedBook {
         file,
         book_type,
@@ -962,6 +956,7 @@ mod tests {
         assert!(MULTI_CHUNK_BYTES > STREAM_CHUNK_BYTES as u64);
 
         let dir = tempfile::tempdir().unwrap();
+        let cas_store = LocalCasStore::open_or_create(dir.path()).unwrap();
         let cancel = CancellationToken::new();
         let pdf = include_bytes!("../../../../scripts/packaging/fixtures/smoke_pattern.pdf");
         let stream = |size| {
@@ -971,26 +966,19 @@ mod tests {
             )
         };
 
-        let staged = stage_book(dir.path(), stream(MULTI_CHUNK_BYTES), &cancel, None)
+        let staged = stage_book(&cas_store, stream(MULTI_CHUNK_BYTES), &cancel, None)
             .await
             .unwrap();
         assert_eq!(staged.book_type, BookType::Pdf);
         assert_eq!(staged.payload_size, FileSize::try_new(MULTI_CHUNK_BYTES).unwrap());
         drop(staged);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(cas_store.staging_dir()).unwrap().count(), 0);
     }
 
     #[tokio::test]
     async fn cas_store_container_path_uses_42b_book_container_layout() {
         let dir = tempfile::tempdir().unwrap();
-        let cas_store = Arc::new(
-            LocalCasStore::open_or_create(
-                dir.path().join("cas"),
-                dir.path().join("staging"),
-                dir.path().join("covers"),
-            )
-            .unwrap(),
-        );
+        let cas_store = Arc::new(LocalCasStore::open_or_create(dir.path()).unwrap());
         let hash = ContentHash::from_bytes([0x11; 32]);
         let container_path = cas_store.container_path(hash);
         assert!(container_path.to_string_lossy().ends_with(".book"));

@@ -13,7 +13,7 @@ use common::{
     ts, user_id,
 };
 use book_container::{
-    BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, StagedCasFile, compute_header_bound_hash,
+    BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, compute_header_bound_hash,
 };
 use crypto::{AccessTokenClaims, sign_access_jwt};
 use domain::{BookType, ContentHash, FileSize};
@@ -42,12 +42,11 @@ fn write_file_creating_parents(path: &Path, bytes: &[u8]) {
 #[test]
 fn server_cas_startup_scan_rebuilds_registry_ignoring_staging_garbage_and_corrupt_files() {
     let tmp = TempDir::new().unwrap();
-    let cas_root = tmp.path().join("cas");
-    let staging = tmp.path().join("cas_staging");
-    let covers = tmp.path().join("cas_covers");
 
     // Seed two valid containers (EPUB & PDF) through 4-step fsync promote.
-    let store1 = ServerCasStore::open_and_scan_formal_pool(cas_root.clone(), staging.clone(), covers.clone()).unwrap();
+    let store1 = ServerCasStore::open_and_scan_formal_pool(tmp.path()).unwrap();
+    let books_dir = store1.books_dir().to_path_buf();
+    let staging = store1.staging_dir().to_path_buf();
     let epub_bytes = b"PK\x03\x04valid-epub-container-body";
     let pdf_bytes = b"%PDF-1.4 valid-pdf-container-body";
     let epub_sz = FileSize::try_new(epub_bytes.len() as u64).unwrap();
@@ -55,16 +54,21 @@ fn server_cas_startup_scan_rebuilds_registry_ignoring_staging_garbage_and_corrup
 
     let mut cur1 = Cursor::new(epub_bytes);
     let tok_epub = store1
-        .promote_staged_fsync(StagedCasFile::stage_from_payload(&staging, BookType::Epub, epub_sz, &mut cur1).unwrap())
+        .promote_staged_fsync(store1.stage_from_payload(BookType::Epub, epub_sz, &mut cur1).unwrap())
         .unwrap();
     let mut cur2 = Cursor::new(pdf_bytes);
     let tok_pdf = store1
-        .promote_staged_fsync(StagedCasFile::stage_from_payload(&staging, BookType::Pdf, pdf_sz, &mut cur2).unwrap())
+        .promote_staged_fsync(store1.stage_from_payload(BookType::Pdf, pdf_sz, &mut cur2).unwrap())
+        .unwrap();
+
+    // Also persist a derived cover under covers/ to verify cold scan ignores covers/.
+    store1
+        .write_derived_cover_atomic(tok_epub.content_hash(), b"\x89PNG\r\n\x1a\nseed-cover", "image/png")
         .unwrap();
 
     // Plant noise files:
     // (a) non-.book file in formal shard & (b) short <42B corrupt .book.
-    let shard = cas_root.join("ff");
+    let shard = books_dir.join("ff");
     fs::create_dir_all(&shard).unwrap();
     fs::write(shard.join("readme.txt"), b"ignore me").unwrap();
     let corrupt_short_hash = ContentHash::from_bytes([0xFFu8; 32]);
@@ -146,7 +150,7 @@ fn server_cas_startup_scan_rebuilds_registry_ignoring_staging_garbage_and_corrup
     let mut ws_cur = Cursor::new(wrong_shard_payload);
     let wrong_shard_hash = compute_header_bound_hash(BookType::Pdf, wrong_shard_sz, &mut ws_cur).unwrap();
     let other_shard = if wrong_shard_hash.shard_prefix() == "00" { "01" } else { "00" };
-    let wrong_shard_path = cas_root.join(other_shard).join(format!("{}.book", wrong_shard_hash.to_hex()));
+    let wrong_shard_path = books_dir.join(other_shard).join(format!("{}.book", wrong_shard_hash.to_hex()));
     let wrong_shard_bytes = build_raw_container_bytes(
         BOOK_CONTAINER_VERSION_V1,
         BookType::Pdf.to_container_byte(),
@@ -158,13 +162,13 @@ fn server_cas_startup_scan_rebuilds_registry_ignoring_staging_garbage_and_corrup
 
     // (i) Unpromoted staging file.
     let mut stray_cur = Cursor::new(b"unpromoted-staging-bytes");
-    let stray = StagedCasFile::stage_from_payload(
-        &staging,
-        BookType::Epub,
-        FileSize::try_new(24).unwrap(),
-        &mut stray_cur,
-    )
-    .unwrap();
+    let stray = store1
+        .stage_from_payload(
+            BookType::Epub,
+            FileSize::try_new(24).unwrap(),
+            &mut stray_cur,
+        )
+        .unwrap();
     let stray_hash = stray.header().content_hash();
     let stray_copy = staging.join("crashed-partial.part");
     fs::copy(stray.temp_path(), &stray_copy).unwrap();
@@ -172,7 +176,7 @@ fn server_cas_startup_scan_rebuilds_registry_ignoring_staging_garbage_and_corrup
     drop(store1);
 
     // Cold restart scan MUST recover ONLY the 2 valid formal containers into CasRegistry.
-    let store2 = ServerCasStore::open_and_scan_formal_pool(cas_root, staging, covers).unwrap();
+    let store2 = ServerCasStore::open_and_scan_formal_pool(tmp.path()).unwrap();
     assert_eq!(store2.registry().len(), 2);
     assert_eq!(store2.registry().lookup(tok_epub.content_hash()), Some((BookType::Epub, epub_sz)));
     assert_eq!(store2.registry().lookup(tok_pdf.content_hash()), Some((BookType::Pdf, pdf_sz)));
@@ -212,14 +216,14 @@ async fn http_cas_head_get_range_and_derived_cover_routes_enforce_contracts() {
     let epub_sz = FileSize::try_new(epub_payload.len() as u64).unwrap();
     let mut cur_epub = Cursor::new(epub_payload);
     let epub_tok = srv.state.cas_store.promote_staged_fsync(
-        StagedCasFile::stage_from_payload(srv.state.cas_store.staging_dir(), BookType::Epub, epub_sz, &mut cur_epub).unwrap(),
+        srv.state.cas_store.stage_from_payload(BookType::Epub, epub_sz, &mut cur_epub).unwrap(),
     ).unwrap();
 
     let pdf_payload = b"%PDF-1.4 shiro-pdf-head-payload-bytes-abcdef";
     let pdf_sz = FileSize::try_new(pdf_payload.len() as u64).unwrap();
     let mut cur_pdf = Cursor::new(pdf_payload);
     let pdf_tok = srv.state.cas_store.promote_staged_fsync(
-        StagedCasFile::stage_from_payload(srv.state.cas_store.staging_dir(), BookType::Pdf, pdf_sz, &mut cur_pdf).unwrap(),
+        srv.state.cas_store.stage_from_payload(BookType::Pdf, pdf_sz, &mut cur_pdf).unwrap(),
     ).unwrap();
 
     let jwt = sign_user_jwt(&cfg, srv.server_id, user_id(1), device_id(1), session_id(1), 1_700_000_000_000);
