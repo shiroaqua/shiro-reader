@@ -41,7 +41,6 @@ export function StartupErrorScreen({
     exitApp,
     pickLibraryDir,
     repairLibraryRoot,
-    resetCorruptedSettings,
     retryStartup,
   } = useAppRuntime()
   const [busy, setBusy] = useState(false)
@@ -49,7 +48,6 @@ export function StartupErrorScreen({
   const diagnostic = bootstrap?.startupError
   const canPickDir =
     allowPickLibraryDir && (bootstrap?.canPickLibraryDir ?? false)
-  const canResetSettings = diagnostic?.key === "client.config.invalid"
 
   const handleLocale = async (nextLocale: Locale) => {
     try {
@@ -80,8 +78,6 @@ export function StartupErrorScreen({
     })
 
   const handleRetry = () => runBusy(retryStartup)
-
-  const handleResetSettings = () => runBusy(resetCorruptedSettings)
 
   return (
     <div className="flex min-h-dvh items-center justify-center overflow-y-auto bg-background pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))]">
@@ -148,17 +144,6 @@ export function StartupErrorScreen({
             >
               {busy ? <LoaderCircle className="animate-spin" /> : <FolderOpen />}
               {t("local.startup_error.choose_dir")}
-            </Button>
-          )}
-
-          {canResetSettings && (
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => void handleResetSettings()}
-              disabled={busy}
-            >
-              {t("local.startup_error.reset_settings")}
             </Button>
           )}
 

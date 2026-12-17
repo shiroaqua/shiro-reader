@@ -19,8 +19,9 @@ use domain::{BookId, ChainHash, CommandId, Timestamp};
 use error_catalog::ErrorCode;
 use protocol::{
     AppliedCommandReceipt, ChunkIndex, HistoricalCasManifestEntry, Hlc, LibraryCommand,
-    NonZeroServerSeq, ServerSeq, ServerWsFrame, TimelineCursor, ValidatedRuntimeConfig,
+    NonZeroServerSeq, ServerSeq, ServerWsFrame, TimelineCursor,
 };
+use sqlite_models::RELATIONAL_BATCH_CHUNK_SIZE;
 use sync_kernel::CasLookup;
 use telemetry::{ProjectedWatermark, ServerLsmSnapshot};
 use tokio::sync::mpsc;
@@ -71,7 +72,7 @@ pub(crate) fn plan_catchup_after_gate2(
     pinned_anchor: PinnedWatermarkAnchor,
     lsm_snapshot: &ServerLsmSnapshot,
     cas_registry: &CasRegistry,
-    cfg: &ValidatedRuntimeConfig,
+    checkpoint_lag_threshold: u64,
     server_now_ms: Timestamp,
 ) -> Result<CatchUpPlan, ServerError> {
     let anchor_with_tombs = Gate2Anchor { anchor: pinned_anchor, tombstoned_book_ids: None };
@@ -81,7 +82,7 @@ pub(crate) fn plan_catchup_after_gate2(
         anchor_with_tombs,
         lsm_snapshot,
         cas_registry,
-        cfg,
+        checkpoint_lag_threshold,
         server_now_ms,
     )
 }
@@ -100,7 +101,7 @@ pub(crate) fn plan_catchup_after_gate2_with_tombstones(
     pinned: Gate2Anchor<'_>,
     lsm_snapshot: &ServerLsmSnapshot,
     cas_registry: &CasRegistry,
-    cfg: &ValidatedRuntimeConfig,
+    checkpoint_lag_threshold: u64,
     server_now_ms: Timestamp,
 ) -> Result<CatchUpPlan, ServerError> {
     let pinned_anchor = pinned.anchor;
@@ -129,7 +130,7 @@ pub(crate) fn plan_catchup_after_gate2_with_tombstones(
         projected_chain_hash: chain_hash_k,
     } = pinned_anchor.watermark
         && checkpoint_seq.get() > after_seq_u64
-        && (after_seq_u64 == 0 || lag > cfg.checkpoint_lag_threshold())
+        && (after_seq_u64 == 0 || lag > checkpoint_lag_threshold)
     {
         let Some(ev_k) = lsm_snapshot.get_event(checkpoint_seq)? else {
             return Err(ServerError::ProtocolRejection { code: ErrorCode::PersistedDataCorrupted });
@@ -149,7 +150,6 @@ pub(crate) fn plan_catchup_after_gate2_with_tombstones(
                 lsm_snapshot,
                 cas_registry,
                 checkpoint_seq,
-                cfg,
             )?,
         };
         return Ok(CatchUpPlan::PathBPrefixCheckpoint {
@@ -175,7 +175,6 @@ pub(crate) async fn stream_catchup_frames(
     plan: CatchUpPlan,
     pinned_tx: PinnedProjectionTx<'_>,
     lsm_snapshot: ServerLsmSnapshot,
-    cfg: &ValidatedRuntimeConfig,
     outbound_tx: &mpsc::Sender<ServerWsFrame>,
     after_seq: ServerSeq,
 ) -> Result<(), ServerError> {
@@ -187,7 +186,6 @@ pub(crate) async fn stream_catchup_frames(
                 &lsm_snapshot,
                 start_after,
                 head_cursor.server_seq(),
-                cfg,
                 outbound_tx,
                 server_now_ms,
             )
@@ -208,7 +206,7 @@ pub(crate) async fn stream_catchup_frames(
             let tombstoned_book_ids: BTreeSet<BookId> =
                 pinned_tx.collect_tombstoned_book_ids().await?.into_iter().collect();
             historical_cas_manifests.retain(|entry| tombstoned_book_ids.contains(&entry.book_id));
-            let chunks = pinned_tx.export_snapshot_chunks(cfg).await?;
+            let chunks = pinned_tx.export_snapshot_chunks().await?;
             pinned_tx.finish().await?;
 
             send_frame(
@@ -252,7 +250,6 @@ pub(crate) async fn stream_catchup_frames(
                     &lsm_snapshot,
                     checkpoint_server_seq,
                     head_seq,
-                    cfg,
                     outbound_tx,
                     server_now_ms,
                 )
@@ -291,9 +288,8 @@ fn collect_historical_cas_manifests(
     lsm_snapshot: &ServerLsmSnapshot,
     cas_registry: &CasRegistry,
     checkpoint_seq: NonZeroServerSeq,
-    cfg: &ValidatedRuntimeConfig,
 ) -> Result<Vec<HistoricalCasManifestEntry>, ServerError> {
-    let page_size = cfg.relational_batch_chunk_size();
+    let page_size = RELATIONAL_BATCH_CHUNK_SIZE;
     let end_seq = checkpoint_seq.as_server_seq();
     let mut cursor_seq = ServerSeq::ZERO;
     let mut deleted_book_ids = BTreeSet::new();
@@ -346,11 +342,10 @@ async fn stream_deltas_range(
     lsm_snapshot: &ServerLsmSnapshot,
     start_after_seq: ServerSeq,
     end_seq_inclusive: ServerSeq,
-    cfg: &ValidatedRuntimeConfig,
     outbound_tx: &mpsc::Sender<ServerWsFrame>,
     server_now_ms: Timestamp,
 ) -> Result<(), ServerError> {
-    let page_size = cfg.relational_batch_chunk_size();
+    let page_size = RELATIONAL_BATCH_CHUNK_SIZE;
     let mut cursor_seq = start_after_seq;
     while cursor_seq < end_seq_inclusive {
         let events = lsm_snapshot.scan_events_range(cursor_seq, end_seq_inclusive, page_size)?;

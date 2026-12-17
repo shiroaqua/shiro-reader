@@ -1,8 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, num::NonZeroUsize};
 
 use domain::{AnnotationId, ArchiveState, BookId, BookPublishedDate, BookSpanSnapshot, EntityRef, GroupId, TagId};
-use protocol::ValidatedRuntimeConfig;
-use sqlite_models::{DbError, PersistedScalarError, scalars::*};
+use sqlite_models::{DbError, PersistedScalarError, RELATIONAL_BATCH_CHUNK_SIZE, scalars::*};
 use sync_kernel::{AttrClearScope, AttrKey, DomainSliceSnapshot, HlcDelta, StateTransitionEffect, Tombstone};
 use toasty::stmt::Expr;
 
@@ -141,20 +140,27 @@ macro_rules! exec_create_many {
 macro_rules! opt_s { ($e:expr) => { $e.as_ref().map(|v| v.as_str().to_owned()) }; }
 
 macro_rules! define_layer_four_phase_exec {
-    ($mod_name:ident, $fn_name:ident) => {
+    ($mod_name:ident, $fn_name:ident, $with_chunk_fn_name:ident) => {
         pub(crate) async fn $fn_name(
             tx: &mut toasty::Transaction<'_>, before: &DomainSliceSnapshot,
-            effect: &StateTransitionEffect, cfg: &ValidatedRuntimeConfig,
+            effect: &StateTransitionEffect,
+        ) -> Result<(), DbError> {
+            $with_chunk_fn_name(tx, before, effect, RELATIONAL_BATCH_CHUNK_SIZE).await
+        }
+
+        pub(crate) async fn $with_chunk_fn_name(
+            tx: &mut toasty::Transaction<'_>, before: &DomainSliceSnapshot,
+            effect: &StateTransitionEffect, chunk_size: NonZeroUsize,
         ) -> Result<(), DbError> {
             use sqlite_models::$mod_name::{
                 AttrHlcRecord, BookBookmarkRecord, BookGroupRecord, BookMetadataRecord, BookRecord,
                 BookSpanRecord, BookSpanSectionRecord, BookTagRecord, TagDefinitionRecord, TombstoneRecord,
             };
             let StateTransitionEffect { slice_delta, hlc_delta, tombstone_delta } = effect;
-            let chunk_sz = cfg.relational_batch_chunk_size().get();
+            let chunk_sz = chunk_size.get();
 
             if let Some(m) = slice_delta {
-                let plan = FourPhaseWritePlan::build_for_mutation(before, m, cfg);
+                let plan = FourPhaseWritePlan::build_for_mutation_with_chunk_size(before, m, chunk_size);
                 let (del_books, del_groups, del_tags): (BTreeSet<BookId>, BTreeSet<GroupId>, BTreeSet<TagId>) = (
                     m.delete_books.iter().copied().collect(), m.delete_groups.iter().copied().collect(), m.delete_tags.iter().copied().collect(),
                 );
@@ -283,10 +289,9 @@ impl ScopedWorkRemovals {
 pub(crate) async fn apply_work_scoped_removals_impl(
     tx: &mut toasty::Transaction<'_>,
     removals: &ScopedWorkRemovals,
-    cfg: &ValidatedRuntimeConfig,
 ) -> Result<(), DbError> {
     use sqlite_models::work_models::{AttrHlcRecord, BookMetadataRecord, TombstoneRecord};
-    let chunk_sz = cfg.relational_batch_chunk_size().get();
+    let chunk_sz = RELATIONAL_BATCH_CHUNK_SIZE.get();
     if !removals.removed_book_metadata.is_empty() {
         let ids: Vec<DbBookId> =
             removals.removed_book_metadata.iter().copied().map(DbBookId::from).collect();
@@ -318,5 +323,5 @@ pub(crate) async fn apply_work_scoped_removals_impl(
     Ok(())
 }
 
-define_layer_four_phase_exec!(base_models, apply_base_slice_mutation_four_phase_impl);
-define_layer_four_phase_exec!(work_models, apply_work_slice_mutation_four_phase_impl);
+define_layer_four_phase_exec!(base_models, apply_base_slice_mutation_four_phase_impl, apply_base_slice_mutation_four_phase_with_chunk_size_impl);
+define_layer_four_phase_exec!(work_models, apply_work_slice_mutation_four_phase_impl, apply_work_slice_mutation_four_phase_with_chunk_size_impl);

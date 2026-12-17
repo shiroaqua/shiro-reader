@@ -6,9 +6,8 @@ use book_container::{
     BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, parse_container_header,
 };
 use client_engine::{
-    LocalCasRegistry, OutboxEntryMeta, SqliteDriverConfig,
+    ClientRuntimeConfig, LocalCasRegistry, OutboxEntryMeta, SqliteDriverConfig,
     dag::LocalWriteClockInput,
-    default_client_runtime_config, validate_client_runtime_config,
 };
 use domain::{
     BookAuthor, BookId, BookSubtitle, BookTitle, BookType, BookmarkId, BookmarkLabel,
@@ -19,8 +18,7 @@ use domain::{
 };
 use protocol::{
     CommandEnvelope, Hlc, LibraryCommand, LocalSeq, LocalTelemetryHeader, MonotonicMillis,
-    NonZeroDuration, OutboxStatus, PushBatchId, RawRuntimeConfig, TzOffsetMinutes,
-    ValidatedRuntimeConfig,
+    NonZeroDuration, OutboxStatus, PushBatchId, TzOffsetMinutes,
 };
 use uuid::Uuid;
 
@@ -61,20 +59,27 @@ pub fn driver_cfg() -> SqliteDriverConfig {
     }
 }
 
-pub fn default_cfg() -> ValidatedRuntimeConfig { default_client_runtime_config().unwrap() }
+pub fn default_cfg() -> ClientRuntimeConfig {
+    ClientRuntimeConfig::default()
+}
 
-pub fn custom_cfg(chunk_size: usize, coalesce_ms: u64, max_clock_drift_ms: u64, max_unacked_ever_sent: usize) -> ValidatedRuntimeConfig {
-    validate_client_runtime_config(RawRuntimeConfig {
-        ui_diff_coalesce_window_ms: coalesce_ms,
-        idle_keepalive_min_ms: 25_000, idle_keepalive_max_ms: 30_000,
-        active_reading_pulse_min_ms: 10_000, active_reading_pulse_max_ms: 15_000,
-        ws_inbound_idle_timeout_ms: 60_000, cross_device_progress_query_timeout_ms: 1_500,
-        progress_sample_debounce_min_ms: 1_500, progress_sample_debounce_max_ms: 2_000,
-        sensor_aggregation_window_min_ms: 3_000, sensor_aggregation_window_max_ms: 5_000,
-        relational_batch_chunk_size: chunk_size, db_max_bind_params: 32_766,
-        max_unacked_ever_sent, checkpoint_lag_threshold: 1_000, max_clock_drift_ms,
-        actor_idle_hibernation_timeout_ms: 60_000, sandbox_task_timeout_ms: 10_000, sandbox_rotation_quota: 50,
-    }).unwrap()
+pub fn custom_cfg(
+    coalesce_ms: u64,
+    max_clock_drift_ms: u64,
+    max_unacked_ever_sent: usize,
+) -> ClientRuntimeConfig {
+    ClientRuntimeConfig {
+        ui_diff_coalesce_window: Duration::from_millis(coalesce_ms),
+        progress_sample_debounce: protocol::DurationRange::try_new(
+            Duration::from_millis(1_500),
+            Duration::from_millis(2_000),
+        )
+        .unwrap(),
+        max_unacked_ever_sent: NonZeroUsize::new(max_unacked_ever_sent).unwrap(),
+        max_clock_drift: NonZeroDuration::try_new(Duration::from_millis(max_clock_drift_ms))
+            .unwrap(),
+        ..ClientRuntimeConfig::default()
+    }
 }
 
 pub fn clock_in(dev: u128, now_ms: i64) -> LocalWriteClockInput {

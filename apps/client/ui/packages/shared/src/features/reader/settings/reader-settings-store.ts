@@ -79,7 +79,7 @@ const bookFlushTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const pendingBookPatches = new Map<string, ReaderProfilePatch | null>()
 
 const DESKTOP_FALLBACK_SNAPSHOT: ReaderSettingsSnapshot = {
-  global: getDefaultReaderProfile(false),
+  global: getDefaultReaderProfile(),
   bookOverrides: {},
   customFonts: [],
   fontUrlBase: "shiro-font://localhost/font/",
@@ -87,7 +87,7 @@ const DESKTOP_FALLBACK_SNAPSHOT: ReaderSettingsSnapshot = {
 }
 
 const MOBILE_FALLBACK_SNAPSHOT: ReaderSettingsSnapshot = {
-  global: getDefaultReaderProfile(true),
+  global: getDefaultReaderProfile(),
   bookOverrides: {},
   customFonts: [],
   fontUrlBase: "http://shiro-font.localhost/font/",
@@ -353,7 +353,7 @@ export async function resetGlobalReaderSettings(
     globalFlushTimer = null
   }
   const resolvedIsMobile = resolveDefaultIsMobile(isMobile)
-  const defaults = getDefaultReaderProfile(resolvedIsMobile)
+  const defaults = getDefaultReaderProfile()
   const base = getReaderSettingsSnapshot(resolvedIsMobile)
   snapshotState = {
     ...base,

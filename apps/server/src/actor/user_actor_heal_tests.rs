@@ -25,7 +25,7 @@ mod tests {
     use protocol::{
         AppliedCommandReceipt, BookMetadataFieldPatch, ClientPlatform, CommandEnvelope, Hlc,
         LibraryCommand, NonZeroDuration, NonZeroServerSeq, PauseEpoch, PushBatchId, PushCommandAck,
-        RawRuntimeConfig, ServerSeq, ServerWsFrame, SnapshotChunkPayload, TimelineCursor, Tombstone,
+        ServerSeq, ServerWsFrame, SnapshotChunkPayload, TimelineCursor, Tombstone,
     };
     use sqlite_models::SqliteDriverConfig;
     use sync_kernel::{
@@ -48,21 +48,16 @@ mod tests {
 
     fn make_cfg(root: PathBuf, hib_ms: u64, drift_ms: u64) -> Arc<ServerRuntimeConfig> {
         let key = [0x33u8; 32];
-        let raw = RawRuntimeConfig {
-            ui_diff_coalesce_window_ms: 80,
-            idle_keepalive_min_ms: 25_000, idle_keepalive_max_ms: 30_000,
-            active_reading_pulse_min_ms: 10_000, active_reading_pulse_max_ms: 15_000,
-            ws_inbound_idle_timeout_ms: 60_000, cross_device_progress_query_timeout_ms: 1_500,
-            progress_sample_debounce_min_ms: 1_500, progress_sample_debounce_max_ms: 2_000,
-            sensor_aggregation_window_min_ms: 3_000, sensor_aggregation_window_max_ms: 5_000,
-            relational_batch_chunk_size: 200, db_max_bind_params: 32_766,
-            max_unacked_ever_sent: 500, checkpoint_lag_threshold: 1_000, max_clock_drift_ms: drift_ms,
-            actor_idle_hibernation_timeout_ms: hib_ms, sandbox_task_timeout_ms: 10_000, sandbox_rotation_quota: 50,
-        };
         Arc::new(ServerRuntimeConfig {
-            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-            data_root: root,
-            runtime: ServerRuntimeConfig::validate_runtime_raw(raw).unwrap(),
+            bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            root_dir: root,
+            ws_inbound_idle_timeout: NonZeroDuration::try_new(Duration::from_millis(60_000)).unwrap(),
+            max_unacked_ever_sent: NonZeroUsize::new(500).unwrap(),
+            checkpoint_lag_threshold: 1_000,
+            max_clock_drift: NonZeroDuration::try_new(Duration::from_millis(drift_ms)).unwrap(),
+            actor_idle_hibernation_timeout: NonZeroDuration::try_new(Duration::from_millis(hib_ms)).unwrap(),
+            sandbox_task_timeout: NonZeroDuration::try_new(Duration::from_millis(10_000)).unwrap(),
+            sandbox_rotation_quota: NonZeroUsize::new(50).unwrap(),
             sqlite_driver: SqliteDriverConfig {
                 busy_timeout: NonZeroDuration::try_new(Duration::from_millis(2_000)).unwrap(),
                 read_pool_max_connections: NonZeroUsize::new(2).unwrap(),
@@ -130,7 +125,7 @@ mod tests {
         let rpool = ProjectionReadPool::open(proj_path, &cfg.sqlite_driver, Arc::clone(&ro_barrier)).await.unwrap();
         let mut rh = rpool.checkout();
         let (anchor, mut ptx) = rh.begin_read_tx().await.unwrap().pin_watermark_first().await.unwrap();
-        let chunks = ptx.export_snapshot_chunks(&cfg.runtime).await.unwrap();
+        let chunks = ptx.export_snapshot_chunks().await.unwrap();
         ptx.finish().await.unwrap();
         drop((rh, rpool));
         ro_barrier.wait_zero().await;
@@ -584,7 +579,7 @@ mod tests {
                 hlc_delta: HlcDelta::default(),
                 tombstone_delta: TombstoneDelta::default(),
             };
-            tx.apply_transition_four_phase(&DomainSliceSnapshot::default(), &orphan_effect, &cfg.runtime).await.unwrap();
+            tx.apply_transition_four_phase(&DomainSliceSnapshot::default(), &orphan_effect).await.unwrap();
             tx.update_projection_meta(NonZeroServerSeq::try_new(99).unwrap(), head_chain, meta.max_hlc).await.unwrap();
             tx.commit().await.unwrap();
         }

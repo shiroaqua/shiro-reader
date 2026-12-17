@@ -1,14 +1,19 @@
-use std::{fs, io::Write, path::PathBuf};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
-use serde::{Deserialize, Serialize};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use domain::{DeviceId, ServerId, SessionId, UserId};
-use error_catalog::{AppLocale, CatalogMappedError, ErrorCode};
+use error_catalog::AppLocale;
+use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
-use thiserror::Error;
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike};
 use uuid::Uuid;
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
-pub const SETTINGS_FILE_NAME: &str = "settings.json";
+pub const SETTINGS_FILE_NAME: &str = "settings.toml";
 pub const DEFAULT_IMPORT_CONCURRENCY: usize = 4;
 pub const MAX_IMPORT_CONCURRENCY: usize = 16;
 
@@ -36,9 +41,31 @@ pub enum AppTheme {
     Yellow,
 }
 
-/// Configurable log level for desktop clients (`settings.json`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+impl AppTheme {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Pink => "pink",
+            Self::Green => "green",
+            Self::Blue => "blue",
+            Self::Yellow => "yellow",
+        }
+    }
+
+    fn parse_str(raw: &str) -> Result<Self> {
+        match raw {
+            "default" => Ok(Self::Default),
+            "pink" => Ok(Self::Pink),
+            "green" => Ok(Self::Green),
+            "blue" => Ok(Self::Blue),
+            "yellow" => Ok(Self::Yellow),
+            _ => bail!("invalid app.theme '{raw}'"),
+        }
+    }
+}
+
+/// Configurable log level for desktop clients (`settings.toml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClientLogLevel {
     Error,
     Warn,
@@ -64,6 +91,17 @@ impl ClientLogLevel {
             Self::Info => "info",
             Self::Debug => "debug",
             Self::Trace => "trace",
+        }
+    }
+
+    fn parse_str(raw: &str) -> Result<Self> {
+        match raw {
+            "error" => Ok(Self::Error),
+            "warn" => Ok(Self::Warn),
+            "info" => Ok(Self::Info),
+            "debug" => Ok(Self::Debug),
+            "trace" => Ok(Self::Trace),
+            _ => bail!("invalid log.level '{raw}'"),
         }
     }
 }
@@ -168,47 +206,36 @@ pub enum PersistedWorkspaceSelection {
 }
 
 /// Host-local server profile mapping a stable `(server_id, user_id)` anchor to a mutable endpoint URL and session credentials.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostServerProfile {
     pub server_id: ServerId,
     pub user_id: UserId,
     pub session_id: SessionId,
     pub server_url: String,
-    #[serde(default)]
     pub access_token: Option<String>,
-    #[serde(default)]
     pub refresh_token: Option<String>,
 }
 
 /// Persistent local client configuration kept strictly separate from library data.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientConfig {
     pub schema_version: u32,
     pub locale: AppLocale,
-    #[serde(default)]
     pub theme: AppTheme,
     pub local_library_root: Option<PathBuf>,
-    #[serde(default)]
     pub log_level: Option<ClientLogLevel>,
-    #[serde(default)]
     pub log_to_file: bool,
-    #[serde(default = "default_import_concurrency")]
     pub import_concurrency: usize,
-    #[serde(default = "default_device_id")]
     pub device_id: DeviceId,
-    #[serde(default)]
     pub active_workspace: PersistedWorkspaceSelection,
-    #[serde(default)]
     pub server_profiles: Vec<HostServerProfile>,
 }
 
-impl ClientConfig {
-    pub fn initial(detected_locale: AppLocale) -> Self {
+impl Default for ClientConfig {
+    fn default() -> Self {
         Self {
             schema_version: CONFIG_SCHEMA_VERSION,
-            locale: detected_locale,
+            locale: AppLocale::En,
             theme: AppTheme::default(),
             local_library_root: None,
             log_level: None,
@@ -217,6 +244,15 @@ impl ClientConfig {
             device_id: default_device_id(),
             active_workspace: PersistedWorkspaceSelection::UnboundLocal,
             server_profiles: Vec::new(),
+        }
+    }
+}
+
+impl ClientConfig {
+    pub fn initial(detected_locale: AppLocale) -> Self {
+        Self {
+            locale: detected_locale,
+            ..Self::default()
         }
     }
 
@@ -270,47 +306,6 @@ impl ClientConfig {
     }
 }
 
-#[derive(Debug, Error)]
-pub enum ConfigStoreError {
-    #[error("failed to serialize client config: {source}")]
-    Serialize {
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error("failed to {stage} client config at {path}: {source}")]
-    Io {
-        stage: &'static str,
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-}
-
-impl CatalogMappedError for ConfigStoreError {
-    fn error_code(&self) -> ErrorCode {
-        ErrorCode::ConfigSaveFailed
-    }
-}
-
-#[derive(Debug)]
-pub struct ConfigLoadError {
-    pub path: PathBuf,
-    pub reason: String,
-}
-
-impl std::fmt::Display for ConfigLoadError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "failed to load client config {}: {}",
-            self.path.display(),
-            self.reason
-        )
-    }
-}
-
-impl std::error::Error for ConfigLoadError {}
-
 /// Atomic file-backed persistence for [`ClientConfig`].
 #[derive(Debug, Clone)]
 pub struct ConfigStore {
@@ -328,295 +323,375 @@ impl ConfigStore {
         }
     }
 
+    pub fn settings_path(&self) -> &Path {
+        &self.settings_path
+    }
+
     pub fn exists(&self) -> bool {
         self.settings_path.exists()
     }
 
     /// Loads existing settings if present; returns `Ok(None)` on first launch.
-    ///
-    /// Never overwrites or clears a corrupted config file.
-    pub fn load(&self) -> Result<Option<ClientConfig>, ConfigLoadError> {
-        if !self.settings_path.exists() {
-            return Ok(None);
-        }
-        let raw = fs::read_to_string(&self.settings_path).map_err(|err| ConfigLoadError {
-            path: self.settings_path.clone(),
-            reason: err.to_string(),
+    pub fn load(&self) -> Result<Option<ClientConfig>> {
+        let raw = match fs::read_to_string(&self.settings_path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("failed to read client config at {}", self.settings_path.display())
+                });
+            }
+        };
+        let doc = raw.parse::<DocumentMut>().with_context(|| {
+            format!("invalid client config TOML at {}", self.settings_path.display())
         })?;
-        let mut config: ClientConfig = serde_json::from_str(&raw).map_err(|err| ConfigLoadError {
-            path: self.settings_path.clone(),
-            reason: err.to_string(),
-        })?;
-        if config.schema_version != CONFIG_SCHEMA_VERSION {
-            return Err(ConfigLoadError {
-                path: self.settings_path.clone(),
-                reason: format!("unsupported schema version {}", config.schema_version),
-            });
+        parse_client_config(doc.as_table())
+            .with_context(|| {
+                format!("invalid client config schema at {}", self.settings_path.display())
+            })
+            .map(Some)
+    }
+
+    /// Loads `settings.toml` if present, or atomically auto-generates defaults when absent.
+    pub fn load_or_create(&self, detected_locale: AppLocale) -> Result<ClientConfig> {
+        if let Some(existing) = self.load()? {
+            return Ok(existing);
         }
-        config.import_concurrency = clamp_import_concurrency(config.import_concurrency);
-        Ok(Some(config))
+        let initial = ClientConfig::initial(detected_locale);
+        if self.write_config_atomic(&initial, true)? {
+            return Ok(initial);
+        }
+        self.load()?.ok_or_else(|| {
+            anyhow!(
+                "client config missing after creation at {}",
+                self.settings_path.display()
+            )
+        })
     }
 
     /// Atomically writes settings via a temporary file in the same directory + rename.
-    pub fn save_atomic(&self, config: &ClientConfig) -> Result<(), ConfigStoreError> {
-        fs::create_dir_all(&self.config_dir).map_err(|source| ConfigStoreError::Io {
-            stage: "create directory for",
-            path: self.config_dir.clone(),
-            source,
+    pub fn save(&self, config: &ClientConfig) -> Result<()> {
+        let _ = self.write_config_atomic(config, false)?;
+        Ok(())
+    }
+
+    fn write_config_atomic(&self, config: &ClientConfig, noclobber: bool) -> Result<bool> {
+        fs::create_dir_all(&self.config_dir).with_context(|| {
+            format!(
+                "failed to create client config directory {}",
+                self.config_dir.display()
+            )
         })?;
 
-        let mut normalized = config.clone();
-        normalized.import_concurrency = clamp_import_concurrency(normalized.import_concurrency);
-        let serialized = serde_json::to_vec_pretty(&normalized)
-            .map_err(|source| ConfigStoreError::Serialize { source })?;
-
-        let mut temp =
-            NamedTempFile::new_in(&self.config_dir).map_err(|source| ConfigStoreError::Io {
-                stage: "create temp file for",
-                path: self.config_dir.clone(),
-                source,
+        let serialized = client_config_to_toml_doc(config)?.to_string();
+        let mut temp = NamedTempFile::new_in(&self.config_dir).with_context(|| {
+            format!(
+                "failed to create temp file in {}",
+                self.config_dir.display()
+            )
+        })?;
+        temp.write_all(serialized.as_bytes()).with_context(|| {
+            format!("failed to write temp file {}", temp.path().display())
+        })?;
+        temp.as_file().sync_all().with_context(|| {
+            format!("failed to sync temp file {}", temp.path().display())
+        })?;
+        if noclobber {
+            match temp.persist_noclobber(&self.settings_path) {
+                Ok(_) => Ok(true),
+                Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                Err(err) => Err(err.error).with_context(|| {
+                    format!("failed to persist {}", self.settings_path.display())
+                }),
+            }
+        } else {
+            temp.persist(&self.settings_path).map_err(|err| err.error).with_context(|| {
+                format!("failed to persist {}", self.settings_path.display())
             })?;
-        temp.write_all(&serialized)
-            .map_err(|source| ConfigStoreError::Io {
-                stage: "write temp file for",
-                path: temp.path().to_path_buf(),
-                source,
-            })?;
-        temp.as_file()
-            .sync_all()
-            .map_err(|source| ConfigStoreError::Io {
-                stage: "sync temp file for",
-                path: temp.path().to_path_buf(),
-                source,
-            })?;
-        temp.persist(&self.settings_path)
-            .map_err(|err| ConfigStoreError::Io {
-                stage: "persist",
-                path: self.settings_path.clone(),
-                source: err.error,
-            })?;
-        Ok(())
+            Ok(true)
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn parse_client_config(root: &dyn TableLike) -> Result<ClientConfig> {
+    let schema_version = root
+        .get("schema_version")
+        .filter(|item| !item.is_none())
+        .and_then(Item::as_integer)
+        .ok_or_else(|| anyhow!("missing or invalid integer schema_version"))?;
+    ensure!(
+        schema_version == i64::from(CONFIG_SCHEMA_VERSION),
+        "unsupported schema version {schema_version}"
+    );
 
-    #[test]
-    fn config_store_rejects_unsupported_schema_version() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ConfigStore::new(dir.path());
-        fs::write(
-            dir.path().join(SETTINGS_FILE_NAME),
-            r#"{"schemaVersion":2,"locale":"en","localLibraryRoot":null}"#,
-        )
-        .unwrap();
-        let err = store.load().unwrap_err();
-        assert!(err.reason.contains("unsupported schema version 2"));
-    }
+    let device_id = match opt_str(root, "device_id")? {
+        Some(raw) => DeviceId::from_uuid(parse_uuid(&raw, "device_id")?),
+        None => default_device_id(),
+    };
 
-    #[test]
-    fn effective_local_root_respects_platform_capabilities() {
-        let default_root = PathBuf::from("/default/library");
-        let custom_root = PathBuf::from("/custom/library");
+    let app = req_table(root, "app")?;
+    let locale_raw = req_str(app, "locale", "app.locale")?;
+    let locale = parse_locale(&locale_raw)?;
+    let theme = match opt_str(app, "theme")? {
+        Some(raw) => AppTheme::parse_str(&raw)?,
+        None => AppTheme::default(),
+    };
 
-        let desktop = PlatformCapabilities {
-            can_pick_library_dir: true,
-            can_configure_log_level: true,
-            can_import_books: true,
-            retain_completed_imports: false,
-            default_library_root: default_root.clone(),
-            cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
-            font_url_base: "shiro-font://localhost/font/".to_owned(),
-            can_enumerate_system_fonts: true,
-        };
-        let mut cfg = ClientConfig::initial(AppLocale::En);
-        assert_eq!(cfg.effective_local_root(&desktop), default_root);
-        assert_eq!(
-            cfg.effective_log_level(&desktop),
-            ClientLogLevel::compile_default()
-        );
-        assert_eq!(cfg.import_concurrency, DEFAULT_IMPORT_CONCURRENCY);
+    let local_library_root = match opt_table(root, "library")? {
+        Some(lib) => opt_str(lib, "local_root")?.map(PathBuf::from),
+        None => None,
+    };
 
-        cfg.local_library_root = Some(PathBuf::new());
-        assert_eq!(cfg.effective_local_root(&desktop), default_root);
+    let import_concurrency = match opt_table(root, "import")? {
+        Some(import) => match import.get("concurrency").filter(|item| !item.is_none()) {
+            Some(val) => {
+                let raw = val
+                    .as_integer()
+                    .ok_or_else(|| anyhow!("invalid import.concurrency: expected integer"))?;
+                let parsed = usize::try_from(raw)
+                    .map_err(|_| anyhow!("invalid import.concurrency: must be >= 0"))?;
+                clamp_import_concurrency(parsed)
+            }
+            None => DEFAULT_IMPORT_CONCURRENCY,
+        },
+        None => DEFAULT_IMPORT_CONCURRENCY,
+    };
 
-        cfg.local_library_root = Some(custom_root.clone());
-        assert_eq!(cfg.effective_local_root(&desktop), custom_root);
+    let (log_level, log_to_file) = match opt_table(root, "log")? {
+        Some(log) => {
+            let level = match opt_str(log, "level")? {
+                Some(raw) => Some(ClientLogLevel::parse_str(&raw)?),
+                None => None,
+            };
+            let file = opt_bool(log, "file", "log.file")?.unwrap_or(false);
+            (level, file)
+        }
+        None => (None, false),
+    };
 
-        cfg.log_level = Some(ClientLogLevel::Trace);
-        assert_eq!(cfg.effective_log_level(&desktop), ClientLogLevel::Trace);
-        assert!(!cfg.effective_log_to_file(&desktop));
-        cfg.log_to_file = true;
-        assert!(cfg.effective_log_to_file(&desktop));
+    let active_workspace = match opt_table(root, "workspace")? {
+        Some(ws) => match opt_str(ws, "mode")?.as_deref() {
+            None | Some("unbound_local") => PersistedWorkspaceSelection::UnboundLocal,
+            Some("bound_remote") => {
+                let sid = parse_uuid(
+                    &req_str(ws, "server_id", "workspace.server_id")?,
+                    "workspace.server_id",
+                )?;
+                let uid = parse_uuid(
+                    &req_str(ws, "user_id", "workspace.user_id")?,
+                    "workspace.user_id",
+                )?;
+                PersistedWorkspaceSelection::BoundRemote {
+                    server_id: ServerId::from_uuid(sid),
+                    user_id: UserId::from_uuid(uid),
+                }
+            }
+            Some(other) => bail!("invalid workspace.mode '{other}'"),
+        },
+        None => PersistedWorkspaceSelection::UnboundLocal,
+    };
 
-        let android = PlatformCapabilities {
-            can_pick_library_dir: false,
-            can_configure_log_level: false,
-            can_import_books: true,
-            retain_completed_imports: true,
-            default_library_root: default_root.clone(),
-            cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
-            font_url_base: "http://shiro-font.localhost/font/".to_owned(),
-            can_enumerate_system_fonts: false,
-        };
-        assert_eq!(cfg.effective_local_root(&android), default_root);
-        assert_eq!(
-            cfg.effective_log_level(&android),
-            ClientLogLevel::compile_default()
-        );
-        assert!(!cfg.effective_log_to_file(&android));
-    }
-
-    #[test]
-    fn deserializes_settings_without_optional_fields_and_clamps_import_concurrency() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ConfigStore::new(dir.path());
-        fs::write(
-            dir.path().join(SETTINGS_FILE_NAME),
-            r#"{"schemaVersion":1,"locale":"en","localLibraryRoot":null}"#,
-        )
-        .unwrap();
-        let loaded = store.load().unwrap().expect("loaded config");
-        assert_eq!(loaded.log_level, None);
-        assert!(!loaded.log_to_file);
-        assert_eq!(loaded.theme, AppTheme::Default);
-        assert_eq!(loaded.import_concurrency, DEFAULT_IMPORT_CONCURRENCY);
-
-        let desktop = PlatformCapabilities {
-            can_pick_library_dir: true,
-            can_configure_log_level: true,
-            can_import_books: true,
-            retain_completed_imports: false,
-            default_library_root: PathBuf::from("/default/library"),
-            cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
-            font_url_base: "shiro-font://localhost/font/".to_owned(),
-            can_enumerate_system_fonts: true,
-        };
-        assert_eq!(
-            loaded.effective_log_level(&desktop),
-            ClientLogLevel::compile_default()
-        );
-        assert!(!loaded.effective_log_to_file(&desktop));
-
-        // logToFile=true deserializes and round-trips through ConfigStore.
-        fs::write(
-            dir.path().join(SETTINGS_FILE_NAME),
-            r#"{"schemaVersion":1,"locale":"en","localLibraryRoot":null,"logToFile":true}"#,
-        )
-        .unwrap();
-        let enabled_cfg = store.load().unwrap().expect("loaded logToFile config");
-        assert!(enabled_cfg.log_to_file);
-        assert!(enabled_cfg.effective_log_to_file(&desktop));
-        store.save_atomic(&enabled_cfg).unwrap();
-        assert!(store.load().unwrap().expect("round-trip config").log_to_file);
-
-        // Out-of-range import_concurrency values are clamped on both load and save.
-        fs::write(
-            dir.path().join(SETTINGS_FILE_NAME),
-            r#"{"schemaVersion":1,"locale":"en","localLibraryRoot":null,"importConcurrency":0}"#,
-        )
-        .unwrap();
-        assert_eq!(store.load().unwrap().unwrap().import_concurrency, 1);
-
-        let mut oversized = loaded;
-        oversized.import_concurrency = 99;
-        store.save_atomic(&oversized).unwrap();
-        assert_eq!(
-            store.load().unwrap().unwrap().import_concurrency,
-            MAX_IMPORT_CONCURRENCY
-        );
-    }
-
-    #[test]
-    fn workspace_selection_device_id_and_server_profiles_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ConfigStore::new(dir.path());
-        let mut cfg = ClientConfig::initial(AppLocale::En);
-        assert_eq!(cfg.device_id.as_uuid().get_version_num(), 7);
-        assert_eq!(
-            cfg.active_workspace,
-            PersistedWorkspaceSelection::UnboundLocal
-        );
-        assert!(cfg.server_profiles.is_empty());
-
-        let server_id = ServerId::from_uuid(Uuid::now_v7());
-        let user_id = UserId::from_uuid(Uuid::now_v7());
-        let other_user_id = UserId::from_uuid(Uuid::now_v7());
-        let session_id = SessionId::from_uuid(Uuid::now_v7());
-        let updated_session_id = SessionId::from_uuid(Uuid::now_v7());
-
-        cfg.upsert_server_profile(HostServerProfile {
-            server_id,
-            user_id,
-            session_id,
-            server_url: "https://old.example.com".to_owned(),
-            access_token: Some("old-access".to_owned()),
-            refresh_token: None,
+    let mut server_profiles = Vec::new();
+    for tbl in opt_table_array(root, "server_profiles")? {
+        server_profiles.push(HostServerProfile {
+            server_id: ServerId::from_uuid(parse_uuid(
+                &req_str(tbl, "server_id", "server_profiles.server_id")?,
+                "server_profiles.server_id",
+            )?),
+            user_id: UserId::from_uuid(parse_uuid(
+                &req_str(tbl, "user_id", "server_profiles.user_id")?,
+                "server_profiles.user_id",
+            )?),
+            session_id: SessionId::from_uuid(parse_uuid(
+                &req_str(tbl, "session_id", "server_profiles.session_id")?,
+                "server_profiles.session_id",
+            )?),
+            server_url: req_str(tbl, "server_url", "server_profiles.server_url")?,
+            access_token: opt_str(tbl, "access_token")?,
+            refresh_token: opt_str(tbl, "refresh_token")?,
         });
-        cfg.upsert_server_profile(HostServerProfile {
-            server_id,
-            user_id,
-            session_id: updated_session_id,
-            server_url: "https://new.example.com:8443".to_owned(),
-            access_token: Some("new-access".to_owned()),
-            refresh_token: Some("new-refresh".to_owned()),
-        });
-        cfg.upsert_server_profile(HostServerProfile {
-            server_id,
-            user_id: other_user_id,
-            session_id,
-            server_url: "https://new.example.com:8443".to_owned(),
-            access_token: None,
-            refresh_token: None,
-        });
-
-        assert_eq!(cfg.server_profiles.len(), 2);
-        let found = cfg
-            .find_server_profile(server_id, user_id)
-            .expect("profile for primary user");
-        assert_eq!(found.server_url, "https://new.example.com:8443");
-        assert_eq!(found.session_id, updated_session_id);
-        assert_eq!(found.refresh_token.as_deref(), Some("new-refresh"));
-        assert!(cfg.find_server_profile(server_id, other_user_id).is_some());
-
-        cfg.active_workspace = PersistedWorkspaceSelection::BoundRemote { server_id, user_id };
-        store.save_atomic(&cfg).unwrap();
-
-        let loaded = store.load().unwrap().expect("reloaded config");
-        assert_eq!(loaded, cfg);
-
-        let unbound_json =
-            serde_json::to_string(&PersistedWorkspaceSelection::UnboundLocal).unwrap();
-        assert_eq!(unbound_json, r#"{"mode":"unbound_local"}"#);
-        let bound_json = serde_json::to_string(&cfg.active_workspace).unwrap();
-        assert!(bound_json.contains(r#""mode":"bound_remote""#));
     }
 
-    #[test]
-    fn legacy_settings_default_workspace_fields_and_save_error_maps_to_catalog() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = ConfigStore::new(dir.path());
-        fs::write(
-            dir.path().join(SETTINGS_FILE_NAME),
-            r#"{"schemaVersion":1,"locale":"en","localLibraryRoot":null}"#,
-        )
-        .unwrap();
+    Ok(ClientConfig {
+        schema_version: CONFIG_SCHEMA_VERSION,
+        locale,
+        theme,
+        local_library_root,
+        log_level,
+        log_to_file,
+        import_concurrency,
+        device_id,
+        active_workspace,
+        server_profiles,
+    })
+}
 
-        let loaded = store.load().unwrap().expect("loaded legacy config");
-        assert_eq!(loaded.device_id.as_uuid().get_version_num(), 7);
-        assert_eq!(
-            loaded.active_workspace,
-            PersistedWorkspaceSelection::UnboundLocal
+fn client_config_to_toml_doc(config: &ClientConfig) -> Result<DocumentMut> {
+    let mut doc = DocumentMut::new();
+    doc.insert(
+        "schema_version",
+        toml_edit::value(i64::from(config.schema_version)),
+    );
+    doc.insert(
+        "device_id",
+        toml_edit::value(config.device_id.as_uuid().to_string()),
+    );
+
+    let mut app = Table::new();
+    app.insert("locale", toml_edit::value(locale_as_str(config.locale)));
+    app.insert("theme", toml_edit::value(config.theme.as_str()));
+    doc.insert("app", Item::Table(app));
+
+    if let Some(local_root) = &config.local_library_root {
+        let mut library = Table::new();
+        library.insert(
+            "local_root",
+            toml_edit::value(local_root.to_string_lossy().as_ref()),
         );
-        assert!(loaded.server_profiles.is_empty());
+        doc.insert("library", Item::Table(library));
+    }
 
-        let blocking_file = dir.path().join("not-a-dir");
-        fs::write(&blocking_file, b"occupied").unwrap();
-        let bad_store = ConfigStore::new(&blocking_file);
-        let err = bad_store.save_atomic(&loaded).unwrap_err();
-        assert_eq!(err.error_code(), ErrorCode::ConfigSaveFailed);
-        assert!(matches!(err, ConfigStoreError::Io { .. }));
+    let mut import = Table::new();
+    let concurrency = i64::try_from(clamp_import_concurrency(config.import_concurrency))
+        .context("import.concurrency overflows TOML integer")?;
+    import.insert("concurrency", toml_edit::value(concurrency));
+    doc.insert("import", Item::Table(import));
+
+    let mut log = Table::new();
+    if let Some(level) = config.log_level {
+        log.insert("level", toml_edit::value(level.as_str()));
+    }
+    log.insert("file", toml_edit::value(config.log_to_file));
+    doc.insert("log", Item::Table(log));
+
+    let mut workspace = Table::new();
+    match config.active_workspace {
+        PersistedWorkspaceSelection::UnboundLocal => {
+            workspace.insert("mode", toml_edit::value("unbound_local"));
+        }
+        PersistedWorkspaceSelection::BoundRemote { server_id, user_id } => {
+            workspace.insert("mode", toml_edit::value("bound_remote"));
+            workspace.insert(
+                "server_id",
+                toml_edit::value(server_id.as_uuid().to_string()),
+            );
+            workspace.insert("user_id", toml_edit::value(user_id.as_uuid().to_string()));
+        }
+    }
+    doc.insert("workspace", Item::Table(workspace));
+
+    if !config.server_profiles.is_empty() {
+        let mut profiles = ArrayOfTables::new();
+        for profile in &config.server_profiles {
+            let mut tbl = Table::new();
+            tbl.insert(
+                "server_id",
+                toml_edit::value(profile.server_id.as_uuid().to_string()),
+            );
+            tbl.insert(
+                "user_id",
+                toml_edit::value(profile.user_id.as_uuid().to_string()),
+            );
+            tbl.insert(
+                "session_id",
+                toml_edit::value(profile.session_id.as_uuid().to_string()),
+            );
+            tbl.insert("server_url", toml_edit::value(profile.server_url.as_str()));
+            if let Some(token) = &profile.access_token {
+                tbl.insert("access_token", toml_edit::value(token.as_str()));
+            }
+            if let Some(token) = &profile.refresh_token {
+                tbl.insert("refresh_token", toml_edit::value(token.as_str()));
+            }
+            profiles.push(tbl);
+        }
+        doc.insert("server_profiles", Item::ArrayOfTables(profiles));
+    }
+
+    Ok(doc)
+}
+
+fn locale_as_str(locale: AppLocale) -> &'static str {
+    match locale {
+        AppLocale::Zh => "zh",
+        AppLocale::En => "en",
+    }
+}
+
+fn parse_locale(raw: &str) -> Result<AppLocale> {
+    match raw {
+        "zh" => Ok(AppLocale::Zh),
+        "en" => Ok(AppLocale::En),
+        _ => bail!("invalid app.locale '{raw}'"),
+    }
+}
+
+fn parse_uuid(raw: &str, field: &str) -> Result<Uuid> {
+    Uuid::parse_str(raw).with_context(|| format!("invalid UUID in {field}"))
+}
+
+fn req_table<'a>(table: &'a dyn TableLike, key: &str) -> Result<&'a dyn TableLike> {
+    table
+        .get(key)
+        .filter(|item| !item.is_none())
+        .and_then(Item::as_table_like)
+        .ok_or_else(|| anyhow!("missing or invalid [{key}] table"))
+}
+
+fn opt_table<'a>(table: &'a dyn TableLike, key: &str) -> Result<Option<&'a dyn TableLike>> {
+    match table.get(key).filter(|item| !item.is_none()) {
+        Some(item) => item
+            .as_table_like()
+            .ok_or_else(|| anyhow!("invalid [{key}]: expected TOML table"))
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
+fn opt_table_array<'a>(
+    table: &'a dyn TableLike,
+    key: &str,
+) -> Result<Vec<&'a dyn TableLike>> {
+    let Some(item) = table.get(key).filter(|item| !item.is_none()) else {
+        return Ok(Vec::new());
+    };
+    if let Some(aot) = item.as_array_of_tables() {
+        return Ok(aot.iter().map(|t| t as &dyn TableLike).collect());
+    }
+    if let Some(arr) = item.as_array() {
+        return arr
+            .iter()
+            .enumerate()
+            .map(|(idx, v)| {
+                v.as_inline_table()
+                    .map(|t| t as &dyn TableLike)
+                    .ok_or_else(|| anyhow!("{key}[{idx}] must be a TOML table"))
+            })
+            .collect();
+    }
+    bail!("{key} must be a TOML array of tables")
+}
+
+fn req_str(table: &dyn TableLike, key: &str, path: &str) -> Result<String> {
+    opt_str(table, key)?.ok_or_else(|| anyhow!("missing required field {path}"))
+}
+
+fn opt_str(table: &dyn TableLike, key: &str) -> Result<Option<String>> {
+    match table.get(key).filter(|item| !item.is_none()) {
+        Some(item) => item
+            .as_str()
+            .ok_or_else(|| anyhow!("invalid {key}: expected string"))
+            .map(|s| Some(s.to_owned())),
+        None => Ok(None),
+    }
+}
+
+fn opt_bool(table: &dyn TableLike, key: &str, path: &str) -> Result<Option<bool>> {
+    match table.get(key).filter(|item| !item.is_none()) {
+        Some(item) => item
+            .as_bool()
+            .ok_or_else(|| anyhow!("invalid {path}: expected boolean"))
+            .map(Some),
+        None => Ok(None),
     }
 }

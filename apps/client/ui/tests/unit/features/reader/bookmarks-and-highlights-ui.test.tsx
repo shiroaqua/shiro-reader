@@ -1234,7 +1234,7 @@ describe("Bookmarks & Highlights UI", () => {
       }
     )
 
-    const baseProfile = getDefaultReaderProfile(false)
+    const baseProfile = getDefaultReaderProfile()
     const compiled = compileReaderStyle(
       baseProfile,
       [],

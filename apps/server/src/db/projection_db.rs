@@ -9,19 +9,17 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use domain::{self as dom, BookId, ChainHash};
-use protocol::{
-    AttrKey, Hlc, NonZeroServerSeq, ServerSeq, SnapshotChunkPayload, Tombstone,
-    ValidatedRuntimeConfig,
-};
+use protocol::{AttrKey, Hlc, NonZeroServerSeq, ServerSeq, SnapshotChunkPayload, Tombstone};
 use sqlite_models::{
-    ConnectionDrainBarrier, DbError, PersistedScalarError, SchemaKind, ShiroSqliteDriver,
-    SqliteDriverConfig, apply_tier2_migrations, proj_models as pm, scalars as sc,
-    server_proj_meta_models::ProjectionMetaRecord,
+    ConnectionDrainBarrier, DbError, PersistedScalarError, RELATIONAL_BATCH_CHUNK_SIZE, SchemaKind,
+    ShiroSqliteDriver, SqliteDriverConfig, apply_tier2_migrations, proj_models as pm,
+    scalars as sc, server_proj_meta_models::ProjectionMetaRecord,
 };
 use sync_kernel::{
     AttrHlcMap, DomainSliceSnapshot, Footprint, RichGroupTombstone, StateTransitionEffect,
@@ -140,41 +138,42 @@ impl<'db> ProjectionWriteTx<'db> {
     pub(crate) async fn load_adjudication_slice(
         &mut self,
         footprint: &Footprint,
-        cfg: &ValidatedRuntimeConfig,
     ) -> Result<(DomainSliceSnapshot, AttrHlcMap, TombstoneSet), DbError> {
-        crate::db::projection_write_exec::load_adjudication_slice_impl(
-            &mut self.tx,
-            footprint,
-            cfg,
-        )
-        .await
+        crate::db::projection_write_exec::load_adjudication_slice_impl(&mut self.tx, footprint)
+            .await
     }
 
     /// Applies an authoritative [`StateTransitionEffect`] using four-phase sentinel writeback
-    /// chunked by [`ValidatedRuntimeConfig::relational_batch_chunk_size`].
+    /// chunked by [`RELATIONAL_BATCH_CHUNK_SIZE`].
     pub(crate) async fn apply_transition_four_phase(
         &mut self,
         before: &DomainSliceSnapshot,
         effect: &StateTransitionEffect,
-        cfg: &ValidatedRuntimeConfig,
     ) -> Result<(), DbError> {
-        crate::db::projection_write_exec::apply_transition_four_phase_impl(
+        self.apply_transition_four_phase_with_chunk_size(before, effect, RELATIONAL_BATCH_CHUNK_SIZE)
+            .await
+    }
+
+    /// Applies an authoritative [`StateTransitionEffect`] using an explicit batch chunk size.
+    pub(crate) async fn apply_transition_four_phase_with_chunk_size(
+        &mut self,
+        before: &DomainSliceSnapshot,
+        effect: &StateTransitionEffect,
+        chunk_size: NonZeroUsize,
+    ) -> Result<(), DbError> {
+        crate::db::projection_write_exec::apply_transition_four_phase_with_chunk_size_impl(
             &mut self.tx,
             before,
             effect,
-            cfg,
+            chunk_size,
         )
         .await
     }
 
     /// Clears all `proj_models::*` tables in strict child-before-parent and leaf-to-root order
     /// and resets `ProjectionMetaRecord` to `(ServerSeq::ZERO, None, Hlc::ZERO)` (`Rule D-9(2)`).
-    pub(crate) async fn clear_all_proj_tables_leaf_to_root(
-        &mut self,
-        cfg: &ValidatedRuntimeConfig,
-    ) -> Result<(), DbError> {
-        crate::db::projection_clear::clear_all_proj_tables_leaf_to_root_impl(&mut self.tx, cfg)
-            .await
+    pub(crate) async fn clear_all_proj_tables_leaf_to_root(&mut self) -> Result<(), DbError> {
+        crate::db::projection_clear::clear_all_proj_tables_leaf_to_root_impl(&mut self.tx).await
     }
 
     /// Advances `ProjectionMetaRecord` to `(seq, chain_hash, max_hlc)` within the active write tx.
@@ -278,14 +277,9 @@ impl<'db> PinnedProjectionTx<'db> {
     pub(crate) async fn load_adjudication_slice(
         &mut self,
         footprint: &Footprint,
-        cfg: &ValidatedRuntimeConfig,
     ) -> Result<(DomainSliceSnapshot, AttrHlcMap, TombstoneSet), DbError> {
-        crate::db::projection_write_exec::load_adjudication_slice_impl(
-            &mut self.tx,
-            footprint,
-            cfg,
-        )
-        .await
+        crate::db::projection_write_exec::load_adjudication_slice_impl(&mut self.tx, footprint)
+            .await
     }
 
     /// Extracts authoritative 6-field catalog snapshots for live books in `book_ids` inside the
@@ -293,14 +287,9 @@ impl<'db> PinnedProjectionTx<'db> {
     pub(crate) async fn extract_live_catalog_snapshots(
         &mut self,
         book_ids: &[BookId],
-        cfg: &ValidatedRuntimeConfig,
     ) -> Result<Vec<BookCatalogSnapshotRecord>, DbError> {
-        crate::db::projection_clear::extract_live_catalog_snapshots_impl(
-            &mut self.tx,
-            book_ids,
-            cfg,
-        )
-        .await
+        crate::db::projection_clear::extract_live_catalog_snapshots_impl(&mut self.tx, book_ids)
+            .await
     }
 
     /// Collects tombstoned book IDs (`{ B in T_K | kind == Book }`) inside the pinned WAL snapshot
@@ -329,13 +318,21 @@ impl<'db> PinnedProjectionTx<'db> {
         Ok(ids.into_iter().collect())
     }
 
-    /// Streams snapshot chunks bounded by [`ValidatedRuntimeConfig::relational_batch_chunk_size`]
+    /// Streams snapshot chunks bounded by [`RELATIONAL_BATCH_CHUNK_SIZE`]
     /// from the pinned WAL snapshot `S_K`.
     pub(crate) async fn export_snapshot_chunks(
         &mut self,
-        cfg: &ValidatedRuntimeConfig,
     ) -> Result<Vec<SnapshotChunkPayload>, DbError> {
-        let chunk_sz = cfg.relational_batch_chunk_size().get().max(1);
+        self.export_snapshot_chunks_with_chunk_size(RELATIONAL_BATCH_CHUNK_SIZE)
+            .await
+    }
+
+    /// Streams snapshot chunks bounded by an explicit non-zero chunk size from `S_K`.
+    pub(crate) async fn export_snapshot_chunks_with_chunk_size(
+        &mut self,
+        chunk_size: NonZeroUsize,
+    ) -> Result<Vec<SnapshotChunkPayload>, DbError> {
+        let chunk_sz = chunk_size.get().max(1);
         let mut chunks = Vec::new();
 
         // 1. Groups (root-to-leaf depth ascending, then GroupId ascending)
@@ -717,7 +714,7 @@ mod tests {
     use domain as dom;
     use protocol::{
         AttrKey, CommandEnvelope, Hlc, LibraryCommand, NonZeroDuration, NonZeroServerSeq,
-        RawRuntimeConfig, ServerSeq, SnapshotChunkPayload, Tombstone, ValidatedRuntimeConfig,
+        ServerSeq, SnapshotChunkPayload, Tombstone,
     };
     use sqlite_models::SqliteDriverConfig;
     use sync_kernel::{
@@ -729,37 +726,12 @@ mod tests {
     use uuid::Uuid;
 
     use crate::{
-        CasRegistry, ServerRuntimeConfig,
+        CasRegistry,
         db::projection_db::{ProjectionReadPool, ProjectionWriteDb},
     };
 
     fn uid(n: u128) -> Uuid {
         Uuid::from_u128(0x0195_0000_0000_7000_8000_0000_0000_0000u128 | n)
-    }
-
-    fn runtime_cfg(chunk_size: usize) -> ValidatedRuntimeConfig {
-        ServerRuntimeConfig::validate_runtime_raw(RawRuntimeConfig {
-            ui_diff_coalesce_window_ms: 80,
-            idle_keepalive_min_ms: 25_000,
-            idle_keepalive_max_ms: 30_000,
-            active_reading_pulse_min_ms: 10_000,
-            active_reading_pulse_max_ms: 15_000,
-            ws_inbound_idle_timeout_ms: 60_000,
-            cross_device_progress_query_timeout_ms: 1_500,
-            progress_sample_debounce_min_ms: 1_500,
-            progress_sample_debounce_max_ms: 2_000,
-            sensor_aggregation_window_min_ms: 3_000,
-            sensor_aggregation_window_max_ms: 5_000,
-            relational_batch_chunk_size: chunk_size,
-            db_max_bind_params: 32_766,
-            max_unacked_ever_sent: 500,
-            checkpoint_lag_threshold: 100,
-            max_clock_drift_ms: 300_000,
-            actor_idle_hibernation_timeout_ms: 60_000,
-            sandbox_task_timeout_ms: 10_000,
-            sandbox_rotation_quota: 50,
-        })
-        .expect("valid runtime config")
     }
 
     fn run_cmd(
@@ -801,7 +773,7 @@ mod tests {
                 .expect("busy_timeout"),
             read_pool_max_connections: NonZeroUsize::new(2).expect("pool size"),
         };
-        let cfg = runtime_cfg(2);
+        let chunk_sz = NonZeroUsize::new(2).expect("non-zero chunk");
         let mut pw = ProjectionWriteDb::open(&db_path, &driver_cfg)
             .await
             .expect("open write db");
@@ -829,7 +801,7 @@ mod tests {
                     .is_empty()
             );
             assert!(
-                ptx0.export_snapshot_chunks(&cfg)
+                ptx0.export_snapshot_chunks_with_chunk_size(chunk_sz)
                     .await
                     .expect("genesis chunks")
                     .is_empty()
@@ -1050,7 +1022,7 @@ mod tests {
         let hash2 = dom::ChainHash::from_bytes([0xBB; 32]);
         {
             let mut wtx = pw.begin_projection_tx().await.expect("begin wtx 1");
-            wtx.apply_transition_four_phase(&before1, &eff1, &cfg)
+            wtx.apply_transition_four_phase_with_chunk_size(&before1, &eff1, chunk_sz)
                 .await
                 .expect("apply eff1");
             wtx.update_projection_meta(
@@ -1117,7 +1089,7 @@ mod tests {
         });
         {
             let mut wtx = pw.begin_projection_tx().await.expect("begin wtx 2");
-            wtx.apply_transition_four_phase(&before1, &eff2, &cfg)
+            wtx.apply_transition_four_phase_with_chunk_size(&before1, &eff2, chunk_sz)
                 .await
                 .expect("apply eff2");
             wtx.update_projection_meta(
@@ -1138,7 +1110,7 @@ mod tests {
         assert_eq!(tombs_s1, vec![b_tomb2, b_tomb1]);
 
         let chunks = ptx1
-            .export_snapshot_chunks(&cfg)
+            .export_snapshot_chunks_with_chunk_size(chunk_sz)
             .await
             .expect("export S_1 chunks");
         let mut kind_order = Vec::new();

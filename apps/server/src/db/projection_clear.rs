@@ -4,9 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use domain as dom;
-use protocol::{Hlc, ServerSeq, ValidatedRuntimeConfig};
+use protocol::{Hlc, ServerSeq};
 use sqlite_models::{
-    DbError, PersistedScalarError, proj_models as pm, scalars as sc,
+    DbError, PersistedScalarError, RELATIONAL_BATCH_CHUNK_SIZE, proj_models as pm, scalars as sc,
     server_proj_meta_models::ProjectionMetaRecord,
 };
 use sync_kernel::FootprintTopologyLookup;
@@ -100,9 +100,8 @@ macro_rules! clear_tree_table {
 /// then resets `ProjectionMetaRecord` (`singleton_id = 1`) to `Genesis` with `Hlc::ZERO`.
 pub(crate) async fn clear_all_proj_tables_leaf_to_root_impl(
     tx: &mut toasty::Transaction<'_>,
-    cfg: &ValidatedRuntimeConfig,
 ) -> Result<(), DbError> {
-    let chunk_sz = cfg.relational_batch_chunk_size().get().max(1);
+    let chunk_sz = RELATIONAL_BATCH_CHUNK_SIZE.get().max(1);
     pm::BookSpanSectionRecord::all().delete().exec(&mut *tx).await?;
     pm::BookSpanRecord::all().delete().exec(&mut *tx).await?;
     pm::BookBookmarkRecord::all().delete().exec(&mut *tx).await?;
@@ -149,11 +148,10 @@ pub(crate) async fn load_projection_topology_impl(
 pub(crate) async fn extract_live_catalog_snapshots_impl(
     tx: &mut toasty::Transaction<'_>,
     book_ids: &[dom::BookId],
-    cfg: &ValidatedRuntimeConfig,
 ) -> Result<Vec<BookCatalogSnapshotRecord>, DbError> {
     if book_ids.is_empty() { return Ok(Vec::new()); }
     let unique_ids: Vec<dom::BookId> = book_ids.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
-    let chunk_sz = cfg.relational_batch_chunk_size().get().max(1);
+    let chunk_sz = RELATIONAL_BATCH_CHUNK_SIZE.get().max(1);
     let mut snapshots = Vec::with_capacity(unique_ids.len());
     let (bf, mf) = (pm::BookRecord::fields(), pm::BookMetadataRecord::fields());
     for chunk in unique_ids.chunks(chunk_sz) {

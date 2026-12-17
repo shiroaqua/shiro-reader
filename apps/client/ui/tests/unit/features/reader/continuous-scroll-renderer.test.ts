@@ -14,7 +14,7 @@ function makeScrolledStyle(
   seamlessScroll = true,
   surface: ReaderSurfacePreset = "paper_light"
 ): CompiledReaderStyle {
-  const base = getDefaultReaderProfile(false)
+  const base = getDefaultReaderProfile()
   return compileReaderStyle(
     {
       ...base,

@@ -7,7 +7,7 @@ use std::{fs, io::Cursor, sync::Arc};
 use domain::{BookId, BookmarkId, CommandId, ContentHash, GroupId, SpanId, TagId};
 use error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{
-    config::{AppTheme, ConfigStore},
+    config::AppTheme,
     dto::{
         ArchivedItemDto, BookmarkLocatorDto, DirtyBookMetadataPatchDto, EpubPointTargetDto,
         EpubRangeTargetDto, HighlightAppearanceDto, HighlightLocatorDto, HighlightStyleDto,
@@ -35,8 +35,8 @@ async fn first_launch_settings_theme_persistence_and_restart_isolation() {
     let custom_root = tmp.path().join("custom_windows_lib");
     let sink = Arc::new(RecordingSink::default());
 
-    // 1. Pure-local first launch opens default_root immediately, persists initial settings.json,
-    //    and never creates multi-user identity DB files.
+    // 1. Pure-local first launch opens default_root immediately, persists initial settings.toml,
+    //    auto-generates reader/common.toml, and never creates multi-user identity DB files.
     let runtime = ClientRuntime::initialize(
         &config_dir,
         desktop_caps(default_root.clone()),
@@ -44,7 +44,8 @@ async fn first_launch_settings_theme_persistence_and_restart_isolation() {
         None,
         sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
     let boot = runtime.bootstrap_state();
     assert_eq!(boot.phase, StartupPhase::Ready);
     assert!(!boot.pending_restart);
@@ -61,7 +62,8 @@ async fn first_launch_settings_theme_persistence_and_restart_isolation() {
     assert!(boot.startup_error.is_none());
     assert!(default_root.join("workspaces/local/client.db").is_file());
     assert!(!default_root.join("user.db").exists());
-    assert!(config_dir.join("settings.json").is_file());
+    assert!(config_dir.join("settings.toml").is_file());
+    assert!(config_dir.join("reader/common.toml").is_file());
     assert!(!custom_root.exists());
 
     // 2. Import an EPUB into default_root and apply a non-default theme before switching roots.
@@ -129,7 +131,8 @@ async fn first_launch_settings_theme_persistence_and_restart_isolation() {
         None,
         sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
     let custom_boot = restarted_custom.bootstrap_state();
     assert_eq!(custom_boot.phase, StartupPhase::Ready);
     assert!(!custom_boot.pending_restart);
@@ -162,7 +165,8 @@ async fn first_launch_settings_theme_persistence_and_restart_isolation() {
         None,
         sink,
     )
-    .await;
+    .await
+    .unwrap();
     let default_boot = restarted_default.bootstrap_state();
     assert_eq!(default_boot.phase, StartupPhase::Ready);
     assert!(!default_boot.pending_restart);
@@ -199,16 +203,18 @@ async fn broken_library_path_and_corrupted_db_never_create_empty_library_and_can
     let sentinel = b"CORRUPTED_BYTES_DO_NOT_OVERWRITE";
     fs::write(&corrupt_db, sentinel).unwrap();
     fs::create_dir_all(&config_dir).unwrap();
-    fs::write(
-        config_dir.join("settings.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "schemaVersion": 1,
-            "locale": "zh",
-            "localLibraryRoot": corrupt_root,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let mut doc = toml_edit::DocumentMut::new();
+    doc.insert("schema_version", toml_edit::value(1));
+    let mut app_tbl = toml_edit::Table::new();
+    app_tbl.insert("locale", toml_edit::value("zh"));
+    doc.insert("app", toml_edit::Item::Table(app_tbl));
+    let mut lib_tbl = toml_edit::Table::new();
+    lib_tbl.insert(
+        "local_root",
+        toml_edit::value(corrupt_root.to_string_lossy().into_owned()),
+    );
+    doc.insert("library", toml_edit::Item::Table(lib_tbl));
+    fs::write(config_dir.join("settings.toml"), doc.to_string()).unwrap();
 
     let runtime = ClientRuntime::initialize(
         &config_dir,
@@ -217,7 +223,8 @@ async fn broken_library_path_and_corrupted_db_never_create_empty_library_and_can
         None,
         sink,
     )
-    .await;
+    .await
+    .unwrap();
 
     let boot = runtime.bootstrap_state();
     assert_eq!(boot.phase, StartupPhase::StartupFailed);
@@ -231,9 +238,6 @@ async fn broken_library_path_and_corrupted_db_never_create_empty_library_and_can
     );
     assert_eq!(fs::read(&corrupt_db).unwrap(), sentinel);
     assert!(!default_root.exists());
-
-    let reset_err = runtime.reset_corrupted_settings().await.unwrap_err();
-    assert_eq!(reset_err.code, ErrorCode::RuntimeNotReady.code());
 
     let en_boot = runtime.set_locale(AppLocale::En).expect("switch locale");
     assert!(
@@ -279,7 +283,8 @@ async fn android_uses_fixed_private_dir_and_rejects_custom_library_root() {
         None,
         Arc::new(RecordingSink::default()),
     )
-    .await;
+    .await
+    .unwrap();
 
     let boot = runtime.bootstrap_state();
     assert_eq!(boot.phase, StartupPhase::Ready);
@@ -318,7 +323,8 @@ async fn streaming_import_cancellation_restore_pairing_and_tag_value_adapter() {
         None,
         sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
 
     let pdf_bytes = smoke_pattern_pdf();
 
@@ -502,138 +508,6 @@ async fn streaming_import_cancellation_restore_pairing_and_tag_value_adapter() {
 }
 
 #[tokio::test]
-async fn corrupted_config_and_retry_startup_recover_cleanly_without_silent_reset() {
-    let tmp = tempfile::tempdir().unwrap();
-    let config_dir = tmp.path().join("config");
-    let lib_root = tmp.path().join("lib");
-    let sink = Arc::new(RecordingSink::default());
-
-    fs::create_dir_all(&config_dir).unwrap();
-    let corrupt_json = b"{ not valid json !!!";
-    fs::write(config_dir.join("settings.json"), corrupt_json).unwrap();
-
-    let runtime = ClientRuntime::initialize(
-        &config_dir,
-        desktop_caps(lib_root.clone()),
-        AppLocale::En,
-        None,
-        sink,
-    )
-    .await;
-
-    let boot = runtime.bootstrap_state();
-    assert_eq!(boot.phase, StartupPhase::StartupFailed);
-    assert_eq!(
-        boot.startup_error.as_ref().unwrap().code,
-        ErrorCode::ConfigInvalid.code()
-    );
-    assert_eq!(fs::read(config_dir.join("settings.json")).unwrap(), corrupt_json);
-    assert!(!lib_root.exists());
-
-    let still_bad = runtime.retry_startup().await.unwrap_err();
-    assert_eq!(still_bad.code, ErrorCode::ConfigInvalid.code());
-
-    let zh_boot = runtime.set_locale(AppLocale::Zh).expect("switch locale");
-    assert_eq!(zh_boot.locale, AppLocale::Zh);
-    assert!(
-        zh_boot
-            .startup_error
-            .as_ref()
-            .unwrap()
-            .message
-            .contains("配置")
-    );
-    assert_eq!(fs::read(config_dir.join("settings.json")).unwrap(), corrupt_json);
-    let update_err = runtime
-        .update_settings(UpdateSettingsRequest {
-            locale: Some(AppLocale::En),
-            local_library_root: None,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(update_err.code, ErrorCode::ConfigInvalid.code());
-    assert_eq!(fs::read(config_dir.join("settings.json")).unwrap(), corrupt_json);
-
-    fs::write(
-        config_dir.join("settings.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({
-            "schemaVersion": 1,
-            "locale": "zh",
-            "localLibraryRoot": lib_root,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let recovered = runtime.retry_startup().await.expect("retry startup");
-    assert_eq!(recovered.phase, StartupPhase::Ready);
-    assert_eq!(recovered.locale, AppLocale::Zh);
-    assert!(lib_root.join("workspaces/local/client.db").is_file());
-
-    let config_dir_del = tmp.path().join("config_deleted");
-    let lib_root_del = tmp.path().join("lib_deleted");
-    fs::create_dir_all(&config_dir_del).unwrap();
-    fs::write(config_dir_del.join("settings.json"), corrupt_json).unwrap();
-    let runtime_del = ClientRuntime::initialize(
-        &config_dir_del,
-        desktop_caps(lib_root_del.clone()),
-        AppLocale::En,
-        None,
-        Arc::new(RecordingSink::default()),
-    )
-    .await;
-    runtime_del.set_locale(AppLocale::Zh).unwrap();
-    runtime_del.set_theme(AppTheme::Green).unwrap();
-    fs::remove_file(config_dir_del.join("settings.json")).unwrap();
-    let recovered_del = runtime_del
-        .retry_startup()
-        .await
-        .expect("retry after external delete");
-    assert_eq!(recovered_del.phase, StartupPhase::Ready);
-    assert_eq!(recovered_del.locale, AppLocale::Zh);
-    assert_eq!(recovered_del.theme, AppTheme::Green);
-    assert!(config_dir_del.join("settings.json").is_file());
-
-    let config_dir_reset = tmp.path().join("config_reset");
-    let lib_root_reset = tmp.path().join("lib_reset");
-    let sink_reset = Arc::new(RecordingSink::default());
-    fs::create_dir_all(&config_dir_reset).unwrap();
-    fs::write(config_dir_reset.join("settings.json"), corrupt_json).unwrap();
-
-    let runtime_reset = ClientRuntime::initialize(
-        &config_dir_reset,
-        desktop_caps(lib_root_reset.clone()),
-        AppLocale::En,
-        None,
-        sink_reset.clone(),
-    )
-    .await;
-    runtime_reset.set_locale(AppLocale::Zh).unwrap();
-    runtime_reset.set_theme(AppTheme::Blue).unwrap();
-    sink_reset.clear();
-
-    let reset_boot = runtime_reset
-        .reset_corrupted_settings()
-        .await
-        .expect("reset corrupted settings");
-    assert_eq!(reset_boot.phase, StartupPhase::Ready);
-    assert_eq!(reset_boot.locale, AppLocale::Zh);
-    assert_eq!(reset_boot.theme, AppTheme::Blue);
-    assert!(reset_boot.startup_error.is_none());
-    assert!(reset_boot.buffered_errors.is_empty());
-    assert_eq!(sink_reset.runtime_states().len(), 1);
-    assert_eq!(sink_reset.runtime_states()[0].phase, StartupPhase::Ready);
-
-    let saved_cfg = ConfigStore::new(&config_dir_reset).load().unwrap().unwrap();
-    assert_eq!(saved_cfg.locale, AppLocale::Zh);
-    assert_eq!(saved_cfg.theme, AppTheme::Blue);
-    assert_eq!(saved_cfg.local_library_root, None);
-
-    let ready_reject = runtime_reset.reset_corrupted_settings().await.unwrap_err();
-    assert_eq!(ready_reject.code, ErrorCode::RuntimeNotReady.code());
-}
-
-#[tokio::test]
 async fn editable_metadata_empty_string_conversion_and_error_sink_pairing() {
     let tmp = tempfile::tempdir().unwrap();
     let sink = Arc::new(RecordingSink::default());
@@ -644,7 +518,8 @@ async fn editable_metadata_empty_string_conversion_and_error_sink_pairing() {
         None,
         sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
 
     let epub = runtime
         .import_stream(
@@ -841,7 +716,8 @@ async fn set_locale_theme_and_update_settings_emit_runtime_state() {
         None,
         sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
     sink.clear();
 
     let zh_state = runtime.set_locale(AppLocale::Zh).expect("set_locale");
@@ -889,7 +765,8 @@ async fn client_runtime_group_commands_and_best_effort_restore_work_end_to_end()
         None,
         sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
 
     let b1 = runtime
         .import_stream(

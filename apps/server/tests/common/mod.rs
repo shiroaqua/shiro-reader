@@ -15,7 +15,7 @@ use domain::{
     BookId, BookTitle, CommandId, DeviceId, DeviceModel, FileSize, GroupId, GroupName, RecordId,
     ServerId, SessionId, TagId, Timestamp, UserId, UserName,
 };
-use protocol::{Hlc, NonZeroDuration, PushBatchId, QueryId, RawRuntimeConfig};
+use protocol::{Hlc, NonZeroDuration, PushBatchId, QueryId};
 use server::{
     ActorManagerActor, CasIngestionGate, EpubIngestionLimits, EpubParserPool, IdentityAuthActor,
     PdfSandboxLimits, PdfiumProcessPool, PdfiumSupervisor, ServerAppState, ServerCasStore,
@@ -48,24 +48,18 @@ pub fn gname(s: &str) -> GroupName { GroupName::parse(s.to_owned()).unwrap() }
 pub fn uname(s: &str) -> UserName { UserName::parse(s.to_owned()).unwrap() }
 pub fn dev_model(s: &str) -> DeviceModel { DeviceModel::parse(s.to_owned()).unwrap() }
 
-pub fn default_raw_cfg() -> RawRuntimeConfig {
-    RawRuntimeConfig {
-        ui_diff_coalesce_window_ms: 80, idle_keepalive_min_ms: 25_000, idle_keepalive_max_ms: 30_000,
-        active_reading_pulse_min_ms: 10_000, active_reading_pulse_max_ms: 15_000,
-        ws_inbound_idle_timeout_ms: 60_000, cross_device_progress_query_timeout_ms: 1_500,
-        progress_sample_debounce_min_ms: 1_500, progress_sample_debounce_max_ms: 2_000,
-        sensor_aggregation_window_min_ms: 3_000, sensor_aggregation_window_max_ms: 5_000,
-        relational_batch_chunk_size: 200, db_max_bind_params: 32_766, max_unacked_ever_sent: 500,
-        checkpoint_lag_threshold: 1_000, max_clock_drift_ms: 300_000, actor_idle_hibernation_timeout_ms: 60_000,
-        sandbox_task_timeout_ms: 10_000, sandbox_rotation_quota: 50,
-    }
-}
-
-pub fn test_server_config(data_root: PathBuf, raw: RawRuntimeConfig) -> Arc<ServerRuntimeConfig> {
+pub fn test_server_config(root_dir: PathBuf) -> ServerRuntimeConfig {
     let key = [0x42u8; 32];
-    Arc::new(ServerRuntimeConfig {
-        bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0), data_root,
-        runtime: ServerRuntimeConfig::validate_runtime_raw(raw).unwrap(),
+    ServerRuntimeConfig {
+        bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        root_dir,
+        ws_inbound_idle_timeout: NonZeroDuration::try_new(Duration::from_millis(60_000)).unwrap(),
+        max_unacked_ever_sent: NonZeroUsize::new(500).unwrap(),
+        checkpoint_lag_threshold: 1_000,
+        max_clock_drift: NonZeroDuration::try_new(Duration::from_millis(300_000)).unwrap(),
+        actor_idle_hibernation_timeout: NonZeroDuration::try_new(Duration::from_millis(60_000)).unwrap(),
+        sandbox_task_timeout: NonZeroDuration::try_new(Duration::from_millis(10_000)).unwrap(),
+        sandbox_rotation_quota: NonZeroUsize::new(50).unwrap(),
         sqlite_driver: SqliteDriverConfig {
             busy_timeout: NonZeroDuration::try_new(Duration::from_millis(2_000)).unwrap(),
             read_pool_max_connections: NonZeroUsize::new(4).unwrap(),
@@ -89,7 +83,7 @@ pub fn test_server_config(data_root: PathBuf, raw: RawRuntimeConfig) -> Arc<Serv
         },
         actor_mailbox_capacity: NonZeroUsize::new(64).unwrap(),
         logging: ServerLoggingConfig::default(),
-    })
+    }
 }
 
 pub fn sign_user_jwt(cfg: &ServerRuntimeConfig, sid: ServerId, uid: UserId, did: DeviceId, sess: SessionId, now_ms: i64) -> String {
@@ -134,15 +128,21 @@ impl TestServerHandle {
         let id_task = tokio::spawn(async move { let _ = id_actor.run().await; });
         let sid = id_handle.ensure_server_id().await.unwrap();
         id_handle.ensure_default_user().await.unwrap();
-        let cas_store = Arc::new(ServerCasStore::open_and_scan_formal_pool(cfg.data_root()).unwrap());
+        let cas_store = Arc::new(ServerCasStore::open_and_scan_formal_pool(cfg.root_dir()).unwrap());
         let epub_pool = EpubParserPool::new(cfg.epub_limits);
-        let (pdf_sup, pdf_pool) = PdfiumSupervisor::new(cfg.runtime.clone(), cfg.pdf_limits, PathBuf::from(env!("CARGO_BIN_EXE_server")), NonZeroUsize::new(16).unwrap());
+        let (pdf_sup, pdf_pool) = PdfiumSupervisor::new(
+            cfg.pdf_limits,
+            cfg.sandbox_task_timeout,
+            cfg.sandbox_rotation_quota,
+            PathBuf::from(env!("CARGO_BIN_EXE_server")),
+            NonZeroUsize::new(16).unwrap(),
+        );
         let pdf_task = tokio::spawn(pdf_sup.run());
         let gate = Arc::new(CasIngestionGate::new(Arc::clone(&cas_store), epub_pool, pdf_pool.clone()));
         let (mgr_actor, mgr_handle) = ActorManagerActor::new(Arc::clone(&cfg), cas_store.registry_arc());
         let mgr_task = tokio::spawn(mgr_actor.run());
         let state = ServerAppState { server_id: sid, config: Arc::clone(&cfg), identity_auth: id_handle, actor_manager: mgr_handle, cas_store, ingestion_gate: gate };
-        let listener = TcpListener::bind(cfg.bind_addr).await.unwrap();
+        let listener = TcpListener::bind(cfg.bind).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = build_router(state.clone());
         let http_task = tokio::spawn(async move { let _ = axum::serve(listener, router).await; });

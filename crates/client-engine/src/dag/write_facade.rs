@@ -18,10 +18,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use domain::{AnnotationId, ArchiveState, BookId, BookSnapshot, BookTitle, CommandId, DeviceId, GroupId, GroupSnapshot, NonEmptyVec, RESERVED_TEMP_NAME_PREFIX, TagId, Timestamp};
 use error_catalog::ErrorCode;
-use protocol::{CommandEnvelope, Hlc, LibraryCommand, LocalSeq, OutboxStatus, ValidatedRuntimeConfig};
+use protocol::{CommandEnvelope, Hlc, LibraryCommand, LocalSeq, OutboxStatus};
 use sync_kernel::{AdjudicationOutcome, AttrHlcMap, DomainSliceSnapshot, Footprint, FootprintTopologyLookup, StateSliceId, TombstoneSet, apply_command, compute_footprint};
 use crate::{
-    ClientEngineError, cas::LocalCasRegistry,
+    ClientEngineError, ClientRuntimeConfig, cas::LocalCasRegistry,
     dag::{AppliedCompactionPlan, CompactionDecision, CompactionLeafClass, DepExtractionContext, DependencyExtractionResult, FlatCausalDag, OutboxEdge, OutboxEntryMeta, causal_dag::BaseNamespaceCatalog, evaluate_unsent_compaction},
     db::{LocalWriteTx, PersistedOutboxDep, PersistedOutboxRow, SyncRuntimeMetaState},
     eviction::{BookEvictionNotice, BookEvictionReason},
@@ -65,7 +65,6 @@ impl FootprintTopologyLookup for UnionTopologyView<'_> {
 
 struct CompactionApplyCtx<'a> {
     cas: &'a LocalCasRegistry,
-    cfg: &'a ValidatedRuntimeConfig,
     clock: LocalWriteClockInput,
     rows: &'a [PersistedOutboxRow],
     deps: &'a [PersistedOutboxDep],
@@ -94,12 +93,12 @@ pub struct LocalWriteOutcome {
 pub async fn submit_local_command(
     tx: &mut LocalWriteTx<'_>,
     cas: &LocalCasRegistry,
-    cfg: &ValidatedRuntimeConfig,
+    _cfg: &ClientRuntimeConfig,
     clock: LocalWriteClockInput,
     command_id: CommandId,
     command: LibraryCommand,
 ) -> Result<LocalWriteOutcome, ClientEngineError> {
-    submit_one(tx, cas, cfg, clock, command_id, command, &[]).await
+    submit_one(tx, cas, clock, command_id, command, &[]).await
 }
 
 /// Write Path A Single-Tx Fan-out entrypoint (`§1.3.3` / `Rule G-8(1)`), atomically fanning out
@@ -108,14 +107,14 @@ pub async fn submit_local_command(
 pub async fn submit_single_tx_fanout(
     tx: &mut LocalWriteTx<'_>,
     cas: &LocalCasRegistry,
-    cfg: &ValidatedRuntimeConfig,
+    _cfg: &ClientRuntimeConfig,
     clock: LocalWriteClockInput,
     commands: Vec<(CommandId, LibraryCommand)>,
 ) -> Result<LocalWriteOutcome, ClientEngineError> {
     let (mut committed_envelopes, mut compacted_cmd_ids, mut affected_footprint, mut eviction_notice, mut same_tx) =
         (Vec::new(), Vec::new(), Footprint::default(), None, Vec::new());
     for (cmd_id, cmd) in commands {
-        let out = submit_one(tx, cas, cfg, clock, cmd_id, cmd, &same_tx).await?;
+        let out = submit_one(tx, cas, clock, cmd_id, cmd, &same_tx).await?;
         same_tx.extend(out.committed_envelopes.iter().map(|e| e.command_id));
         committed_envelopes.extend(out.committed_envelopes); compacted_cmd_ids.extend(out.compacted_cmd_ids);
         affected_footprint.slices.extend(out.affected_footprint.slices);
@@ -125,12 +124,12 @@ pub async fn submit_single_tx_fanout(
 }
 
 async fn submit_one(
-    tx: &mut LocalWriteTx<'_>, cas: &LocalCasRegistry, cfg: &ValidatedRuntimeConfig,
+    tx: &mut LocalWriteTx<'_>, cas: &LocalCasRegistry,
     clock: LocalWriteClockInput, command_id: CommandId, command: LibraryCommand, same_tx: &[CommandId],
 ) -> Result<LocalWriteOutcome, ClientEngineError> {
     let (mut sync_meta, rows, deps, work_topo) = {
         let mut w = tx.work_write();
-        (w.load_sync_state().await?, w.load_all_outbox_rows().await?, w.load_all_outbox_deps().await?, build_topology_from_work(&mut w, cfg).await?)
+        (w.load_sync_state().await?, w.load_all_outbox_rows().await?, w.load_all_outbox_deps().await?, build_topology_from_work(&mut w).await?)
     };
     let dag = FlatCausalDag::from_persisted(
         rows.iter().map(|r| OutboxEntryMeta { command_id: r.command_id, local_seq: r.local_seq, status: r.status.clone(), ever_sent: r.ever_sent, hlc: r.hlc, occurred_at: r.envelope.occurred_at, envelope: r.envelope.clone() }),
@@ -138,7 +137,7 @@ async fn submit_one(
     );
     if dag.get_by_cmd(command_id).is_some() { return Err(pre_write_err(ErrorCode::EntityAlreadyExists, format!("command {command_id:?} already queued"))); }
     let cmd_fp = compute_footprint(&command, &work_topo);
-    let (mut work_snap, work_hlc, work_tomb) = tx.work_write().load_work_slice(&expand_validation_footprint(&cmd_fp, &command), cfg).await?;
+    let (mut work_snap, work_hlc, work_tomb) = tx.work_write().load_work_slice(&expand_validation_footprint(&cmd_fp, &command)).await?;
     work_snap.book_directory = work_topo.book_directory.clone();
     let now_raw = clock.local_now_ms.as_millis();
     let hlc = Hlc::tick(Some(sync_meta.hlc_watermark), if now_raw > 0 { now_raw.unsigned_abs() } else { 0 }, clock.local_device_id)?;
@@ -154,13 +153,13 @@ async fn submit_one(
                 | LibraryCommand::AddBookSpan { .. }
         );
     let mut cached_base_dir: Option<BTreeMap<BookId, (Option<GroupId>, BookTitle)>> = None;
-    let compaction = if !can_compact || delete_target_exists_in_base(tx, &command, cfg).await? {
+    let compaction = if !can_compact || delete_target_exists_in_base(tx, &command).await? {
         CompactionDecision::FallbackToAppend
     } else {
         let needs_tag_pairs = matches!(&command, LibraryCommand::DeleteTag { .. })
             || rows.iter().any(|r| matches!(r.envelope.command, LibraryCommand::DeleteTag { .. }));
         let base_topo = if needs_tag_pairs {
-            build_topology_from_base(&mut tx.base_read(), cfg).await?
+            build_topology_from_base(&mut tx.base_read()).await?
         } else {
             let dir = tx.base_read().load_base_book_directory().await?;
             InMemoryTopologyView { book_directory: dir, books_by_tag: HashMap::new() }
@@ -173,7 +172,7 @@ async fn submit_one(
     };
     match compaction {
         CompactionDecision::ApplyCompaction(plan) => {
-            let ctx = CompactionApplyCtx { cas, cfg, clock, rows: &rows, deps: &deps, same_tx, hlc };
+            let ctx = CompactionApplyCtx { cas, clock, rows: &rows, deps: &deps, same_tx, hlc };
             apply_compaction_plan(tx, &ctx, &mut sync_meta, *plan, cached_base_dir).await
         }
         CompactionDecision::FallbackToAppend => {
@@ -201,7 +200,7 @@ async fn submit_one(
                     for b in &m.upsert_books { after_topo.book_directory.insert(b.id, (b.group_id, b.title.clone())); }
                     for id in &m.delete_books { after_topo.book_directory.remove(id); }
                 }
-                tx.work_write().apply_work_slice_mutation_four_phase(&work_snap, eff, cfg).await?;
+                tx.work_write().apply_work_slice_mutation_four_phase(&work_snap, eff).await?;
                 detect_eviction_notice(&work_snap, &after_snap, &work_topo, &after_topo)
             } else { None };
             let status = initial_outbox_status_for_command(&env.command, &dep.edges, &dag, &HashSet::new());
@@ -233,7 +232,7 @@ async fn apply_compaction_plan(
             kept_deps.extend(kept);
             kept_rows.push(r.clone());
         }
-        w.delete_outbox_rows_chunked(&plan.dropped_cmd_ids, ctx.cfg).await?;
+        w.delete_outbox_rows_chunked(&plan.dropped_cmd_ids).await?;
     }
     let committed_envelopes = if let Some(mut repl) = plan.replacement {
         let reduced_dag = FlatCausalDag::from_persisted(
@@ -282,7 +281,7 @@ async fn apply_compaction_plan(
         tx.work_write().save_sync_state(sync_meta).await?;
         Vec::new()
     };
-    let rebase_out = replay_outbox_onto_work_local(tx, ctx.cas, ctx.cfg, plan.seed_footprint.clone()).await?;
+    let rebase_out = replay_outbox_onto_work_local(tx, ctx.cas, plan.seed_footprint.clone()).await?;
     let cancelled_notice = plan.cancelled_book_id.map(|bid| BookEvictionNotice {
         book_ids: NonEmptyVec::singleton(bid),
         reason: BookEvictionReason::UnsentCompacted,
@@ -383,26 +382,26 @@ fn has_ancestor_cycle<K: Copy + Ord>(start: K, target: K, parent_of: impl Fn(K) 
     while let Some(id) = cur { if id == target { return true; } else if !seen.insert(id) { break; } cur = parent_of(id); }
     false
 }
-async fn delete_target_exists_in_base(tx: &mut LocalWriteTx<'_>, cmd: &LibraryCommand, cfg: &ValidatedRuntimeConfig) -> Result<bool, ClientEngineError> {
+async fn delete_target_exists_in_base(tx: &mut LocalWriteTx<'_>, cmd: &LibraryCommand) -> Result<bool, ClientEngineError> {
     match cmd {
         LibraryCommand::DeleteGroup { group_id } => {
-            let (snap, _, tomb) = tx.base_read().load_base_slice(&Footprint { slices: BTreeSet::from([StateSliceId::GroupTree]) }, cfg).await?;
+            let (snap, _, tomb) = tx.base_read().load_base_slice(&Footprint { slices: BTreeSet::from([StateSliceId::GroupTree]) }).await?;
             Ok(snap.groups.contains_key(group_id) || tomb.rich_groups.contains_key(group_id))
         }
         LibraryCommand::DeleteTag { tag_id } => {
-            let (snap, _, tomb) = tx.base_read().load_base_slice(&Footprint { slices: BTreeSet::from([StateSliceId::TagTree]) }, cfg).await?;
+            let (snap, _, tomb) = tx.base_read().load_base_slice(&Footprint { slices: BTreeSet::from([StateSliceId::TagTree]) }).await?;
             Ok(snap.tags.contains_key(tag_id) || tomb.tags.contains_key(tag_id))
         }
         LibraryCommand::DeleteBook { book_id } => {
-            let (snap, _, tomb) = tx.base_read().load_base_slice(&Footprint { slices: BTreeSet::from([StateSliceId::BookSlice(*book_id)]) }, cfg).await?;
+            let (snap, _, tomb) = tx.base_read().load_base_slice(&Footprint { slices: BTreeSet::from([StateSliceId::BookSlice(*book_id)]) }).await?;
             Ok(snap.books.contains_key(book_id) || tomb.books.contains_key(book_id))
         }
         LibraryCommand::DeleteBookmark { book_id, bookmark_id } => {
-            let (snap, _, tomb) = tx.base_read().load_base_slice(&Footprint { slices: BTreeSet::from([StateSliceId::BookSlice(*book_id)]) }, cfg).await?;
+            let (snap, _, tomb) = tx.base_read().load_base_slice(&Footprint { slices: BTreeSet::from([StateSliceId::BookSlice(*book_id)]) }).await?;
             Ok(snap.bookmarks.contains_key(bookmark_id) || tomb.annotations.contains_key(&(*book_id, AnnotationId::Bookmark(*bookmark_id))))
         }
         LibraryCommand::DeleteBookSpan { book_id, span_id } => {
-            let (snap, _, tomb) = tx.base_read().load_base_slice(&Footprint { slices: BTreeSet::from([StateSliceId::BookSlice(*book_id)]) }, cfg).await?;
+            let (snap, _, tomb) = tx.base_read().load_base_slice(&Footprint { slices: BTreeSet::from([StateSliceId::BookSlice(*book_id)]) }).await?;
             Ok(snap.spans.contains_key(span_id) || tomb.annotations.contains_key(&(*book_id, AnnotationId::Span(*span_id))))
         }
         _ => Ok(false),

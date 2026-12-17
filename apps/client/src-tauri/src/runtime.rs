@@ -18,12 +18,12 @@ use client_engine::db::{
 };
 use client_engine::{
     BookEvictionHandler, BookEvictionNotice, BookEvictionReason, ClientEngineError, ClientLsmStore,
-    ClientNotificationEvent, ContentPlaneClient, ContentPlaneLimits,
+    ClientNotificationEvent, ClientRuntimeConfig, ContentPlaneClient, ContentPlaneLimits,
     LibrarySchedulerActor as EngineLibrarySchedulerActor,
     LibrarySchedulerHandle as EngineLibrarySchedulerHandle, LocalCasStore, RegionKind,
     SqliteDriverConfig, SyncConnectionSnapshot, SyncEngineActor, SyncEngineBootstrap,
     SyncEngineHandle, WorkspaceHandle, WorkspaceState, dag::LocalWriteOutcome,
-    default_client_runtime_config, map_footprint_to_regions,
+    map_footprint_to_regions,
 };
 use domain::{
     BookId, BookProgression, BookTitle, BookType, BookmarkId, BookmarkLabel, BookmarkLocator,
@@ -40,7 +40,7 @@ use error_catalog::{
 use protocol::{
     BookMetadataFieldPatch, ClientPlatform, LibraryCommand, LocalTelemetryHeader, LoginRequestDto,
     LogoutRequestDto, MonotonicMillis, NonZeroDuration, RefreshTokenRequestDto, TelemetryPayload,
-    TzOffsetMinutes, ValidatedRuntimeConfig,
+    TzOffsetMinutes,
 };
 use tokio::{
     io::AsyncRead,
@@ -160,7 +160,7 @@ struct ReadyEngineState {
     read_pool: ClientReadPool,
     cas_store: Arc<LocalCasStore>,
     content_client: Option<ContentPlaneClient>,
-    runtime_cfg: ValidatedRuntimeConfig,
+    runtime_cfg: ClientRuntimeConfig,
     engine_scheduler: EngineLibrarySchedulerHandle,
     dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
     active_server_url: Option<String>,
@@ -183,10 +183,7 @@ struct OpenedEngineWorkspace {
 
 enum ActiveRuntimeState {
     Ready(Box<ReadyEngineState>),
-    StartupFailed {
-        diagnostic: StartupDiagnostic,
-        config_corrupted: bool,
-    },
+    StartupFailed { diagnostic: StartupDiagnostic },
     ShutDown,
 }
 
@@ -221,14 +218,14 @@ pub struct ClientRuntime {
 }
 
 impl ClientRuntime {
-    /// Initializes the client runtime from disk without ever panicking or silently wiping bad data.
+    /// Initializes the client runtime from disk, returning any config loading error via `anyhow`.
     pub async fn initialize(
         config_dir: impl Into<PathBuf>,
         capabilities: PlatformCapabilities,
         detected_locale: AppLocale,
         pdfium: Option<PdfiumHandle>,
         error_sink: Arc<dyn ErrorSink>,
-    ) -> Arc<Self> {
+    ) -> anyhow::Result<Arc<Self>> {
         Self::initialize_with_source_opener(
             config_dir,
             capabilities,
@@ -249,32 +246,78 @@ impl ClientRuntime {
         pdfium: Option<PdfiumHandle>,
         error_sink: Arc<dyn ErrorSink>,
         source_opener: Arc<dyn ImportSourceOpener>,
-    ) -> Arc<Self> {
+    ) -> anyhow::Result<Arc<Self>> {
+        let config_dir = config_dir.into();
+        let config = ConfigStore::new(&config_dir).load_or_create(detected_locale)?;
+        Self::initialize_with_config(
+            config_dir,
+            config,
+            capabilities,
+            pdfium,
+            error_sink,
+            source_opener,
+        )
+        .await
+    }
+
+    /// Initializes the client runtime using a preloaded [`ClientConfig`].
+    pub async fn initialize_with_config(
+        config_dir: impl Into<PathBuf>,
+        config: ClientConfig,
+        capabilities: PlatformCapabilities,
+        pdfium: Option<PdfiumHandle>,
+        error_sink: Arc<dyn ErrorSink>,
+        source_opener: Arc<dyn ImportSourceOpener>,
+    ) -> anyhow::Result<Arc<Self>> {
         let config_dir = config_dir.into();
         let config_store = ConfigStore::new(&config_dir);
-        let reader_config =
-            ReaderConfigStore::load_or_default(&config_dir, !capabilities.can_enumerate_system_fonts);
-        let error_dispatcher = Arc::new(ErrorDispatcher::new(detected_locale, error_sink));
+        let reader_config = ReaderConfigStore::load_or_init(&config_dir)?;
+        let error_dispatcher = Arc::new(ErrorDispatcher::new(config.locale, error_sink));
         let library_scheduler = LibrarySchedulerHandle::new(None);
         let eviction_handler = library_scheduler.eviction_handler();
 
+        let effective_root = config.effective_local_root(&capabilities);
         let (inner, initial_pool, initial_import_target, initial_bearer_token) =
-            match config_store.load() {
+            match open_engine_workspace(
+                effective_root.clone(),
+                config.active_workspace,
+                &config,
+                pdfium.clone(),
+                eviction_handler,
+                library_scheduler.clone(),
+            )
+            .await
+            {
+                Ok(opened) => {
+                    info!(root = %effective_root.display(), "client engine workspace initialized");
+                    (
+                        RuntimeInner {
+                            config,
+                            state: ActiveRuntimeState::Ready(Box::new(opened.ready)),
+                            latest_book_locators: HashMap::new(),
+                            attached_cas_store: None,
+                            attached_content_plane: None,
+                            attached_sync_engine: None,
+                            attached_lsm_store: None,
+                        },
+                        Some(opened.attached_pool),
+                        Some(opened.import_target),
+                        opened.bearer_token,
+                    )
+                }
                 Err(err) => {
-                    error!(error = %err, "client config load failed");
-                    let paired = error_dispatcher.dispatch_startup(ErrorCode::ConfigInvalid);
+                    let code = classify_local_startup_error(&err);
+                    error!(root = %effective_root.display(), error = %err, "workspace startup failed");
+                    let paired = error_dispatcher.dispatch_startup(code);
                     let diagnostic = diagnostic_from_paired(
                         &paired,
-                        Some(err.reason),
-                        Some(err.path.display().to_string()),
+                        Some(err.to_string()),
+                        Some(effective_root.display().to_string()),
                     );
                     (
                         RuntimeInner {
-                            config: ClientConfig::initial(detected_locale),
-                            state: ActiveRuntimeState::StartupFailed {
-                                diagnostic,
-                                config_corrupted: true,
-                            },
+                            config,
+                            state: ActiveRuntimeState::StartupFailed { diagnostic },
                             latest_book_locators: HashMap::new(),
                             attached_cas_store: None,
                             attached_content_plane: None,
@@ -285,72 +328,6 @@ impl ClientRuntime {
                         None,
                         None,
                     )
-                }
-                Ok(maybe_cfg) => {
-                    let is_first_launch = maybe_cfg.is_none();
-                    let config = maybe_cfg.unwrap_or_else(|| ClientConfig::initial(detected_locale));
-                    error_dispatcher.set_locale(config.locale);
-                    let effective_root = config.effective_local_root(&capabilities);
-                    match open_engine_workspace(
-                        effective_root.clone(),
-                        config.active_workspace,
-                        &config,
-                        pdfium.clone(),
-                        eviction_handler,
-                        library_scheduler.clone(),
-                    )
-                    .await
-                    {
-                        Ok(opened) => {
-                            if is_first_launch
-                                && let Err(err) = config_store.save_atomic(&config)
-                            {
-                                warn!(error = %err, "failed to persist initial client config");
-                            }
-                            info!(root = %effective_root.display(), "client engine workspace initialized");
-                            (
-                                RuntimeInner {
-                                    config,
-                                    state: ActiveRuntimeState::Ready(Box::new(opened.ready)),
-                                    latest_book_locators: HashMap::new(),
-                                    attached_cas_store: None,
-                                    attached_content_plane: None,
-                                    attached_sync_engine: None,
-                                    attached_lsm_store: None,
-                                },
-                                Some(opened.attached_pool),
-                                Some(opened.import_target),
-                                opened.bearer_token,
-                            )
-                        }
-                        Err(err) => {
-                            let code = classify_local_startup_error(&err);
-                            error!(root = %effective_root.display(), error = %err, "workspace startup failed");
-                            let paired = error_dispatcher.dispatch_startup(code);
-                            let diagnostic = diagnostic_from_paired(
-                                &paired,
-                                Some(err.to_string()),
-                                Some(effective_root.display().to_string()),
-                            );
-                            (
-                                RuntimeInner {
-                                    config,
-                                    state: ActiveRuntimeState::StartupFailed {
-                                        diagnostic,
-                                        config_corrupted: false,
-                                    },
-                                    latest_book_locators: HashMap::new(),
-                                    attached_cas_store: None,
-                                    attached_content_plane: None,
-                                    attached_sync_engine: None,
-                                    attached_lsm_store: None,
-                                },
-                                None,
-                                None,
-                                None,
-                            )
-                        }
-                    }
                 }
             };
 
@@ -418,7 +395,7 @@ impl ClientRuntime {
             warn!("ClientRuntime self_weak already initialized");
         }
         runtime.start_status_and_auth_task_for_ready();
-        runtime
+        Ok(runtime)
     }
 
     pub fn import_manager(&self) -> &ImportManager {
@@ -674,7 +651,7 @@ impl ClientRuntime {
     }
 
     /// Queries remote cross-device reading progress bounded by
-    /// `ValidatedRuntimeConfig::cross_device_progress_query_timeout`, silently returning `Ok(None)`
+    /// `ClientRuntimeConfig::cross_device_progress_query_timeout`, silently returning `Ok(None)`
     /// when unbound, offline, or timed out (`Rule D-9(4)`).
     pub async fn query_cross_device_progress(
         &self,
@@ -695,7 +672,7 @@ impl ClientRuntime {
                         .unwrap_or_else(|| ready.sync_engine.clone());
                     (
                         engine,
-                        ready.runtime_cfg.cross_device_progress_query_timeout().get(),
+                        ready.runtime_cfg.cross_device_progress_query_timeout.get(),
                     )
                 }
                 ActiveRuntimeState::StartupFailed { .. } | ActiveRuntimeState::ShutDown => {
@@ -1161,7 +1138,7 @@ impl ClientRuntime {
             .map_err(|err| self.dispatch_engine_error(err))?
         };
 
-        if let Err(err) = self.config_store.save_atomic(&next_config) {
+        if let Err(err) = self.config_store.save(&next_config) {
             error!(error = %err, "failed to persist bound workspace profile");
             if let Err(cp_err) = bound_workspace.close_and_checkpoint().await {
                 warn!(error = %cp_err, "failed to close workspace after config save failure");
@@ -1246,7 +1223,7 @@ impl ClientRuntime {
         }
         self.set_remote_bearer_token(None);
 
-        if let Err(err) = self.config_store.save_atomic(&next_config) {
+        if let Err(err) = self.config_store.save(&next_config) {
             error!(error = %err, "failed to persist logout workspace selection");
             return Err(self
                 .error_dispatcher
@@ -1301,7 +1278,7 @@ impl ClientRuntime {
         .await
         .map_err(|err| self.dispatch_engine_error(err))?;
 
-        if let Err(err) = self.config_store.save_atomic(&next_config) {
+        if let Err(err) = self.config_store.save(&next_config) {
             error!(error = %err, "failed to persist switched workspace selection");
             self.drain_and_shutdown_ready_state(opened.ready).await;
             return Err(self
@@ -1315,8 +1292,7 @@ impl ClientRuntime {
         Ok(state)
     }
 
-    /// Immediately updates the active UI & Rust error locale and persists it unless `settings.json`
-    /// is currently marked corrupted.
+    /// Immediately updates the active UI & Rust error locale and persists it.
     pub fn set_locale(&self, locale: AppLocale) -> Result<BootstrapStateDto, CommandErrorPayload> {
         self.error_dispatcher.set_locale(locale);
         self.import_manager().relocalize_errors(locale);
@@ -1324,22 +1300,13 @@ impl ClientRuntime {
         let config_to_save = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.config.locale = locale;
-            let config_corrupted = matches!(
-                guard.state,
-                ActiveRuntimeState::StartupFailed {
-                    config_corrupted: true,
-                    ..
-                }
-            );
-            if let ActiveRuntimeState::StartupFailed { diagnostic, .. } = &mut guard.state {
+            if let ActiveRuntimeState::StartupFailed { diagnostic } = &mut guard.state {
                 relocalize_diagnostic(diagnostic, locale);
             }
-            (!config_corrupted).then(|| guard.config.clone())
+            guard.config.clone()
         };
 
-        if let Some(config) = config_to_save
-            && let Err(err) = self.config_store.save_atomic(&config)
-        {
+        if let Err(err) = self.config_store.save(&config_to_save) {
             error!(error = %err, "failed to persist locale change");
             return Err(self
                 .error_dispatcher
@@ -1351,25 +1318,15 @@ impl ClientRuntime {
         Ok(state)
     }
 
-    /// Immediately updates the UI color theme and persists it unless `settings.json` is currently
-    /// marked corrupted.
+    /// Immediately updates the UI color theme and persists it.
     pub fn set_theme(&self, theme: AppTheme) -> Result<BootstrapStateDto, CommandErrorPayload> {
         let config_to_save = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.config.theme = theme;
-            let config_corrupted = matches!(
-                guard.state,
-                ActiveRuntimeState::StartupFailed {
-                    config_corrupted: true,
-                    ..
-                }
-            );
-            (!config_corrupted).then(|| guard.config.clone())
+            guard.config.clone()
         };
 
-        if let Some(config) = config_to_save
-            && let Err(err) = self.config_store.save_atomic(&config)
-        {
+        if let Err(err) = self.config_store.save(&config_to_save) {
             error!(error = %err, "failed to persist theme change");
             return Err(self
                 .error_dispatcher
@@ -1390,17 +1347,6 @@ impl ClientRuntime {
 
         let mut next_config = {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-            if matches!(
-                guard.state,
-                ActiveRuntimeState::StartupFailed {
-                    config_corrupted: true,
-                    ..
-                }
-            ) {
-                return Err(self
-                    .error_dispatcher
-                    .dispatch_operation(ErrorCode::ConfigInvalid));
-            }
             guard.config.clone()
         };
 
@@ -1422,7 +1368,7 @@ impl ClientRuntime {
             }
         }
 
-        if let Err(err) = self.config_store.save_atomic(&next_config) {
+        if let Err(err) = self.config_store.save(&next_config) {
             error!(error = %err, "failed to persist updated settings");
             return Err(self
                 .error_dispatcher
@@ -1434,7 +1380,7 @@ impl ClientRuntime {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.config = next_config;
             if let Some(locale) = applied_locale
-                && let ActiveRuntimeState::StartupFailed { diagnostic, .. } = &mut guard.state
+                && let ActiveRuntimeState::StartupFailed { diagnostic } = &mut guard.state
             {
                 relocalize_diagnostic(diagnostic, locale);
             }
@@ -1443,75 +1389,6 @@ impl ClientRuntime {
             self.error_dispatcher.set_locale(locale);
             self.import_manager().relocalize_errors(locale);
         }
-
-        let state = self.bootstrap_state();
-        self.error_dispatcher.emit_runtime_state(&state);
-        Ok(state)
-    }
-
-    /// Resets a corrupted `settings.json` back to default configuration (preserving any in-memory
-    /// locale/theme selection made on the recovery screen) and opens the default local workspace.
-    pub async fn reset_corrupted_settings(&self) -> Result<BootstrapStateDto, CommandErrorPayload> {
-        let _lifecycle = self.lifecycle_lock.lock().await;
-
-        let next_config = {
-            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-            if !matches!(
-                guard.state,
-                ActiveRuntimeState::StartupFailed {
-                    config_corrupted: true,
-                    ..
-                }
-            ) {
-                return Err(self
-                    .error_dispatcher
-                    .dispatch_operation(ErrorCode::RuntimeNotReady));
-            }
-            let mut cfg = ClientConfig::initial(guard.config.locale);
-            cfg.theme = guard.config.theme;
-            cfg
-        };
-
-        let effective_root = next_config.effective_local_root(&self.capabilities);
-        let opened = match open_engine_workspace(
-            effective_root.clone(),
-            next_config.active_workspace,
-            &next_config,
-            self.pdfium.clone(),
-            self.library_scheduler.eviction_handler(),
-            self.library_scheduler.clone(),
-        )
-        .await
-        {
-            Ok(opened) => opened,
-            Err(err) => {
-                let code = classify_local_startup_error(&err);
-                warn!(
-                    root = %effective_root.display(),
-                    error = %err,
-                    "reset corrupted settings failed to open default local workspace"
-                );
-                return Err(self.error_dispatcher.dispatch_operation(code));
-            }
-        };
-
-        if let Err(err) = self.config_store.save_atomic(&next_config) {
-            error!(error = %err, "failed to save reset client config");
-            self.drain_and_shutdown_ready_state(opened.ready).await;
-            return Err(self
-                .error_dispatcher
-                .dispatch_operation(ErrorCode::ConfigSaveFailed));
-        }
-
-        let applied_locale = next_config.locale;
-        let prev_ready = self.take_ready_state();
-        if let Some(old_ready) = prev_ready {
-            self.drain_and_shutdown_ready_state(old_ready).await;
-        }
-        self.install_opened_workspace(next_config, opened).await;
-        self.error_dispatcher.set_locale(applied_locale);
-        self.import_manager().relocalize_errors(applied_locale);
-        self.error_dispatcher.clear_buffer();
 
         let state = self.bootstrap_state();
         self.error_dispatcher.emit_runtime_state(&state);
@@ -1563,7 +1440,7 @@ impl ClientRuntime {
 
         next_config.local_library_root = Some(new_root);
 
-        if let Err(err) = self.config_store.save_atomic(&next_config) {
+        if let Err(err) = self.config_store.save(&next_config) {
             error!(error = %err, "failed to save repaired library root");
             self.drain_and_shutdown_ready_state(opened.ready).await;
             return Err(self
@@ -1587,45 +1464,14 @@ impl ClientRuntime {
     pub async fn retry_startup(&self) -> Result<BootstrapStateDto, CommandErrorPayload> {
         let _lifecycle = self.lifecycle_lock.lock().await;
 
-        let config_corrupted = {
+        let config_snapshot = {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             match &guard.state {
-                ActiveRuntimeState::StartupFailed {
-                    config_corrupted, ..
-                } => *config_corrupted,
+                ActiveRuntimeState::StartupFailed { .. } => guard.config.clone(),
                 ActiveRuntimeState::Ready(_) | ActiveRuntimeState::ShutDown => {
                     return Ok(self.bootstrap_state());
                 }
             }
-        };
-
-        let mut persist_recovered_default = false;
-        if config_corrupted {
-            match self.config_store.load() {
-                Ok(Some(cfg)) => {
-                    self.error_dispatcher.set_locale(cfg.locale);
-                    self.import_manager().relocalize_errors(cfg.locale);
-                    let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-                    guard.config = cfg;
-                }
-                Ok(None) => {
-                    let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-                    let mut fresh = ClientConfig::initial(guard.config.locale);
-                    fresh.theme = guard.config.theme;
-                    guard.config = fresh;
-                    persist_recovered_default = true;
-                }
-                Err(_) => {
-                    return Err(self
-                        .error_dispatcher
-                        .dispatch_operation(ErrorCode::ConfigInvalid));
-                }
-            }
-        }
-
-        let config_snapshot = {
-            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-            guard.config.clone()
         };
 
         let target_root = config_snapshot.effective_local_root(&self.capabilities);
@@ -1640,16 +1486,17 @@ impl ClientRuntime {
         .await
         {
             Ok(opened) => {
-                if (persist_recovered_default || !self.config_store.exists())
-                    && let Err(err) = self.config_store.save_atomic(&config_snapshot)
+                if !self.config_store.exists()
+                    && let Err(err) = self.config_store.save(&config_snapshot)
                 {
-                    warn!(error = %err, "failed to persist recovered client config");
+                    warn!(error = %err, "failed to persist client config on retry");
                 }
                 let prev_ready = self.take_ready_state();
                 if let Some(old_ready) = prev_ready {
                     self.drain_and_shutdown_ready_state(old_ready).await;
                 }
-                self.install_opened_workspace(config_snapshot, opened).await;
+                self.install_opened_workspace(config_snapshot, opened)
+                    .await;
                 self.error_dispatcher.clear_buffer();
                 let state = self.bootstrap_state();
                 self.error_dispatcher.emit_runtime_state(&state);
@@ -1665,10 +1512,7 @@ impl ClientRuntime {
                 );
                 {
                     let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-                    guard.state = ActiveRuntimeState::StartupFailed {
-                        diagnostic,
-                        config_corrupted: false,
-                    };
+                    guard.state = ActiveRuntimeState::StartupFailed { diagnostic };
                     self.epub_sessions.clear_all();
                 }
                 self.import_target_tx.send_replace(None);
@@ -1897,7 +1741,7 @@ impl ClientRuntime {
             }
             guard.config.clone()
         };
-        if let Err(err) = self.config_store.save_atomic(&config_to_save) {
+        if let Err(err) = self.config_store.save(&config_to_save) {
             warn!(error = %err, "failed to persist rotated refresh/access tokens");
         }
         if let Err(err) = update_workspace_local_meta(workspace_meta_path, |meta| {
@@ -2887,11 +2731,7 @@ impl ClientRuntime {
                 self.reader_font_url_base(),
                 self.reader_can_enumerate_system_fonts(),
             )
-            .map_err(|err| {
-                warn!(error = %err, "failed to save global reader settings");
-                self.error_dispatcher
-                    .dispatch_operation(ErrorCode::ConfigSaveFailed)
-            })
+            .map_err(|code| self.error_dispatcher.dispatch_operation(code))
     }
 
     pub fn set_reader_book_override(
@@ -3138,7 +2978,7 @@ impl ClientRuntime {
     // Import Queue & Streaming Local Import (Host-Local + L5 CAS/SyncEngine)
     // -------------------------------------------------------------------------
 
-    /// Updates import concurrency (`1..=16`), persists it in `settings.json`, and dynamically
+    /// Updates import concurrency (`1..=16`), persists it in `settings.toml`, and dynamically
     /// resizes the active import worker pool.
     pub async fn set_import_concurrency(
         &self,
@@ -3148,19 +2988,10 @@ impl ClientRuntime {
         let config_to_save = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.config.import_concurrency = clamped;
-            let config_corrupted = matches!(
-                guard.state,
-                ActiveRuntimeState::StartupFailed {
-                    config_corrupted: true,
-                    ..
-                }
-            );
-            (!config_corrupted).then(|| guard.config.clone())
+            guard.config.clone()
         };
 
-        if let Some(config) = config_to_save
-            && let Err(err) = self.config_store.save_atomic(&config)
-        {
+        if let Err(err) = self.config_store.save(&config_to_save) {
             error!(error = %err, "failed to persist import concurrency change");
             return Err(self
                 .error_dispatcher
@@ -3716,7 +3547,7 @@ async fn assemble_engine_workspace(
         explicit_device_model,
         explicit_access_expires_at,
     } = input;
-    let runtime_cfg = default_client_runtime_config()?;
+    let runtime_cfg = ClientRuntimeConfig::default();
     let cas_store = Arc::new(LocalCasStore::open_or_create(&library_root)?);
 
     let workspace_state = workspace.state().clone();

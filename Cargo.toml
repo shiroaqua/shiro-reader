@@ -26,6 +26,7 @@ panic = "deny"
 indexing_slicing = "warn"
 
 [workspace.dependencies]
+anyhow = "1.0"
 argon2 = "0.6.0"
 axum = { version = "0.8.9", features = ["ws"] }
 blake3 = "1.8.9"
@@ -77,6 +78,7 @@ tower-http = { version = "0.7.1", features = ["cors", "trace"] }
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+toml_edit = "0.25"
 ttf-parser = "0.25.1"
 url = "2.5.9"
 uuid = { version = "1.29.3", features = ["serde", "v4", "v7"] }

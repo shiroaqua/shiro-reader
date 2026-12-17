@@ -141,7 +141,7 @@ async fn send_and_close(socket: &mut WebSocket, frame: &ServerWsFrame) {
 
 async fn run_ws_connection(mut socket: WebSocket, state: ServerAppState) {
     let mut idle = WsConnectionIdleTracker::new(Instant::now());
-    let timeout_dur = state.config.runtime.ws_inbound_idle_timeout().get();
+    let timeout_dur = state.config.ws_inbound_idle_timeout.get();
     let mut session = WsSessionState::Unauthenticated;
     loop {
         let Some(deadline) = idle.last_inbound_at().checked_add(timeout_dur) else {

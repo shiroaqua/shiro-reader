@@ -30,7 +30,7 @@ pub use drain::{
 pub use driver::{ShiroSqliteConnection, ShiroSqliteDriver};
 pub use error::{DbError, PersistedScalarError};
 pub use families::{base_models, proj_models, work_models};
-pub use family_macro::MAX_COLS_PER_MODEL;
+pub use family_macro::{DB_MAX_BIND_PARAMS, MAX_COLS_PER_MODEL, RELATIONAL_BATCH_CHUNK_SIZE};
 pub use migrations::{
     SchemaKind, Tier2MigrationSpec, apply_tier2_migrations, initial_migration_for,
 };

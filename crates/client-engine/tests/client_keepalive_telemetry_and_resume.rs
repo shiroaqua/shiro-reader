@@ -10,34 +10,45 @@ use std::{
 use common::{book_id, dev_model, device_id, driver_cfg, server_id, tel_header, ts, user_id};
 use futures_util::{SinkExt, StreamExt};
 use client_engine::{
-    BookEvictionHandler, ContentPlaneClient, ContentPlaneLimits, LibrarySchedulerActor, LocalCasStore,
-    SyncConnectionSnapshot, SyncEngineActor, SyncEngineBootstrap, WorkspaceHandle,
-    validate_client_runtime_config,
+    BookEvictionHandler, ClientRuntimeConfig, ContentPlaneClient, ContentPlaneLimits,
+    LibrarySchedulerActor, LocalCasStore, SyncConnectionSnapshot, SyncEngineActor,
+    SyncEngineBootstrap, WorkspaceHandle,
     workspace::{flush_book_close_or_eviction_tail, open_book_instant_resume, record_local_telemetry_event},
 };
 use domain::{BookProgression, NavigationLocator, PdfDestination, UserId};
 use protocol::{
-    BookLatestPosition, ClientPlatform, ClientWsFrame, DeviceBookProgressDto, InteractionEventKind,
-    LocalSeq, LocationFixTrigger, NonZeroDuration, PageTurnDirection, ProtocolVersion,
-    RawRuntimeConfig, ReaderRenderMode, ServerWsFrame, SystemInfoDto, TelemetryPayload,
+    BookLatestPosition, ClientPlatform, ClientWsFrame, DeviceBookProgressDto, DurationRange,
+    InteractionEventKind, LocalSeq, LocationFixTrigger, NonZeroDuration, PageTurnDirection,
+    ProtocolVersion, ReaderRenderMode, ServerWsFrame, SystemInfoDto, TelemetryPayload,
     TelemetryStreamKind, TimelineCursor,
 };
 use tempfile::TempDir;
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener, time::timeout};
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
-fn short_keepalive_cfg() -> protocol::ValidatedRuntimeConfig {
-    validate_client_runtime_config(RawRuntimeConfig {
-        ui_diff_coalesce_window_ms: 40,
-        idle_keepalive_min_ms: 120, idle_keepalive_max_ms: 160,
-        active_reading_pulse_min_ms: 60, active_reading_pulse_max_ms: 90,
-        ws_inbound_idle_timeout_ms: 500, cross_device_progress_query_timeout_ms: 180,
-        progress_sample_debounce_min_ms: 1_500, progress_sample_debounce_max_ms: 2_000,
-        sensor_aggregation_window_min_ms: 3_000, sensor_aggregation_window_max_ms: 5_000,
-        relational_batch_chunk_size: 200, db_max_bind_params: 32_766,
-        max_unacked_ever_sent: 500, checkpoint_lag_threshold: 1_000, max_clock_drift_ms: 300_000,
-        actor_idle_hibernation_timeout_ms: 60_000, sandbox_task_timeout_ms: 10_000, sandbox_rotation_quota: 50,
-    }).unwrap()
+fn short_keepalive_cfg() -> ClientRuntimeConfig {
+    ClientRuntimeConfig {
+        ui_diff_coalesce_window: Duration::from_millis(40),
+        idle_keepalive_interval: DurationRange::try_new(
+            Duration::from_millis(120),
+            Duration::from_millis(160),
+        )
+        .unwrap(),
+        active_reading_pulse_interval: DurationRange::try_new(
+            Duration::from_millis(60),
+            Duration::from_millis(90),
+        )
+        .unwrap(),
+        cross_device_progress_query_timeout: NonZeroDuration::try_new(Duration::from_millis(180))
+            .unwrap(),
+        progress_sample_debounce: DurationRange::try_new(
+            Duration::from_millis(1_500),
+            Duration::from_millis(2_000),
+        )
+        .unwrap(),
+        max_unacked_ever_sent: NonZeroUsize::new(500).unwrap(),
+        ..ClientRuntimeConfig::default()
+    }
 }
 
 #[tokio::test]

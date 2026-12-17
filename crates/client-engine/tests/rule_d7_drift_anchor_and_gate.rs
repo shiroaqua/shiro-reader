@@ -28,7 +28,7 @@ fn monotonic_server_clock_anchor_extrapolates_refreshes_and_saturates_on_reverse
 
 #[test]
 fn presend_gate_self_clears_when_no_drift_and_probes_stranded_ever_sent_without_deadlock() {
-    let cfg = custom_cfg(500, 15, 5_000, 512); // MAX_CLOCK_DRIFT = 5_000ms
+    let cfg = custom_cfg(15, 5_000, 512); // MAX_CLOCK_DRIFT = 5_000ms
     let est_server_now = ts(100_000);
 
     // 1) Defense ② No-drift self-clear: clock_drift_paused == true, pending_server_pause_epoch == None,
@@ -103,7 +103,7 @@ fn presend_gate_self_clears_when_no_drift_and_probes_stranded_ever_sent_without_
 
 #[test]
 fn presend_gate_filters_b_new_topologically_and_enters_local_drift_paused_when_all_drifted() {
-    let cfg = custom_cfg(500, 15, 5_000, 512); // MAX_CLOCK_DRIFT = 5_000ms
+    let cfg = custom_cfg(15, 5_000, 512); // MAX_CLOCK_DRIFT = 5_000ms
     let est_server_now = ts(100_000);
     let meta = SyncRuntimeMetaState {
         hlc_watermark: hlc(150_000, 0, 1),
@@ -164,7 +164,7 @@ fn presend_gate_filters_b_new_topologically_and_enters_local_drift_paused_when_a
 #[test]
 fn presend_gate_exact_equality_boundary_and_max_unacked_ever_sent_budget_truncation() {
     let est_server_now = ts(100_000);
-    let cfg_wide = custom_cfg(500, 15, 5_000, 512); // threshold = 100_000 + 5_000 = 105_000
+    let cfg_wide = custom_cfg(15, 5_000, 512); // threshold = 100_000 + 5_000 = 105_000
     let meta = SyncRuntimeMetaState {
         hlc_watermark: hlc(105_000, 0, 1),
         clock_drift_paused: false,
@@ -199,7 +199,7 @@ fn presend_gate_exact_equality_boundary_and_max_unacked_ever_sent_budget_truncat
 
     // 3) Budget truncation: max_unacked_ever_sent = 2 with 1 InFlight + 3 valid Queued(ever_sent=false)
     //    -> strictly selects ONLY the first 1 Queued item into SendBatch!
-    let cfg_tight = custom_cfg(500, 15, 5_000, 2);
+    let cfg_tight = custom_cfg(15, 5_000, 2);
     let dag_budget = FlatCausalDag::from_persisted(
         [
             make_outbox_meta(10, 1, OutboxStatus::InFlight { push_batch_id: batch_id(1) }, hlc(100_100, 0, 1), 100_100, vec![],

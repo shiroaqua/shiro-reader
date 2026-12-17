@@ -5,7 +5,7 @@
 //!    server wall time from `(anchor_server_now_ms, anchor_mono)` refreshed on
 //!    `CaughtUp`, `ClockDriftPaused`, `Pong`, and `ReadingPulseAck`.
 //! 2. **Defense 2 (`evaluate_pre_send_drift_gate`)**: Pure pre-send gate under
-//!    `ValidatedRuntimeConfig::max_clock_drift()` and `MAX_UNACKED_EVER_SENT` that handles
+//!    `ClientRuntimeConfig::max_clock_drift` and `MAX_UNACKED_EVER_SENT` that handles
 //!    self-clearing, `B_sent` vs `B_new_valid` splitting, and never marks over-drift unsent
 //!    entries as `ever_sent = true`.
 //! 3. **Defense 3 (`apply_clock_drift_paused_fence`, `apply_caught_up_fence`)**: Strictly
@@ -21,13 +21,12 @@ use std::collections::{HashMap, HashSet};
 use domain::{CommandId, DeviceId, Timestamp};
 use protocol::{
     CommandEnvelope, DepKind, Hlc, OutboxStatus, PauseEpoch, PushBatchId, TimelineCursor,
-    ValidatedRuntimeConfig,
 };
 use sync_kernel::{Footprint, compute_footprint};
 use tokio::time::Instant;
 
 use crate::{
-    ClientEngineError,
+    ClientEngineError, ClientRuntimeConfig,
     cas::LocalCasRegistry,
     dag::{FlatCausalDag, OutboxEdge, OutboxEntryMeta},
     db::{PersistedOutboxDep, PersistedOutboxRow, SyncRuntimeMetaState, write_db::SyncWriteTx},
@@ -119,9 +118,9 @@ fn row_is_ever_sent(row: &PersistedOutboxRow) -> bool {
         )
 }
 
-fn max_allowed_wall_ms(server_now: Timestamp, cfg: &ValidatedRuntimeConfig) -> u64 {
+fn max_allowed_wall_ms(server_now: Timestamp, cfg: &ClientRuntimeConfig) -> u64 {
     let server_now_ms = u64::try_from(server_now.as_millis()).unwrap_or(0);
-    let max_drift_ms = u64::try_from(cfg.max_clock_drift().get().as_millis()).unwrap_or(u64::MAX);
+    let max_drift_ms = u64::try_from(cfg.max_clock_drift.get().as_millis()).unwrap_or(u64::MAX);
     server_now_ms.saturating_add(max_drift_ms)
 }
 
@@ -152,7 +151,7 @@ fn filter_valid_b_new(
 fn has_non_empty_b_push(
     rows: &[PersistedOutboxRow],
     deps: &[PersistedOutboxDep],
-    cfg: &ValidatedRuntimeConfig,
+    cfg: &ClientRuntimeConfig,
     max_allowed_ms: u64,
 ) -> bool {
     let dag = FlatCausalDag::from_persisted(
@@ -171,7 +170,7 @@ fn has_non_empty_b_push(
             dep_kind: dep.dep_kind,
         }),
     );
-    let candidates = dag.select_topological_ready_candidates(cfg.max_unacked_ever_sent());
+    let candidates = dag.select_topological_ready_candidates(cfg.max_unacked_ever_sent);
     if !candidates.b_sent.is_empty() {
         return true;
     }
@@ -183,7 +182,7 @@ pub fn evaluate_pre_send_drift_gate(
     dag: &FlatCausalDag,
     sync_meta: &SyncRuntimeMetaState,
     estimated_server_now: Timestamp,
-    cfg: &ValidatedRuntimeConfig,
+    cfg: &ClientRuntimeConfig,
     next_batch_id: PushBatchId,
 ) -> PreSendDriftDecision {
     let _ = (
@@ -212,7 +211,7 @@ pub fn evaluate_pre_send_drift_gate(
         };
     }
 
-    let candidates = dag.select_topological_ready_candidates(cfg.max_unacked_ever_sent());
+    let candidates = dag.select_topological_ready_candidates(cfg.max_unacked_ever_sent);
     if candidates.b_sent.iter().any(|entry| is_drifted(entry.hlc)) {
         let envelopes = candidates
             .b_sent
@@ -248,7 +247,7 @@ pub fn evaluate_pre_send_drift_gate(
 
 async fn reset_drifted_ever_sent_suffix(
     tx: &mut SyncWriteTx<'_>,
-    cfg: &ValidatedRuntimeConfig,
+    cfg: &ClientRuntimeConfig,
     server_now_ms: Timestamp,
 ) -> Result<usize, ClientEngineError> {
     let max_allowed_ms = max_allowed_wall_ms(server_now_ms, cfg);
@@ -298,7 +297,7 @@ async fn reset_drifted_ever_sent_suffix(
 /// and records `clock_drift_paused = true` with `pending_server_pause_epoch = Some(pause_epoch)`.
 pub(crate) async fn apply_clock_drift_paused_fence(
     tx: &mut SyncWriteTx<'_>,
-    cfg: &ValidatedRuntimeConfig,
+    cfg: &ClientRuntimeConfig,
     pause_epoch: PauseEpoch,
     server_now_ms: Timestamp,
 ) -> Result<usize, ClientEngineError> {
@@ -316,7 +315,7 @@ pub(crate) async fn apply_clock_drift_paused_fence(
 /// strict suffix.
 pub(crate) async fn apply_caught_up_fence(
     tx: &mut SyncWriteTx<'_>,
-    cfg: &ValidatedRuntimeConfig,
+    cfg: &ClientRuntimeConfig,
     head_cursor: TimelineCursor,
     server_now_ms: Timestamp,
 ) -> Result<usize, ClientEngineError> {
@@ -337,12 +336,12 @@ pub(crate) async fn apply_caught_up_fence(
 pub(crate) async fn run_clock_heal_restamp_tx(
     tx: &mut SyncWriteTx<'_>,
     cas: &LocalCasRegistry,
-    cfg: &ValidatedRuntimeConfig,
+    cfg: &ClientRuntimeConfig,
     local_device_id: DeviceId,
     local_now_ms: Timestamp,
     estimated_server_now: Timestamp,
 ) -> Result<ClockHealOutcome, ClientEngineError> {
-    let drift_ms = u64::try_from(cfg.max_clock_drift().get().as_millis()).unwrap_or(u64::MAX);
+    let drift_ms = u64::try_from(cfg.max_clock_drift.get().as_millis()).unwrap_or(u64::MAX);
     if local_now_ms.as_millis().abs_diff(estimated_server_now.as_millis()) >= drift_ms {
         return Ok(ClockHealOutcome::NotEligible);
     }
@@ -483,9 +482,9 @@ pub(crate) async fn run_clock_heal_restamp_tx(
     let restamped_count = changed_rows.len();
     let rebase_outcome = if restamped_count > 0 {
         let base_topo =
-            crate::rebase::scoped_paths::build_topology_from_base(&mut tx.base_read(), cfg).await?;
+            crate::rebase::scoped_paths::build_topology_from_base(&mut tx.base_read()).await?;
         let work_topo =
-            crate::rebase::scoped_paths::build_topology_from_work(&mut tx.work_write(), cfg)
+            crate::rebase::scoped_paths::build_topology_from_work(&mut tx.work_write())
                 .await?;
         let mut seed_footprint = Footprint::default();
         for row in &changed_rows {
@@ -500,7 +499,6 @@ pub(crate) async fn run_clock_heal_restamp_tx(
             crate::rebase::scoped_paths::replay_outbox_onto_work_sync(
                 tx,
                 cas,
-                cfg,
                 seed_footprint,
             )
             .await?,

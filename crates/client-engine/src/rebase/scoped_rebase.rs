@@ -6,14 +6,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use domain::{BookId, BookTitle, ChainHash, CommandId, GroupId, NonEmptyVec, TagId};
 use protocol::{
     AppliedCommandReceipt, CommandEnvelope, Hlc, HistoricalCasManifestEntry, NonZeroServerSeq,
-    SnapshotChunkPayload, TimelineCursor, ValidatedRuntimeConfig,
+    SnapshotChunkPayload, TimelineCursor,
 };
 use sync_kernel::{
     CasLookup, Footprint, FootprintTopologyLookup, StateSliceId, compute_footprint,
 };
 
 use crate::{
-    ClientEngineError,
+    ClientEngineError, ClientRuntimeConfig,
     cas::LocalCasRegistry,
     dag::{FlatCausalDag, OutboxEdge, OutboxEntryMeta},
     db::{
@@ -101,28 +101,28 @@ pub struct StagedCheckpointBundle {
 pub async fn execute_local_work_replay(
     tx: &mut LocalWriteTx<'_>,
     cas: &LocalCasRegistry,
-    cfg: &ValidatedRuntimeConfig,
+    _cfg: &ClientRuntimeConfig,
     seed_footprint: Footprint,
 ) -> Result<RebaseOutcome, ClientEngineError> {
     let _ = (execute_remote_delta_rebase, land_prefix_checkpoint_atomic);
-    crate::rebase::scoped_paths::replay_outbox_onto_work_local(tx, cas, cfg, seed_footprint).await
+    crate::rebase::scoped_paths::replay_outbox_onto_work_local(tx, cas, seed_footprint).await
 }
 
 /// Write Path B (`pub(crate)`): 3-path Scoped Rebase for inbound `ServerDelta` / `PushAck`.
 pub(crate) async fn execute_remote_delta_rebase(
     tx: &mut SyncWriteTx<'_>,
     cas: &LocalCasRegistry,
-    cfg: &ValidatedRuntimeConfig,
+    _cfg: &ClientRuntimeConfig,
     delta: &InboundServerDelta,
 ) -> Result<RebaseOutcome, ClientEngineError> {
-    crate::rebase::scoped_paths::execute_remote_delta_rebase_impl(tx, cas, cfg, delta).await
+    crate::rebase::scoped_paths::execute_remote_delta_rebase_impl(tx, cas, delta).await
 }
 
 /// Write Path B (`pub(crate)`): Rule D-5(4) atomic `SnapshotEnd` landing after live CAS strong-gate.
 pub(crate) async fn land_prefix_checkpoint_atomic(
     tx: &mut SyncWriteTx<'_>,
     cas: &LocalCasRegistry,
-    cfg: &ValidatedRuntimeConfig,
+    _cfg: &ClientRuntimeConfig,
     bundle: &StagedCheckpointBundle,
 ) -> Result<RebaseOutcome, ClientEngineError> {
     let before_book_status = tx.work_write().load_work_book_archive_status().await?;
@@ -144,9 +144,9 @@ pub(crate) async fn land_prefix_checkpoint_atomic(
         .collect();
     let prev_meta = tx.base_read().load_sync_meta().await?;
     let (remaining_rows, mut evicted_to_inbox) =
-        reconcile_checkpoint_outbox(tx, &bundle.reconciled_commands, cfg).await?;
+        reconcile_checkpoint_outbox(tx, &bundle.reconciled_commands).await?;
 
-    tx.base_write().replace_base_from_checkpoint_chunked(&bundle.chunks, cfg).await?;
+    tx.base_write().replace_base_from_checkpoint_chunked(&bundle.chunks).await?;
     let new_base_max_hlc = prev_meta.base_max_hlc.max(bundle.max_hlc_k);
     let new_cursor = TimelineCursor::At {
         server_seq: bundle.checkpoint_seq,
@@ -157,7 +157,7 @@ pub(crate) async fn land_prefix_checkpoint_atomic(
 
     let missing_cas: Vec<HistoricalCasManifestEntry> = bundle.historical_cas_manifests.iter().filter(|e| cas.lookup(e.file_hash).is_none()).cloned().collect();
     if !missing_cas.is_empty() {
-        tx.work_write().upsert_pending_historical_cas(&missing_cas, cfg).await?;
+        tx.work_write().upsert_pending_historical_cas(&missing_cas).await?;
     }
 
     let mut sync_state = tx.work_write().load_sync_state().await?;
@@ -166,16 +166,16 @@ pub(crate) async fn land_prefix_checkpoint_atomic(
         tx.work_write().save_sync_state(&sync_state).await?;
     }
 
-    tx.work_write().clear_and_reset_work_from_snapshot_chunked(&bundle.chunks, cfg).await?;
+    tx.work_write().clear_and_reset_work_from_snapshot_chunked(&bundle.chunks).await?;
 
     let mut replay_slices = BTreeSet::new();
     if !remaining_rows.is_empty() {
-        let base_topo = crate::rebase::scoped_paths::build_topology_from_base(&mut tx.base_read(), cfg).await?;
+        let base_topo = crate::rebase::scoped_paths::build_topology_from_base(&mut tx.base_read()).await?;
         let mut seed_fp = Footprint::default();
         for row in &remaining_rows {
             seed_fp.slices.extend(compute_footprint(&row.envelope.command, &base_topo).slices);
         }
-        let replay_out = crate::rebase::scoped_paths::replay_outbox_onto_work_sync(tx, cas, cfg, seed_fp).await?;
+        let replay_out = crate::rebase::scoped_paths::replay_outbox_onto_work_sync(tx, cas, seed_fp).await?;
         evicted_to_inbox.extend(replay_out.evicted_to_inbox);
         replay_slices.extend(replay_out.affected_footprint.slices);
     }
@@ -221,7 +221,6 @@ pub(crate) async fn land_prefix_checkpoint_atomic(
 async fn reconcile_checkpoint_outbox(
     tx: &mut SyncWriteTx<'_>,
     receipts: &[AppliedCommandReceipt],
-    cfg: &ValidatedRuntimeConfig,
 ) -> Result<(Vec<PersistedOutboxRow>, Vec<CommandId>), ClientEngineError> {
     let mut rows = tx.work_write().load_all_outbox_rows().await?;
     rows.sort_by_key(|r| r.local_seq);
@@ -290,7 +289,7 @@ async fn reconcile_checkpoint_outbox(
     }
 
     let rem_vec: Vec<CommandId> = removed_ids.iter().copied().collect();
-    tx.work_write().delete_outbox_rows_chunked(&rem_vec, cfg).await?;
+    tx.work_write().delete_outbox_rows_chunked(&rem_vec).await?;
 
     let mut kept_dag = build_outbox_dag(&kept_rows, &kept_deps);
     let _unlocked = kept_dag.recompute_readiness_fixpoint();

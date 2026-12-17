@@ -7,8 +7,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use common::{
-    TestServerHandle, default_raw_cfg, dev_model, device_id, seed_identity_user, server_id,
-    session_id, test_server_config, ts, uname, user_id,
+    TestServerHandle, dev_model, device_id, seed_identity_user, server_id, session_id,
+    test_server_config, ts, uname, user_id,
 };
 use crypto::{AccessTokenClaims, sign_access_jwt, verify_access_jwt};
 use domain::{ContentHash, Timestamp};
@@ -29,7 +29,7 @@ fn now_wall_ms() -> i64 {
 #[tokio::test]
 async fn http_system_info_unauth_server_id_anchor_and_argon2_jwt_refresh_logout_lifecycle() {
     let tmp = TempDir::new().unwrap();
-    let cfg = test_server_config(tmp.path().to_path_buf(), default_raw_cfg());
+    let cfg = Arc::new(test_server_config(tmp.path().to_path_buf()));
     let uid_a = user_id(1);
     let uid_b = user_id(2);
     let did_a = device_id(1);
@@ -245,7 +245,7 @@ async fn http_system_info_unauth_server_id_anchor_and_argon2_jwt_refresh_logout_
     assert_eq!(wal_report.busy, 0, "identity.db WAL checkpoint must complete with busy == 0");
     srv.shutdown().await;
 
-    // 8) Restart server on identical data_root -> GET /system/info MUST retain exact ServerId!
+    // 8) Restart server on identical root_dir -> GET /system/info MUST retain exact ServerId!
     let srv2 = TestServerHandle::spawn(cfg).await;
     let info2: SystemInfoDto = http
         .get(format!("{}{ROUTE_SYSTEM_INFO}", srv2.base_url))
@@ -264,7 +264,7 @@ async fn http_system_info_unauth_server_id_anchor_and_argon2_jwt_refresh_logout_
 #[tokio::test]
 async fn http_auth_refresh_rejects_expired_refresh_token_with_401() {
     let tmp = TempDir::new().unwrap();
-    let mut cfg = (*test_server_config(tmp.path().to_path_buf(), default_raw_cfg())).clone();
+    let mut cfg = test_server_config(tmp.path().to_path_buf());
     cfg.refresh_token_ttl = NonZeroDuration::try_new(Duration::from_millis(80)).unwrap();
     let cfg = Arc::new(cfg);
 

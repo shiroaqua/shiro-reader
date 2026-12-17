@@ -13,11 +13,10 @@ use client_engine::db::{
 };
 use client_engine::{
     BookEvictionHandler as EngineBookEvictionHandler, BookEvictionNotice, BookEvictionReceiver,
-    LibrarySchedulerHandle as EngineLibrarySchedulerHandle, RegionFrame, RegionKind,
-    RegionSubscriptionId,
+    ClientRuntimeConfig, LibrarySchedulerHandle as EngineLibrarySchedulerHandle, RegionFrame,
+    RegionKind, RegionSubscriptionId,
 };
 use domain::{BookId, GroupId};
-use protocol::ValidatedRuntimeConfig;
 use tokio::{
     sync::{mpsc, oneshot},
     time::Instant,
@@ -55,14 +54,14 @@ const BOOK_EVICTION_CHANNEL_CAPACITY_NZ: NonZeroUsize =
 /// attached to [`LibrarySchedulerActor`].
 pub struct AttachedEnginePool {
     pub read_pool: ClientReadPool,
-    pub cfg: ValidatedRuntimeConfig,
+    pub cfg: ClientRuntimeConfig,
     pub dirty_regions_rx: mpsc::Receiver<Vec<RegionKind>>,
     pub eviction: EngineBookEvictionHandler,
 }
 
 struct EnginePoolState {
     read_pool: ClientReadPool,
-    cfg: ValidatedRuntimeConfig,
+    cfg: ClientRuntimeConfig,
     dirty_regions_rx: Option<mpsc::Receiver<Vec<RegionKind>>>,
     eviction: EngineBookEvictionHandler,
 }
@@ -356,7 +355,7 @@ impl LibrarySchedulerHandle {
     }
 
     /// Marks the specified [`RegionKind`] regions dirty so active subscribers receive coalesced
-    /// updates after `cfg.ui_diff_coalesce_window()`.
+    /// updates after `cfg.ui_diff_coalesce_window`.
     pub async fn invalidate_regions(&self, regions: Vec<RegionKind>) {
         let (ack_tx, ack_rx) = oneshot::channel();
         if self
@@ -560,7 +559,7 @@ impl LibrarySchedulerActor {
         self.attached_engine
             .as_ref()
             .map_or(self.coalesce_window, |engine| {
-                engine.cfg.ui_diff_coalesce_window()
+                engine.cfg.ui_diff_coalesce_window
             })
     }
 
@@ -2132,10 +2131,9 @@ mod tests {
         use std::io::Cursor;
 
         use client_engine::{
-            LibrarySchedulerActor as EngineSchedulerActor, LocalCasStore, SqliteDriverConfig,
-            WorkspaceHandle,
+            ClientRuntimeConfig, LibrarySchedulerActor as EngineSchedulerActor, LocalCasStore,
+            SqliteDriverConfig, WorkspaceHandle,
             dag::{LocalWriteClockInput, submit_local_command},
-            default_client_runtime_config,
         };
         use domain::{
             BookTitle, BookType, CommandId, DeviceId, FileSize, GroupName, PageCount, Timestamp,
@@ -2151,7 +2149,7 @@ mod tests {
         };
         let mut workspace = WorkspaceHandle::open_local(tmp.path(), &driver_cfg).await?;
         let cas_store = LocalCasStore::open_or_create(tmp.path())?;
-        let runtime_cfg = default_client_runtime_config()?;
+        let runtime_cfg = ClientRuntimeConfig::default();
 
         let scheduler = LibrarySchedulerHandle::new(None);
         let mailbox_cap = NonZeroUsize::new(64)

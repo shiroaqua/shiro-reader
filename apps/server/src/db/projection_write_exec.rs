@@ -1,9 +1,14 @@
 //! Server projection 10-table slice loader and 4-phase sentinel writeback executor.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroUsize,
+};
 use domain as dom;
-use protocol::{Hlc, ValidatedRuntimeConfig};
-use sqlite_models::{DbError, PersistedScalarError, proj_models as pm, scalars as sc};
+use protocol::Hlc;
+use sqlite_models::{
+    DbError, PersistedScalarError, RELATIONAL_BATCH_CHUNK_SIZE, proj_models as pm, scalars as sc,
+};
 use sync_kernel as sk;
 use toasty::stmt::in_list;
 use crate::db::projection_writeback::ServerFourPhasePlan;
@@ -98,9 +103,9 @@ async fn ins_span_sections(tx: &mut toasty::Transaction<'_>, spans: &[&dom::Book
 }
 
 pub(crate) async fn load_adjudication_slice_impl(
-    tx: &mut toasty::Transaction<'_>, footprint: &sk::Footprint, cfg: &ValidatedRuntimeConfig,
+    tx: &mut toasty::Transaction<'_>, footprint: &sk::Footprint,
 ) -> Result<(sk::DomainSliceSnapshot, sk::AttrHlcMap, sk::TombstoneSet), DbError> {
-    let sz = cfg.relational_batch_chunk_size().get().max(1);
+    let sz = RELATIONAL_BATCH_CHUNK_SIZE.get().max(1);
     let (mut has_g, mut has_t, mut bids) = (false, false, Vec::new());
     for &s in &footprint.slices {
         match s { sk::StateSliceId::GroupTree => has_g = true, sk::StateSliceId::TagTree => has_t = true, sk::StateSliceId::BookSlice(b) => bids.push(b) }
@@ -162,12 +167,12 @@ pub(crate) async fn load_adjudication_slice_impl(
     Ok((snap, hlcs, tombs))
 }
 
-pub(crate) async fn apply_transition_four_phase_impl(
-    tx: &mut toasty::Transaction<'_>, before: &sk::DomainSliceSnapshot, effect: &sk::StateTransitionEffect, cfg: &ValidatedRuntimeConfig,
+pub(crate) async fn apply_transition_four_phase_with_chunk_size_impl(
+    tx: &mut toasty::Transaction<'_>, before: &sk::DomainSliceSnapshot, effect: &sk::StateTransitionEffect, chunk_size: NonZeroUsize,
 ) -> Result<(), DbError> {
-    let sz = cfg.relational_batch_chunk_size().get().max(1);
+    let sz = chunk_size.get().max(1);
     if let Some(m) = &effect.slice_delta {
-        let plan = ServerFourPhasePlan::plan(before, m, cfg);
+        let plan = ServerFourPhasePlan::plan_with_chunk_size(before, m, chunk_size);
         let (del_b, del_g, del_t): (BTreeSet<_>, BTreeSet<_>, BTreeSet<_>) = (m.delete_books.iter().copied().collect(), m.delete_groups.iter().copied().collect(), m.delete_tags.iter().copied().collect());
         let (del_bt, del_bm, del_sp): (BTreeSet<_>, BTreeSet<_>, BTreeSet<_>) = (m.delete_book_tags.iter().copied().collect(), m.delete_bookmarks.iter().copied().collect(), m.delete_spans.iter().copied().collect());
         let up_g: BTreeMap<_, _> = m.upsert_groups.iter().filter(|g| !del_g.contains(&g.id)).map(|g| (g.id, g)).collect();

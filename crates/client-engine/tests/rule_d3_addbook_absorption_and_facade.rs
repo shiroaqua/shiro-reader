@@ -225,7 +225,7 @@ async fn create_then_delete_cancellation_emits_eviction_preserves_cas_and_facade
                 removed_rich_groups: vec![],
             },
         };
-        tx.work_write().apply_work_slice_mutation_four_phase(&DomainSliceSnapshot::default(), &tomb_eff, &cfg).await.unwrap();
+        tx.work_write().apply_work_slice_mutation_four_phase(&DomainSliceSnapshot::default(), &tomb_eff).await.unwrap();
 
         submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(60), LibraryCommand::CreateGroup {
             group_id: g1, name: gname("Parent"), parent_id: None,

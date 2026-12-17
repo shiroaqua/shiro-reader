@@ -7,15 +7,15 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use common::{
-    TestServerHandle, batch_id, book_id, cmd_id, default_raw_cfg, dev_model, device_id, gname,
-    group_id, hlc, query_id, record_id, session_id, sign_user_jwt, test_server_config, ts, user_id,
+    TestServerHandle, batch_id, book_id, cmd_id, dev_model, device_id, gname, group_id, hlc,
+    query_id, record_id, session_id, sign_user_jwt, test_server_config, ts, user_id,
 };
 use futures_util::{SinkExt, StreamExt};
 use error_catalog::ErrorCode;
 use protocol::{
     ClientPlatform, ClientWsFrame, CommandEnvelope, InteractionEventKind, LibraryCommand, LocalSeq,
-    MonotonicMillis, PauseEpoch, PushCommandAck, ServerSeq, ServerWsFrame, TelemetryCommonHeader,
-    TelemetryPayload, TelemetryRecord, TelemetryStreamKind, TzOffsetMinutes,
+    MonotonicMillis, NonZeroDuration, PauseEpoch, PushCommandAck, ServerSeq, ServerWsFrame,
+    TelemetryCommonHeader, TelemetryPayload, TelemetryRecord, TelemetryStreamKind, TzOffsetMinutes,
 };
 use server::ws::{WsConnectionIdleTracker, dispatch_client_ws_frame};
 use tempfile::TempDir;
@@ -98,9 +98,9 @@ async fn auth_and_subscribe_genesis(
 async fn ws_gate1_device_fencing_disconnects_old_resets_drift_latch_and_preserves_peer() {
     let tmp = TempDir::new().unwrap();
     let drift_ms: u64 = 60_000;
-    let mut raw = default_raw_cfg();
-    raw.max_clock_drift_ms = drift_ms;
-    let cfg = test_server_config(tmp.path().to_path_buf(), raw);
+    let mut cfg = test_server_config(tmp.path().to_path_buf());
+    cfg.max_clock_drift = NonZeroDuration::try_new(Duration::from_millis(drift_ms)).unwrap();
+    let cfg = Arc::new(cfg);
     let srv = TestServerHandle::spawn(Arc::clone(&cfg)).await;
 
     let uid = user_id(40);
@@ -207,14 +207,10 @@ async fn ws_gate1_device_fencing_disconnects_old_resets_drift_latch_and_preserve
 async fn ws_keepalive_push_drift_resume_push_and_telemetry_batch_span_idle_timeout() {
     let tmp = TempDir::new().unwrap();
     let drift_ms: u64 = 60_000;
-    let mut raw = default_raw_cfg();
-    raw.ws_inbound_idle_timeout_ms = 350;
-    raw.idle_keepalive_min_ms = 100;
-    raw.idle_keepalive_max_ms = 150;
-    raw.active_reading_pulse_min_ms = 50;
-    raw.active_reading_pulse_max_ms = 80;
-    raw.max_clock_drift_ms = drift_ms;
-    let cfg = test_server_config(tmp.path().to_path_buf(), raw);
+    let mut cfg = test_server_config(tmp.path().to_path_buf());
+    cfg.ws_inbound_idle_timeout = NonZeroDuration::try_new(Duration::from_millis(350)).unwrap();
+    cfg.max_clock_drift = NonZeroDuration::try_new(Duration::from_millis(drift_ms)).unwrap();
+    let cfg = Arc::new(cfg);
     let srv = TestServerHandle::spawn(Arc::clone(&cfg)).await;
 
     // Socket 1: Periodic Push ONLY (ZERO Ping / ReadingPulse) spanning 800ms > 2 * 350ms!
@@ -400,7 +396,7 @@ async fn ws_keepalive_push_drift_resume_push_and_telemetry_batch_span_idle_timeo
 #[tokio::test]
 async fn ws_idle_tracker_and_dispatch_refresh_all_five_rule_d9_activity_frames() {
     let tmp = TempDir::new().unwrap();
-    let cfg = test_server_config(tmp.path().to_path_buf(), default_raw_cfg());
+    let cfg = Arc::new(test_server_config(tmp.path().to_path_buf()));
     let srv = TestServerHandle::spawn(Arc::clone(&cfg)).await;
 
     let t0 = Instant::now();

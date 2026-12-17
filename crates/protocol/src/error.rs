@@ -12,16 +12,6 @@ pub enum ConfigError {
     ZeroPositiveDuration,
     #[error("invalid duration range: min ({min:?}) > max ({max:?})")]
     InvalidDurationRange { min: Duration, max: Duration },
-    #[error("WS inbound idle timeout ({timeout:?}) must be strictly greater than max keepalive upper bound ({required_gt:?})")]
-    WsTimeoutTooShort { timeout: Duration, required_gt: Duration },
-    #[error("relational batch chunk size must be >= 1")]
-    ZeroBatchChunkSize,
-    #[error("DB max bind params must be >= 1")]
-    ZeroDbMaxBindParams,
-    #[error("relational batch chunk size * max_cols_per_model overflowed usize")]
-    BatchBindParamsOverflow,
-    #[error("batch bind params ({total_params}) exceed DB_MAX_BIND_PARAMS ({db_max})")]
-    BatchExceedsBindParams { total_params: usize, db_max: usize },
     #[error("MAX_UNACKED_EVER_SENT must be >= 1")]
     ZeroMaxUnacked,
     #[error("SANDBOX_ROTATION_QUOTA must be >= 1")]
@@ -49,11 +39,6 @@ impl CatalogMappedError for ConfigError {
         match self {
             Self::ZeroPositiveDuration
             | Self::InvalidDurationRange { .. }
-            | Self::WsTimeoutTooShort { .. }
-            | Self::ZeroBatchChunkSize
-            | Self::ZeroDbMaxBindParams
-            | Self::BatchBindParamsOverflow
-            | Self::BatchExceedsBindParams { .. }
             | Self::ZeroMaxUnacked
             | Self::ZeroSandboxQuota => ErrorCode::ConfigInvalid,
         }

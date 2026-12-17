@@ -28,7 +28,7 @@ import {
 
 describe("StyleCompiler and reader settings store", () => {
   it("compiles complete CSS variables for all 6 independent presets and defaults to default", () => {
-    const base = getDefaultReaderProfile(false)
+    const base = getDefaultReaderProfile()
     expect(base.appearance.surface).toBe("default")
     expect(READER_SURFACE_PRESETS).toEqual([
       "default",
@@ -105,7 +105,7 @@ describe("StyleCompiler and reader settings store", () => {
     )
     expect(escapeCssUrl("/local/font'1.ttf")).toBe("/local/font\\'1.ttf")
 
-    const base = getDefaultReaderProfile(false)
+    const base = getDefaultReaderProfile()
     const maliciousName = `Evil"Font\\Name';}</style><script>`
     const customFonts: CustomFontMeta[] = [
       {
@@ -233,7 +233,7 @@ describe("StyleCompiler and reader settings store", () => {
   })
 
   it("protects code/pre/rt under overridePublisherStyles, keeps zero inline padding in scrolled mode, and compiles 3-state columnCount", () => {
-    const base = getDefaultReaderProfile(false)
+    const base = getDefaultReaderProfile()
 
     const scrolledOverride = compileReaderStyle(
       {
@@ -346,7 +346,7 @@ describe("StyleCompiler and reader settings store", () => {
   })
 
   it("ensures overridePublisherStyles beats publisher !important without clobbering code weights, svg/math fonts, or ruby alignment", () => {
-    const base = getDefaultReaderProfile(false)
+    const base = getDefaultReaderProfile()
     const compiled = compileReaderStyle(
       {
         ...base,
@@ -460,7 +460,7 @@ describe("StyleCompiler and reader settings store", () => {
   it("clears pending global state and recovers authoritative snapshot when persistence rejects", async () => {
     vi.useFakeTimers()
     const reader = installFakeReader()
-    const authoritativeGlobal = getDefaultReaderProfile(false)
+    const authoritativeGlobal = getDefaultReaderProfile()
     let shouldFail = true
     const updateGlobalSpy = vi
       .spyOn(reader, "readerUpdateGlobalSettings")
@@ -657,7 +657,7 @@ describe("StyleCompiler and reader settings store", () => {
   })
 
   it("unifies reflowable EPUB backgrounds with opaque html/body and transparent descendants, beats high-specificity !important rules, and spares fixed-layout EPUBs", () => {
-    const base = getDefaultReaderProfile(true)
+    const base = getDefaultReaderProfile()
 
     const lightCompiled = compileReaderStyle(
       {
@@ -771,7 +771,7 @@ describe("StyleCompiler and reader settings store", () => {
   })
 
   it("preserves publisher descendant styles/colors in default theme, yields :where(:root) color to EPUB rules, and resolves effective viewport surface", () => {
-    const base = getDefaultReaderProfile(false)
+    const base = getDefaultReaderProfile()
     const defaultReflow = compileReaderStyle(
       { ...base, appearance: { surface: "default" } },
       [],

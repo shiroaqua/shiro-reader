@@ -10,14 +10,11 @@ use std::{
     time::Duration,
 };
 use axum::http::StatusCode;
-use common::default_raw_cfg;
 use book_container::{CasDir, CasLayout, StagedCasFile};
 use domain::{BookType, FileSize};
 use error_catalog::{CatalogMappedError, ErrorCode};
 use protocol::NonZeroDuration;
-use server::{
-    PdfSandboxLimits, PdfiumProcessPool, PdfiumSupervisor, ServerError, ServerRuntimeConfig,
-};
+use server::{PdfSandboxLimits, PdfiumProcessPool, PdfiumSupervisor, ServerError};
 use tempfile::TempDir;
 use tokio::sync::Mutex;
 
@@ -54,16 +51,20 @@ fn spawn_pool_with_idle(
     rotation_quota: usize,
     idle_scale_down: Duration,
 ) -> (PdfiumProcessPool, tokio::task::JoinHandle<()>) {
-    let mut raw = default_raw_cfg();
-    raw.sandbox_task_timeout_ms = timeout_ms;
-    raw.sandbox_rotation_quota = rotation_quota;
-    let runtime = ServerRuntimeConfig::validate_runtime_raw(raw).unwrap();
+    let task_timeout = NonZeroDuration::try_new(Duration::from_millis(timeout_ms)).unwrap();
+    let rotation_quota = NonZeroUsize::new(rotation_quota).unwrap();
     let limits = PdfSandboxLimits {
         max_workers: NonZeroUsize::new(1).unwrap(),
         idle_scale_down: NonZeroDuration::try_new(idle_scale_down).unwrap(),
     };
     let worker_exe = PathBuf::from(env!("CARGO_BIN_EXE_server"));
-    let (sup, pool) = PdfiumSupervisor::new(runtime, limits, worker_exe, NonZeroUsize::new(8).unwrap());
+    let (sup, pool) = PdfiumSupervisor::new(
+        limits,
+        task_timeout,
+        rotation_quota,
+        worker_exe,
+        NonZeroUsize::new(8).unwrap(),
+    );
     let task = tokio::spawn(sup.run());
     (pool, task)
 }

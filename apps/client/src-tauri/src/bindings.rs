@@ -25,7 +25,6 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         .commands(collect_commands![
             commands::get_bootstrap_state,
-            commands::reset_corrupted_settings,
             commands::update_settings,
             commands::set_app_locale,
             commands::set_app_theme,

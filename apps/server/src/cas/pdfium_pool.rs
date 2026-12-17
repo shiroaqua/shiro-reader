@@ -4,11 +4,11 @@
 //! [`PdfiumSupervisor`] exclusively owns the idle child process pool and dispatches up to
 //! [`PdfSandboxLimits::max_workers`] jobs concurrently across independent isolated worker
 //! subprocesses while enforcing triple self-healing:
-//! 1. Per-task hard timeout (`ValidatedRuntimeConfig::sandbox_task_timeout()`) with immediate
+//! 1. Per-task hard timeout (`sandbox_task_timeout`) with immediate
 //!    `SIGKILL` and replacement respawn (`504 SandboxTimeout`);
 //! 2. Crash recovery (`SIGSEGV` / `SIGABRT`) with automatic worker respawn and idle scale-down
 //!    governed by [`PdfSandboxLimits::idle_scale_down`];
-//! 3. Graceful worker rotation after [`ValidatedRuntimeConfig::sandbox_rotation_quota()`] completed
+//! 3. Graceful worker rotation after `sandbox_rotation_quota` completed
 //!    IPC tasks to reclaim C++ heap fragmentation.
 
 use std::{
@@ -23,7 +23,7 @@ use std::{
 use std::os::fd::AsRawFd;
 
 use domain::PageCount;
-use protocol::ValidatedRuntimeConfig;
+use protocol::NonZeroDuration;
 use tokio::{
     process::{Child, Command},
     sync::{mpsc, oneshot},
@@ -102,8 +102,9 @@ struct WorkerTaskDone {
 #[derive(Debug)]
 pub struct PdfiumSupervisor {
     rx: mpsc::Receiver<PdfSandboxJob>,
-    runtime_cfg: ValidatedRuntimeConfig,
     limits: PdfSandboxLimits,
+    task_timeout: NonZeroDuration,
+    rotation_quota: NonZeroUsize,
     worker_exe: PathBuf,
     workers: Vec<ManagedPdfWorker>,
 }
@@ -118,13 +119,21 @@ impl PdfiumSupervisor {
     /// Constructs a [`PdfiumSupervisor`] and its paired bounded [`PdfiumProcessPool`] handle.
     #[must_use]
     pub fn new(
-        runtime_cfg: ValidatedRuntimeConfig,
         limits: PdfSandboxLimits,
+        task_timeout: NonZeroDuration,
+        rotation_quota: NonZeroUsize,
         worker_exe: PathBuf,
         queue_capacity: NonZeroUsize,
     ) -> (Self, PdfiumProcessPool) {
         let (tx, rx) = mpsc::channel(queue_capacity.get());
-        let supervisor = Self { rx, runtime_cfg, limits, worker_exe, workers: Vec::new() };
+        let supervisor = Self {
+            rx,
+            limits,
+            task_timeout,
+            rotation_quota,
+            worker_exe,
+            workers: Vec::new(),
+        };
         (supervisor, PdfiumProcessPool { tx })
     }
 
@@ -202,7 +211,7 @@ impl PdfiumSupervisor {
         in_flight_workers: usize,
         pending_jobs: &mut VecDeque<PendingExecJob>,
     ) {
-        let quota = self.runtime_cfg.sandbox_rotation_quota().get();
+        let quota = self.rotation_quota.get();
         let max_workers = self.limits.max_workers.get();
 
         // Update idle pool (or retire at quota) STRICTLY BEFORE replying on `done.reply`
@@ -237,7 +246,7 @@ impl PdfiumSupervisor {
         done_tx: &mpsc::Sender<WorkerTaskDone>,
     ) {
         let max_workers = self.limits.max_workers.get();
-        let timeout = self.runtime_cfg.sandbox_task_timeout().get();
+        let timeout = self.task_timeout.get();
 
         while *in_flight_workers < max_workers {
             let Some(job) = pending_jobs.pop_front() else {

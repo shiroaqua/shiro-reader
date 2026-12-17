@@ -10,7 +10,7 @@ use crypto::{compute_chain_step_bytes, compute_genesis_chain_hash};
 use domain::{BookId, ChainHash, CommandId, DeviceId, ServerId, SessionId, Timestamp, UserId};
 use error_catalog::ErrorCode;
 use protocol as proto;
-use sqlite_models::ConnectionDrainBarrier;
+use sqlite_models::{ConnectionDrainBarrier, RELATIONAL_BATCH_CHUNK_SIZE};
 use sync_kernel as sk;
 use telemetry as tel;
 use tokio::sync::{mpsc, oneshot};
@@ -67,7 +67,6 @@ struct PinStreamArgs {
     rh: ProjectionReadHandle,
     pin_tx: oneshot::Sender<Result<PinInitPayload, ServerError>>,
     plan_rx: oneshot::Receiver<(CatchUpPlan, tel::ServerLsmSnapshot)>,
-    cfg: proto::ValidatedRuntimeConfig,
     out_tx: mpsc::Sender<proto::ServerWsFrame>,
     after_seq: proto::ServerSeq,
     device_id: DeviceId,
@@ -82,8 +81,7 @@ pub(crate) async fn handle_subscribe_catchup_impl(
     if ctx.lifecycle != ActorLifecycleState::Active {
         return Err(ServerError::ActorChannelClosed { actor: "user_library_actor" });
     }
-    let cfg = &ctx.config.runtime;
-    if input.ever_sent_cmd_ids.len() > cfg.max_unacked_ever_sent().get() {
+    if input.ever_sent_cmd_ids.len() > ctx.config.max_unacked_ever_sent.get() {
         return Err(ServerError::ProtocolRejection { code: ErrorCode::SubscribeBudgetExceeded });
     }
     let after_cursor = proto::TimelineCursor::try_from_wire(
@@ -120,7 +118,6 @@ pub(crate) async fn handle_subscribe_catchup_impl(
         rh,
         pin_tx,
         plan_rx,
-        cfg: cfg.clone(),
         out_tx: input.outbound_tx.clone(),
         after_seq: input.after_seq,
         device_id: input.device_id,
@@ -139,7 +136,7 @@ pub(crate) async fn handle_subscribe_catchup_impl(
         Gate2Anchor { anchor: pinned_anchor, tombstoned_book_ids: Some(&tombstoned_book_ids) },
         &lsm_snap,
         ctx.cas_registry,
-        cfg,
+        ctx.config.checkpoint_lag_threshold,
         effective_now,
     )?;
     let head_seq = plan.head_cursor().server_seq();
@@ -207,7 +204,6 @@ async fn run_pin_and_stream(mut args: PinStreamArgs) -> Result<(), ServerError> 
         plan,
         pinned_tx,
         snap,
-        &args.cfg,
         &args.out_tx,
         args.after_seq,
     )
@@ -297,7 +293,6 @@ pub(crate) async fn handle_push_batch_impl(
     if *lifecycle != ActorLifecycleState::Active {
         return Err(ServerError::ActorChannelClosed { actor: "user_library_actor" });
     }
-    let cfg = &config.runtime;
     let effective_now = user_actor_wake_ops::advance_effective_server_now(server_clock_floor_ms);
     let snap = lsm.snapshot();
     let Some(active) = sessions.get_mut(&device_id).filter(|s| s.info.session_id == session_id)
@@ -307,7 +302,7 @@ pub(crate) async fn handle_push_batch_impl(
     if active.info.drift_latch.drift_paused || envelopes.is_empty() {
         return Ok(PushBatchOutcome::Acks(Vec::new()));
     }
-    let drift_u64 = u64::try_from(cfg.max_clock_drift().get().as_millis()).unwrap_or(u64::MAX);
+    let drift_u64 = u64::try_from(config.max_clock_drift.get().as_millis()).unwrap_or(u64::MAX);
     let max_allowed = effective_now.as_millis().max(0).cast_unsigned().saturating_add(drift_u64);
     let mut has_new = false;
     for env in &envelopes {
@@ -359,7 +354,6 @@ pub(crate) async fn handle_push_batch_impl(
         head_cursor,
         proj_read,
         cas_registry,
-        cfg,
         envelopes,
         &mut acc,
     )
@@ -375,7 +369,6 @@ pub(crate) async fn handle_push_batch_impl(
         && let Err(step2_err) = apply_step2_projection_writeback(
             proj_write,
             cas_registry,
-            cfg,
             &appended,
             head_cursor,
         )
@@ -402,7 +395,6 @@ async fn adjudicate_batch_read_only(
     head_cursor: proto::TimelineCursor,
     proj_read: &ProjectionReadPool,
     cas_registry: &CasRegistry,
-    cfg: &proto::ValidatedRuntimeConfig,
     envelopes: Vec<proto::CommandEnvelope>,
     acc: &mut BatchAcc,
 ) -> Result<Vec<proto::PushCommandAck>, ServerError> {
@@ -427,7 +419,6 @@ async fn adjudicate_batch_read_only(
                 snap,
                 &mut ptx,
                 cas_registry,
-                cfg,
                 envelopes,
                 acc,
             )
@@ -438,13 +429,13 @@ async fn adjudicate_batch_read_only(
             return Ok(acks);
         }
         let mut full =
-            load_full_state_for_head(snap, anchor.watermark, Some(ptx), cas_registry, cfg).await?;
-        return adjudicate_against_full_state(snap, &mut full, cas_registry, cfg, envelopes, acc);
+            load_full_state_for_head(snap, anchor.watermark, Some(ptx), cas_registry).await?;
+        return adjudicate_against_full_state(snap, &mut full, cas_registry, envelopes, acc);
     }
 
     let mut full = match pin_res {
         Ok((anchor, ptx)) => {
-            load_full_state_for_head(snap, anchor.watermark, Some(ptx), cas_registry, cfg).await?
+            load_full_state_for_head(snap, anchor.watermark, Some(ptx), cas_registry).await?
         }
         Err(_) => {
             load_full_state_for_head(
@@ -452,19 +443,17 @@ async fn adjudicate_batch_read_only(
                 tel::ProjectedWatermark::Genesis,
                 None,
                 cas_registry,
-                cfg,
             )
             .await?
         }
     };
-    adjudicate_against_full_state(snap, &mut full, cas_registry, cfg, envelopes, acc)
+    adjudicate_against_full_state(snap, &mut full, cas_registry, envelopes, acc)
 }
 
 async fn adjudicate_single_novel_with_pinned_slice(
     snap: &tel::ServerLsmSnapshot,
     ptx: &mut PinnedProjectionTx<'_>,
     cas_registry: &CasRegistry,
-    cfg: &proto::ValidatedRuntimeConfig,
     envelopes: Vec<proto::CommandEnvelope>,
     acc: &mut BatchAcc,
 ) -> Result<Vec<proto::PushCommandAck>, ServerError> {
@@ -489,7 +478,7 @@ async fn adjudicate_single_novel_with_pinned_slice(
         }
         let topo = ptx.load_projection_topology().await?;
         let footprint = sk::compute_footprint(&env.command, &topo);
-        let (mut before, hlcs, tombs) = ptx.load_adjudication_slice(&footprint, cfg).await?;
+        let (mut before, hlcs, tombs) = ptx.load_adjudication_slice(&footprint).await?;
         let ack = match split_outcome(sk::apply_command(&before, &hlcs, &tombs, cas_registry, &env))
         {
             Err(code) => acc.reject(cmd_id, code),
@@ -498,12 +487,11 @@ async fn adjudicate_single_novel_with_pinned_slice(
                 if let Some(eff) = eff_opt
                     && let Some(m) = &eff.slice_delta
                 {
-                    let plan = ServerFourPhasePlan::plan(&before, m, cfg);
+                    let plan = ServerFourPhasePlan::plan(&before, m);
                     before.apply_mutation(m);
                     record_catalogs_from_slice_and_ptx(
                         &before,
                         ptx,
-                        cfg,
                         &plan.affected_live_catalog_book_ids,
                         &mut acc.catalogs,
                     )
@@ -521,7 +509,6 @@ async fn adjudicate_single_novel_with_pinned_slice(
 async fn record_catalogs_from_slice_and_ptx(
     after: &sk::DomainSliceSnapshot,
     ptx: &mut PinnedProjectionTx<'_>,
-    cfg: &proto::ValidatedRuntimeConfig,
     affected_book_ids: &[BookId],
     catalogs: &mut BTreeMap<BookId, tel::BookCatalogSnapshotRecord>,
 ) -> Result<(), ServerError> {
@@ -548,7 +535,7 @@ async fn record_catalogs_from_slice_and_ptx(
         }
     }
     if !missing_bystanders.is_empty() {
-        for mut rec in ptx.extract_live_catalog_snapshots(&missing_bystanders, cfg).await? {
+        for mut rec in ptx.extract_live_catalog_snapshots(&missing_bystanders).await? {
             if let Some((_, updated_title)) = after.book_directory.get(&rec.book_id) {
                 rec.title_snapshot = updated_title.clone();
             }
@@ -563,12 +550,11 @@ async fn load_full_state_for_head(
     watermark: tel::ProjectedWatermark,
     ptx_opt: Option<PinnedProjectionTx<'_>>,
     cas_registry: &CasRegistry,
-    cfg: &proto::ValidatedRuntimeConfig,
 ) -> Result<FullAdjudicationState, ServerError> {
     let plan = snap.plan_projection_wake_reconcile(watermark)?;
     match (plan, ptx_opt) {
         (tel::ProjectionWakeReconcilePlan::UpToDate { .. }, Some(mut ptx)) => {
-            let chunks = ptx.export_snapshot_chunks(cfg).await?;
+            let chunks = ptx.export_snapshot_chunks().await?;
             ptx.finish().await?;
             Ok(materialize_chunks(chunks))
         }
@@ -576,13 +562,12 @@ async fn load_full_state_for_head(
             tel::ProjectionWakeReconcilePlan::CatchUpReplay { from_after_seq, target_head_seq },
             Some(mut ptx),
         ) => {
-            let chunks = ptx.export_snapshot_chunks(cfg).await?;
+            let chunks = ptx.export_snapshot_chunks().await?;
             ptx.finish().await?;
             let mut full = materialize_chunks(chunks);
             replay_events_in_memory(
                 snap,
                 cas_registry,
-                cfg,
                 &mut full,
                 from_after_seq,
                 proto::ServerSeq::new(target_head_seq.get()),
@@ -602,7 +587,6 @@ async fn load_full_state_for_head(
                 replay_events_in_memory(
                     snap,
                     cas_registry,
-                    cfg,
                     &mut full,
                     proto::ServerSeq::ZERO,
                     target_head_seq,
@@ -621,7 +605,6 @@ async fn load_full_state_for_head(
                 replay_events_in_memory(
                     snap,
                     cas_registry,
-                    cfg,
                     &mut full,
                     proto::ServerSeq::ZERO,
                     target_head_seq,
@@ -669,12 +652,11 @@ fn materialize_chunks(chunks: Vec<proto::SnapshotChunkPayload>) -> FullAdjudicat
 fn replay_events_in_memory(
     snap: &tel::ServerLsmSnapshot,
     cas_registry: &CasRegistry,
-    cfg: &proto::ValidatedRuntimeConfig,
     full: &mut FullAdjudicationState,
     from_after_seq: proto::ServerSeq,
     target_head_seq: proto::ServerSeq,
 ) -> Result<(), ServerError> {
-    let page_size = cfg.relational_batch_chunk_size();
+    let page_size = RELATIONAL_BATCH_CHUNK_SIZE;
     let mut cursor = from_after_seq;
     while cursor < target_head_seq {
         let page = snap.scan_events_range(cursor, target_head_seq, page_size)?;
@@ -719,7 +701,6 @@ fn adjudicate_against_full_state(
     snap: &tel::ServerLsmSnapshot,
     full: &mut FullAdjudicationState,
     cas_registry: &CasRegistry,
-    cfg: &proto::ValidatedRuntimeConfig,
     envelopes: Vec<proto::CommandEnvelope>,
     acc: &mut BatchAcc,
 ) -> Result<Vec<proto::PushCommandAck>, ServerError> {
@@ -754,7 +735,7 @@ fn adjudicate_against_full_state(
                 let (_seq, _chain_hash, ack) = acc.accept(env)?;
                 if let Some(eff) = eff_opt {
                     if let Some(m) = &eff.slice_delta {
-                        let plan = ServerFourPhasePlan::plan(&full.state, m, cfg);
+                        let plan = ServerFourPhasePlan::plan(&full.state, m);
                         full.state.apply_mutation(m);
                         for bid in plan.affected_live_catalog_book_ids {
                             if let Some(b) = full.state.books.get(&bid) {
@@ -792,7 +773,6 @@ fn adjudicate_against_full_state(
 async fn apply_step2_projection_writeback(
     proj_write: &mut ProjectionWriteDb,
     cas_registry: &CasRegistry,
-    cfg: &proto::ValidatedRuntimeConfig,
     appended: &[tel::ServerEventRecord],
     expected_prev_head: proto::TimelineCursor,
 ) -> Result<(), ServerError> {
@@ -805,9 +785,9 @@ async fn apply_step2_projection_writeback(
     for ev in appended {
         let topo = tx.load_projection_topology().await?;
         let footprint = sk::compute_footprint(&ev.envelope.command, &topo);
-        let (before, hlcs, tombs) = tx.load_adjudication_slice(&footprint, cfg).await?;
+        let (before, hlcs, tombs) = tx.load_adjudication_slice(&footprint).await?;
         match split_outcome(sk::apply_command(&before, &hlcs, &tombs, cas_registry, &ev.envelope)) {
-            Ok(Some(eff)) => tx.apply_transition_four_phase(&before, &eff, cfg).await?,
+            Ok(Some(eff)) => tx.apply_transition_four_phase(&before, &eff).await?,
             Ok(None) => {}
             Err(_) => {
                 return Err(ServerError::ProtocolRejection {

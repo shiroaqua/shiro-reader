@@ -131,7 +131,7 @@ export function resolveSurfacePalette(
   return READER_SURFACE_PALETTES[surface] ?? READER_SURFACE_PALETTES.default
 }
 
-export function getDefaultReaderProfile(isMobile: boolean): ReaderProfile {
+export function getDefaultReaderProfile(): ReaderProfile {
   return {
     appearance: {
       surface: "default",
@@ -153,7 +153,7 @@ export function getDefaultReaderProfile(isMobile: boolean): ReaderProfile {
       pageMarginInlinePx: READER_SETTING_BOUNDS.pageMarginInlinePx.min,
       pageMarginBlockPx: READER_SETTING_BOUNDS.pageMarginBlockPx.min,
       maxInlineSizePx: 760,
-      columnCount: isMobile ? 1 : "auto",
+      columnCount: "auto",
       columnGapPercent: 6,
     },
     behavior: {

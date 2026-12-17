@@ -111,7 +111,6 @@ export interface AppRuntimeContextValue {
   changeTheme: (theme: AppTheme) => Promise<BootstrapState>
   pickLibraryDir: () => Promise<string | null>
   repairLibraryRoot: (path: string) => Promise<BootstrapState>
-  resetCorruptedSettings: () => Promise<BootstrapState>
   retryStartup: () => Promise<BootstrapState | void>
   exitApp: () => Promise<void>
 }
@@ -402,12 +401,6 @@ export function AppRuntimeProvider({
     [applyBootstrap]
   )
 
-  const resetCorruptedSettings = useCallback(async () => {
-    const next = await runRuntimeCommand(() => commands.resetCorruptedSettings())
-    applyBootstrap(next)
-    return next
-  }, [applyBootstrap])
-
   const retryStartup = useCallback(async () => {
     if (!bootstrap) {
       setIsLoading(true)
@@ -525,7 +518,6 @@ export function AppRuntimeProvider({
         changeTheme,
         pickLibraryDir,
         repairLibraryRoot,
-        resetCorruptedSettings,
         retryStartup,
         exitApp,
       }}

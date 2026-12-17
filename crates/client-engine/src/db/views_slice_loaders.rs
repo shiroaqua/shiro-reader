@@ -7,9 +7,9 @@ use domain::{
     GroupId, GroupName, GroupSnapshot, SectionKey, SpanId, SpanQuote, TagColor, TagId, TagName,
     TagSnapshot, TagValue,
 };
-use protocol::{Hlc, ValidatedRuntimeConfig};
+use protocol::Hlc;
 use sqlite_models::{
-    DbError, PersistedScalarError,
+    DbError, PersistedScalarError, RELATIONAL_BATCH_CHUNK_SIZE,
     scalars::{DbBookId, DbHlc, DbTimestamp, DbTombstoneKind},
 };
 use sync_kernel::{
@@ -142,13 +142,12 @@ macro_rules! define_layer_slice_loaders {
         pub(crate) async fn $load_slice_fn(
             tx: &mut toasty::Transaction<'_>,
             footprint: &Footprint,
-            cfg: &ValidatedRuntimeConfig,
         ) -> Result<ClientSliceBundle, DbError> {
             use sqlite_models::$mod_name::{
                 AttrHlcRecord, BookBookmarkRecord, BookMetadataRecord, BookRecord,
                 BookSpanRecord, BookSpanSectionRecord, BookTagRecord, TombstoneRecord,
             };
-            let chunk_size = cfg.relational_batch_chunk_size().get();
+            let chunk_size = RELATIONAL_BATCH_CHUNK_SIZE.get();
             let need_group_tree = footprint.slices.contains(&StateSliceId::GroupTree);
             let need_tag_tree = footprint.slices.contains(&StateSliceId::TagTree);
             let book_ids: Vec<BookId> = footprint.slices.iter().filter_map(|s| match s {

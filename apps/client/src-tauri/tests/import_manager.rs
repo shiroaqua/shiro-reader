@@ -138,7 +138,8 @@ async fn parallel_multi_thread_execution_and_lock_free_append_while_running() {
         sink.clone(),
         opener.clone(),
     )
-    .await;
+    .await
+    .unwrap();
 
     // Enqueue 2 books that synchronize at a 2-party Barrier before pausing on `release`.
     let snap1 = runtime
@@ -250,7 +251,8 @@ async fn dynamic_concurrency_scaling_and_settings_persistence_survives_theme_upd
         sink.clone(),
         opener,
     )
-    .await;
+    .await
+    .unwrap();
 
     // Scale down to 1 before enqueuing 3 tasks.
     let s1 = runtime.set_import_concurrency(1).await.unwrap();
@@ -279,11 +281,22 @@ async fn dynamic_concurrency_scaling_and_settings_persistence_survives_theme_upd
     sink.wait_for_import(Duration::from_secs(5), |s| s.completed_counter == 3)
         .await;
 
-    // Changing theme must NOT overwrite import_concurrency ("importConcurrency") in settings.json!
+    // Changing theme must NOT overwrite import.concurrency in settings.toml!
     runtime.set_theme(AppTheme::Green).unwrap();
-    let raw_json: serde_json::Value =
-        serde_json::from_slice(&fs::read(config_dir.join("settings.json")).unwrap()).unwrap();
-    assert_eq!(raw_json["importConcurrency"], 3);
+    let raw_toml: toml_edit::DocumentMut =
+        fs::read_to_string(config_dir.join("settings.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+    assert_eq!(
+        raw_toml
+            .as_table()
+            .get("import")
+            .and_then(toml_edit::Item::as_table_like)
+            .and_then(|t| t.get("concurrency"))
+            .and_then(toml_edit::Item::as_integer),
+        Some(3)
+    );
     assert_eq!(
         ConfigStore::new(&config_dir)
             .load()
@@ -302,7 +315,8 @@ async fn dynamic_concurrency_scaling_and_settings_persistence_survives_theme_upd
         None,
         Arc::new(RecordingSink::default()),
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(reloaded.import_snapshot().concurrency, 3);
     reloaded.shutdown().await;
 }
@@ -401,7 +415,8 @@ async fn local_single_flight_coalesces_duplicate_hashes_and_supports_leader_canc
         sink.clone(),
         Arc::new(GatedSingleFlightOpener { specs }),
     )
-    .await;
+    .await
+    .unwrap();
 
     // Part 1: 3 identical imports finish Staging together at a 3-party barrier and coalesce onto
     // a single local storage flight without triggering BookFileImportConflict.
@@ -584,7 +599,8 @@ async fn shutdown_drains_active_imports_and_checkpoints_sqlite_wal_cleanly() {
             entered: Arc::clone(&entered),
         }),
     )
-    .await;
+    .await
+    .unwrap();
 
     runtime
         .import_enqueue(vec![EnqueueImportItem {
@@ -635,7 +651,8 @@ async fn empty_directory_mobile_block_error_relocalization_and_retry_without_glo
         None,
         mobile_sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
     assert!(!mobile_rt.bootstrap_state().can_import_books);
 
     let err = mobile_rt
@@ -654,7 +671,8 @@ async fn empty_directory_mobile_block_error_relocalization_and_retry_without_glo
         None,
         desk_sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
     assert!(desk_rt.bootstrap_state().can_import_books);
 
     let empty_dir = tmp.path().join("empty_books");
@@ -755,7 +773,8 @@ async fn android_retains_completed_results_clears_explicitly_and_drops_prior_suc
         None,
         sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
     assert!(runtime.bootstrap_state().can_import_books);
 
     let ok_1 = tmp.path().join("Retained Book 1.epub");
@@ -839,7 +858,8 @@ async fn import_clear_completed_is_noop_while_active() {
         sink.clone(),
         opener.clone(),
     )
-    .await;
+    .await
+    .unwrap();
 
     runtime
         .import_enqueue(vec![EnqueueImportItem {
@@ -898,7 +918,8 @@ async fn cancel_all_remaining_and_dismiss_task_and_failed_across_all_states() {
         sink.clone(),
         opener.clone(),
     )
-    .await;
+    .await
+    .unwrap();
     runtime.set_import_concurrency(1).await.unwrap();
 
     // Calling cancel_all_remaining when already idle is a no-op.
@@ -981,7 +1002,8 @@ async fn cancel_all_remaining_and_dismiss_task_and_failed_across_all_states() {
         None,
         sink2.clone(),
     )
-    .await;
+    .await
+    .unwrap();
 
     let batch = rt2
         .import_enqueue_paths(vec![ok_file, bad_file_1, bad_file_2, bad_file_3])

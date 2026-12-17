@@ -12,6 +12,22 @@ pub const MAX_COLS_PER_MODEL: NonZeroUsize = match NonZeroUsize::new(12) {
     None => NonZeroUsize::MIN,
 };
 
+/// Fixed batch chunk size for relational SQLite read/write pagination across client and server.
+pub const RELATIONAL_BATCH_CHUNK_SIZE: NonZeroUsize = match NonZeroUsize::new(500) {
+    Some(n) => n,
+    None => NonZeroUsize::MIN,
+};
+
+/// SQLite default `SQLITE_MAX_VARIABLE_NUMBER` ceiling checked at compile time against batch chunks.
+pub const DB_MAX_BIND_PARAMS: NonZeroUsize = match NonZeroUsize::new(32_766) {
+    Some(n) => n,
+    None => NonZeroUsize::MIN,
+};
+
+const _: () = assert!(
+    RELATIONAL_BATCH_CHUNK_SIZE.get() * MAX_COLS_PER_MODEL.get() <= DB_MAX_BIND_PARAMS.get()
+);
+
 /// Expands the 10 library relational `toasty::Model` structs into `pub mod $mod_name`.
 ///
 /// Enforced schema invariants:

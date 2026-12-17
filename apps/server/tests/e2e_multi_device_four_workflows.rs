@@ -4,9 +4,9 @@ mod common;
 
 use std::{io::{Cursor, Write}, sync::Arc, time::Duration};
 use common::{
-    TestServerHandle, batch_id, book_id, cmd_id, default_raw_cfg, dev_model, device_id, gname,
-    group_id, hlc, query_id, record_id, seed_identity_user, session_id, test_server_config, title,
-    ts, uname, user_id,
+    TestServerHandle, batch_id, book_id, cmd_id, dev_model, device_id, gname, group_id, hlc,
+    query_id, record_id, seed_identity_user, session_id, test_server_config, title, ts, uname,
+    user_id,
 };
 use flate2::{Compression, write::DeflateEncoder};
 use futures_util::{SinkExt, StreamExt};
@@ -231,7 +231,7 @@ async fn assert_head_triple_ok(http: &reqwest::Client, blob_url: &str, jwt: &str
 #[tokio::test]
 async fn e2e_server_multi_device_all_four_workflows_and_restart_durability() {
     let tmp = TempDir::new().unwrap();
-    let cfg = test_server_config(tmp.path().to_path_buf(), default_raw_cfg());
+    let cfg = Arc::new(test_server_config(tmp.path().to_path_buf()));
     let uid = user_id(1);
     seed_identity_user(&cfg, uid, "e2e_user", "ShiroE2E!Pass").await;
 

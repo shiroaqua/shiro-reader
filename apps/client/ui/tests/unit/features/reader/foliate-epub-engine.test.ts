@@ -1322,7 +1322,7 @@ describe("foliate-epub-engine helpers & lifecycle", () => {
       createView: () => view as never,
     })
 
-    const baseProfile = getDefaultReaderProfile(false)
+    const baseProfile = getDefaultReaderProfile()
     const defaultStyle = compileReaderStyle(
       baseProfile,
       [],

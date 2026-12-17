@@ -215,10 +215,7 @@ pub fn import_custom_font_bytes(
 ) -> Result<CustomFontMetaDto, ErrorCode> {
     let meta = write_custom_font_blob(store.fonts_dir(), file_name, bytes)?;
 
-    store.upsert_custom_font(meta.clone()).map_err(|err| {
-        warn!(error = %err, "failed to record custom font metadata");
-        ErrorCode::ConfigSaveFailed
-    })?;
+    store.upsert_custom_font(meta.clone())?;
 
     Ok(meta)
 }
@@ -273,10 +270,7 @@ async fn import_custom_font_from_reader_with_limit<R: AsyncRead + Unpin>(
     .await
     .map_err(|_| ErrorCode::ConfigSaveFailed)??;
 
-    store.upsert_custom_font(meta.clone()).map_err(|err| {
-        warn!(error = %err, "failed to record custom font metadata");
-        ErrorCode::ConfigSaveFailed
-    })?;
+    store.upsert_custom_font(meta.clone())?;
 
     Ok(meta)
 }
@@ -330,7 +324,7 @@ mod tests {
     #[test]
     fn imports_valid_ttf_and_otf_deduplicates_and_rejects_collections_or_woff2() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ReaderConfigStore::load_or_default(dir.path(), false);
+        let store = ReaderConfigStore::load_or_init(dir.path()).unwrap();
 
         let ttf_bytes = minimal_sfnt(TTF_MAGIC, "Shiro Serif Test");
         let meta = import_custom_font_bytes(&store, "ignored-name.ttf", &ttf_bytes).unwrap();
@@ -374,7 +368,7 @@ mod tests {
     #[tokio::test]
     async fn streaming_import_rejects_oversized_and_delete_resets_references() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ReaderConfigStore::load_or_default(dir.path(), false);
+        let store = ReaderConfigStore::load_or_init(dir.path()).unwrap();
 
         // Reject by expected_size before reading.
         let err_expected = import_custom_font_from_reader(

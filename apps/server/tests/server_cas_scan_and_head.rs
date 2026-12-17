@@ -9,8 +9,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use common::{
-    TestServerHandle, default_raw_cfg, device_id, session_id, sign_user_jwt, test_server_config,
-    ts, user_id,
+    TestServerHandle, device_id, session_id, sign_user_jwt, test_server_config, ts, user_id,
 };
 use book_container::{
     BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, compute_header_bound_hash,
@@ -209,7 +208,7 @@ fn server_cas_startup_scan_rebuilds_registry_ignoring_staging_garbage_and_corrup
 #[tokio::test]
 async fn http_cas_head_get_range_and_derived_cover_routes_enforce_contracts() {
     let tmp = TempDir::new().unwrap();
-    let cfg = test_server_config(tmp.path().to_path_buf(), default_raw_cfg());
+    let cfg = std::sync::Arc::new(test_server_config(tmp.path().to_path_buf()));
     let srv = TestServerHandle::spawn(std::sync::Arc::clone(&cfg)).await;
 
     let epub_payload = b"PK\x03\x04shiro-head-dedup-payload-bytes-0123456789";

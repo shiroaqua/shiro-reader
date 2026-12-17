@@ -40,7 +40,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::{
     bindings::ShiroErrorEvent,
-    config::{ClientLogLevel, ConfigStore, PlatformCapabilities},
+    config::{ClientConfig, ClientLogLevel, ConfigStore, PlatformCapabilities},
     dto::{BootstrapStateDto, ImportPanelSnapshotDto, StartupPhase},
     error_sink::ErrorSink,
     import_manager::{ImportSourceLocator, ImportSourceOpener, OpenImportSourceFuture},
@@ -141,57 +141,19 @@ pub(crate) fn sync_window_title(app: &AppHandle, locale: AppLocale) {
     let _ = (app, locale);
 }
 
-const ENV_LOG_TO_FILE: &str = "SHIRO_LOG_TO_FILE";
-
-struct ClientLogGuard(std::sync::Mutex<Option<WorkerGuard>>);
-
-impl ClientLogGuard {
-    fn new(guard: Option<WorkerGuard>) -> Self {
-        Self(std::sync::Mutex::new(guard))
-    }
-}
-
-impl Drop for ClientLogGuard {
-    fn drop(&mut self) {
-        let _ = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
-    }
-}
-
-fn parse_env_bool_flag(raw: &str) -> Option<bool> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Some(true),
-        "0" | "false" | "no" | "off" => Some(false),
-        _ => None,
-    }
-}
-
 fn resolve_client_log_to_file(
     capabilities: &PlatformCapabilities,
     configured_log_to_file: bool,
-    env_log_to_file: Option<&str>,
 ) -> bool {
-    if !capabilities.can_configure_log_level {
-        return false;
-    }
-    if let Some(flag) = env_log_to_file.and_then(parse_env_bool_flag) {
-        return flag;
-    }
-    configured_log_to_file
+    capabilities.can_configure_log_level && configured_log_to_file
 }
 
 fn build_client_env_filter(
     capabilities: &PlatformCapabilities,
     configured_level: Option<ClientLogLevel>,
-    rust_log: Option<&str>,
 ) -> tracing_subscriber::EnvFilter {
     if !capabilities.can_configure_log_level {
         return tracing_subscriber::EnvFilter::new(ClientLogLevel::compile_default().as_str());
-    }
-
-    if let Some(raw) = rust_log.map(str::trim).filter(|raw| !raw.is_empty())
-        && let Ok(filter) = tracing_subscriber::EnvFilter::try_new(raw)
-    {
-        return filter;
     }
 
     let level = configured_level.unwrap_or_else(ClientLogLevel::compile_default);
@@ -240,35 +202,27 @@ fn build_client_subscriber(
     (subscriber, guard, warning)
 }
 
+struct ClientLogGuard(std::sync::Mutex<Option<WorkerGuard>>);
+
+impl ClientLogGuard {
+    fn new(guard: Option<WorkerGuard>) -> Self {
+        Self(std::sync::Mutex::new(guard))
+    }
+}
+
+impl Drop for ClientLogGuard {
+    fn drop(&mut self) {
+        let _ = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
 fn init_client_logging(
-    config_dir: &Path,
+    config: &ClientConfig,
     logs_dir: &Path,
     capabilities: &PlatformCapabilities,
 ) -> Option<WorkerGuard> {
-    let (configured_level, configured_log_to_file, rust_log, env_log_to_file) =
-        if capabilities.can_configure_log_level {
-            let loaded_cfg = ConfigStore::new(config_dir).load().ok().flatten();
-            let configured_level = loaded_cfg.as_ref().and_then(|cfg| cfg.log_level);
-            let configured_log_to_file =
-                loaded_cfg.as_ref().is_some_and(|cfg| cfg.log_to_file);
-            let rust_log = std::env::var(tracing_subscriber::EnvFilter::DEFAULT_ENV).ok();
-            let env_log_to_file = std::env::var(ENV_LOG_TO_FILE).ok();
-            (
-                configured_level,
-                configured_log_to_file,
-                rust_log,
-                env_log_to_file,
-            )
-        } else {
-            (None, false, None, None)
-        };
-
-    let filter = build_client_env_filter(capabilities, configured_level, rust_log.as_deref());
-    let log_to_file = resolve_client_log_to_file(
-        capabilities,
-        configured_log_to_file,
-        env_log_to_file.as_deref(),
-    );
+    let filter = build_client_env_filter(capabilities, config.log_level);
+    let log_to_file = resolve_client_log_to_file(capabilities, config.log_to_file);
     let (subscriber, guard, warning) =
         build_client_subscriber(filter, log_to_file.then_some(logs_dir));
     let _ = subscriber.try_init();
@@ -342,12 +296,15 @@ pub fn run() {
                 .unwrap_or_else(|_| PathBuf::from("logs"));
 
             let capabilities = PlatformCapabilities::current_host(default_library_root);
-            let log_guard = init_client_logging(&config_dir, &log_dir, &capabilities);
+            let detected_locale = detect_system_locale();
+            let config = ConfigStore::new(&config_dir)
+                .load_or_create(detected_locale)
+                .map_err(|err| format!("{err:#}"))?;
+            let log_guard = init_client_logging(&config, &log_dir, &capabilities);
             app.manage(ClientLogGuard::new(log_guard));
 
             let resource_dir = handle.path().resource_dir().ok();
             let pdfium = PdfiumHandle::spawn_bundled(resource_dir.as_deref());
-            let detected_locale = detect_system_locale();
             let sink = Arc::new(TauriErrorSink {
                 app: handle.clone(),
             });
@@ -356,15 +313,16 @@ pub fn run() {
             });
 
             let runtime = tauri::async_runtime::block_on(
-                ClientRuntime::initialize_with_source_opener(
+                ClientRuntime::initialize_with_config(
                     config_dir,
+                    config,
                     capabilities,
-                    detected_locale,
                     pdfium,
                     sink,
                     source_opener,
                 ),
-            );
+            )
+            .map_err(|err| format!("{err:#}"))?;
 
             let initial_locale = runtime.bootstrap_state().locale;
             sync_window_title(handle, initial_locale);
@@ -441,7 +399,11 @@ pub fn run() {
     {
         Ok(app) => app,
         Err(err) => {
+            eprintln!("shiro-client exited with error: {err}");
             tracing::error!(error = %err, "failed to build ShiroReader client");
+            #[cfg(not(target_os = "android"))]
+            std::process::exit(1);
+            #[cfg(target_os = "android")]
             return;
         }
     };
@@ -511,17 +473,18 @@ mod tests {
     async fn cover_protocol_handles_bad_paths_and_uninitialized_runtime_without_panicking() {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config");
-        fs::create_dir_all(&config_dir).unwrap();
-        fs::write(config_dir.join("settings.json"), b"{corrupted-json").unwrap();
+        let lib_dir = tmp.path().join("library");
+        fs::write(&lib_dir, b"not-a-directory").unwrap();
 
         let runtime = ClientRuntime::initialize(
             &config_dir,
-            PlatformCapabilities::current_host(tmp.path().join("library")),
+            PlatformCapabilities::current_host(lib_dir),
             AppLocale::En,
             None,
             Arc::new(NoopErrorSink),
         )
-        .await;
+        .await
+        .unwrap();
         assert_eq!(
             runtime.bootstrap_state().phase,
             StartupPhase::StartupFailed
@@ -546,7 +509,8 @@ mod tests {
             None,
             Arc::new(NoopErrorSink),
         )
-        .await;
+        .await
+        .unwrap();
 
         let epub_bytes = smoke_cover_epub();
 
@@ -596,44 +560,19 @@ mod tests {
         };
 
         assert_eq!(
-            build_client_env_filter(&desktop_caps, None, None).to_string(),
+            build_client_env_filter(&desktop_caps, None).to_string(),
             ClientLogLevel::compile_default().as_str()
         );
         assert_eq!(
-            build_client_env_filter(&desktop_caps, Some(ClientLogLevel::Warn), None).to_string(),
+            build_client_env_filter(&desktop_caps, Some(ClientLogLevel::Warn)).to_string(),
             "warn"
         );
         assert_eq!(
-            build_client_env_filter(
-                &desktop_caps,
-                Some(ClientLogLevel::Warn),
-                Some("shiro_reader_client_lib=trace"),
-            )
-            .to_string(),
-            "shiro_reader_client_lib=trace"
-        );
-        assert_eq!(
-            build_client_env_filter(&desktop_caps, Some(ClientLogLevel::Error), Some("   "))
-                .to_string(),
+            build_client_env_filter(&desktop_caps, Some(ClientLogLevel::Error)).to_string(),
             "error"
         );
         assert_eq!(
-            build_client_env_filter(
-                &desktop_caps,
-                Some(ClientLogLevel::Error),
-                Some("invalid[directive"),
-            )
-            .to_string(),
-            "error"
-        );
-
-        assert_eq!(
-            build_client_env_filter(
-                &mobile_caps,
-                Some(ClientLogLevel::Trace),
-                Some("error"),
-            )
-            .to_string(),
+            build_client_env_filter(&mobile_caps, Some(ClientLogLevel::Trace)).to_string(),
             ClientLogLevel::compile_default().as_str()
         );
     }
@@ -661,15 +600,9 @@ mod tests {
             can_enumerate_system_fonts: false,
         };
 
-        assert!(!resolve_client_log_to_file(&desktop_caps, false, None));
-        assert!(resolve_client_log_to_file(&desktop_caps, true, None));
-        assert!(resolve_client_log_to_file(&desktop_caps, false, Some("true")));
-        assert!(resolve_client_log_to_file(&desktop_caps, false, Some("1")));
-        assert!(!resolve_client_log_to_file(&desktop_caps, true, Some("false")));
-        assert!(!resolve_client_log_to_file(&desktop_caps, true, Some("0")));
-        assert!(resolve_client_log_to_file(&desktop_caps, true, Some("   ")));
-        assert!(resolve_client_log_to_file(&desktop_caps, true, Some("maybe")));
-        assert!(!resolve_client_log_to_file(&mobile_caps, true, Some("true")));
+        assert!(!resolve_client_log_to_file(&desktop_caps, false));
+        assert!(resolve_client_log_to_file(&desktop_caps, true));
+        assert!(!resolve_client_log_to_file(&mobile_caps, true));
     }
 
     #[test]
@@ -712,7 +645,8 @@ mod tests {
             None,
             Arc::new(NoopErrorSink),
         )
-        .await;
+        .await
+        .unwrap();
 
         let ttf_bytes = minimal_sfnt(TTF_MAGIC, "Shiro Protocol Font");
         let snapshot = runtime

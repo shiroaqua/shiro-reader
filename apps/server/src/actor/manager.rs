@@ -2,7 +2,7 @@
 //!
 //! [`ActorManagerActor`] exclusively owns the active `HashMap<UserId, ManagedUserEntry>` table,
 //! lazily wakes per-user [`crate::actor::UserLibraryActor`] instances, enforces idle hibernation
-//! against `ValidatedRuntimeConfig::actor_idle_hibernation_timeout()`
+//! against [`ServerRuntimeConfig::actor_idle_hibernation_timeout`]
 //! (`ACTOR_IDLE_HIBERNATION_TIMEOUT`), and drains all user actors on shutdown. External Axum
 //! routes coordinate exclusively through the bounded [`ActorManagerHandle`] mailbox.
 
@@ -142,7 +142,7 @@ impl ActorManagerActor {
 
     async fn sweep_idle_users(&mut self) {
         let now = Instant::now();
-        let timeout = self.config.runtime.actor_idle_hibernation_timeout().get();
+        let timeout = self.config.actor_idle_hibernation_timeout.get();
         let idle_ids: Vec<UserId> = self
             .active_users
             .iter()

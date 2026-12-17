@@ -10,9 +10,8 @@ use std::{
 use domain::{BookId, CommandId, ContentHash, DeviceId, DeviceModel, NonEmptySet, Timestamp, UserId};
 use protocol::{
     BookLatestPosition, ClientPlatform, ClientWsFrame, LibraryCommand, LocalTelemetryHeader,
-    QueryId, RawRuntimeConfig, ServerWsFrame, TelemetryPayload, ValidatedRuntimeConfig,
+    QueryId, ServerWsFrame, TelemetryPayload,
 };
-use sqlite_models::MAX_COLS_PER_MODEL;
 use sync_kernel::CasLookup;
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -21,7 +20,7 @@ use tokio::{
 };
 
 use crate::{
-    ClientEngineError,
+    ClientEngineError, ClientRuntimeConfig,
     cas::LocalCasStore,
     dag::{LocalWriteClockInput, LocalWriteOutcome, submit_local_command, submit_single_tx_fanout},
     db::query_pending_historical_cas,
@@ -56,27 +55,13 @@ const IDLE_CAS_BACKFILL_BACKOFF_MAX: Duration = Duration::from_secs(30);
 const RECONNECT_BACKOFF_BASE_SECS: u64 = 1;
 const RECONNECT_BACKOFF_MAX_SECS: u64 = 30;
 
-/// Tier P-1 boundary validator for `L6: apps/client/src-tauri` (which cannot depend on `L4: sqlite-models`).
-/// Binds `sqlite_models::MAX_COLS_PER_MODEL` internally without exporting `MAX_COLS_PER_MODEL` across `L5 -> L6`.
-pub fn validate_client_runtime_config(
-    raw: RawRuntimeConfig,
-) -> Result<ValidatedRuntimeConfig, ClientEngineError> {
-    ValidatedRuntimeConfig::try_from_raw(raw, MAX_COLS_PER_MODEL).map_err(ClientEngineError::from)
-}
-
-/// Constructs the recommended `Tier P-1` `ValidatedRuntimeConfig` bound to `sqlite_models::MAX_COLS_PER_MODEL`.
-pub fn default_client_runtime_config() -> Result<ValidatedRuntimeConfig, ClientEngineError> {
-    ValidatedRuntimeConfig::recommended_defaults(MAX_COLS_PER_MODEL)
-        .map_err(ClientEngineError::from)
-}
-
 /// Immutable bootstrap parameters for [`SyncEngineActor`].
 #[derive(Debug, Clone)]
 pub struct SyncEngineBootstrap {
     pub device_id: DeviceId,
     pub device_model: DeviceModel,
     pub platform: ClientPlatform,
-    pub runtime_cfg: ValidatedRuntimeConfig,
+    pub runtime_cfg: ClientRuntimeConfig,
     pub mailbox_capacity: NonZeroUsize,
 }
 
@@ -720,7 +705,7 @@ impl SyncEngineActor {
         reply: oneshot::Sender<Result<(), ClientEngineError>>,
     ) {
         let debounce_ms =
-            duration_ms_i64(self.bootstrap.runtime_cfg.progress_sample_debounce().min().get());
+            duration_ms_i64(self.bootstrap.runtime_cfg.progress_sample_debounce.min().get());
         let is_progress = matches!(&payload, TelemetryPayload::ProgressSample { .. });
         let debounced =
             matches!(&payload, TelemetryPayload::ProgressSample { is_closing_flush: false, .. })
@@ -759,7 +744,7 @@ impl SyncEngineActor {
             Ok(local_position) => {
                 let query_id = QueryId::from_uuid(uuid::Uuid::new_v4());
                 let deadline = Instant::now()
-                    + self.bootstrap.runtime_cfg.cross_device_progress_query_timeout().get();
+                    + self.bootstrap.runtime_cfg.cross_device_progress_query_timeout.get();
                 if let Err(err) = send_ws_frame_queued(
                     &ws_tx,
                     ClientWsFrame::QueryBookProgressList { query_id, book_id },
@@ -802,7 +787,7 @@ impl SyncEngineActor {
         let (Some(cc), Some(tok)) = (self.content_client.clone(), self.access_token.clone()) else {
             return;
         };
-        let max_ever_sent = self.bootstrap.runtime_cfg.max_unacked_ever_sent().get();
+        let max_ever_sent = self.bootstrap.runtime_cfg.max_unacked_ever_sent.get();
         let (after_cursor, ever_sent_cmd_ids) =
             match load_subscribe_cursor_and_ever_sent(&mut self.workspace, bound_server_id, max_ever_sent).await {
                 Ok(pair) => pair,
@@ -875,7 +860,7 @@ impl SyncEngineActor {
         let session_gen = rt.session_gen;
         let (ws_tx, reader_task, writer_task) =
             spawn_ws_io_tasks(prepared.ws, session_gen, rt.ws_in_tx.clone());
-        let idle_iv = self.bootstrap.runtime_cfg.idle_keepalive_interval().min().get();
+        let idle_iv = self.bootstrap.runtime_cfg.idle_keepalive_interval.min().get();
         self.phase = Some(WsSyncPhase::FullDuplexSync {
             keepalive: KeepaliveMode::IdleUi { next_ping_deadline: Instant::now() + idle_iv },
         });
@@ -1210,7 +1195,7 @@ fn sync_keepalive(
     phase: &mut Option<WsSyncPhase>,
     status_tx: &watch::Sender<SyncConnectionSnapshot>,
     open_books: &BTreeSet<BookId>,
-    cfg: &ValidatedRuntimeConfig,
+    cfg: &ClientRuntimeConfig,
 ) {
     let Some(WsSyncPhase::FullDuplexSync { keepalive }) = phase.as_mut() else {
         return;
@@ -1231,7 +1216,7 @@ fn sync_keepalive(
             let next_pulse_deadline = match keepalive {
                 KeepaliveMode::ActiveReading { next_pulse_deadline, .. } => *next_pulse_deadline,
                 KeepaliveMode::IdleUi { .. } => {
-                    Instant::now() + cfg.active_reading_pulse_interval().min().get()
+                    Instant::now() + cfg.active_reading_pulse_interval.min().get()
                 }
             };
             *keepalive = KeepaliveMode::ActiveReading { open_books: books, next_pulse_deadline };
@@ -1240,7 +1225,7 @@ fn sync_keepalive(
         None => {
             if matches!(keepalive, KeepaliveMode::ActiveReading { .. }) {
                 *keepalive = KeepaliveMode::IdleUi {
-                    next_ping_deadline: Instant::now() + cfg.idle_keepalive_interval().min().get(),
+                    next_ping_deadline: Instant::now() + cfg.idle_keepalive_interval.min().get(),
                 };
             }
             false

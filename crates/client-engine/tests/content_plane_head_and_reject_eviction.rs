@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 use common::{
-    add_book_cmd, book_id, bookmark_id, cmd_id, default_cfg, driver_cfg, epub_bm_loc, gname,
+    add_book_cmd, book_id, bookmark_id, cmd_id, driver_cfg, epub_bm_loc, gname,
     group_id, hlc, make_outbox_meta, title, ts,
 };
 use book_container::BOOK_CONTAINER_HEADER_LEN;
@@ -268,7 +268,6 @@ async fn put_accepted_201_200_and_reject_403_422_verify_auth_full_container_body
     assert!(plan.refreshed_ready_ids.contains(&cmd_id(4)));
 
     let mut ws = WorkspaceHandle::open_local(&tmp.path().join("workspaces"), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let inbox = vec![
@@ -277,7 +276,7 @@ async fn put_accepted_201_200_and_reject_403_422_verify_auth_full_container_body
             PersistedConflictInboxEntry { command_id: e3.command_id, error_code: ErrorCode::CasCorruptBook, envelope: e3.envelope, detected_at: ts(2001) },
         ];
         tx.work_write().upsert_conflict_inbox_entries(&inbox).await.unwrap();
-        tx.work_write().delete_outbox_rows_chunked(&plan.evicted_cmd_ids, &cfg).await.unwrap();
+        tx.work_write().delete_outbox_rows_chunked(&plan.evicted_cmd_ids).await.unwrap();
         tx.commit().await.unwrap();
     }
     let inbox_view = query_conflict_inbox(ws.read_pool()).await.unwrap();

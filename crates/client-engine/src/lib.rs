@@ -10,6 +10,7 @@ pub use sqlite_models::{
 pub use telemetry::{ClientLsmStore, TelemetryStoreError};
 
 pub mod cas;
+pub mod config;
 pub mod dag;
 pub mod db;
 pub mod error;
@@ -20,6 +21,7 @@ pub mod sync;
 pub mod workspace;
 
 pub use cas::{ExtractedEpubImportInfo, LocalCasRegistry, LocalCasStore};
+pub use config::ClientRuntimeConfig;
 pub use dag::{
     CausalEvictionPlan, DepExtractionContext, DependencyExtractionResult, FlatCausalDag,
     OutboxEdge, OutboxEntryMeta, ReadyPushCandidates,
@@ -47,8 +49,7 @@ pub use scheduler::{
 pub use sync::{
     CasHeadProbeOutcome, CasUploadOutcome, CatchUpPath, ContentPlaneClient, ContentPlaneLimits,
     KeepaliveMode, LiveBookAssetRequirement, SyncConnectionSnapshot, SyncEngineActor,
-    SyncEngineBootstrap, SyncEngineHandle, WsSyncPhase, default_client_runtime_config,
-    validate_client_runtime_config,
+    SyncEngineBootstrap, SyncEngineHandle, WsSyncPhase,
 };
 pub use workspace::{
     WorkspaceClonePlan, WorkspaceHandle, WorkspaceState, flush_book_close_or_eviction_tail,

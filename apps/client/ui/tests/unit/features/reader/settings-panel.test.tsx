@@ -416,7 +416,7 @@ describe("ReaderSettingsPanel", () => {
     )
     await waitFor(() => {
       expect(updateGlobalSpy).toHaveBeenLastCalledWith(
-        getDefaultReaderProfile(false)
+        getDefaultReaderProfile()
       )
     })
 
@@ -455,7 +455,7 @@ describe("ReaderSettingsPanel", () => {
       screen.queryByTestId("override-dot-typography-overridePublisherStyles")
     ).not.toBeInTheDocument()
 
-    // Mobile panel resets using mobile platform defaults via the "..." overflow menu
+    // Mobile panel resets using unified defaults via the "..." overflow menu
     rerender(
       <ReaderSettingsPanel
         bookHash="book-hash-iso"
@@ -471,7 +471,7 @@ describe("ReaderSettingsPanel", () => {
     )
     await waitFor(() => {
       expect(updateGlobalSpy).toHaveBeenLastCalledWith(
-        getDefaultReaderProfile(true)
+        getDefaultReaderProfile()
       )
     })
   })
@@ -623,7 +623,7 @@ describe("ReaderSettingsPanel", () => {
     })
     await user.click(resetItem)
 
-    expect(updateGlobalSpy).toHaveBeenCalledWith(getDefaultReaderProfile(true))
+    expect(updateGlobalSpy).toHaveBeenCalledWith(getDefaultReaderProfile())
     expect(onOpenChange).not.toHaveBeenCalledWith(false, expect.anything())
     expect(screen.getByRole("dialog")).toBeInTheDocument()
 

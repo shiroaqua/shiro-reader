@@ -12,7 +12,7 @@ import { getDefaultReaderProfile } from "@shiro/ui-shared/features/reader/settin
 
 describe("two-tier reader settings cascade", () => {
   it("inherits un-overridden global updates while isolating single-book field overrides", () => {
-    const baseGlobal = getDefaultReaderProfile(false)
+    const baseGlobal = getDefaultReaderProfile()
 
     // Override fontSizePx and surface for book A
     let patch = mergeBookPatchField(undefined, "typography", "fontSizePx", 24)

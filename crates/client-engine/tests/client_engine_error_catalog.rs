@@ -100,7 +100,7 @@ fn client_engine_error_exact_and_passthrough_error_codes() {
         protocol_expected
     );
 
-    let config_inner = ConfigError::ZeroBatchChunkSize;
+    let config_inner = ConfigError::ZeroMaxUnacked;
     let config_expected = config_inner.error_code();
     assert_ne!(config_expected, ErrorCode::Unknown);
     assert_eq!(

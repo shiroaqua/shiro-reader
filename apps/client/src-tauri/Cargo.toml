@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 blake3.workspace = true
 bytes.workspace = true
 flate2.workspace = true
@@ -37,6 +38,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "sync", "time"] }
 tokio-util.workspace = true
+toml_edit.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

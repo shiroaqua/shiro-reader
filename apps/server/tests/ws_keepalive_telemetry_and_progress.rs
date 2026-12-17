@@ -3,13 +3,13 @@
 mod common;
 
 use std::{
+    num::NonZeroUsize,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use common::{
-    TestServerHandle, batch_id, book_id, cmd_id, default_raw_cfg, dev_model, device_id, gname,
-    group_id, hlc, query_id, record_id, server_id, session_id, sign_user_jwt, test_server_config,
-    ts, user_id,
+    TestServerHandle, batch_id, book_id, cmd_id, dev_model, device_id, gname, group_id, hlc,
+    query_id, record_id, server_id, session_id, sign_user_jwt, test_server_config, ts, user_id,
 };
 use futures_util::{SinkExt, StreamExt};
 use crypto::{AccessTokenClaims, sign_access_jwt};
@@ -17,9 +17,10 @@ use domain::{BookProgression, ChainHash, NavigationLocator, PdfDestination};
 use error_catalog::ErrorCode;
 use protocol::{
     BookLatestPosition, ClientPlatform, ClientWsFrame, CommandEnvelope, InteractionEventKind,
-    LibraryCommand, LocalSeq, LocationFixTrigger, MonotonicMillis, PageTurnDirection,
-    PushCommandAck, ReaderRenderMode, ServerSeq, ServerWsFrame, TelemetryCommonHeader,
-    TelemetryPayload, TelemetryRecord, TelemetryStreamKind, TimelineCursor, TzOffsetMinutes,
+    LibraryCommand, LocalSeq, LocationFixTrigger, MonotonicMillis, NonZeroDuration,
+    PageTurnDirection, PushCommandAck, ReaderRenderMode, ServerSeq, ServerWsFrame,
+    TelemetryCommonHeader, TelemetryPayload, TelemetryRecord, TelemetryStreamKind, TimelineCursor,
+    TzOffsetMinutes,
 };
 use tempfile::TempDir;
 use tokio::time::timeout;
@@ -79,13 +80,9 @@ fn wall_now_ms() -> i64 {
 #[tokio::test]
 async fn ws_inbound_idle_timeout_disconnects_silent_while_ping_and_reading_pulse_keep_alive() {
     let tmp = TempDir::new().unwrap();
-    let mut raw = default_raw_cfg();
-    raw.ws_inbound_idle_timeout_ms = 350;
-    raw.idle_keepalive_min_ms = 100;
-    raw.idle_keepalive_max_ms = 150;
-    raw.active_reading_pulse_min_ms = 50;
-    raw.active_reading_pulse_max_ms = 80;
-    let cfg = test_server_config(tmp.path().to_path_buf(), raw);
+    let mut cfg = test_server_config(tmp.path().to_path_buf());
+    cfg.ws_inbound_idle_timeout = NonZeroDuration::try_new(Duration::from_millis(350)).unwrap();
+    let cfg = Arc::new(cfg);
     let srv = TestServerHandle::spawn(Arc::clone(&cfg)).await;
 
     // Socket 1: Silent beyond WS_INBOUND_IDLE_TIMEOUT (350ms) -> server MUST drop connection!
@@ -141,7 +138,7 @@ async fn ws_inbound_idle_timeout_disconnects_silent_while_ping_and_reading_pulse
 #[tokio::test]
 async fn ws_desktop_2stream_android_4stream_standalone_telemetry_batch_and_query_book_progress() {
     let tmp = TempDir::new().unwrap();
-    let cfg = test_server_config(tmp.path().to_path_buf(), default_raw_cfg());
+    let cfg = Arc::new(test_server_config(tmp.path().to_path_buf()));
     let srv = TestServerHandle::spawn(Arc::clone(&cfg)).await;
     let uid = user_id(10);
     let bid = book_id(1);
@@ -292,7 +289,7 @@ async fn ws_desktop_2stream_android_4stream_standalone_telemetry_batch_and_query
 #[tokio::test]
 async fn ws_enforces_jwt_auth_guards_and_four_phase_state_machine_rejections() {
     let tmp = TempDir::new().unwrap();
-    let cfg = test_server_config(tmp.path().to_path_buf(), default_raw_cfg());
+    let cfg = Arc::new(test_server_config(tmp.path().to_path_buf()));
     let srv = TestServerHandle::spawn(Arc::clone(&cfg)).await;
     let uid = user_id(20);
     let now_ms = wall_now_ms();
@@ -463,9 +460,9 @@ async fn ws_enforces_jwt_auth_guards_and_four_phase_state_machine_rejections() {
 #[tokio::test]
 async fn ws_subscribe_enforces_rule_d8_budget_disconnect_and_gate3_timeline_diverged_no_checkpoint() {
     let tmp = TempDir::new().unwrap();
-    let mut raw = default_raw_cfg();
-    raw.max_unacked_ever_sent = 4;
-    let cfg = test_server_config(tmp.path().to_path_buf(), raw);
+    let mut cfg = test_server_config(tmp.path().to_path_buf());
+    cfg.max_unacked_ever_sent = NonZeroUsize::new(4).unwrap();
+    let cfg = Arc::new(cfg);
     let srv = TestServerHandle::spawn(Arc::clone(&cfg)).await;
     let uid = user_id(30);
     let now_ms = wall_now_ms();

@@ -11,8 +11,7 @@ use std::{
 };
 use axum::http::StatusCode;
 use common::{
-    TestServerHandle, default_raw_cfg, device_id, session_id, sign_user_jwt, test_server_config,
-    ts, user_id,
+    TestServerHandle, device_id, session_id, sign_user_jwt, test_server_config, ts, user_id,
 };
 use flate2::{Compression, write::{DeflateEncoder, ZlibEncoder}};
 use book_container::{
@@ -337,7 +336,7 @@ async fn epub_pool_enforces_eager_multi_entry_crc_missing_items_cumulative_bomb_
 #[tokio::test]
 async fn http_put_cas_blob_enforces_epub_pdf_tracks_covers_and_zero_staging_residue() {
     let tmp = TempDir::new().unwrap();
-    let mut cfg = (*test_server_config(tmp.path().to_path_buf(), default_raw_cfg())).clone();
+    let mut cfg = test_server_config(tmp.path().to_path_buf());
     cfg.epub_limits = EpubIngestionLimits {
         max_entry_bytes: NonZeroUsize::new(32 * 1024).unwrap(),
         max_total_bytes: NonZeroUsize::new(64 * 1024).unwrap(),

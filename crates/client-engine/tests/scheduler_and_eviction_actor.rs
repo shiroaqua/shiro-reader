@@ -42,7 +42,7 @@ async fn scheduler_emits_atomic_first_frame_snapshot_then_coalesces_burst_diffs(
     let dir = tempdir().unwrap();
     let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
     // 200ms coalesce window so two independent commits inside the window MUST fold into one BatchDiff.
-    let cfg = custom_cfg(500, 200, 30_000, 512);
+    let cfg = custom_cfg(200, 30_000, 512);
     let cas = LocalCasRegistry::new();
     for s in 1u8..=3 {
         register_in_memory_cas(&cas, BookType::Epub, hash_b(s), 1024);
@@ -187,7 +187,7 @@ async fn book_eviction_flushes_tail_progress_bypassing_debounce_before_emitting_
     let dir = tempdir().unwrap();
     let mut ws = WorkspaceHandle::open_local(&dir.path().join("workspaces"), &driver_cfg()).await.unwrap();
     // PROGRESS_SAMPLE_DEBOUNCE = 1_500..2_000ms (custom_cfg default)
-    let cfg = custom_cfg(500, 15, 30_000, 512);
+    let cfg = custom_cfg(15, 30_000, 512);
     let cas_store = std::sync::Arc::new(LocalCasStore::open_or_create(dir.path()).unwrap());
     register_in_memory_cas(cas_store.registry(), BookType::Epub, hash_b(7), 1024);
     register_in_memory_cas(cas_store.registry(), BookType::Epub, hash_b(8), 1024);

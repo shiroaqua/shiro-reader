@@ -263,7 +263,7 @@ impl WorkspaceHandle {
 mod tests {
     use std::{num::NonZeroUsize, time::Duration};
     use domain::{ArchiveState, BookSnapshot, BookTitle, BookType, ContentHash, FileSize, PageCount, Timestamp};
-    use protocol::{NonZeroDuration, ValidatedRuntimeConfig};
+    use protocol::NonZeroDuration;
     use sync_kernel::{DomainSliceSnapshot, HlcDelta, SliceMutation, StateTransitionEffect, TombstoneDelta};
     use super::*;
 
@@ -284,7 +284,6 @@ mod tests {
             busy_timeout: NonZeroDuration::try_new(Duration::from_secs(2))?,
             read_pool_max_connections: NonZeroUsize::new(2).ok_or("pool size")?,
         };
-        let rcfg = ValidatedRuntimeConfig::recommended_defaults(NonZeroUsize::new(16).ok_or("cols")?)?;
         let (srv_a, srv_b) = (ServerId::from_uuid(uuid::Uuid::from_u128(1)), ServerId::from_uuid(uuid::Uuid::from_u128(2)));
         let user_1 = UserId::from_uuid(uuid::Uuid::from_u128(10));
 
@@ -296,7 +295,7 @@ mod tests {
         };
         let eff = StateTransitionEffect { slice_delta: Some(seed), hlc_delta: HlcDelta::default(), tombstone_delta: TombstoneDelta::default() };
         let mut tx = local.write_db_mut().begin_local_write_tx().await?;
-        tx.work_write().apply_work_slice_mutation_four_phase(&DomainSliceSnapshot::default(), &eff, &rcfg).await?;
+        tx.work_write().apply_work_slice_mutation_four_phase(&DomainSliceSnapshot::default(), &eff).await?;
         tx.commit().await?;
         assert_eq!(local.plan_full_library_clone_repush(srv_b, user_1).await?.book_count, 2);
 

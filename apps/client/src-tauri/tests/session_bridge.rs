@@ -5,10 +5,9 @@ mod support;
 use std::{fs, io::Cursor, num::NonZeroUsize, path::Path, sync::Arc, time::Duration};
 
 use client_engine::{
-    BookEvictionHandler, BookEvictionReceiver, LocalCasStore, RegionKind, SqliteDriverConfig,
-    WorkspaceHandle,
+    BookEvictionHandler, BookEvictionReceiver, ClientRuntimeConfig, LocalCasStore, RegionKind,
+    SqliteDriverConfig, WorkspaceHandle,
     dag::{LocalWriteClockInput, submit_local_command},
-    default_client_runtime_config,
 };
 use domain::{
     BookId, BookTitle, BookType, BookmarkId, CommandId, DeviceId, FileSize, PageCount, SpanId,
@@ -52,7 +51,7 @@ async fn seed_book_in_workspace(
     title: &str,
     bytes: Vec<u8>,
 ) -> BookId {
-    let cfg = default_client_runtime_config().expect("default runtime config");
+    let cfg = ClientRuntimeConfig::default();
     let size = FileSize::try_new(bytes.len() as u64).expect("non-empty book bytes");
     let mut cursor = Cursor::new(bytes);
     let token = cas
@@ -103,7 +102,7 @@ async fn open_local_workspace_pool(
         .await
         .expect("open local workspace");
     let cas = LocalCasStore::open_or_create(root).expect("open local cas");
-    let cfg = default_client_runtime_config().expect("default runtime config");
+    let cfg = ClientRuntimeConfig::default();
     let (dirty_tx, dirty_regions_rx) = mpsc::channel(64);
     let (eviction, eviction_rx) = BookEvictionHandler::bounded_channel(
         NonZeroUsize::new(64).expect("non-zero eviction capacity"),
@@ -128,7 +127,8 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
         None,
         sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
 
     let epub = runtime
         .import_stream(
@@ -528,7 +528,8 @@ async fn window_f5_reconnect_clears_previous_subscriptions_and_destroy_frees_sch
         None,
         Arc::new(RecordingSink::default()),
     )
-    .await;
+    .await
+    .unwrap();
 
     let mut rx1 = runtime
         .library_scheduler()
@@ -654,16 +655,18 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
 
     let config_dir = tmp.path().join("config");
     fs::create_dir_all(&config_dir).unwrap();
-    fs::write(
-        config_dir.join("settings.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "schemaVersion": 1,
-            "locale": "en",
-            "localLibraryRoot": broken_root,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let mut doc = toml_edit::DocumentMut::new();
+    doc.insert("schema_version", toml_edit::value(1));
+    let mut app_tbl = toml_edit::Table::new();
+    app_tbl.insert("locale", toml_edit::value("en"));
+    doc.insert("app", toml_edit::Item::Table(app_tbl));
+    let mut lib_tbl = toml_edit::Table::new();
+    lib_tbl.insert(
+        "local_root",
+        toml_edit::value(broken_root.to_string_lossy().into_owned()),
+    );
+    doc.insert("library", toml_edit::Item::Table(lib_tbl));
+    fs::write(config_dir.join("settings.toml"), doc.to_string()).unwrap();
 
     // 1. Start in StartupFailed, connect "main", and buffer Bookshelf + TagTree subscriptions.
     let runtime = ClientRuntime::initialize(
@@ -673,7 +676,8 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
         None,
         Arc::new(RecordingSink::default()),
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(runtime.bootstrap_state().phase, StartupPhase::StartupFailed);
 
     let mut rx = runtime
@@ -786,7 +790,8 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
         None,
         sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
 
     let mut main_rx = runtime
         .library_scheduler()

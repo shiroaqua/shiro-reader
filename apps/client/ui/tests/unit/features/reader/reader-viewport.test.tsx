@@ -38,7 +38,7 @@ const FORBIDDEN_DIFFICULTY_FIELD_REGEX =
   /difficulty|comprehension|proficiency|fluency|lexile/i
 
 function makeCompiledStyle(surface: ReaderSurfacePreset = "default") {
-  const base = getDefaultReaderProfile(false)
+  const base = getDefaultReaderProfile()
   return compileReaderStyle(
     { ...base, appearance: { surface } },
     [],
@@ -324,7 +324,7 @@ describe("input-commands and ReaderViewport states", () => {
       }
     )
 
-    const baseProfile = getDefaultReaderProfile(false)
+    const baseProfile = getDefaultReaderProfile()
     const compileWith = (flow: "paginated" | "scrolled", showPageNumber: boolean) =>
       compileReaderStyle(
         {

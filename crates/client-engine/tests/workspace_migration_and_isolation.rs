@@ -127,7 +127,7 @@ async fn local_workspace_upgrades_to_bound_preserving_library_and_unbound_offlin
                 removed_rich_groups: vec![],
             },
         };
-        tx.work_write().apply_work_slice_mutation_four_phase(&DomainSliceSnapshot::default(), &tomb_eff, &cfg).await.unwrap();
+        tx.work_write().apply_work_slice_mutation_four_phase(&DomainSliceSnapshot::default(), &tomb_eff).await.unwrap();
         tx.commit().await.unwrap();
     }
     let clone_plan = bound_ws

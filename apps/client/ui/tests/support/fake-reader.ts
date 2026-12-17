@@ -416,10 +416,8 @@ p { margin-bottom: 0.8em; }
   }
 }
 
-export function createDefaultMockReaderProfile(
-  isMobile = false
-): ReaderProfile {
-  return getDefaultReaderProfile(isMobile)
+export function createDefaultMockReaderProfile(): ReaderProfile {
+  return getDefaultReaderProfile()
 }
 
 function createReaderCommandError(code: number, key: string): CommandError {
@@ -756,7 +754,7 @@ export function createFakeReader(
   >()
   let accessClock = 1
 
-  let globalProfile = createDefaultMockReaderProfile(isMobile)
+  let globalProfile = createDefaultMockReaderProfile()
   const bookOverrides: Record<string, ReaderProfilePatch> = {}
   const customFonts: CustomFontMeta[] = []
   const customFontBuffers = new Map<string, ArrayBuffer>()

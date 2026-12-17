@@ -14,8 +14,7 @@ mod tests {
     use error_catalog::{CatalogMappedError, ErrorCode};
     use protocol::{
         CommandEnvelope, Hlc, LibraryCommand, NonZeroDuration, NonZeroServerSeq, PushBatchId,
-        PushCommandAck, RawRuntimeConfig, ServerSeq, ServerWsFrame, TimelineCursor,
-        ValidatedRuntimeConfig,
+        PushCommandAck, ServerSeq, ServerWsFrame, TimelineCursor,
     };
     use sqlite_models::{ConnectionDrainBarrier, SqliteDriverConfig};
     use telemetry::{ProjectedWatermark, ServerLsmStore};
@@ -31,31 +30,18 @@ mod tests {
 
     fn u(n: u128) -> Uuid { Uuid::from_u128(0x0194_0000_0000_7000_8000_0000_0000_0000u128 | n) }
 
-    fn raw_cfg(max_unacked: usize, lag_threshold: u64, drift_ms: u64) -> RawRuntimeConfig {
-        RawRuntimeConfig {
-            ui_diff_coalesce_window_ms: 80,
-            idle_keepalive_min_ms: 25_000, idle_keepalive_max_ms: 30_000,
-            active_reading_pulse_min_ms: 10_000, active_reading_pulse_max_ms: 15_000,
-            ws_inbound_idle_timeout_ms: 60_000, cross_device_progress_query_timeout_ms: 1_500,
-            progress_sample_debounce_min_ms: 1_500, progress_sample_debounce_max_ms: 2_000,
-            sensor_aggregation_window_min_ms: 3_000, sensor_aggregation_window_max_ms: 5_000,
-            relational_batch_chunk_size: 200, db_max_bind_params: 32_766,
-            max_unacked_ever_sent: max_unacked, checkpoint_lag_threshold: lag_threshold,
-            max_clock_drift_ms: drift_ms, actor_idle_hibernation_timeout_ms: 60_000,
-            sandbox_task_timeout_ms: 10_000, sandbox_rotation_quota: 50,
-        }
-    }
-
-    fn runtime_with_lag(lag_threshold: u64) -> ValidatedRuntimeConfig {
-        ServerRuntimeConfig::validate_runtime_raw(raw_cfg(500, lag_threshold, 300_000)).unwrap()
-    }
-
     fn make_cfg(root: PathBuf, max_unacked: usize, lag_threshold: u64, drift_ms: u64) -> Arc<ServerRuntimeConfig> {
         let key = [0x44u8; 32];
         Arc::new(ServerRuntimeConfig {
-            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-            data_root: root,
-            runtime: ServerRuntimeConfig::validate_runtime_raw(raw_cfg(max_unacked, lag_threshold, drift_ms)).unwrap(),
+            bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            root_dir: root,
+            ws_inbound_idle_timeout: NonZeroDuration::try_new(Duration::from_millis(60_000)).unwrap(),
+            max_unacked_ever_sent: NonZeroUsize::new(max_unacked).unwrap(),
+            checkpoint_lag_threshold: lag_threshold,
+            max_clock_drift: NonZeroDuration::try_new(Duration::from_millis(drift_ms)).unwrap(),
+            actor_idle_hibernation_timeout: NonZeroDuration::try_new(Duration::from_millis(60_000)).unwrap(),
+            sandbox_task_timeout: NonZeroDuration::try_new(Duration::from_millis(10_000)).unwrap(),
+            sandbox_rotation_quota: NonZeroUsize::new(50).unwrap(),
             sqlite_driver: SqliteDriverConfig {
                 busy_timeout: NonZeroDuration::try_new(Duration::from_millis(2_000)).unwrap(),
                 read_pool_max_connections: NonZeroUsize::new(4).unwrap(),
@@ -294,19 +280,19 @@ mod tests {
         let now = Timestamp::from_millis(1_700_000_050_000);
         let err_ahead = plan_catchup_after_gate2(
             TimelineCursor::At { server_seq: NonZeroServerSeq::try_new(99).unwrap(), event_id: id1, chain_hash: hash1 },
-            &[], anchor, &lsm_snap, &cas, &cfg.runtime, now,
+            &[], anchor, &lsm_snap, &cas, cfg.checkpoint_lag_threshold, now,
         ).unwrap_err();
         assert_eq!(err_ahead.error_code(), ErrorCode::TimelineDiverged);
 
         let err_bad_hash = plan_catchup_after_gate2(
             TimelineCursor::At { server_seq: seq1, event_id: id1, chain_hash: ChainHash::from_bytes([0xEE; 32]) },
-            &[], anchor, &lsm_snap, &cas, &cfg.runtime, now,
+            &[], anchor, &lsm_snap, &cas, cfg.checkpoint_lag_threshold, now,
         ).unwrap_err();
         assert_eq!(err_bad_hash.error_code(), ErrorCode::TimelineDiverged);
 
         let err_bad_id = plan_catchup_after_gate2(
             TimelineCursor::At { server_seq: seq1, event_id: CommandId::from_uuid(u(0xFFF)), chain_hash: hash1 },
-            &[], anchor, &lsm_snap, &cas, &cfg.runtime, now,
+            &[], anchor, &lsm_snap, &cas, cfg.checkpoint_lag_threshold, now,
         ).unwrap_err();
         assert_eq!(err_bad_id.error_code(), ErrorCode::TimelineDiverged);
 
@@ -336,7 +322,7 @@ mod tests {
 
         // ① New device (after_seq == 0) with K = 2 > 0 & head_seq = 16 <= lag_threshold = 1_000 -> Path B!
         let p_new_dev = plan_catchup_after_gate2(
-            TimelineCursor::Genesis, &[], anchor_k2, &lsm_snap, &cas, &runtime_with_lag(1_000), now,
+            TimelineCursor::Genesis, &[], anchor_k2, &lsm_snap, &cas, 1_000, now,
         ).unwrap();
         match p_new_dev {
             CatchUpPlan::PathBPrefixCheckpoint {
@@ -363,7 +349,7 @@ mod tests {
 
         // ② after_seq == 0 with K == 0 (Genesis) & lag_threshold == 0 -> Path A!
         let p_k0 = plan_catchup_after_gate2(
-            TimelineCursor::Genesis, &[], anchor_k0, &lsm_snap, &cas, &runtime_with_lag(0), now,
+            TimelineCursor::Genesis, &[], anchor_k0, &lsm_snap, &cas, 0, now,
         ).unwrap();
         assert_eq!(
             p_k0,
@@ -376,7 +362,7 @@ mod tests {
 
         // ③ K <= after_seq (K = 2, after_seq = 2 and K = 2, after_seq = 3) with huge lag > lag_threshold(1) -> Path A!
         let p_k_eq = plan_catchup_after_gate2(
-            cursor_2, &[], anchor_k2, &lsm_snap, &cas, &runtime_with_lag(1), now,
+            cursor_2, &[], anchor_k2, &lsm_snap, &cas, 1, now,
         ).unwrap();
         assert_eq!(
             p_k_eq,
@@ -387,7 +373,7 @@ mod tests {
             },
         );
         let p_k_lt = plan_catchup_after_gate2(
-            cursor_3, &[], anchor_k2, &lsm_snap, &cas, &runtime_with_lag(1), now,
+            cursor_3, &[], anchor_k2, &lsm_snap, &cas, 1, now,
         ).unwrap();
         assert_eq!(
             p_k_lt,
@@ -401,7 +387,7 @@ mod tests {
         // ④ Exact lag threshold equality vs +1 (head_seq = 16, after_seq = 1 -> lag = 15, K = 5 > 1):
         //    lag == 15 (== lag_threshold) -> Path A; lag == 15 > 14 (lag_threshold) -> Path B!
         let p_lag_eq = plan_catchup_after_gate2(
-            cursor_1, &[], anchor_k5, &lsm_snap, &cas, &runtime_with_lag(15), now,
+            cursor_1, &[], anchor_k5, &lsm_snap, &cas, 15, now,
         ).unwrap();
         assert_eq!(
             p_lag_eq,
@@ -412,7 +398,7 @@ mod tests {
             },
         );
         let p_lag_gt = plan_catchup_after_gate2(
-            cursor_1, &[], anchor_k5, &lsm_snap, &cas, &runtime_with_lag(14), now,
+            cursor_1, &[], anchor_k5, &lsm_snap, &cas, 14, now,
         ).unwrap();
         match p_lag_gt {
             CatchUpPlan::PathBPrefixCheckpoint {

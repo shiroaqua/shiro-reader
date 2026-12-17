@@ -25,8 +25,8 @@ mod tests {
     use uuid::Uuid;
 
     use crate::{
-        BookEvictionReason, InboundServerDelta, LocalCasRegistry, PersistedOutboxRow, RebasePath,
-        StagedCheckpointBundle, WorkspaceHandle, default_client_runtime_config,
+        BookEvictionReason, ClientRuntimeConfig, InboundServerDelta, LocalCasRegistry,
+        PersistedOutboxRow, RebasePath, StagedCheckpointBundle, WorkspaceHandle,
         dag::{LocalWriteClockInput, submit_local_command},
         db::{
             query_book_detail, query_bookshelf_cards, query_conflict_inbox,
@@ -92,7 +92,7 @@ mod tests {
     async fn path1_ack_unlock_non_head_reconciled_and_path2_evictions_and_hlc_watermark() {
         let dir = tempdir().unwrap();
         let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-        let cfg = default_client_runtime_config().unwrap();
+        let cfg = ClientRuntimeConfig::default();
         let cas = LocalCasRegistry::new();
         for b in 1u8..=5 { register_mem_cas(&cas, b); }
 
@@ -242,7 +242,7 @@ mod tests {
     async fn path3_bystander_dual_edge_eviction_multihop_local_replay_and_checkpoint_d5_4() {
         let dir = tempdir().unwrap();
         let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-        let cfg = default_client_runtime_config().unwrap();
+        let cfg = ClientRuntimeConfig::default();
         let cas = LocalCasRegistry::new();
         for b in 10u8..=20 { register_mem_cas(&cas, b); } // Note: hash_b(99) intentionally NOT registered!
 
@@ -445,7 +445,7 @@ mod tests {
     async fn base_tag_subtag_evacuation_hard_precondition_and_base_group_blocks_zero_trace_cancel() {
         let dir = tempdir().unwrap();
         let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-        let cfg = default_client_runtime_config().unwrap();
+        let cfg = ClientRuntimeConfig::default();
         let cas = LocalCasRegistry::new();
 
         // Seed base_* via SyncWriteTx:
@@ -530,7 +530,7 @@ mod tests {
                 hlc_delta: HlcDelta::default(),
                 tombstone_delta: TombstoneDelta { upserted: vec![], removed_rich_groups: vec![g_tomb] },
             };
-            tx.work_write().apply_work_slice_mutation_four_phase(&DomainSliceSnapshot::default(), &resurrect_eff, &cfg).await.unwrap();
+            tx.work_write().apply_work_slice_mutation_four_phase(&DomainSliceSnapshot::default(), &resurrect_eff).await.unwrap();
             let fake_create = CommandEnvelope {
                 command_id: cmd_id(77), precondition_cmd_ids: vec![], occurred_at: ts(2_060), hlc: hlc(2_060, 0, 1),
                 command: LibraryCommand::CreateGroup { group_id: g_tomb, name: gname("BaseTombG"), parent_id: None },

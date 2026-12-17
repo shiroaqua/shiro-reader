@@ -4537,6 +4537,7 @@ dependencies = [
 name = "server"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "axum",
  "book-container",
  "bytes",
@@ -4563,6 +4564,7 @@ dependencies = [
  "toasty-core",
  "tokio",
  "tokio-tungstenite",
+ "toml_edit",
  "tower",
  "tower-http 0.7.1",
  "tracing",
@@ -4626,6 +4628,7 @@ dependencies = [
 name = "shiro-reader-client"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "blake3",
  "book-container",
  "bytes",
@@ -4653,6 +4656,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "toml_edit",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -5743,6 +5747,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

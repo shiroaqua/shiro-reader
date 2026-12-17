@@ -97,7 +97,7 @@ impl UserLibraryActor {
             }
             ActorLifecycleState::Loading => {
                 let floor = user_actor_wake_ops::run_wake_reconcile_impl(
-                    &self.lsm, &mut self.proj_write, &self.cas_registry, &self.config.runtime,
+                    &self.lsm, &mut self.proj_write, &self.cas_registry,
                 )
                 .await?;
                 if floor.as_millis() > self.server_clock_floor_ms.as_millis() {
@@ -420,45 +420,31 @@ mod round1_actor_tests {
     use error_catalog::ErrorCode;
     use protocol::{
         CommandEnvelope, Hlc, LibraryCommand, NonZeroDuration, PushBatchId, PushCommandAck,
-        QueryId, RawRuntimeConfig, ServerSeq, ServerWsFrame,
+        QueryId, ServerSeq, ServerWsFrame,
     };
     use sqlite_models::SqliteDriverConfig;
     use tokio::sync::mpsc;
     use uuid::Uuid;
 
     use crate::{
-        EpubIngestionLimits, PdfSandboxLimits, ServerError, ServerLoggingConfig, ServerRuntimeConfig,
+        EpubIngestionLimits, PdfSandboxLimits, ServerError, ServerLoggingConfig,
+        ServerRuntimeConfig,
         actor::{SubscribeSessionInput, UserLibraryActor},
         cas::CasRegistry,
     };
 
     fn test_config(root: &std::path::Path) -> Result<Arc<ServerRuntimeConfig>, Box<dyn std::error::Error>> {
         let key = [0x44u8; 32];
-        let raw = RawRuntimeConfig {
-            ui_diff_coalesce_window_ms: 80,
-            idle_keepalive_min_ms: 25_000,
-            idle_keepalive_max_ms: 30_000,
-            active_reading_pulse_min_ms: 10_000,
-            active_reading_pulse_max_ms: 15_000,
-            ws_inbound_idle_timeout_ms: 60_000,
-            cross_device_progress_query_timeout_ms: 1_500,
-            progress_sample_debounce_min_ms: 1_500,
-            progress_sample_debounce_max_ms: 2_000,
-            sensor_aggregation_window_min_ms: 3_000,
-            sensor_aggregation_window_max_ms: 5_000,
-            relational_batch_chunk_size: 200,
-            db_max_bind_params: 32_766,
-            max_unacked_ever_sent: 500,
-            checkpoint_lag_threshold: 1_000,
-            max_clock_drift_ms: 60_000,
-            actor_idle_hibernation_timeout_ms: 60_000,
-            sandbox_task_timeout_ms: 10_000,
-            sandbox_rotation_quota: 50,
-        };
         let cfg = ServerRuntimeConfig {
-            bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
-            data_root: root.to_path_buf(),
-            runtime: ServerRuntimeConfig::validate_runtime_raw(raw)?,
+            bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            root_dir: root.to_path_buf(),
+            ws_inbound_idle_timeout: NonZeroDuration::try_new(Duration::from_millis(60_000))?,
+            max_unacked_ever_sent: NonZeroUsize::new(500).ok_or("nonzero")?,
+            checkpoint_lag_threshold: 1_000,
+            max_clock_drift: NonZeroDuration::try_new(Duration::from_millis(60_000))?,
+            actor_idle_hibernation_timeout: NonZeroDuration::try_new(Duration::from_millis(60_000))?,
+            sandbox_task_timeout: NonZeroDuration::try_new(Duration::from_millis(10_000))?,
+            sandbox_rotation_quota: NonZeroUsize::new(50).ok_or("nonzero")?,
             sqlite_driver: SqliteDriverConfig {
                 busy_timeout: NonZeroDuration::try_new(Duration::from_secs(2))?,
                 read_pool_max_connections: NonZeroUsize::new(2).ok_or("nonzero")?,

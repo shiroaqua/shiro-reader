@@ -64,74 +64,29 @@ describe("StartupError screens and SettingsDialog", () => {
       await user.click(screen.getByRole("button", { name: "Exit App" }))
       expect(tauriTestHost.invokeCalls("exit_app")).toHaveLength(1)
     })
-
-    it("renders both Choose Another Folder and Reset Settings for corrupted config and switches locale", async () => {
-      tauriTestHost.onInvoke("get_bootstrap_state", () =>
-        startupFailedState({
-          canPickLibraryDir: true,
-          startupError: makeStartupDiagnostic({
-            key: "client.config.invalid",
-            message: "Malformed settings.json",
-          }),
-        })
-      )
-      tauriTestHost.onInvoke("reset_corrupted_settings", () =>
-        readyLocalState()
-      )
-      tauriTestHost.onInvoke("set_app_locale", (args) =>
-        startupFailedState({
-          canPickLibraryDir: true,
-          locale: args?.locale as "zh" | "en",
-          startupError: makeStartupDiagnostic({ key: "client.config.invalid" }),
-        })
-      )
-
-      const { user } = renderWithProviders(<DesktopStartupErrorScreen />, {
-        withRuntime: true,
-      })
-
-      const resetBtn = await screen.findByRole("button", {
-        name: "Reset Settings",
-      })
-      expect(
-        screen.getByRole("button", { name: "Choose Another Folder" })
-      ).toBeInTheDocument()
-
-      await user.click(resetBtn)
-      await waitFor(() => {
-        expect(
-          tauriTestHost.invokeCalls("reset_corrupted_settings")
-        ).toHaveLength(1)
-      })
-
-      await user.click(screen.getByRole("button", { name: "中文" }))
-      expect(tauriTestHost.invokeCalls("set_app_locale")[0]!.args).toEqual({
-        locale: "zh",
-      })
-    })
   })
 
   describe("MobileStartupErrorScreen", () => {
-    it("omits folder picker on Android corrupted config and supports reset settings, locale toggle, retry, and exit", async () => {
+    it("omits folder picker and reset settings on Android startup error and supports locale toggle, retry, and exit", async () => {
       tauriTestHost.setPlatform("android")
       tauriTestHost.onInvoke("get_bootstrap_state", () =>
         startupFailedState({
           canPickLibraryDir: false,
           startupError: makeStartupDiagnostic({
-            code: 3002,
-            key: "client.config.invalid",
-            message: "Malformed settings.json",
+            code: 3007,
+            key: "client.local.database_corrupted",
+            message: "Corrupted SQLite file",
           }),
         })
-      )
-      tauriTestHost.onInvoke("reset_corrupted_settings", () =>
-        readyLocalState({ canPickLibraryDir: false })
       )
       tauriTestHost.onInvoke("set_app_locale", (args) =>
         startupFailedState({
           canPickLibraryDir: false,
           locale: args?.locale as "zh" | "en",
-          startupError: makeStartupDiagnostic({ key: "client.config.invalid" }),
+          startupError: makeStartupDiagnostic({
+            code: 3007,
+            key: "client.local.database_corrupted",
+          }),
         })
       )
       tauriTestHost.onInvoke("retry_startup", () =>
@@ -143,17 +98,13 @@ describe("StartupError screens and SettingsDialog", () => {
         withRuntime: true,
       })
 
-      expect(await screen.findByText("Error Code: 3002")).toBeInTheDocument()
+      expect(await screen.findByText("Error Code: 3007")).toBeInTheDocument()
       expect(
         screen.queryByRole("button", { name: "Choose Another Folder" })
       ).not.toBeInTheDocument()
-
-      await user.click(screen.getByRole("button", { name: "Reset Settings" }))
-      await waitFor(() => {
-        expect(
-          tauriTestHost.invokeCalls("reset_corrupted_settings")
-        ).toHaveLength(1)
-      })
+      expect(
+        screen.queryByRole("button", { name: "Reset Settings" })
+      ).not.toBeInTheDocument()
 
       await user.click(screen.getByRole("button", { name: "中文" }))
       expect(tauriTestHost.invokeCalls("set_app_locale")[0]!.args).toEqual({

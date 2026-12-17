@@ -5,7 +5,7 @@
 //!    (including passive `SliceMutation::rename_books_title_only` bystander live books);
 //! 2. Child-before-parent and leaf-to-root (descending depth) primary-key deletions;
 //! 3. Parent-before-child and root-to-leaf (ascending depth) chunked `create_many` insertions
-//!    bounded by `ValidatedRuntimeConfig::relational_batch_chunk_size`;
+//!    bounded by `RELATIONAL_BATCH_CHUNK_SIZE`;
 //! 4. Final-state updates (`group_id`/`parent_id`/`title`/`name`, bystander title-only renames,
 //!    `attr_hlc`, `tombstones`, and derived `book_span_sections`).
 
@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
 use domain::{BookId, BookTitle, EntityRef, GroupId, TagId, temp_sentinel_name};
-use protocol::ValidatedRuntimeConfig;
+use sqlite_models::RELATIONAL_BATCH_CHUNK_SIZE;
 use sync_kernel::{DomainSliceSnapshot, SliceMutation};
 
 /// Phase ① sentinel staging entry generated exclusively via `domain::temp_sentinel_name`.
@@ -37,13 +37,20 @@ pub struct FourPhaseWritePlan {
 
 impl FourPhaseWritePlan {
     /// Builds the four-phase writeback plan from the pre-mutation slice snapshot and `SliceMutation`,
-    /// bounded by `cfg.relational_batch_chunk_size()`.
+    /// bounded by [`RELATIONAL_BATCH_CHUNK_SIZE`].
     pub fn build_for_mutation(
         before: &DomainSliceSnapshot,
         mutation: &SliceMutation,
-        cfg: &ValidatedRuntimeConfig,
     ) -> Self {
-        let chunk_size = cfg.relational_batch_chunk_size();
+        Self::build_for_mutation_with_chunk_size(before, mutation, RELATIONAL_BATCH_CHUNK_SIZE)
+    }
+
+    /// Builds the four-phase writeback plan bounded by an explicit non-zero chunk size.
+    pub fn build_for_mutation_with_chunk_size(
+        before: &DomainSliceSnapshot,
+        mutation: &SliceMutation,
+        chunk_size: NonZeroUsize,
+    ) -> Self {
         let chunk_sz = chunk_size.get();
 
         let deleted_groups: BTreeSet<GroupId> = mutation.delete_groups.iter().copied().collect();

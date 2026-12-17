@@ -14,8 +14,8 @@ mod tests {
     use error_catalog::ErrorCode;
     use protocol::{
         AppliedCommandReceipt, BookMetadataFieldPatch, CommandEnvelope, Hlc, LibraryCommand,
-        NonZeroDuration, NonZeroServerSeq, RawRuntimeConfig, ServerSeq, ServerWsFrame,
-        SnapshotChunkPayload, TimelineCursor, ValidatedRuntimeConfig,
+        NonZeroDuration, NonZeroServerSeq, ServerSeq, ServerWsFrame, SnapshotChunkPayload,
+        TimelineCursor,
     };
     use sqlite_models::{ConnectionDrainBarrier, SqliteDriverConfig};
     use sync_kernel::{AdjudicationOutcome, AttrHlcMap, DomainSliceSnapshot, StateTransitionEffect, TombstoneDelta, TombstoneSet, apply_command};
@@ -24,7 +24,7 @@ mod tests {
     use tokio::sync::mpsc;
     use uuid::Uuid;
     use crate::{
-        CasRegistry, CatchUpPlan, ServerRuntimeConfig,
+        CasRegistry, CatchUpPlan,
         actor::catchup::{plan_catchup_after_gate2, stream_catchup_frames},
         db::projection_db::{PinnedWatermarkAnchor, ProjectionReadPool, ProjectionWriteDb},
     };
@@ -68,18 +68,7 @@ mod tests {
         ]
     }
 
-    fn runtime_with_threshold(checkpoint_lag_threshold: u64) -> ValidatedRuntimeConfig {
-        ServerRuntimeConfig::validate_runtime_raw(RawRuntimeConfig {
-            ui_diff_coalesce_window_ms: 80, idle_keepalive_min_ms: 25_000, idle_keepalive_max_ms: 30_000,
-            active_reading_pulse_min_ms: 10_000, active_reading_pulse_max_ms: 15_000,
-            ws_inbound_idle_timeout_ms: 60_000, cross_device_progress_query_timeout_ms: 1_500,
-            progress_sample_debounce_min_ms: 1_500, progress_sample_debounce_max_ms: 2_000,
-            sensor_aggregation_window_min_ms: 3_000, sensor_aggregation_window_max_ms: 5_000,
-            relational_batch_chunk_size: 200, db_max_bind_params: 32_766, max_unacked_ever_sent: 500,
-            checkpoint_lag_threshold, max_clock_drift_ms: 300_000, actor_idle_hibernation_timeout_ms: 60_000,
-            sandbox_task_timeout_ms: 10_000, sandbox_rotation_quota: 50,
-        }).unwrap()
-    }
+
 
     fn apply_eff(s: &mut DomainSliceSnapshot, h: &mut AttrHlcMap, t: &mut TombstoneSet, e: &StateTransitionEffect) {
         if let Some(m) = &e.slice_delta { s.apply_mutation(m); }
@@ -175,7 +164,7 @@ mod tests {
         let cas = CasRegistry::new();
         let cas_map: BTreeMap<_, _> = (1..=4u8).map(|s| (s, register_cas(&cas, s))).collect();
         let driver_cfg = SqliteDriverConfig { busy_timeout: NonZeroDuration::try_new(Duration::from_millis(2_000)).unwrap(), read_pool_max_connections: NonZeroUsize::new(2).unwrap() };
-        let (cfg_a, cfg_b) = (runtime_with_threshold(10_000), runtime_with_threshold(1));
+        let _ = (10_000u64, 1u64);
         let mut lsm = ServerLsmStore::open(&tmp.path().join("lsm"), uid).unwrap();
         let proj_path = tmp.path().join("library.db");
         let mut pw = ProjectionWriteDb::open(&proj_path, &driver_cfg).await.unwrap();
@@ -257,7 +246,7 @@ mod tests {
             }).unwrap();
             if rec.server_seq.get() <= k_cutoff {
                 let mut tx = pw.begin_projection_tx().await.unwrap();
-                if let Some(eff) = eff_opt { tx.apply_transition_four_phase(before, eff, &cfg_a).await.unwrap(); }
+                if let Some(eff) = eff_opt { tx.apply_transition_four_phase(before, eff).await.unwrap(); }
                 tx.update_projection_meta(rec.server_seq, rec.chain_hash, rec.envelope.hlc).await.unwrap();
                 tx.commit().await.unwrap();
             }
@@ -291,7 +280,7 @@ mod tests {
             anc_a_real
         };
         let snap_a = lsm.snapshot();
-        let plan_a = plan_catchup_after_gate2(after_cursor, &ever_sent, anc_a, &snap_a, &cas, &cfg_a, now).unwrap();
+        let plan_a = plan_catchup_after_gate2(after_cursor, &ever_sent, anc_a, &snap_a, &cas, 10_000, now).unwrap();
         assert_eq!(
             plan_a,
             CatchUpPlan::PathAIncremental {
@@ -301,7 +290,7 @@ mod tests {
             },
         );
         let (tx_a, mut rx_a) = mpsc::channel(256);
-        stream_catchup_frames(plan_a, ptx_a, snap_a, &cfg_a, &tx_a, after_seq_wire).await.unwrap();
+        stream_catchup_frames(plan_a, ptx_a, snap_a, &tx_a, after_seq_wire).await.unwrap();
         drop(tx_a);
         let mut head_a = None;
         let mut a_deltas = Vec::new();
@@ -345,8 +334,8 @@ mod tests {
         let mut rh_b = rpool.checkout();
         let (anc_b, ptx_b) = rh_b.begin_read_tx().await.unwrap().pin_watermark_first().await.unwrap();
         let snap_b = lsm.snapshot();
-        let cfg_for_b = if from_genesis { &cfg_a } else { &cfg_b };
-        let plan_b = plan_catchup_after_gate2(after_cursor, &ever_sent, anc_b, &snap_b, &cas, cfg_for_b, now).unwrap();
+        let lag_for_b = if from_genesis { 10_000 } else { 1 };
+        let plan_b = plan_catchup_after_gate2(after_cursor, &ever_sent, anc_b, &snap_b, &cas, lag_for_b, now).unwrap();
         match &plan_b {
             CatchUpPlan::PathBPrefixCheckpoint {
                 checkpoint_seq,
@@ -368,7 +357,7 @@ mod tests {
             other => panic!("expected PathBPrefixCheckpoint(K={k_cutoff}), got {other:?}"),
         }
         let (tx_b, mut rx_b) = mpsc::channel(256);
-        stream_catchup_frames(plan_b, ptx_b, snap_b, cfg_for_b, &tx_b, after_seq_wire).await.unwrap();
+        stream_catchup_frames(plan_b, ptx_b, snap_b, &tx_b, after_seq_wire).await.unwrap();
         drop(tx_b);
 
         let ever_sent_set: BTreeSet<CommandId> = ever_sent.iter().copied().collect();

@@ -102,17 +102,6 @@ pub fn get_bootstrap_state(app: AppHandle, state: State<'_, ClientAppState>) -> 
 }
 
 #[tauri::command]
-pub async fn reset_corrupted_settings(
-    app: AppHandle,
-    state: State<'_, ClientAppState>,
-) -> Result<BootstrapStateDto, CommandErrorPayload> {
-    let snapshot = state.runtime.reset_corrupted_settings().await?;
-    crate::sync_window_title(&app, snapshot.locale);
-    sync_android_status_bar(&app, snapshot.theme);
-    Ok(snapshot)
-}
-
-#[tauri::command]
 pub async fn update_settings(
     app: AppHandle,
     state: State<'_, ClientAppState>,
@@ -2223,7 +2212,8 @@ mod tests {
                 None,
                 Arc::new(NoopErrorSink),
             )
-            .await;
+            .await
+            .unwrap();
             let state = state_with_hit_test(runtime);
             let host = FakeWindowHost::default();
 
@@ -2426,7 +2416,8 @@ mod tests {
                 None,
                 Arc::new(NoopErrorSink),
             )
-            .await;
+            .await
+            .unwrap();
             let state = state_with_hit_test(runtime);
             let host = Arc::new(FakeWindowHost::default());
             let mut eviction_rx = state
@@ -2944,16 +2935,18 @@ mod tests {
             fs::write(&broken_db, b"corrupt-sqlite").unwrap();
             let broken_cfg = tmp.path().join("broken_cfg");
             fs::create_dir_all(&broken_cfg).unwrap();
-            fs::write(
-                broken_cfg.join("settings.json"),
-                serde_json::to_vec(&serde_json::json!({
-                    "schemaVersion": 1,
-                    "locale": "en",
-                    "localLibraryRoot": broken_dir,
-                }))
-                .unwrap(),
-            )
-            .unwrap();
+            let mut doc = toml_edit::DocumentMut::new();
+            doc.insert("schema_version", toml_edit::value(1));
+            let mut app_tbl = toml_edit::Table::new();
+            app_tbl.insert("locale", toml_edit::value("en"));
+            doc.insert("app", toml_edit::Item::Table(app_tbl));
+            let mut lib_tbl = toml_edit::Table::new();
+            lib_tbl.insert(
+                "local_root",
+                toml_edit::value(broken_dir.to_string_lossy().into_owned()),
+            );
+            doc.insert("library", toml_edit::Item::Table(lib_tbl));
+            fs::write(broken_cfg.join("settings.toml"), doc.to_string()).unwrap();
             let broken_rt = ClientRuntime::initialize(
                 broken_cfg,
                 desktop_caps(tmp.path().join("default_broken")),
@@ -2961,7 +2954,8 @@ mod tests {
                 None,
                 Arc::new(NoopErrorSink),
             )
-            .await;
+            .await
+            .unwrap();
             assert_eq!(broken_rt.bootstrap_state().phase, StartupPhase::StartupFailed);
             let broken_state = state_with_hit_test(broken_rt);
             let gen_before = broken_state

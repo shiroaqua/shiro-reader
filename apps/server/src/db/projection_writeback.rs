@@ -3,11 +3,14 @@
 //! Translates an authoritative [`SliceMutation`] into chunked, FK-safe write phases using
 //! [`domain::temp_sentinel_name`] without duplicating reserved prefix literals.
 
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroUsize,
+};
 
 use domain::{BookId, EntityRef, GroupId, TagId, temp_sentinel_name};
-use protocol::ValidatedRuntimeConfig;
+use sqlite_models::RELATIONAL_BATCH_CHUNK_SIZE;
 use sync_kernel::{DomainSliceSnapshot, SliceMutation};
 
 /// Deterministic four-phase writeback plan for applying a [`SliceMutation`] to `proj_models::*`.
@@ -23,13 +26,19 @@ pub(crate) struct ServerFourPhasePlan {
 
 impl ServerFourPhasePlan {
     /// Plans chunked sentinel renames, leaf-to-root deletes, and root-to-leaf inserts bounded by
-    /// [`ValidatedRuntimeConfig::relational_batch_chunk_size`].
-    pub(crate) fn plan(
+    /// [`RELATIONAL_BATCH_CHUNK_SIZE`].
+    pub(crate) fn plan(before: &DomainSliceSnapshot, mutation: &SliceMutation) -> Self {
+        Self::plan_with_chunk_size(before, mutation, RELATIONAL_BATCH_CHUNK_SIZE)
+    }
+
+    /// Plans chunked sentinel renames, leaf-to-root deletes, and root-to-leaf inserts bounded by
+    /// an explicit non-zero chunk size.
+    pub(crate) fn plan_with_chunk_size(
         before: &DomainSliceSnapshot,
         mutation: &SliceMutation,
-        cfg: &ValidatedRuntimeConfig,
+        chunk_size: NonZeroUsize,
     ) -> Self {
-        let chunk_sz = cfg.relational_batch_chunk_size().get().max(1);
+        let chunk_sz = chunk_size.get().max(1);
         let del_groups: BTreeSet<GroupId> = mutation.delete_groups.iter().copied().collect();
         let del_tags: BTreeSet<TagId> = mutation.delete_tags.iter().copied().collect();
         let del_books: BTreeSet<BookId> = mutation.delete_books.iter().copied().collect();
@@ -219,8 +228,6 @@ fn chunk_by_depth<Id: Copy + Ord>(
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroUsize;
-
     use super::*;
     use domain::{
         ArchiveState, BookMetadataSnapshot, BookSnapshot, BookTitle, BookType, ContentHash,
@@ -280,10 +287,8 @@ mod tests {
         })
     }
 
-    fn test_cfg(max_cols_per_model: usize) -> Result<ValidatedRuntimeConfig, Box<dyn std::error::Error>> {
-        let cols = NonZeroUsize::new(max_cols_per_model)
-            .ok_or("max_cols_per_model must be non-zero")?;
-        Ok(ValidatedRuntimeConfig::recommended_defaults(cols)?)
+    fn test_chunk_size() -> NonZeroUsize {
+        RELATIONAL_BATCH_CHUNK_SIZE
     }
 
     #[test]
@@ -332,8 +337,7 @@ mod tests {
             ..SliceMutation::default()
         };
 
-        let cfg = test_cfg(16)?;
-        let plan = ServerFourPhasePlan::plan(&before, &mutation, &cfg);
+        let plan = ServerFourPhasePlan::plan(&before, &mutation);
 
         let expected_sentinels = vec![
             EntityRef::Group(g1),
@@ -389,9 +393,8 @@ mod tests {
             ..SliceMutation::default()
         };
 
-        let cfg = test_cfg(16)?;
-        let chunk_sz = cfg.relational_batch_chunk_size().get();
-        let plan = ServerFourPhasePlan::plan(&before, &mutation, &cfg);
+        let chunk_sz = test_chunk_size().get();
+        let plan = ServerFourPhasePlan::plan(&before, &mutation);
 
         assert!(plan.leaf_to_root_group_deletes.iter().all(|c| !c.is_empty() && c.len() <= chunk_sz));
         assert!(plan.root_to_leaf_group_inserts.iter().all(|c| !c.is_empty() && c.len() <= chunk_sz));
@@ -444,8 +447,7 @@ mod tests {
             ..SliceMutation::default()
         };
 
-        let cfg = test_cfg(16)?;
-        let plan = ServerFourPhasePlan::plan(&before, &mutation, &cfg);
+        let plan = ServerFourPhasePlan::plan(&before, &mutation);
         let inserted: Vec<GroupId> = plan
             .root_to_leaf_group_inserts
             .iter()
@@ -465,8 +467,7 @@ mod tests {
 
     #[test]
     fn enforces_chunk_size_across_multi_chunk_deletes_and_inserts() -> TestResult {
-        let cfg = test_cfg(16)?;
-        let chunk_sz = cfg.relational_batch_chunk_size().get();
+        let chunk_sz = test_chunk_size().get();
         let total = chunk_sz.saturating_add(3);
 
         let mut before = DomainSliceSnapshot::default();
@@ -487,7 +488,7 @@ mod tests {
                 .push(group(new_id, &format!("ins-{idx}"), new_parent)?);
         }
 
-        let plan = ServerFourPhasePlan::plan(&before, &mutation, &cfg);
+        let plan = ServerFourPhasePlan::plan(&before, &mutation);
         assert_eq!(plan.leaf_to_root_group_deletes.len(), 2);
         assert_eq!(plan.leaf_to_root_group_deletes.first().map(Vec::len), Some(chunk_sz));
         assert_eq!(plan.leaf_to_root_group_deletes.get(1).map(Vec::len), Some(3));
@@ -521,11 +522,9 @@ mod tests {
 
     #[test]
     fn empty_mutation_produces_empty_plan() -> TestResult {
-        let cfg = test_cfg(16)?;
         let plan = ServerFourPhasePlan::plan(
             &DomainSliceSnapshot::default(),
             &SliceMutation::default(),
-            &cfg,
         );
         assert_eq!(plan, ServerFourPhasePlan::default());
         Ok(())

@@ -9,7 +9,6 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	getBootstrapState: (options?: InvokeOptions) => __TAURI_INVOKE<BootstrapStateDto_Serialize>("get_bootstrap_state", undefined, options),
-	resetCorruptedSettings: (options?: InvokeOptions) => __TAURI_INVOKE<BootstrapStateDto_Serialize>("reset_corrupted_settings", undefined, options),
 	updateSettings: (request: UpdateSettingsRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<BootstrapStateDto_Serialize>("update_settings", { request }, options),
 	setAppLocale: (locale: AppLocale, options?: InvokeOptions) => __TAURI_INVOKE<BootstrapStateDto_Serialize>("set_app_locale", { locale }, options),
 	setAppTheme: (theme: AppTheme, options?: InvokeOptions) => __TAURI_INVOKE<BootstrapStateDto_Serialize>("set_app_theme", { theme }, options),

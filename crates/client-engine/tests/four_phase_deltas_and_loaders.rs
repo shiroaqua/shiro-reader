@@ -5,7 +5,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{
-    book_id, default_cfg, driver_cfg, fsize, gname, group_id, hash_b, hlc, quote,
+    book_id, driver_cfg, fsize, gname, group_id, hash_b, hlc, quote,
     span_id, tag_id, tcolor, title, tname, ts, yellow_appearance,
 };
 use client_engine::{WorkspaceHandle, db::query_book_spans};
@@ -39,7 +39,6 @@ fn pdf_hl_loc(pages: &[u32]) -> HighlightLocator {
 async fn four_phase_persists_span_sections_hlc_delta_tombstone_delta_and_slice_loaders() {
     let dir = tempdir().unwrap();
     let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
 
     let (g1, g_resurrect, b1, b_del, t1, t_del, sp1, sp_del) = (
         group_id(50), group_id(51), book_id(50), book_id(51),
@@ -118,7 +117,7 @@ async fn four_phase_persists_span_sections_hlc_delta_tombstone_delta_and_slice_l
     };
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        tx.work_write().apply_work_slice_mutation_four_phase(&before, &seed_effect, &cfg).await.unwrap();
+        tx.work_write().apply_work_slice_mutation_four_phase(&before, &seed_effect).await.unwrap();
         tx.commit().await.unwrap();
     }
     before.apply_mutation(&seed_mut);
@@ -164,7 +163,7 @@ async fn four_phase_persists_span_sections_hlc_delta_tombstone_delta_and_slice_l
     };
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        tx.work_write().apply_work_slice_mutation_four_phase(&before, &step2_effect, &cfg).await.unwrap();
+        tx.work_write().apply_work_slice_mutation_four_phase(&before, &step2_effect).await.unwrap();
         tx.commit().await.unwrap();
     }
 
@@ -183,7 +182,7 @@ async fn four_phase_persists_span_sections_hlc_delta_tombstone_delta_and_slice_l
             StateSliceId::BookSlice(b1), StateSliceId::BookSlice(b_del),
         ]),
     };
-    let (slice, hlcs, tombs) = tx.work_write().load_work_slice(&fp, &cfg).await.unwrap();
+    let (slice, hlcs, tombs) = tx.work_write().load_work_slice(&fp).await.unwrap();
     assert!(slice.groups.contains_key(&g1) && slice.groups.contains_key(&g_resurrect));
     assert!(slice.books.contains_key(&b1) && !slice.books.contains_key(&b_del));
     assert!(slice.tags.contains_key(&t1) && !slice.tags.contains_key(&t_del));

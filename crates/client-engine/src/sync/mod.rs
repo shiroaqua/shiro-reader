@@ -10,8 +10,5 @@ pub use content_plane::{
     CasHeadProbeOutcome, CasUploadOutcome, ContentPlaneClient, ContentPlaneLimits,
     LiveBookAssetRequirement,
 };
-pub use engine::{
-    SyncEngineActor, SyncEngineBootstrap, SyncEngineHandle, default_client_runtime_config,
-    validate_client_runtime_config,
-};
+pub use engine::{SyncEngineActor, SyncEngineBootstrap, SyncEngineHandle};
 pub use state::{CatchUpPath, KeepaliveMode, SyncConnectionSnapshot, WsSyncPhase};

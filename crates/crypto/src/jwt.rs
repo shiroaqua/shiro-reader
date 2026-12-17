@@ -35,6 +35,14 @@ impl JwtSigningKey {
         })
     }
 
+    /// Constructs a signing key from a fixed 32-byte array.
+    #[must_use]
+    pub fn from_bytes_32(bytes: [u8; 32]) -> Self {
+        Self {
+            bytes: bytes.to_vec(),
+        }
+    }
+
     /// Borrows the raw signing key bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
@@ -69,6 +77,14 @@ impl JwtVerifyingKey {
         Ok(Self {
             bytes: bytes.to_vec(),
         })
+    }
+
+    /// Constructs a verifying key from a fixed 32-byte array.
+    #[must_use]
+    pub fn from_bytes_32(bytes: [u8; 32]) -> Self {
+        Self {
+            bytes: bytes.to_vec(),
+        }
     }
 
     /// Borrows the raw verifying key bytes.

@@ -6,7 +6,6 @@ use std::{
     time::Duration,
 };
 
-use protocol::ValidatedRuntimeConfig;
 use sync_kernel::Footprint;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -14,7 +13,7 @@ use tokio::{
 };
 
 use crate::{
-    ClientEngineError,
+    ClientEngineError, ClientRuntimeConfig,
     db::ClientReadPool,
     eviction::{BookEvictionHandler, BookEvictionNotice},
     scheduler::{
@@ -72,7 +71,7 @@ pub struct LibrarySchedulerHandle {
 pub struct LibrarySchedulerActor {
     rx: mpsc::Receiver<SchedulerMsg>,
     read_pool: ClientReadPool,
-    cfg: ValidatedRuntimeConfig,
+    cfg: ClientRuntimeConfig,
     eviction: BookEvictionHandler,
     notifications_tx: mpsc::Sender<ClientNotificationEvent>,
     subscriptions: HashMap<RegionSubscriptionId, (RegionKind, mpsc::Sender<RegionFrame>)>,
@@ -84,7 +83,7 @@ impl LibrarySchedulerActor {
     #[must_use]
     pub fn spawn_channel(
         read_pool: ClientReadPool,
-        cfg: ValidatedRuntimeConfig,
+        cfg: ClientRuntimeConfig,
         eviction: BookEvictionHandler,
         mailbox_capacity: NonZeroUsize,
         notification_capacity: NonZeroUsize,
@@ -130,7 +129,7 @@ impl LibrarySchedulerActor {
                         self.dirty_regions.extend(deferred);
                         let retry_delay = self
                             .cfg
-                            .ui_diff_coalesce_window()
+                            .ui_diff_coalesce_window
                             .max(Duration::from_millis(15));
                         let now = Instant::now();
                         coalesce_deadline = Some(now.checked_add(retry_delay).unwrap_or(now));
@@ -245,7 +244,7 @@ impl LibrarySchedulerActor {
         } else if coalesce_deadline.is_none() {
             let now = Instant::now();
             *coalesce_deadline =
-                Some(now.checked_add(self.cfg.ui_diff_coalesce_window()).unwrap_or(now));
+                Some(now.checked_add(self.cfg.ui_diff_coalesce_window).unwrap_or(now));
         }
     }
 

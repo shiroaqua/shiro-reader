@@ -8,10 +8,10 @@ use std::{
 
 use book_container::CommittedCasToken;
 use client_engine::{
-    BookEvictionHandler, BookEvictionNotice, BookEvictionReason, LocalCasStore, RegionKind,
-    SqliteDriverConfig, WalCheckpointReport, WorkspaceHandle,
+    BookEvictionHandler, BookEvictionNotice, BookEvictionReason, ClientRuntimeConfig,
+    LocalCasStore, RegionKind, SqliteDriverConfig, WalCheckpointReport, WorkspaceHandle,
     dag::{LocalWriteClockInput, LocalWriteOutcome, submit_single_tx_fanout},
-    default_client_runtime_config, map_footprint_to_regions,
+    map_footprint_to_regions,
 };
 use domain::{
     BookAuthor, BookId, BookLanguage, BookProgression, BookSubtitle, BookTitle, BookType,
@@ -20,7 +20,7 @@ use domain::{
     HighlightAppearance, HighlightColor, HighlightLocator, PageCount, SpanId, SpanQuote, TagColor,
     TagId, TagName, TagValueRule, Timestamp,
 };
-use protocol::{BookMetadataFieldPatch, LibraryCommand, NonZeroDuration, ValidatedRuntimeConfig};
+use protocol::{BookMetadataFieldPatch, LibraryCommand, NonZeroDuration};
 use shiro_reader_client_lib::{
     dto::{ArchivedItemDto, HighlightStyleDto},
     library_scheduler::{
@@ -43,7 +43,7 @@ fn test_driver_config() -> SqliteDriverConfig {
 struct EngineSchedulerCtx {
     workspace: WorkspaceHandle,
     cas: LocalCasStore,
-    cfg: ValidatedRuntimeConfig,
+    cfg: ClientRuntimeConfig,
     device_id: DeviceId,
     now_ms: i64,
     dirty_tx: mpsc::Sender<Vec<RegionKind>>,
@@ -56,14 +56,14 @@ impl EngineSchedulerCtx {
             .await
             .expect("open local workspace");
         let cas = LocalCasStore::open_or_create(root).expect("open local cas store");
-        let cfg = default_client_runtime_config().expect("default client runtime config");
+        let cfg = ClientRuntimeConfig::default();
         let (dirty_tx, dirty_regions_rx) = mpsc::channel(64);
         let (eviction, eviction_rx) = BookEvictionHandler::bounded_channel(
             NonZeroUsize::new(64).expect("non-zero eviction capacity"),
         );
         let scheduler = LibrarySchedulerHandle::with_coalesce_window(
             None,
-            cfg.ui_diff_coalesce_window(),
+            cfg.ui_diff_coalesce_window,
         );
         let attached = AttachedEnginePool {
             read_pool: workspace.read_pool().clone(),
@@ -790,7 +790,7 @@ async fn rapid_writes_within_coalesce_window_coalesce_into_single_diff_and_monot
         other => panic!("expected coalesced KeyedDiff(1 -> 2), got {other:?}"),
     }
 
-    let settle_wait = ctx.cfg.ui_diff_coalesce_window() + Duration::from_millis(15);
+    let settle_wait = ctx.cfg.ui_diff_coalesce_window + Duration::from_millis(15);
     assert_no_frame(&mut rx, settle_wait).await;
     let after_stats = scheduler.diagnostics().await.unwrap();
     assert_eq!(
@@ -935,7 +935,7 @@ async fn subscribe_during_dirty_window_early_flushes_without_base_rev_gap() {
     // Original coalescing timer must NOT fire a duplicate flush afterwards.
     assert_no_frame(
         &mut rx_a,
-        ctx.cfg.ui_diff_coalesce_window() + Duration::from_millis(15),
+        ctx.cfg.ui_diff_coalesce_window + Duration::from_millis(15),
     )
     .await;
     assert_no_frame(&mut rx_b, Duration::from_millis(5)).await;

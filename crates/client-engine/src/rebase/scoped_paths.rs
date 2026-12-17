@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use domain::{ArchiveState, BookId, BookSnapshot, BookTitle, BookType, CommandId, ContentHash, FileSize, GroupId, GroupSnapshot, NonEmptyVec, TagId};
-use protocol::{LibraryCommand, TimelineCursor, ValidatedRuntimeConfig};
+use protocol::{LibraryCommand, TimelineCursor};
 use sync_kernel::{AdjudicationOutcome, CasLookup, DomainSliceSnapshot, Footprint, HlcDelta, SliceMutation, StateSliceId, StateTransitionEffect, Tombstone, TombstoneDelta, apply_command, compute_footprint};
 use crate::{
     ClientEngineError, cas::LocalCasRegistry, dag::{FlatCausalDag, OutboxEdge, OutboxEntryMeta},
@@ -24,11 +24,11 @@ impl CasLookup for LocalAdmittedCasOverlay<'_> {
     }
 }
 
-pub(crate) async fn build_topology_from_base(base: &mut BaseReadView<'_, '_>, _cfg: &ValidatedRuntimeConfig) -> Result<InMemoryTopologyView, ClientEngineError> {
+pub(crate) async fn build_topology_from_base(base: &mut BaseReadView<'_, '_>) -> Result<InMemoryTopologyView, ClientEngineError> {
     let (dir, pairs) = (base.load_base_book_directory().await?, base.load_base_book_tag_pairs().await?);
     Ok(topology_from_pairs(dir, &pairs))
 }
-pub(crate) async fn build_topology_from_work(work: &mut WorkWriteView<'_, '_>, _cfg: &ValidatedRuntimeConfig) -> Result<InMemoryTopologyView, ClientEngineError> {
+pub(crate) async fn build_topology_from_work(work: &mut WorkWriteView<'_, '_>) -> Result<InMemoryTopologyView, ClientEngineError> {
     let (dir, pairs) = (work.load_work_book_directory().await?, work.load_work_book_tag_pairs().await?);
     Ok(topology_from_pairs(dir, &pairs))
 }
@@ -37,58 +37,58 @@ fn topology_from_pairs(book_directory: BTreeMap<BookId, (Option<GroupId>, BookTi
     for &(bid, tid) in pairs { if book_directory.contains_key(&bid) { books_by_tag.entry(tid).or_default().push(bid); } }
     InMemoryTopologyView { book_directory, books_by_tag }
 }
-pub(crate) async fn replay_outbox_onto_work_local(tx: &mut LocalWriteTx<'_>, cas: &LocalCasRegistry, cfg: &ValidatedRuntimeConfig, seed: Footprint) -> Result<RebaseOutcome, ClientEngineError> {
-    replay_outbox_onto_work_inner(tx, cas, cfg, seed).await
+pub(crate) async fn replay_outbox_onto_work_local(tx: &mut LocalWriteTx<'_>, cas: &LocalCasRegistry, seed: Footprint) -> Result<RebaseOutcome, ClientEngineError> {
+    replay_outbox_onto_work_inner(tx, cas, seed).await
 }
-pub(crate) async fn replay_outbox_onto_work_sync(tx: &mut SyncWriteTx<'_>, cas: &LocalCasRegistry, cfg: &ValidatedRuntimeConfig, seed: Footprint) -> Result<RebaseOutcome, ClientEngineError> {
-    replay_outbox_onto_work_inner(tx, cas, cfg, seed).await
+pub(crate) async fn replay_outbox_onto_work_sync(tx: &mut SyncWriteTx<'_>, cas: &LocalCasRegistry, seed: Footprint) -> Result<RebaseOutcome, ClientEngineError> {
+    replay_outbox_onto_work_inner(tx, cas, seed).await
 }
 async fn load_outbox(work: &mut WorkWriteView<'_, '_>) -> Result<(Vec<PersistedOutboxRow>, Vec<PersistedOutboxDep>), ClientEngineError> {
     let mut rows = work.load_all_outbox_rows().await?; rows.sort_by_key(|r| r.local_seq); Ok((rows, work.load_all_outbox_deps().await?))
 }
 
 pub(crate) async fn execute_remote_delta_rebase_impl(
-    tx: &mut SyncWriteTx<'_>, cas: &LocalCasRegistry, cfg: &ValidatedRuntimeConfig, delta: &InboundServerDelta,
+    tx: &mut SyncWriteTx<'_>, cas: &LocalCasRegistry, delta: &InboundServerDelta,
 ) -> Result<RebaseOutcome, ClientEngineError> {
-    let (prev_meta, (rows, deps), base_topo) = (tx.base_read().load_sync_meta().await?, load_outbox(&mut tx.work_write()).await?, build_topology_from_base(&mut tx.base_read(), cfg).await?);
+    let (prev_meta, (rows, deps), base_topo) = (tx.base_read().load_sync_meta().await?, load_outbox(&mut tx.work_write()).await?, build_topology_from_base(&mut tx.base_read()).await?);
     let mut delta_fp = compute_footprint(&delta.envelope.command, &base_topo);
-    let (mut base_snap, base_hlc, base_tomb) = tx.base_read().load_base_slice(&delta_fp, cfg).await?;
+    let (mut base_snap, base_hlc, base_tomb) = tx.base_read().load_base_slice(&delta_fp).await?;
     base_snap.book_directory = base_topo.book_directory.clone();
-    if let Some(eff) = delta_eff(apply_command(&base_snap, &base_hlc, &base_tomb, cas, &delta.envelope))? { tx.base_write().apply_base_slice_mutation_four_phase(&base_snap, &eff, cfg).await?; }
+    if let Some(eff) = delta_eff(apply_command(&base_snap, &base_hlc, &base_tomb, cas, &delta.envelope))? { tx.base_write().apply_base_slice_mutation_four_phase(&base_snap, &eff).await?; }
     let new_hlc = prev_meta.base_max_hlc.max(delta.envelope.hlc);
     tx.base_write().update_sync_meta(&BaseSyncMetaState { server_id: prev_meta.server_id, cursor: TimelineCursor::At { server_seq: delta.server_seq, event_id: delta.event_id, chain_hash: delta.chain_hash }, base_max_hlc: new_hlc }).await?;
     let mut sync_st = tx.work_write().load_sync_state().await?;
     if new_hlc > sync_st.hlc_watermark { sync_st.hlc_watermark = new_hlc; tx.work_write().save_sync_state(&sync_st).await?; }
     if let Some(head) = rows.first() && head.command_id == delta.event_id && head.envelope == delta.envelope {
-        persist_outbox_removals(&mut tx.work_write(), &rows, &deps, &BTreeSet::from([head.command_id]), cfg).await?;
+        persist_outbox_removals(&mut tx.work_write(), &rows, &deps, &BTreeSet::from([head.command_id])).await?;
         return Ok(RebaseOutcome { path_taken: RebasePath::AckShortCircuit, evicted_to_inbox: Vec::new(), affected_footprint: Footprint::default(), eviction_notice: None });
     }
-    let work_topo = if rows.is_empty() { base_topo.clone() } else { build_topology_from_work(&mut tx.work_write(), cfg).await? };
+    let work_topo = if rows.is_empty() { base_topo.clone() } else { build_topology_from_work(&mut tx.work_write()).await? };
     let ack_ids: BTreeSet<CommandId> = rows.iter().filter(|r| r.command_id == delta.event_id || r.command_id == delta.envelope.command_id).map(|r| r.command_id).collect();
     if !ack_ids.is_empty() {
         for r in rows.iter().filter(|r| ack_ids.contains(&r.command_id)) { delta_fp.slices.extend(compute_footprint(&r.envelope.command, &base_topo).slices); delta_fp.slices.extend(compute_footprint(&r.envelope.command, &work_topo).slices); }
-        persist_outbox_removals(&mut tx.work_write(), &rows, &deps, &ack_ids, cfg).await?;
-        return replay_outbox_onto_work_sync(tx, cas, cfg, delta_fp).await;
+        persist_outbox_removals(&mut tx.work_write(), &rows, &deps, &ack_ids).await?;
+        return replay_outbox_onto_work_sync(tx, cas, delta_fp).await;
     }
     if rows.iter().all(|r| delta_fp.slices.is_disjoint(&compute_footprint(&r.envelope.command, &base_topo).slices) && delta_fp.slices.is_disjoint(&compute_footprint(&r.envelope.command, &work_topo).slices)) {
-        let (mut wb, wh, wt) = tx.work_write().load_work_slice(&delta_fp, cfg).await?;
+        let (mut wb, wh, wt) = tx.work_write().load_work_slice(&delta_fp).await?;
         wb.book_directory = work_topo.book_directory.clone();
         let eviction_notice = if let Some(eff) = delta_eff(apply_command(&wb, &wh, &wt, cas, &delta.envelope))? {
             let (mut wa, mut wa_topo) = (wb.clone(), work_topo.clone());
             if let Some(m) = &eff.slice_delta { wa.apply_mutation(m); apply_mut_topo(&mut wa_topo, m); }
-            tx.work_write().apply_work_slice_mutation_four_phase(&wb, &eff, cfg).await?;
+            tx.work_write().apply_work_slice_mutation_four_phase(&wb, &eff).await?;
             detect_eviction_notice(&wb, &wa, &work_topo, &wa_topo)
         } else { None };
         return Ok(RebaseOutcome { path_taken: RebasePath::DisjointPassThrough, evicted_to_inbox: Vec::new(), affected_footprint: delta_fp, eviction_notice });
     }
-    replay_outbox_onto_work_sync(tx, cas, cfg, delta_fp).await
+    replay_outbox_onto_work_sync(tx, cas, delta_fp).await
 }
 
 async fn replay_outbox_onto_work_inner<'db, T: WorkReplayTx<'db>>(
-    tx: &mut T, cas: &LocalCasRegistry, cfg: &ValidatedRuntimeConfig, mut scope: Footprint,
+    tx: &mut T, cas: &LocalCasRegistry, mut scope: Footprint,
 ) -> Result<RebaseOutcome, ClientEngineError> {
     let (rows, deps) = load_outbox(&mut tx.work_write()).await?;
-    let (dag, base_topo, work_topo) = (build_dag(&rows, &deps), build_topology_from_base(&mut tx.base_read(), cfg).await?, build_topology_from_work(&mut tx.work_write(), cfg).await?);
+    let (dag, base_topo, work_topo) = (build_dag(&rows, &deps), build_topology_from_base(&mut tx.base_read()).await?, build_topology_from_work(&mut tx.work_write()).await?);
     let mut admitted = HashMap::new();
     for row in &rows {
         if let LibraryCommand::AddBook { file_hash, book_type, file_size, .. } = &row.envelope.command {
@@ -99,7 +99,7 @@ async fn replay_outbox_onto_work_inner<'db, T: WorkReplayTx<'db>>(
     let mut sel = HashSet::new();
     expand_closure(&dag, &base_topo, &work_topo, &mut scope, &mut sel);
     let (cur, cur_topo, evicted, evicted_order, inbox_new) = loop {
-        let (mut snap, mut hlc, mut tomb) = tx.base_read().load_base_slice(&scope, cfg).await?;
+        let (mut snap, mut hlc, mut tomb) = tx.base_read().load_base_slice(&scope).await?;
         snap.book_directory = base_topo.book_directory.clone();
         let (mut cur_topo, mut evicted, mut ev_order, mut inbox, mut expanded) = (base_topo.clone(), BTreeSet::new(), Vec::new(), Vec::new(), false);
         for meta in dag.iter_topo().filter(|m| sel.contains(&m.command_id)) {
@@ -121,18 +121,18 @@ async fn replay_outbox_onto_work_inner<'db, T: WorkReplayTx<'db>>(
         }
         if !expanded { break ((snap, hlc, tomb), cur_topo, evicted, ev_order, inbox); }
     };
-    if !evicted.is_empty() { persist_outbox_removals(&mut tx.work_write(), &rows, &deps, &evicted, cfg).await?; tx.work_write().upsert_conflict_inbox_entries(&inbox_new).await?; }
-    let wb = tx.work_write().load_work_slice(&scope, cfg).await?;
+    if !evicted.is_empty() { persist_outbox_removals(&mut tx.work_write(), &rows, &deps, &evicted).await?; tx.work_write().upsert_conflict_inbox_entries(&inbox_new).await?; }
+    let wb = tx.work_write().load_work_slice(&scope).await?;
     let eviction_notice = detect_eviction_notice(&wb.0, &cur.0, &work_topo, &cur_topo);
     let (diff, removals) = build_diff_effect(&scope, &wb, &cur);
     if diff.slice_delta.is_some()
         || diff.hlc_delta != HlcDelta::default()
         || diff.tombstone_delta != TombstoneDelta::default()
     {
-        tx.work_write().apply_work_slice_mutation_four_phase(&wb.0, &diff, cfg).await?;
+        tx.work_write().apply_work_slice_mutation_four_phase(&wb.0, &diff).await?;
     }
     if !removals.is_empty() {
-        tx.work_write().apply_work_scoped_removals(&removals, cfg).await?;
+        tx.work_write().apply_work_scoped_removals(&removals).await?;
     }
     Ok(RebaseOutcome { path_taken: RebasePath::CollidingScopedReplay, evicted_to_inbox: evicted_order, affected_footprint: scope, eviction_notice })
 }
@@ -170,8 +170,8 @@ fn apply_mut_topo(topo: &mut InMemoryTopologyView, m: &SliceMutation) {
     for bt in &m.upsert_book_tags { topo.books_by_tag.entry(bt.tag_id).or_default().push(bt.book_id); }
     for (bid, tid) in &m.delete_book_tags { if let Some(v) = topo.books_by_tag.get_mut(tid) { v.retain(|b| b != bid); } }
 }
-async fn persist_outbox_removals(work: &mut WorkWriteView<'_, '_>, rows: &[PersistedOutboxRow], deps: &[PersistedOutboxDep], rem: &BTreeSet<CommandId>, cfg: &ValidatedRuntimeConfig) -> Result<(), ClientEngineError> {
-    work.delete_outbox_rows_chunked(&rem.iter().copied().collect::<Vec<_>>(), cfg).await?;
+async fn persist_outbox_removals(work: &mut WorkWriteView<'_, '_>, rows: &[PersistedOutboxRow], deps: &[PersistedOutboxDep], rem: &BTreeSet<CommandId>) -> Result<(), ClientEngineError> {
+    work.delete_outbox_rows_chunked(&rem.iter().copied().collect::<Vec<_>>()).await?;
     let (mut kept_rows, mut kept_deps) = (Vec::new(), Vec::new());
     for row in rows.iter().filter(|r| !rem.contains(&r.command_id)) {
         let (mut touched, mut cdeps) = (false, Vec::new());

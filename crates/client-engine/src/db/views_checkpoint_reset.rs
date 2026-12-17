@@ -5,8 +5,8 @@ use domain::{
     BookSpanSnapshot, BookTagSnapshot, BookmarkId, BookmarkSnapshot, EntityRef, GroupId,
     GroupSnapshot, SpanId, TagId, TagSnapshot, temp_sentinel_name,
 };
-use protocol::{AttrKey, SnapshotChunkPayload, Tombstone, ValidatedRuntimeConfig};
-use sqlite_models::{DbError, PersistedScalarError, scalars::*};
+use protocol::{AttrKey, SnapshotChunkPayload, Tombstone};
+use sqlite_models::{DbError, PersistedScalarError, RELATIONAL_BATCH_CHUNK_SIZE, scalars::*};
 use toasty::stmt::Expr;
 
 fn json_err(column: &'static str, source: serde_json::Error) -> DbError {
@@ -208,13 +208,13 @@ macro_rules! opt_s { ($e:expr) => { $e.as_ref().map(|v| v.as_str().to_owned()) }
 macro_rules! define_layer_checkpoint_reset {
     ($mod_name:ident, $fn_name:ident) => {
         pub(crate) async fn $fn_name(
-            tx: &mut toasty::Transaction<'_>, chunks: &[SnapshotChunkPayload], cfg: &ValidatedRuntimeConfig,
+            tx: &mut toasty::Transaction<'_>, chunks: &[SnapshotChunkPayload],
         ) -> Result<(), DbError> {
             use sqlite_models::$mod_name::{
                 AttrHlcRecord, BookBookmarkRecord, BookGroupRecord, BookMetadataRecord, BookRecord,
                 BookSpanRecord, BookSpanSectionRecord, BookTagRecord, TagDefinitionRecord, TombstoneRecord,
             };
-            let (snap, chunk_sz) = (prepare_checkpoint(chunks)?, cfg.relational_batch_chunk_size().get());
+            let (snap, chunk_sz) = (prepare_checkpoint(chunks)?, RELATIONAL_BATCH_CHUNK_SIZE.get());
 
             // Step 1: Safe child-to-parent clear of all 10 tables (zero bare parent_id = None).
             BookSpanSectionRecord::all().delete().exec(tx).await?;

@@ -3,7 +3,7 @@ mod common;
 
 use std::num::NonZeroUsize;
 use common::{
-    author, bm_label, book_id, bookmark_id, custom_cfg, default_cfg, driver_cfg, epub_bm_loc,
+    author, bm_label, book_id, bookmark_id, driver_cfg, epub_bm_loc,
     epub_hl_loc, fsize, gname, group_id, hash_b, quote, span_id, subtitle, tag_id, tcolor, title,
     tname, ts, yellow_appearance,
 };
@@ -57,10 +57,22 @@ fn make_tag(id: u128, parent: Option<u128>, name: &str, t: i64) -> TagSnapshot {
     }
 }
 
-async fn apply_work_mutation(ws: &mut WorkspaceHandle, before: &DomainSliceSnapshot, mutation: SliceMutation, cfg: &protocol::ValidatedRuntimeConfig) {
+async fn apply_work_mutation(ws: &mut WorkspaceHandle, before: &DomainSliceSnapshot, mutation: SliceMutation) {
     let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
     let effect = StateTransitionEffect { slice_delta: Some(mutation), hlc_delta: HlcDelta::default(), tombstone_delta: TombstoneDelta::default() };
-    tx.work_write().apply_work_slice_mutation_four_phase(before, &effect, cfg).await.unwrap();
+    tx.work_write().apply_work_slice_mutation_four_phase(before, &effect).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn apply_work_mutation_with_chunk_size(
+    ws: &mut WorkspaceHandle,
+    before: &DomainSliceSnapshot,
+    mutation: SliceMutation,
+    chunk_size: NonZeroUsize,
+) {
+    let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
+    let effect = StateTransitionEffect { slice_delta: Some(mutation), hlc_delta: HlcDelta::default(), tombstone_delta: TombstoneDelta::default() };
+    tx.work_write().apply_work_slice_mutation_four_phase_with_chunk_size(before, &effect, chunk_size).await.unwrap();
     tx.commit().await.unwrap();
 }
 
@@ -68,7 +80,6 @@ async fn apply_work_mutation(ws: &mut WorkspaceHandle, before: &DomainSliceSnaps
 async fn four_phase_sentinel_handles_cyclic_name_swaps_and_parent_child_inversion() {
     let dir = tempdir().unwrap();
     let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
 
     // Seed G1..G3 + untouched bystander G4 + archive-only G5, B1..B2 + untouched B3, T1..T2 + untouched T3 + color-only T4.
     let mut before = DomainSliceSnapshot::default();
@@ -93,7 +104,7 @@ async fn four_phase_sentinel_handles_cyclic_name_swaps_and_parent_child_inversio
         ],
         ..Default::default()
     };
-    apply_work_mutation(&mut ws, &before, init_mutation.clone(), &cfg).await;
+    apply_work_mutation(&mut ws, &before, init_mutation.clone()).await;
     before.apply_mutation(&init_mutation);
 
     // Swap G1<->G3 names, invert G1/G2 parent-child, swap B1<->B2 titles, swap T1<->T2 names,
@@ -123,7 +134,7 @@ async fn four_phase_sentinel_handles_cyclic_name_swaps_and_parent_child_inversio
         ],
         ..Default::default()
     };
-    let plan = FourPhaseWritePlan::build_for_mutation(&before, &swap_mutation, &cfg);
+    let plan = FourPhaseWritePlan::build_for_mutation(&before, &swap_mutation);
     assert!(!plan.phase1_sentinel_unbinds.is_empty());
     for staged in &plan.phase1_sentinel_unbinds {
         assert_eq!(staged.sentinel_name, expected_sentinel_formula(staged.entity));
@@ -140,7 +151,7 @@ async fn four_phase_sentinel_handles_cyclic_name_swaps_and_parent_child_inversio
             "unchanged or non-key-mutated row {must_skip:?} MUST NOT be staged in Phase 1"
         );
     }
-    apply_work_mutation(&mut ws, &before, swap_mutation, &cfg).await;
+    apply_work_mutation(&mut ws, &before, swap_mutation).await;
 
     let groups = query_group_tree(ws.read_pool()).await.unwrap();
     assert!(groups.iter().all(|g| !g.name.starts_with(RESERVED_TEMP_NAME_PREFIX)));
@@ -165,7 +176,7 @@ async fn four_phase_leaf_to_root_delete_and_chunk_size_2_root_to_leaf_insert() {
     let dir = tempdir().unwrap();
     let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
     // Tiny chunk_size = 2 exercises multi-chunk create_many across 4 groups & 5 books (2*12 <= 32766).
-    let tiny_cfg = custom_cfg(2, 15, 30_000, 512);
+    let tiny_chunk_size = NonZeroUsize::new(2).unwrap();
 
     let mut before = DomainSliceSnapshot::default();
     let seed = SliceMutation {
@@ -186,7 +197,7 @@ async fn four_phase_leaf_to_root_delete_and_chunk_size_2_root_to_leaf_insert() {
         upsert_books: vec![make_book(10, Some(13), 10, "OldLeafBook", 1_000, 1_000)],
         ..Default::default()
     };
-    apply_work_mutation(&mut ws, &before, seed.clone(), &tiny_cfg).await;
+    apply_work_mutation_with_chunk_size(&mut ws, &before, seed.clone(), tiny_chunk_size).await;
     before.apply_mutation(&seed);
 
     let replace = SliceMutation {
@@ -212,7 +223,7 @@ async fn four_phase_leaf_to_root_delete_and_chunk_size_2_root_to_leaf_insert() {
             .collect(),
         ..Default::default()
     };
-    let plan = FourPhaseWritePlan::build_for_mutation(&before, &replace, &tiny_cfg);
+    let plan = FourPhaseWritePlan::build_for_mutation_with_chunk_size(&before, &replace, tiny_chunk_size);
     assert_eq!(plan.chunk_size, Some(NonZeroUsize::new(2).unwrap()));
     let del_flat: Vec<_> = plan.phase2_leaf_to_root_group_deletes.iter().flatten().copied().collect();
     assert_eq!(del_flat, vec![group_id(13), group_id(12), group_id(11), group_id(10)]);
@@ -236,7 +247,7 @@ async fn four_phase_leaf_to_root_delete_and_chunk_size_2_root_to_leaf_insert() {
     assert!(tag_ins[2..5].contains(&tag_id(22)) && tag_ins[2..5].contains(&tag_id(24)) && tag_ins[2..5].contains(&tag_id(25)));
     assert_eq!(tag_ins[5], tag_id(23));
 
-    apply_work_mutation(&mut ws, &before, replace, &tiny_cfg).await;
+    apply_work_mutation_with_chunk_size(&mut ws, &before, replace, tiny_chunk_size).await;
 
     let groups = query_group_tree(ws.read_pool()).await.unwrap();
     assert_eq!(groups.len(), 4);
@@ -252,7 +263,6 @@ async fn four_phase_leaf_to_root_delete_and_chunk_size_2_root_to_leaf_insert() {
 async fn bystander_rename_books_title_only_preserves_timestamps_metadata_tags_and_annotations() {
     let dir = tempdir().unwrap();
     let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
     let (b_bystander, b_winner, t1) = (book_id(30), book_id(31), tag_id(30));
 
     let mut before = DomainSliceSnapshot::default();
@@ -282,7 +292,7 @@ async fn bystander_rename_books_title_only_preserves_timestamps_metadata_tags_an
         }],
         ..Default::default()
     };
-    apply_work_mutation(&mut ws, &before, seed.clone(), &cfg).await;
+    apply_work_mutation(&mut ws, &before, seed.clone()).await;
     before.apply_mutation(&seed);
 
     // Winner claims "Dune" while bystander shifts to "Dune (1)" strictly via `rename_books_title_only`.
@@ -291,10 +301,10 @@ async fn bystander_rename_books_title_only_preserves_timestamps_metadata_tags_an
         rename_books_title_only: vec![(b_bystander, title("Dune (1)"))],
         ..Default::default()
     };
-    let plan = FourPhaseWritePlan::build_for_mutation(&before, &bystander_shift, &cfg);
+    let plan = FourPhaseWritePlan::build_for_mutation(&before, &bystander_shift);
     assert!(plan.phase1_sentinel_unbinds.iter().any(|s| s.entity == EntityRef::Book(b_bystander)));
     assert_eq!(plan.phase4_bystander_title_only_renames, vec![(b_bystander, title("Dune (1)"))]);
-    apply_work_mutation(&mut ws, &before, bystander_shift, &cfg).await;
+    apply_work_mutation(&mut ws, &before, bystander_shift).await;
 
     let detail = query_book_detail(ws.read_pool(), b_bystander).await.unwrap().unwrap();
     assert_eq!(detail.card.title, "Dune (1)");
@@ -312,7 +322,6 @@ async fn bystander_rename_books_title_only_preserves_timestamps_metadata_tags_an
 async fn four_phase_sentinel_stages_fk_only_moves_against_root_homonym_bystander() {
     let dir = tempdir().unwrap();
     let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
 
     // Rule D-5(3)(c) Phase 1: root untouched homonyms ("Shared" / "SharedBook") exist at parent=None;
     // moving child group/book between non-null parents (Some(41) -> Some(42)) or swapping root/child
@@ -336,7 +345,7 @@ async fn four_phase_sentinel_stages_fk_only_moves_against_root_homonym_bystander
         ],
         ..Default::default()
     };
-    apply_work_mutation(&mut ws, &before, seed.clone(), &cfg).await;
+    apply_work_mutation(&mut ws, &before, seed.clone()).await;
     before.apply_mutation(&seed);
 
     let fk_only_moves = SliceMutation {
@@ -349,7 +358,7 @@ async fn four_phase_sentinel_stages_fk_only_moves_against_root_homonym_bystander
         upsert_tags: vec![make_tag(43, Some(42), "SharedTag", 2_000)],
         ..Default::default()
     };
-    let plan = FourPhaseWritePlan::build_for_mutation(&before, &fk_only_moves, &cfg);
+    let plan = FourPhaseWritePlan::build_for_mutation(&before, &fk_only_moves);
     for expected in [
         EntityRef::Group(group_id(43)), EntityRef::Group(group_id(44)),
         EntityRef::Group(group_id(45)), EntityRef::Book(book_id(41)),
@@ -368,7 +377,7 @@ async fn four_phase_sentinel_stages_fk_only_moves_against_root_homonym_bystander
             "untouched root homonym bystander {untouched:?} MUST NOT be staged in Phase 1"
         );
     }
-    apply_work_mutation(&mut ws, &before, fk_only_moves, &cfg).await;
+    apply_work_mutation(&mut ws, &before, fk_only_moves).await;
 
     let groups = query_group_tree(ws.read_pool()).await.unwrap();
     assert!(groups.iter().all(|g| !g.name.starts_with(RESERVED_TEMP_NAME_PREFIX)));

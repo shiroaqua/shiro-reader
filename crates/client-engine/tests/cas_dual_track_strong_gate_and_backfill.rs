@@ -6,7 +6,7 @@ use std::{
     collections::HashMap, io::{Cursor, Read}, num::NonZeroUsize, path::Path,
     sync::{Arc, Mutex}, time::Duration,
 };
-use common::{book_id, default_cfg, driver_cfg};
+use common::{book_id, driver_cfg};
 use book_container::{
     BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, ContainerIoError,
     compute_header_bound_hash,
@@ -86,7 +86,6 @@ async fn rule_g4_live_book_strong_gate_vs_historical_tombstone_nonblocking_idle_
     let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
     let staging_dir = cas.staging_dir().to_path_buf();
     let mut ws = WorkspaceHandle::open_local(&tmp.path().join("workspaces"), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
 
     let (live_ok_h, live_ok_sz, live_ok_bytes) = pack_book_container(BookType::Epub, b"PK\x03\x04live-strong-gate-ok");
     let (live_fail_h, live_fail_sz, _) = pack_book_container(BookType::Pdf, b"%PDF-1.4 missing-on-server");
@@ -128,7 +127,7 @@ async fn rule_g4_live_book_strong_gate_vs_historical_tombstone_nonblocking_idle_
     ];
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        tx.work_write().upsert_pending_historical_cas(&hist_entries, &cfg).await.unwrap();
+        tx.work_write().upsert_pending_historical_cas(&hist_entries).await.unwrap();
         tx.commit().await.unwrap();
     }
     assert_eq!(query_pending_historical_cas(ws.read_pool(), NonZeroUsize::new(16).unwrap()).await.unwrap().len(), 2);

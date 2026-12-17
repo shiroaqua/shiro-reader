@@ -3,7 +3,7 @@
 //! This crate defines shared protocol primitives, Hybrid Logical Clocks (HLC),
 //! 14 atomic command families and envelopes, attribute/tombstone/outbox models,
 //! WebSocket/HTTP auth and CAS DTOs, 4-channel telemetry wire payloads, and
-//! Tier P-1 validated runtime configurations.
+//! validated configuration duration primitives.
 
 pub mod command;
 pub mod config;
@@ -19,7 +19,7 @@ pub mod types;
 pub mod ws;
 
 pub use command::{BookMetadataFieldPatch, CommandEnvelope, LibraryCommand};
-pub use config::{DurationRange, NonZeroDuration, RawRuntimeConfig, ValidatedRuntimeConfig};
+pub use config::{DurationRange, NonZeroDuration};
 pub use constants::{RESERVED_TEMP_NAME_PREFIX, TIMELINE_CHAIN_DOMAIN_TAG};
 pub use error::{ConfigError, ProtocolError};
 pub use hlc::Hlc;

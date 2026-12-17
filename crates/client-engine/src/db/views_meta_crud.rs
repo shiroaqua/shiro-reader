@@ -3,7 +3,7 @@ use std::num::NonZeroUsize;
 use domain::{BookId, ChainHash, CommandId, ContentHash, NonEmptyVec, ServerId, Timestamp};
 use protocol::{
     CommandEnvelope, DepKind, HistoricalCasManifestEntry, Hlc, LocalSeq, OutboxStatus, PauseEpoch,
-    PushBatchId, ServerSeq, TimelineCursor, ValidatedRuntimeConfig,
+    PushBatchId, ServerSeq, TimelineCursor,
 };
 use sqlite_models::client_meta_models::{
     BaseSyncMetaRecord, ConflictInboxRecord, OutboxDepRecord, PendingHistoricalCasRecord,
@@ -13,7 +13,7 @@ use sqlite_models::scalars::{
     DbBookId, DbBookType, DbCanonicalEnvelope, DbChainHash, DbCommandId, DbContentHash, DbDepKind,
     DbFileSize, DbHlc, DbLocalSeq, DbOutboxStatusTag, DbServerId, DbServerSeq, DbTimestamp,
 };
-use sqlite_models::{DbError, PersistedScalarError};
+use sqlite_models::{DbError, PersistedScalarError, RELATIONAL_BATCH_CHUNK_SIZE};
 use toasty::Transaction;
 use uuid::Uuid;
 
@@ -191,8 +191,8 @@ pub(crate) async fn upsert_outbox_row_impl(tx: &mut Transaction<'_>, row: &Persi
     Ok(())
 }
 
-pub(crate) async fn delete_outbox_rows_chunked_impl(tx: &mut Transaction<'_>, command_ids: &[CommandId], cfg: &ValidatedRuntimeConfig) -> Result<(), DbError> {
-    for chunk in command_ids.chunks(cfg.relational_batch_chunk_size().get()) {
+pub(crate) async fn delete_outbox_rows_chunked_impl(tx: &mut Transaction<'_>, command_ids: &[CommandId]) -> Result<(), DbError> {
+    for chunk in command_ids.chunks(RELATIONAL_BATCH_CHUNK_SIZE.get()) {
         let db_ids: Vec<DbCommandId> = chunk.iter().copied().map(DbCommandId::from).collect();
         OutboxDepRecord::filter(toasty::stmt::in_list(OutboxDepRecord::fields().parent_cmd_id(), db_ids.clone())).delete().exec(tx).await?;
         OutboxDepRecord::filter(toasty::stmt::in_list(OutboxDepRecord::fields().child_cmd_id(), db_ids.clone())).delete().exec(tx).await?;
@@ -230,8 +230,8 @@ pub(crate) async fn upsert_conflict_inbox_entries_impl(tx: &mut Transaction<'_>,
     Ok(())
 }
 
-pub(crate) async fn upsert_pending_historical_cas_impl(tx: &mut Transaction<'_>, entries: &[HistoricalCasManifestEntry], cfg: &ValidatedRuntimeConfig) -> Result<(), DbError> {
-    for chunk in entries.chunks(cfg.relational_batch_chunk_size().get()) {
+pub(crate) async fn upsert_pending_historical_cas_impl(tx: &mut Transaction<'_>, entries: &[HistoricalCasManifestEntry]) -> Result<(), DbError> {
+    for chunk in entries.chunks(RELATIONAL_BATCH_CHUNK_SIZE.get()) {
         for entry in chunk {
             let (book_id, file_hash) = (DbBookId::from(entry.book_id), DbContentHash::from(entry.file_hash));
             let (book_type, file_size) = (DbBookType::from(entry.book_type), DbFileSize::from(entry.file_size));

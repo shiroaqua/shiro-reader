@@ -14,7 +14,7 @@ mod tests {
     };
     use protocol::{
         BookMetadataFieldPatch, CommandEnvelope, DepKind, Hlc, LibraryCommand, NonZeroDuration,
-        NonZeroServerSeq, SnapshotChunkPayload, TimelineCursor, Tombstone, ValidatedRuntimeConfig,
+        NonZeroServerSeq, SnapshotChunkPayload, TimelineCursor, Tombstone,
     };
     use sqlite_models::SqliteDriverConfig;
     use sync_kernel::{
@@ -25,9 +25,9 @@ mod tests {
     use uuid::Uuid;
 
     use crate::{
-        BaseSyncMetaState, FlatCausalDag, InboundServerDelta, LocalCasRegistry, OutboxEdge,
-        OutboxEntryMeta, PersistedConflictInboxEntry, PersistedOutboxDep, WorkspaceHandle,
-        default_client_runtime_config,
+        BaseSyncMetaState, ClientRuntimeConfig, FlatCausalDag, InboundServerDelta, LocalCasRegistry,
+        OutboxEdge, OutboxEntryMeta, PersistedConflictInboxEntry, PersistedOutboxDep,
+        WorkspaceHandle,
         dag::{LocalWriteClockInput, submit_local_command},
         db::{
             query_archived_books, query_book_bookmarks, query_book_detail, query_book_spans,
@@ -282,7 +282,7 @@ mod tests {
 
     async fn apply_delta_both(
         ws_scoped: &mut WorkspaceHandle, ws_full: &mut WorkspaceHandle, all_fp: &Footprint,
-        cas: &LocalCasRegistry, cfg: &ValidatedRuntimeConfig, delta: &InboundServerDelta,
+        cas: &LocalCasRegistry, cfg: &ClientRuntimeConfig, delta: &InboundServerDelta,
     ) {
         {
             let mut stx = ws_scoped.write_db_mut().begin_sync_write_tx().await.unwrap();
@@ -292,11 +292,11 @@ mod tests {
         // DB-FullReplay oracle: apply valid State ①/② delta to base_*, dequeue any confirmed local outbox echo,
         // advance base_max_hlc & hlc_watermark (Rule D-6(2)), and replay remaining outbox in strict dag.iter_topo() order.
         let mut stx = ws_full.write_db_mut().begin_sync_write_tx().await.unwrap();
-        let mut base = stx.base_read().load_base_slice(all_fp, cfg).await.unwrap();
+        let mut base = stx.base_read().load_base_slice(all_fp).await.unwrap();
         let base_before = base.0.clone();
         match apply_command(&base.0, &base.1, &base.2, cas, &delta.envelope) {
             AdjudicationOutcome::OrthogonalMerge(eff) | AdjudicationOutcome::SemanticReconciliation { effect: Some(eff), .. } => {
-                stx.base_write().apply_base_slice_mutation_four_phase(&base_before, &eff, cfg).await.unwrap();
+                stx.base_write().apply_base_slice_mutation_four_phase(&base_before, &eff).await.unwrap();
                 apply_eff(&mut base, &eff);
             }
             AdjudicationOutcome::SemanticReconciliation { effect: None, .. } => {}
@@ -351,7 +351,7 @@ mod tests {
         all_dropped.extend(evicted.iter().copied());
         if !all_dropped.is_empty() {
             let dropped_vec: Vec<_> = all_dropped.iter().copied().collect();
-            stx.work_write().delete_outbox_rows_chunked(&dropped_vec, cfg).await.unwrap();
+            stx.work_write().delete_outbox_rows_chunked(&dropped_vec).await.unwrap();
             for row in &rows {
                 if !all_dropped.contains(&row.command_id) {
                     let filtered: Vec<_> = deps
@@ -367,7 +367,7 @@ mod tests {
             stx.work_write().upsert_conflict_inbox_entries(&inbox_new).await.unwrap();
         }
         let chunks = snapshot_to_chunks(&replayed);
-        stx.work_write().clear_and_reset_work_from_snapshot_chunked(&chunks, cfg).await.unwrap();
+        stx.work_write().clear_and_reset_work_from_snapshot_chunked(&chunks).await.unwrap();
         stx.commit().await.unwrap();
     }
 
@@ -382,7 +382,7 @@ mod tests {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             rt.block_on(async {
                 let (dir_scoped, dir_full) = (tempdir().unwrap(), tempdir().unwrap());
-                let (dcfg, cfg, cas) = (driver_cfg(), default_client_runtime_config().unwrap(), LocalCasRegistry::new());
+                let (dcfg, cfg, cas) = (driver_cfg(), ClientRuntimeConfig::default(), LocalCasRegistry::new());
                 for b in 1u8..=4 { register_mem_cas(&cas, b); }
                 let mut ws_scoped = WorkspaceHandle::open_local(dir_scoped.path(), &dcfg).await.unwrap();
                 let mut ws_full = WorkspaceHandle::open_local(dir_full.path(), &dcfg).await.unwrap();
@@ -458,8 +458,8 @@ mod tests {
                 let mut tx_s = ws_scoped.write_db_mut().begin_local_write_tx().await.unwrap();
                 let mut tx_f = ws_full.write_db_mut().begin_local_write_tx().await.unwrap();
                 assert_eq!(tx_s.base_read().load_sync_meta().await.unwrap(), tx_f.base_read().load_sync_meta().await.unwrap());
-                assert_eq!(tx_s.base_read().load_base_slice(&all_fp, &cfg).await.unwrap(), tx_f.base_read().load_base_slice(&all_fp, &cfg).await.unwrap(), "base_* slice + attr_hlc + tombstones MUST match");
-                assert_eq!(tx_s.work_write().load_work_slice(&all_fp, &cfg).await.unwrap(), tx_f.work_write().load_work_slice(&all_fp, &cfg).await.unwrap(), "work_* slice + attr_hlc + tombstones MUST match");
+                assert_eq!(tx_s.base_read().load_base_slice(&all_fp).await.unwrap(), tx_f.base_read().load_base_slice(&all_fp).await.unwrap(), "base_* slice + attr_hlc + tombstones MUST match");
+                assert_eq!(tx_s.work_write().load_work_slice(&all_fp).await.unwrap(), tx_f.work_write().load_work_slice(&all_fp).await.unwrap(), "work_* slice + attr_hlc + tombstones MUST match");
                 let rem_s: Vec<_> = tx_s.work_write().load_all_outbox_rows().await.unwrap().into_iter().map(|r| r.command_id).collect();
                 let rem_f: Vec<_> = tx_f.work_write().load_all_outbox_rows().await.unwrap().into_iter().map(|r| r.command_id).collect();
                 assert_eq!(rem_s, rem_f, "remaining pending_outbox sequence MUST match full-replay oracle");

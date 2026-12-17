@@ -13,7 +13,7 @@ use error_catalog::ErrorCode;
 use protocol::{
     BookLatestPosition, ClientWsFrame, DeviceBookProgressDto, HistoricalCasManifestEntry,
     LibraryCommand, OutboxStatus, PauseEpoch, PushBatchId, PushCommandAck, QueryId, ServerSeq,
-    ServerWsFrame, TelemetryRecord, ValidatedRuntimeConfig,
+    ServerWsFrame, TelemetryRecord,
 };
 use sync_kernel::{Footprint, compute_footprint};
 use telemetry::ClientLsmStore;
@@ -23,7 +23,7 @@ use tokio::{
 };
 
 use crate::{
-    ClientEngineError,
+    ClientEngineError, ClientRuntimeConfig,
     cas::LocalCasStore,
     dag::{CausalEvictionPlan, FlatCausalDag, OutboxEdge, OutboxEntryMeta},
     db::{
@@ -266,7 +266,6 @@ async fn delete_and_refresh_dag(
     deps: &[PersistedOutboxDep],
     to_delete: &[CommandId],
     evict: Option<(&FlatCausalDag, &CausalEvictionPlan, ErrorCode)>,
-    cfg: &ValidatedRuntimeConfig,
 ) -> Result<(), ClientEngineError> {
     if let Some((dag, plan, error_code)) = evict {
         let inbox: Vec<PersistedConflictInboxEntry> = plan
@@ -317,7 +316,7 @@ async fn delete_and_refresh_dag(
         kept_deps.extend(cdeps);
     }
     if !to_delete.is_empty() {
-        work.delete_outbox_rows_chunked(to_delete, cfg).await?;
+        work.delete_outbox_rows_chunked(to_delete).await?;
     }
     let mut dag = build_outbox_dag(&rows, &kept_deps);
     let _u = dag.recompute_readiness_fixpoint();
@@ -351,8 +350,8 @@ async fn evict_cas_rejected(
             return Ok(Vec::new());
         }
         let (bt, wt) = (
-            build_topology_from_base(&mut tx.base_read(), cfg).await?,
-            build_topology_from_work(&mut tx.work_write(), cfg).await?,
+            build_topology_from_base(&mut tx.base_read()).await?,
+            build_topology_from_work(&mut tx.work_write()).await?,
         );
         let (seed_fp, cas_books) = collect_evicted_seed(&bt, &wt, &dag, &plan.evicted_cmd_ids);
         delete_and_refresh_dag(
@@ -361,7 +360,6 @@ async fn evict_cas_rejected(
             &deps,
             &plan.evicted_cmd_ids,
             Some((&dag, &plan, error_code)),
-            cfg,
         )
         .await?;
         let replay = execute_local_work_replay(&mut tx, ctx.cas_store.registry(), cfg, seed_fp).await?;
@@ -662,8 +660,8 @@ pub(crate) async fn handle_inbound_server_frame(
                         let plan = dag.plan_hard_precondition_eviction(&[command_id]);
                         if !plan.evicted_cmd_ids.is_empty() {
                             let (bt, wt) = (
-                                build_topology_from_base(&mut tx.base_read(), cfg).await?,
-                                build_topology_from_work(&mut tx.work_write(), cfg).await?,
+                                build_topology_from_base(&mut tx.base_read()).await?,
+                                build_topology_from_work(&mut tx.work_write()).await?,
                             );
                             let (seed, _) = collect_evicted_seed(&bt, &wt, &dag, &plan.evicted_cmd_ids);
                             delete_and_refresh_dag(
@@ -672,11 +670,10 @@ pub(crate) async fn handle_inbound_server_frame(
                                 &deps,
                                 &plan.evicted_cmd_ids,
                                 Some((&dag, &plan, code)),
-                                cfg,
                             )
                             .await?;
                             merge_outcome(
-                                replay_outbox_onto_work_sync(&mut tx, ctx.cas_store.registry(), cfg, seed)
+                                replay_outbox_onto_work_sync(&mut tx, ctx.cas_store.registry(), seed)
                                     .await?,
                                 &mut fp,
                                 &mut evs,
@@ -691,7 +688,7 @@ pub(crate) async fn handle_inbound_server_frame(
                 let (rows, deps) = load_sorted_outbox(&mut tx.work_write()).await?;
                 let extra: Vec<CommandId> =
                     accepted.into_iter().filter(|id| rows.iter().any(|r| r.command_id == *id)).collect();
-                delete_and_refresh_dag(&mut tx.work_write(), rows, &deps, &extra, None, cfg).await?;
+                delete_and_refresh_dag(&mut tx.work_write(), rows, &deps, &extra, None).await?;
             }
             tx.commit().await?;
             dispatch_effects(ctx, fp, evs, inbox).await?;
@@ -708,7 +705,7 @@ pub(crate) async fn handle_inbound_server_frame(
             )
             .await?;
             let (rows, deps) = load_sorted_outbox(&mut tx.work_write()).await?;
-            delete_and_refresh_dag(&mut tx.work_write(), rows, &deps, &[], None, cfg).await?;
+            delete_and_refresh_dag(&mut tx.work_write(), rows, &deps, &[], None).await?;
             tx.commit().await?;
             dispatch_effects(
                 ctx,
@@ -812,13 +809,13 @@ pub(crate) async fn send_keepalive_tick(
     lsm: &ClientLsmStore,
     keepalive: &mut KeepaliveMode,
     bound_user_id: UserId,
-    cfg: &ValidatedRuntimeConfig,
+    cfg: &ClientRuntimeConfig,
 ) -> Result<(), ClientEngineError> {
     match keepalive {
         KeepaliveMode::IdleUi { next_ping_deadline } => {
             send_ws_frame_queued(ws_tx, ClientWsFrame::Ping { client_wall_ms: now_wall_ms() }).await?;
             let _s = flush_pending_telemetry_batch(ws_tx, lsm, bound_user_id).await?;
-            *next_ping_deadline = Instant::now() + cfg.idle_keepalive_interval().min().get();
+            *next_ping_deadline = Instant::now() + cfg.idle_keepalive_interval.min().get();
         }
         KeepaliveMode::ActiveReading { open_books, next_pulse_deadline } => {
             let mut latest_positions = Vec::new();
@@ -836,7 +833,7 @@ pub(crate) async fn send_keepalive_tick(
                 },
             )
             .await?;
-            *next_pulse_deadline = Instant::now() + cfg.active_reading_pulse_interval().min().get();
+            *next_pulse_deadline = Instant::now() + cfg.active_reading_pulse_interval.min().get();
         }
     }
     Ok(())

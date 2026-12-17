@@ -7,9 +7,11 @@ use domain::{BookId, DeviceId, DeviceModel, Timestamp};
 use error_catalog::ErrorCode;
 use protocol::{
     BookLatestPosition, ClientPlatform, DeviceBookProgressDto, Hlc, ServerSeq, ServerWsFrame,
-    TelemetryRecord, ValidatedRuntimeConfig,
+    TelemetryRecord,
 };
-use sqlite_models::{DrainedSqlitePath, WalCheckpointReport, run_wal_checkpoint};
+use sqlite_models::{
+    DrainedSqlitePath, RELATIONAL_BATCH_CHUNK_SIZE, WalCheckpointReport, run_wal_checkpoint,
+};
 use sync_kernel::AdjudicationOutcome;
 use telemetry::{
     DeviceRegistration, ProjectionWakeReconcilePlan, ServerEventRecord, ServerLsmSnapshot,
@@ -28,7 +30,6 @@ pub(crate) async fn run_wake_reconcile_impl(
     lsm: &ServerLsmStore,
     proj_write: &mut ProjectionWriteDb,
     cas_registry: &CasRegistry,
-    cfg: &ValidatedRuntimeConfig,
 ) -> Result<Timestamp, ServerError> {
     let snap = lsm.snapshot();
     let floor = match snap.server_clock_floor()? {
@@ -41,17 +42,17 @@ pub(crate) async fn run_wake_reconcile_impl(
         ProjectionWakeReconcilePlan::UpToDate { .. } => tx.commit().await?,
         ProjectionWakeReconcilePlan::CatchUpReplay { from_after_seq, target_head_seq } => {
             replay_event_range(
-                &snap, &mut tx, cas_registry, cfg, from_after_seq,
+                &snap, &mut tx, cas_registry, from_after_seq,
                 ServerSeq::new(target_head_seq.get()), meta.max_hlc,
             )
             .await?;
             tx.commit().await?;
         }
         ProjectionWakeReconcilePlan::FullRebuildRequired { target_head_seq } => {
-            tx.clear_all_proj_tables_leaf_to_root(cfg).await?;
+            tx.clear_all_proj_tables_leaf_to_root().await?;
             if target_head_seq > ServerSeq::ZERO {
                 replay_event_range(
-                    &snap, &mut tx, cas_registry, cfg, ServerSeq::ZERO, target_head_seq, Hlc::ZERO,
+                    &snap, &mut tx, cas_registry, ServerSeq::ZERO, target_head_seq, Hlc::ZERO,
                 )
                 .await?;
             }
@@ -65,12 +66,11 @@ async fn replay_event_range(
     snap: &ServerLsmSnapshot,
     tx: &mut ProjectionWriteTx<'_>,
     cas_registry: &CasRegistry,
-    cfg: &ValidatedRuntimeConfig,
     from_after_seq: ServerSeq,
     target_head_seq: ServerSeq,
     initial_max_hlc: Hlc,
 ) -> Result<(), ServerError> {
-    let page_size = cfg.relational_batch_chunk_size();
+    let page_size = RELATIONAL_BATCH_CHUNK_SIZE;
     let mut cursor = from_after_seq;
     let mut max_hlc = initial_max_hlc;
     while cursor < target_head_seq {
@@ -85,7 +85,7 @@ async fn replay_event_range(
                     code: ErrorCode::PersistedDataCorrupted,
                 });
             }
-            replay_single_event(tx, cas_registry, cfg, ev, &mut max_hlc).await?;
+            replay_single_event(tx, cas_registry, ev, &mut max_hlc).await?;
             cursor = ev_seq;
         }
     }
@@ -95,17 +95,16 @@ async fn replay_event_range(
 async fn replay_single_event(
     tx: &mut ProjectionWriteTx<'_>,
     cas_registry: &CasRegistry,
-    cfg: &ValidatedRuntimeConfig,
     ev: &ServerEventRecord,
     max_hlc: &mut Hlc,
 ) -> Result<(), ServerError> {
     let topo = tx.load_projection_topology().await?;
     let footprint = sync_kernel::compute_footprint(&ev.envelope.command, &topo);
-    let (before, hlcs, tombs) = tx.load_adjudication_slice(&footprint, cfg).await?;
+    let (before, hlcs, tombs) = tx.load_adjudication_slice(&footprint).await?;
     match sync_kernel::apply_command(&before, &hlcs, &tombs, cas_registry, &ev.envelope) {
         AdjudicationOutcome::OrthogonalMerge(eff)
         | AdjudicationOutcome::SemanticReconciliation { effect: Some(eff), .. } => {
-            tx.apply_transition_four_phase(&before, &eff, cfg).await?;
+            tx.apply_transition_four_phase(&before, &eff).await?;
         }
         AdjudicationOutcome::SemanticReconciliation { effect: None, .. } => {}
         AdjudicationOutcome::HardRejection(_reason) => {

@@ -65,7 +65,7 @@ fn map_footprint_to_regions_covers_group_tag_and_book_slices_without_cross_book_
 async fn scheduler_drives_all_8_regions_replace_snapshot_and_keyed_diff_removals() {
     let dir = tempdir().unwrap();
     let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-    let cfg = custom_cfg(500, 15, 30_000, 512);
+    let cfg = custom_cfg(15, 30_000, 512);
     let cas = LocalCasRegistry::new();
     register_in_memory_cas(&cas, BookType::Epub, hash_b(1), 1024);
     register_in_memory_cas(&cas, BookType::Epub, hash_b(2), 1024);

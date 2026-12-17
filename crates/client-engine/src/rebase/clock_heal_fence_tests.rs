@@ -10,16 +10,15 @@ mod tests {
     };
     use protocol::{
         ClientWsFrame, CommandEnvelope, DepKind, Hlc, LibraryCommand, LocalSeq, NonZeroDuration,
-        NonZeroServerSeq, OutboxStatus, PauseEpoch, PushBatchId, RawRuntimeConfig, TimelineCursor,
-        ValidatedRuntimeConfig,
+        NonZeroServerSeq, OutboxStatus, PauseEpoch, PushBatchId, TimelineCursor,
     };
     use sqlite_models::SqliteDriverConfig;
     use tempfile::tempdir;
     use uuid::Uuid;
 
     use crate::{
-        BaseSyncMetaState, ClockHealOutcome, LocalCasRegistry, PersistedOutboxDep,
-        PersistedOutboxRow, SyncRuntimeMetaState, WorkspaceHandle, validate_client_runtime_config,
+        BaseSyncMetaState, ClientRuntimeConfig, ClockHealOutcome, LocalCasRegistry,
+        PersistedOutboxDep, PersistedOutboxRow, SyncRuntimeMetaState, WorkspaceHandle,
     };
     use crate::rebase::clock_heal::{
         apply_caught_up_fence, apply_clock_drift_paused_fence, run_clock_heal_restamp_tx,
@@ -44,16 +43,12 @@ mod tests {
         }
     }
 
-    fn drift_cfg(max_drift_ms: u64) -> ValidatedRuntimeConfig {
-        validate_client_runtime_config(RawRuntimeConfig {
-            ui_diff_coalesce_window_ms: 15, idle_keepalive_min_ms: 25_000, idle_keepalive_max_ms: 30_000,
-            active_reading_pulse_min_ms: 10_000, active_reading_pulse_max_ms: 15_000, ws_inbound_idle_timeout_ms: 60_000,
-            cross_device_progress_query_timeout_ms: 1_500, progress_sample_debounce_min_ms: 1_000, progress_sample_debounce_max_ms: 2_000,
-            sensor_aggregation_window_min_ms: 3_000, sensor_aggregation_window_max_ms: 5_000,
-            relational_batch_chunk_size: 500, db_max_bind_params: 32_766, max_unacked_ever_sent: 512,
-            checkpoint_lag_threshold: 1_000, max_clock_drift_ms: max_drift_ms, actor_idle_hibernation_timeout_ms: 60_000,
-            sandbox_task_timeout_ms: 10_000, sandbox_rotation_quota: 50,
-        }).unwrap()
+    fn drift_cfg(max_drift_ms: u64) -> ClientRuntimeConfig {
+        ClientRuntimeConfig {
+            max_clock_drift: NonZeroDuration::try_new(std::time::Duration::from_millis(max_drift_ms))
+                .unwrap(),
+            ..ClientRuntimeConfig::default()
+        }
     }
 
     fn register_mem_cas(cas: &LocalCasRegistry, b: u8) {
@@ -289,7 +284,7 @@ mod tests {
         {
             let mut stx = ws.write_db_mut().begin_sync_write_tx().await.unwrap();
             let server_floor = hlc(104_000, 7, 2);
-            stx.work_write().delete_outbox_rows_chunked(&[cmd_id(10), cmd_id(11), cmd_id(12)], &cfg).await.unwrap();
+            stx.work_write().delete_outbox_rows_chunked(&[cmd_id(10), cmd_id(11), cmd_id(12)]).await.unwrap();
             stx.base_write().update_sync_meta(&BaseSyncMetaState { server_id: None, cursor: TimelineCursor::Genesis, base_max_hlc: server_floor }).await.unwrap();
             stx.work_write().upsert_outbox_row(&outbox_row(13, 4, OutboxStatus::Queued { ever_sent: false }, hlc(230_000, 0, 1), 230_000, vec![], add_book(13, 13, "BaseFloorClamp"))).await.unwrap();
             stx.work_write().save_sync_state(&SyncRuntimeMetaState {
@@ -328,7 +323,7 @@ mod tests {
             assert_eq!(run_clock_heal_restamp_tx(&mut stx, &cas, &cfg, dev_id(1), ts(95_000), ts(100_000)).await.unwrap(), ClockHealOutcome::NotEligible);
             let neg_ok = run_clock_heal_restamp_tx(&mut stx, &cas, &cfg, dev_id(1), ts(95_001), ts(100_000)).await.unwrap();
             assert!(matches!(neg_ok, ClockHealOutcome::Healed { restamped_count: 1, cleared_local_pause: true, .. }));
-            stx.work_write().delete_outbox_rows_chunked(&[cmd_id(30)], &cfg).await.unwrap();
+            stx.work_write().delete_outbox_rows_chunked(&[cmd_id(30)]).await.unwrap();
             stx.commit().await.unwrap();
         }
 
@@ -367,7 +362,7 @@ mod tests {
             assert_eq!(by_id(33).envelope.occurred_at, ts(90_000), "past valid occurred_at (90_000) MUST NOT be pulled up to 101_000");
             assert!(by_id(34).hlc > by_id(33).hlc);
             assert_eq!(by_id(34).envelope.occurred_at, ts(102_500), "HardPrecondition parent C31 (102_500 > 101_000) sets exact floor");
-            stx.work_write().delete_outbox_rows_chunked(&[cmd_id(31), cmd_id(32), cmd_id(33), cmd_id(34)], &cfg).await.unwrap();
+            stx.work_write().delete_outbox_rows_chunked(&[cmd_id(31), cmd_id(32), cmd_id(33), cmd_id(34)]).await.unwrap();
             stx.commit().await.unwrap();
         }
 

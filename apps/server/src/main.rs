@@ -10,8 +10,8 @@ use std::{
 };
 
 use server::{
-    PDFIUM_WORKER_SUBCOMMAND, ServerError, ServerRuntimeConfig, load_server_config,
-    run_pdfium_worker_process, run_server,
+    PDFIUM_WORKER_SUBCOMMAND, ServerError, ServerRuntimeConfig, run_pdfium_worker_process,
+    run_server,
 };
 use tracing_appender::{
     non_blocking::WorkerGuard,
@@ -119,10 +119,10 @@ fn main() -> ExitCode {
         }
         ServerCliMode::Serve { config_path } => {
             let _ = dotenvy::dotenv();
-            let cfg = match load_server_config(config_path.as_deref()) {
+            let cfg = match ServerRuntimeConfig::load(config_path.as_deref()) {
                 Ok(cfg) => cfg,
                 Err(err) => {
-                    eprintln!("shiro-server exited with error: {err}");
+                    eprintln!("shiro-server exited with error: {err:#}");
                     return ExitCode::FAILURE;
                 }
             };

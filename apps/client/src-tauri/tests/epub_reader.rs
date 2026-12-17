@@ -66,7 +66,8 @@ async fn local_epub_reader_reads_entries_blocks_pdf_evicts_deleted_and_enforces_
         None,
         sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(rt.bootstrap_state().phase, StartupPhase::Ready);
 
     let epub_bytes = smoke_cover_epub();
@@ -310,19 +311,20 @@ async fn reader_settings_persist_independently_before_setup_and_across_restart()
     let config_dir = app_root.path().join("config");
     let sink = Arc::new(RecordingSink::default());
 
-    // Even when settings.json is corrupted (StartupFailed), reader-settings.json works and
-    // persists independently across restarts.
-    fs::create_dir_all(&config_dir).unwrap();
-    fs::write(config_dir.join("settings.json"), b"{ corrupted settings").unwrap();
+    // Even when workspace startup fails (StartupFailed), reader/common.toml and
+    // reader/<book_hash>.toml work and persist independently across restarts.
+    let broken_lib = app_root.path().join("broken_library");
+    fs::write(&broken_lib, b"not-a-directory").unwrap();
 
     let rt = ClientRuntime::initialize(
         &config_dir,
-        PlatformCapabilities::current_host(app_root.path().join("library")),
+        PlatformCapabilities::current_host(broken_lib),
         AppLocale::En,
         None,
         sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(rt.bootstrap_state().phase, StartupPhase::StartupFailed);
 
     let mut next_global = rt.get_reader_settings().global;
@@ -347,9 +349,11 @@ async fn reader_settings_persist_independently_before_setup_and_across_restart()
         },
     )
     .unwrap();
+    assert!(config_dir.join("reader/common.toml").is_file());
+    assert!(config_dir.join(format!("reader/{book_hash}.toml")).is_file());
     drop(rt);
 
-    fs::remove_file(config_dir.join("settings.json")).unwrap();
+    fs::remove_file(config_dir.join("settings.toml")).unwrap();
     let reloaded = ClientRuntime::initialize(
         &config_dir,
         PlatformCapabilities::current_host(app_root.path().join("library")),
@@ -357,7 +361,8 @@ async fn reader_settings_persist_independently_before_setup_and_across_restart()
         None,
         sink,
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(reloaded.bootstrap_state().phase, StartupPhase::Ready);
     let reloaded_snap = reloaded.get_reader_settings();
     assert_eq!(reloaded_snap.global, next_global);
@@ -369,8 +374,9 @@ async fn reader_settings_persist_independently_before_setup_and_across_restart()
             .and_then(|t| t.line_height),
         Some(1.9)
     );
-    let reset = reloaded.reset_reader_book_override(book_hash).unwrap();
+    let reset = reloaded.reset_reader_book_override(book_hash.clone()).unwrap();
     assert!(reset.book_overrides.is_empty());
+    assert!(!config_dir.join(format!("reader/{book_hash}.toml")).exists());
     reloaded.shutdown().await;
 }
 
@@ -381,17 +387,18 @@ async fn validate_reader_open_target_checks_readiness_uuid_and_normalizes_hash()
     let lib_dir = app_root.path().join("library");
     let sink = Arc::new(RecordingSink::default());
 
-    fs::create_dir_all(&config_dir).unwrap();
-    fs::write(config_dir.join("settings.json"), b"{ invalid json").unwrap();
+    let broken_lib = app_root.path().join("broken_library");
+    fs::write(&broken_lib, b"not-a-directory").unwrap();
 
     let rt = ClientRuntime::initialize(
         &config_dir,
-        PlatformCapabilities::current_host(lib_dir),
+        PlatformCapabilities::current_host(broken_lib),
         AppLocale::En,
         None,
         sink,
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(rt.bootstrap_state().phase, StartupPhase::StartupFailed);
 
     let valid_id = uuid::Uuid::new_v4().to_string();
@@ -412,9 +419,9 @@ async fn validate_reader_open_target_checks_readiness_uuid_and_normalizes_hash()
         ErrorCode::RuntimeNotReady.code()
     );
 
-    // 2. Recover via reset_corrupted_settings -> StartupPhase::Ready
-    let reset = rt.reset_corrupted_settings().await.unwrap();
-    assert_eq!(reset.phase, StartupPhase::Ready);
+    // 2. Recover via repair_local_library_root -> StartupPhase::Ready
+    let repaired = rt.repair_local_library_root(lib_dir).await.unwrap();
+    assert_eq!(repaired.phase, StartupPhase::Ready);
 
     // Invalid book_id -> rejected
     assert_eq!(
@@ -457,7 +464,8 @@ async fn missing_local_book_file_returns_2105_not_found() {
         None,
         sink.clone(),
     )
-    .await;
+    .await
+    .unwrap();
 
     let epub_bytes = smoke_cover_epub();
     let imported = rt
@@ -493,7 +501,8 @@ async fn missing_local_book_file_returns_2105_not_found() {
         None,
         sink,
     )
-    .await;
+    .await
+    .unwrap();
 
     // 1. Missing physical file returns 2105 (BookFileNotFound) on open_epub and
     //    attach_or_open_epub, while archive/restore succeed without requiring a local file.
