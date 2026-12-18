@@ -25,7 +25,7 @@ mod tests {
     use uuid::Uuid;
 
     use crate::{
-        BookEvictionReason, ClientRuntimeConfig, InboundServerDelta, LocalCasRegistry,
+        BookEvictionReason, InboundServerDelta, LocalCasRegistry,
         PersistedOutboxRow, RebasePath, StagedCheckpointBundle, WorkspaceHandle,
         dag::{LocalWriteClockInput, submit_local_command},
         db::{
@@ -92,7 +92,6 @@ mod tests {
     async fn path1_ack_unlock_non_head_reconciled_and_path2_evictions_and_hlc_watermark() {
         let dir = tempdir().unwrap();
         let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-        let cfg = ClientRuntimeConfig::default();
         let cas = LocalCasRegistry::new();
         for b in 1u8..=5 { register_mem_cas(&cas, b); }
 
@@ -100,14 +99,14 @@ mod tests {
         //    + independent CreateGroup(G2) [non-head, Queued] + RenameGroup(G2) [dependent on G2].
         let (head_env, g2_env) = {
             let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-            let o1 = submit_local_command(&mut tx, &cas, &cfg, clk(1_000), cmd_id(1), add_book_cmd(1, 1, "LocalHead", None)).await.unwrap();
-            submit_local_command(&mut tx, &cas, &cfg, clk(1_010), cmd_id(2), LibraryCommand::SetBookMetadata {
+            let o1 = submit_local_command(&mut tx, &cas, clk(1_000), cmd_id(1), add_book_cmd(1, 1, "LocalHead", None)).await.unwrap();
+            submit_local_command(&mut tx, &cas, clk(1_010), cmd_id(2), LibraryCommand::SetBookMetadata {
                 book_id: book_id(1), patch: BookMetadataFieldPatch::Subtitle(Some(BookSubtitle::parse("ChildSub".into()).unwrap())),
             }).await.unwrap();
-            let o3 = submit_local_command(&mut tx, &cas, &cfg, clk(1_020), cmd_id(3), LibraryCommand::CreateGroup {
+            let o3 = submit_local_command(&mut tx, &cas, clk(1_020), cmd_id(3), LibraryCommand::CreateGroup {
                 group_id: group_id(2), name: gname("NonHeadG"), parent_id: None,
             }).await.unwrap();
-            submit_local_command(&mut tx, &cas, &cfg, clk(1_030), cmd_id(4), LibraryCommand::RenameGroup {
+            submit_local_command(&mut tx, &cas, clk(1_030), cmd_id(4), LibraryCommand::RenameGroup {
                 group_id: group_id(2), name: gname("NonHeadG2"),
             }).await.unwrap();
             tx.commit().await.unwrap();
@@ -118,7 +117,7 @@ mod tests {
         //    Rule D-5(1): advances base_*, removes cmd 3, unlocks downstream cmd 4, and takes Path ③!
         {
             let mut stx = ws.write_db_mut().begin_sync_write_tx().await.unwrap();
-            let out = execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
+            let out = execute_remote_delta_rebase(&mut stx, &cas, &InboundServerDelta {
                 server_seq: seq(1), event_id: g2_env.command_id, chain_hash: chain_b(1), envelope: g2_env.clone(),
             }).await.unwrap();
             assert_eq!(out.path_taken, RebasePath::CollidingScopedReplay);
@@ -137,7 +136,7 @@ mod tests {
         // 3) Path ① Exact head ack for cmd 1 -> AckShortCircuit, clears outbox_deps for cmd 1, auto-promotes BlockedOnCausal cmd 2 to Queued!
         {
             let mut stx = ws.write_db_mut().begin_sync_write_tx().await.unwrap();
-            let out = execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
+            let out = execute_remote_delta_rebase(&mut stx, &cas, &InboundServerDelta {
                 server_seq: seq(2), event_id: head_env.command_id, chain_hash: chain_b(2), envelope: head_env.clone(),
             }).await.unwrap();
             assert_eq!(out.path_taken, RebasePath::AckShortCircuit);
@@ -162,14 +161,14 @@ mod tests {
             let mut stx = ws.write_db_mut().begin_sync_write_tx().await.unwrap();
             // First ack cmd 2 verbatim so cmd 4 becomes queue head.
             let row2 = stx.work_write().load_all_outbox_rows().await.unwrap().into_iter().find(|r| r.command_id == cmd_id(2)).unwrap();
-            let o2 = execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
+            let o2 = execute_remote_delta_rebase(&mut stx, &cas, &InboundServerDelta {
                 server_seq: seq(3), event_id: cmd_id(2), chain_hash: chain_b(3), envelope: row2.envelope,
             }).await.unwrap();
             assert_eq!(o2.path_taken, RebasePath::AckShortCircuit);
 
             let mut row4_env = stx.work_write().load_all_outbox_rows().await.unwrap().into_iter().find(|r| r.command_id == cmd_id(4)).unwrap().envelope;
             row4_env.command = LibraryCommand::RenameGroup { group_id: group_id(2), name: gname("NonHeadG2 (1)") };
-            let o4 = execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
+            let o4 = execute_remote_delta_rebase(&mut stx, &cas, &InboundServerDelta {
                 server_seq: seq(4), event_id: cmd_id(4), chain_hash: chain_b(4), envelope: row4_env,
             }).await.unwrap();
             assert_eq!(o4.path_taken, RebasePath::CollidingScopedReplay, "reconciled head ack must take Path ③");
@@ -181,7 +180,7 @@ mod tests {
         //    and remote DeleteBook(B3) -> Deleted eviction, while local pending edit on B1 stays untouched!
         {
             let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-            submit_local_command(&mut tx, &cas, &cfg, clk(2_000), cmd_id(10), LibraryCommand::SetBookMetadata {
+            submit_local_command(&mut tx, &cas, clk(2_000), cmd_id(10), LibraryCommand::SetBookMetadata {
                 book_id: book_id(1), patch: BookMetadataFieldPatch::Subtitle(Some(BookSubtitle::parse("LocalSub".into()).unwrap())),
             }).await.unwrap();
             tx.commit().await.unwrap();
@@ -194,7 +193,7 @@ mod tests {
                 (7, 13, hlc(4_200, 0, 2), add_book_cmd(3, 3, "RemB3", None)),
             ] {
                 let env = CommandEnvelope { command_id: cmd_id(cid), precondition_cmd_ids: vec![], occurred_at: ts(4_000), hlc: h, command: cmd };
-                let out = execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
+                let out = execute_remote_delta_rebase(&mut stx, &cas, &InboundServerDelta {
                     server_seq: seq(s), event_id: cmd_id(cid), chain_hash: chain_b(s as u8), envelope: env,
                 }).await.unwrap();
                 assert_eq!(out.path_taken, RebasePath::DisjointPassThrough);
@@ -203,7 +202,7 @@ mod tests {
                 command_id: cmd_id(14), precondition_cmd_ids: vec![], occurred_at: ts(4_300), hlc: hlc(5_000, 0, 2),
                 command: LibraryCommand::ArchiveGroup { group_id: group_id(3), archived: true },
             };
-            let arch_out = execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
+            let arch_out = execute_remote_delta_rebase(&mut stx, &cas, &InboundServerDelta {
                 server_seq: seq(8), event_id: cmd_id(14), chain_hash: chain_b(8), envelope: arch_env,
             }).await.unwrap();
             assert_eq!(arch_out.path_taken, RebasePath::DisjointPassThrough);
@@ -213,7 +212,7 @@ mod tests {
                 command_id: cmd_id(15), precondition_cmd_ids: vec![], occurred_at: ts(4_400), hlc: hlc(5_500, 0, 2),
                 command: LibraryCommand::DeleteBook { book_id: book_id(3) },
             };
-            let del_out = execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
+            let del_out = execute_remote_delta_rebase(&mut stx, &cas, &InboundServerDelta {
                 server_seq: seq(9), event_id: cmd_id(15), chain_hash: chain_b(9), envelope: del_env,
             }).await.unwrap();
             assert_eq!(del_out.path_taken, RebasePath::DisjointPassThrough);
@@ -230,7 +229,7 @@ mod tests {
         // Submitting a new local command with a SMALLER local_now_ms (100ms) MUST still produce HLC > base_max_hlc (5_500)!
         {
             let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-            let out = submit_local_command(&mut tx, &cas, &cfg, clk(100), cmd_id(16), LibraryCommand::ArchiveBook {
+            let out = submit_local_command(&mut tx, &cas, clk(100), cmd_id(16), LibraryCommand::ArchiveBook {
                 book_id: book_id(1), archived: true,
             }).await.unwrap();
             assert!(out.committed_envelopes[0].hlc > hlc(5_500, 0, 2), "Rule D-6(2): local HLC must strictly exceed base_max_hlc");
@@ -242,7 +241,6 @@ mod tests {
     async fn path3_bystander_dual_edge_eviction_multihop_local_replay_and_checkpoint_d5_4() {
         let dir = tempdir().unwrap();
         let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-        let cfg = ClientRuntimeConfig::default();
         let cas = LocalCasRegistry::new();
         for b in 10u8..=20 { register_mem_cas(&cas, b); } // Note: hash_b(99) intentionally NOT registered!
 
@@ -256,7 +254,7 @@ mod tests {
                 (4, 14, add_book_cmd(17, 17, "Hop2", None)),
             ] {
                 let env = CommandEnvelope { command_id: cmd_id(cid), precondition_cmd_ids: vec![], occurred_at: ts(1_000), hlc: hlc(1_000 + s, 0, 2), command: cmd };
-                execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
+                execute_remote_delta_rebase(&mut stx, &cas, &InboundServerDelta {
                     server_seq: seq(s), event_id: cmd_id(cid), chain_hash: chain_b(s as u8), envelope: env,
                 }).await.unwrap();
             }
@@ -269,16 +267,16 @@ mod tests {
         //    - Multi-hop chain: AttachBookTag(B16, T10) [25] & AttachBookTag(B17, T10) [26]
         {
             let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-            submit_local_command(&mut tx, &cas, &cfg, clk(5_000), cmd_id(20), add_book_cmd(12, 12, "Dune", None)).await.unwrap();
-            submit_local_command(&mut tx, &cas, &cfg, clk(5_010), cmd_id(22), add_book_cmd(14, 14, "Solaris", None)).await.unwrap();
-            submit_local_command(&mut tx, &cas, &cfg, clk(5_020), cmd_id(23), LibraryCommand::AddBookmark {
+            submit_local_command(&mut tx, &cas, clk(5_000), cmd_id(20), add_book_cmd(12, 12, "Dune", None)).await.unwrap();
+            submit_local_command(&mut tx, &cas, clk(5_010), cmd_id(22), add_book_cmd(14, 14, "Solaris", None)).await.unwrap();
+            submit_local_command(&mut tx, &cas, clk(5_020), cmd_id(23), LibraryCommand::AddBookmark {
                 bookmark_id: bookmark_id(23), book_id: book_id(14), locator: pdf_bm(1), progression: None, label: None,
             }).await.unwrap();
-            submit_local_command(&mut tx, &cas, &cfg, clk(5_030), cmd_id(24), add_book_cmd(15, 15, "Solaris (1)", None)).await.unwrap();
-            submit_local_command(&mut tx, &cas, &cfg, clk(5_040), cmd_id(25), LibraryCommand::AttachBookTag {
+            submit_local_command(&mut tx, &cas, clk(5_030), cmd_id(24), add_book_cmd(15, 15, "Solaris (1)", None)).await.unwrap();
+            submit_local_command(&mut tx, &cas, clk(5_040), cmd_id(25), LibraryCommand::AttachBookTag {
                 book_id: book_id(16), tag_id: tag_id(10), value: None,
             }).await.unwrap();
-            submit_local_command(&mut tx, &cas, &cfg, clk(5_050), cmd_id(26), LibraryCommand::AttachBookTag {
+            submit_local_command(&mut tx, &cas, clk(5_050), cmd_id(26), LibraryCommand::AttachBookTag {
                 book_id: book_id(17), tag_id: tag_id(10), value: None,
             }).await.unwrap();
             tx.commit().await.unwrap();
@@ -291,14 +289,14 @@ mod tests {
                 command_id: cmd_id(10), precondition_cmd_ids: vec![], occurred_at: ts(1_000), hlc: hlc(6_000, 0, 2),
                 command: add_book_cmd(10, 10, "Dune (1)", None),
             };
-            execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
+            execute_remote_delta_rebase(&mut stx, &cas, &InboundServerDelta {
                 server_seq: seq(5), event_id: cmd_id(10), chain_hash: chain_b(5), envelope: env_b10,
             }).await.unwrap();
             let env_rem = CommandEnvelope {
                 command_id: cmd_id(30), precondition_cmd_ids: vec![], occurred_at: ts(2_000), hlc: hlc(2_000, 0, 2),
                 command: add_book_cmd(13, 13, "Dune", None),
             };
-            let out = execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
+            let out = execute_remote_delta_rebase(&mut stx, &cas, &InboundServerDelta {
                 server_seq: seq(6), event_id: cmd_id(30), chain_hash: chain_b(30), envelope: env_rem,
             }).await.unwrap();
             assert_eq!(out.path_taken, RebasePath::CollidingScopedReplay);
@@ -317,7 +315,7 @@ mod tests {
                 command_id: cmd_id(31), precondition_cmd_ids: vec![], occurred_at: ts(2_500), hlc: hlc(2_500, 0, 2),
                 command: add_book_cmd(14, 20, "RemoteSolaris", None),
             };
-            let out = execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
+            let out = execute_remote_delta_rebase(&mut stx, &cas, &InboundServerDelta {
                 server_seq: seq(7), event_id: cmd_id(31), chain_hash: chain_b(31), envelope: env_dup,
             }).await.unwrap();
             assert_eq!(out.path_taken, RebasePath::CollidingScopedReplay);
@@ -339,7 +337,7 @@ mod tests {
                     book_id: book_id(16), patch: BookMetadataFieldPatch::Subtitle(Some(BookSubtitle::parse("HopSeed".into()).unwrap())),
                 },
             };
-            let out = execute_remote_delta_rebase(&mut stx, &cas, &cfg, &InboundServerDelta {
+            let out = execute_remote_delta_rebase(&mut stx, &cas, &InboundServerDelta {
                 server_seq: seq(8), event_id: cmd_id(32), chain_hash: chain_b(32), envelope: env_hop,
             }).await.unwrap();
             assert_eq!(out.path_taken, RebasePath::CollidingScopedReplay);
@@ -354,7 +352,7 @@ mod tests {
             let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
             let base_meta_before = tx.base_read().load_sync_meta().await.unwrap();
             let seed_fp = Footprint { slices: BTreeSet::from([StateSliceId::BookSlice(book_id(15))]) };
-            let local_out = execute_local_work_replay(&mut tx, &cas, &cfg, seed_fp).await.unwrap();
+            let local_out = execute_local_work_replay(&mut tx, &cas, seed_fp).await.unwrap();
             assert_eq!(local_out.path_taken, RebasePath::CollidingScopedReplay);
             assert_eq!(tx.base_read().load_sync_meta().await.unwrap(), base_meta_before);
             tx.commit().await.unwrap();
@@ -369,11 +367,11 @@ mod tests {
         {
             // Queue a local chain (cmd 40 -> HardPrecondition cmd 41, OrderingBarrier cmd 42) so Rejected(cmd 40) tests cascade+unlock!
             let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-            submit_local_command(&mut tx, &cas, &cfg, clk(6_000), cmd_id(40), add_book_cmd(18, 18, "CkptRoot", None)).await.unwrap();
-            submit_local_command(&mut tx, &cas, &cfg, clk(6_010), cmd_id(41), LibraryCommand::AddBookmark {
+            submit_local_command(&mut tx, &cas, clk(6_000), cmd_id(40), add_book_cmd(18, 18, "CkptRoot", None)).await.unwrap();
+            submit_local_command(&mut tx, &cas, clk(6_010), cmd_id(41), LibraryCommand::AddBookmark {
                 bookmark_id: bookmark_id(41), book_id: book_id(18), locator: pdf_bm(2), progression: None, label: None,
             }).await.unwrap();
-            submit_local_command(&mut tx, &cas, &cfg, clk(6_020), cmd_id(42), add_book_cmd(19, 19, "CkptRoot (1)", None)).await.unwrap();
+            submit_local_command(&mut tx, &cas, clk(6_020), cmd_id(42), add_book_cmd(19, 19, "CkptRoot (1)", None)).await.unwrap();
             tx.commit().await.unwrap();
         }
         {
@@ -405,7 +403,7 @@ mod tests {
                     }]),
                 ],
             };
-            let ckpt_out = land_prefix_checkpoint_atomic(&mut stx, &cas, &cfg, &bundle).await.unwrap();
+            let ckpt_out = land_prefix_checkpoint_atomic(&mut stx, &cas, &bundle).await.unwrap();
             assert_eq!(ckpt_out.path_taken, RebasePath::PrefixCheckpointLanded);
             assert_eq!(ckpt_out.eviction_notice.unwrap().reason, BookEvictionReason::CheckpointRemoved);
             assert!(ckpt_out.evicted_to_inbox.contains(&cmd_id(40)) && ckpt_out.evicted_to_inbox.contains(&cmd_id(41)));
@@ -445,7 +443,6 @@ mod tests {
     async fn base_tag_subtag_evacuation_hard_precondition_and_base_group_blocks_zero_trace_cancel() {
         let dir = tempdir().unwrap();
         let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-        let cfg = ClientRuntimeConfig::default();
         let cas = LocalCasRegistry::new();
 
         // Seed base_* via SyncWriteTx:
@@ -476,26 +473,26 @@ mod tests {
                     })]),
                 ],
             };
-            land_prefix_checkpoint_atomic(&mut stx, &cas, &cfg, &bundle).await.unwrap();
+            land_prefix_checkpoint_atomic(&mut stx, &cas, &bundle).await.unwrap();
             stx.commit().await.unwrap();
         }
 
         // Defect 7 #3 DB test: MoveTag(t2, None) + DeleteTag(t1) AND DeleteTag(t4) + DeleteTag(t3) MUST mount HardPrecondition!
         {
             let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-            submit_local_command(&mut tx, &cas, &cfg, clk(2_000), cmd_id(71), LibraryCommand::MoveTag {
+            submit_local_command(&mut tx, &cas, clk(2_000), cmd_id(71), LibraryCommand::MoveTag {
                 tag_id: t2, parent_id: None,
             }).await.unwrap();
-            let dt1 = submit_local_command(&mut tx, &cas, &cfg, clk(2_010), cmd_id(72), LibraryCommand::DeleteTag {
+            let dt1 = submit_local_command(&mut tx, &cas, clk(2_010), cmd_id(72), LibraryCommand::DeleteTag {
                 tag_id: t1,
             }).await.unwrap();
             assert!(dt1.committed_envelopes[0].precondition_cmd_ids.contains(&cmd_id(71)),
                 "DeleteTag(t1) MUST mount base_tag_definitions subtag MoveTag(t2, None) as HardPrecondition");
 
-            submit_local_command(&mut tx, &cas, &cfg, clk(2_020), cmd_id(73), LibraryCommand::DeleteTag {
+            submit_local_command(&mut tx, &cas, clk(2_020), cmd_id(73), LibraryCommand::DeleteTag {
                 tag_id: t4,
             }).await.unwrap();
-            let dt3 = submit_local_command(&mut tx, &cas, &cfg, clk(2_030), cmd_id(74), LibraryCommand::DeleteTag {
+            let dt3 = submit_local_command(&mut tx, &cas, clk(2_030), cmd_id(74), LibraryCommand::DeleteTag {
                 tag_id: t3,
             }).await.unwrap();
             assert!(dt3.committed_envelopes[0].precondition_cmd_ids.contains(&cmd_id(73)),
@@ -507,10 +504,10 @@ mod tests {
 
             // Defect 8 #2(ii) DB test:
             // (a) G_live exists in base_book_groups -> RenameGroup + DeleteGroup MUST NOT zero-trace cancel; DeleteGroup enqueues!
-            submit_local_command(&mut tx, &cas, &cfg, clk(2_040), cmd_id(75), LibraryCommand::RenameGroup {
+            submit_local_command(&mut tx, &cas, clk(2_040), cmd_id(75), LibraryCommand::RenameGroup {
                 group_id: g_live, name: gname("BaseLiveG2"),
             }).await.unwrap();
-            let dg_live = submit_local_command(&mut tx, &cas, &cfg, clk(2_050), cmd_id(76), LibraryCommand::DeleteGroup {
+            let dg_live = submit_local_command(&mut tx, &cas, clk(2_050), cmd_id(76), LibraryCommand::DeleteGroup {
                 group_id: g_live,
             }).await.unwrap();
             assert_eq!(dg_live.committed_envelopes.len(), 1, "base_* live group MUST enqueue DeleteGroup, never zero-trace cancel");
@@ -545,7 +542,7 @@ mod tests {
                 status: OutboxStatus::Queued { ever_sent: false }, ever_sent: false,
                 hlc: hlc(2_060, 0, 1), created_at: ts(2_060), envelope: fake_create,
             }).await.unwrap();
-            let dg_tomb = submit_local_command(&mut tx, &cas, &cfg, clk(2_070), cmd_id(78), LibraryCommand::DeleteGroup {
+            let dg_tomb = submit_local_command(&mut tx, &cas, clk(2_070), cmd_id(78), LibraryCommand::DeleteGroup {
                 group_id: g_tomb,
             }).await.unwrap();
             assert_eq!(dg_tomb.committed_envelopes.len(), 1, "base_tombstones group MUST enqueue DeleteGroup, never zero-trace cancel");

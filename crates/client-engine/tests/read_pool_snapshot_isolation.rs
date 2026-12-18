@@ -2,7 +2,7 @@
 mod common;
 
 use common::{
-    add_book_cmd, author, bm_label, book_id, bookmark_id, clock_in, cmd_id, default_cfg,
+    add_book_cmd, author, bm_label, book_id, bookmark_id, clock_in, cmd_id,
     driver_cfg, epub_bm_loc, epub_hl_loc, fsize, gname, group_id, hash_b, pdf_bm_loc, quote,
     register_in_memory_cas, span_id, subtitle, tag_id, tcolor, title, tname, ts,
     yellow_appearance,
@@ -27,7 +27,6 @@ use tempfile::tempdir;
 async fn single_read_tx_prevents_snapshot_tearing_across_concurrent_multi_table_writes() {
     let dir = tempdir().unwrap();
     let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
     let cas = LocalCasRegistry::new();
     register_in_memory_cas(&cas, BookType::Epub, hash_b(1), 1024);
     register_in_memory_cas(&cas, BookType::Epub, hash_b(2), 1024);
@@ -40,26 +39,26 @@ async fn single_read_tx_prevents_snapshot_tearing_across_concurrent_multi_table_
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let clk = clock_in(1, 1_000);
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(1), LibraryCommand::CreateGroup {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(1), LibraryCommand::CreateGroup {
             group_id: g1, name: gname("ActiveShelf"), parent_id: None,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(2), LibraryCommand::CreateGroup {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(2), LibraryCommand::CreateGroup {
             group_id: g_empty, name: gname("EmptyShelf"), parent_id: Some(g1),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(3), add_book_cmd(1, 1, "Dune", Some(g1))).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(4), LibraryCommand::SetBookMetadata {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(3), add_book_cmd(1, 1, "Dune", Some(g1))).await.unwrap();
+        submit_local_command(&mut tx, &cas, clk, cmd_id(4), LibraryCommand::SetBookMetadata {
             book_id: b1, patch: BookMetadataFieldPatch::Subtitle(Some(subtitle("Arrakis"))),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(5), LibraryCommand::SetBookMetadata {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(5), LibraryCommand::SetBookMetadata {
             book_id: b1, patch: BookMetadataFieldPatch::Authors(vec![author("Frank Herbert")]),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(6), LibraryCommand::CreateTag {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(6), LibraryCommand::CreateTag {
             tag_id: t1, name: tname("SciFi"), parent_id: None, color: tcolor("#1188CC"), value_rule: TagValueRule::FlagOnly,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(7), LibraryCommand::CreateTag {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(7), LibraryCommand::CreateTag {
             tag_id: t_empty, name: tname("Unused"), parent_id: None, color: tcolor("#888888"), value_rule: TagValueRule::FlagOnly,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(8), LibraryCommand::AttachBookTag {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(8), LibraryCommand::AttachBookTag {
             book_id: b1, tag_id: t1, value: None,
         }).await.unwrap();
         tx.commit().await.unwrap();
@@ -87,17 +86,17 @@ async fn single_read_tx_prevents_snapshot_tearing_across_concurrent_multi_table_
     {
         let mut wtx = write_db.begin_local_write_tx().await.unwrap();
         let clk = clock_in(1, 2_000);
-        submit_local_command(&mut wtx, &cas, &cfg, clk, cmd_id(9), LibraryCommand::CreateGroup {
+        submit_local_command(&mut wtx, &cas, clk, cmd_id(9), LibraryCommand::CreateGroup {
             group_id: g2, name: gname("FreshShelf"), parent_id: None,
         }).await.unwrap();
-        submit_local_command(&mut wtx, &cas, &cfg, clk, cmd_id(10), add_book_cmd(2, 2, "Foundation", Some(g2))).await.unwrap();
-        submit_local_command(&mut wtx, &cas, &cfg, clk, cmd_id(11), LibraryCommand::SetBookTitle {
+        submit_local_command(&mut wtx, &cas, clk, cmd_id(10), add_book_cmd(2, 2, "Foundation", Some(g2))).await.unwrap();
+        submit_local_command(&mut wtx, &cas, clk, cmd_id(11), LibraryCommand::SetBookTitle {
             book_id: b1, title: title("Dune Revised"),
         }).await.unwrap();
-        submit_local_command(&mut wtx, &cas, &cfg, clk, cmd_id(12), LibraryCommand::ArchiveGroup {
+        submit_local_command(&mut wtx, &cas, clk, cmd_id(12), LibraryCommand::ArchiveGroup {
             group_id: g1, archived: true,
         }).await.unwrap();
-        submit_local_command(&mut wtx, &cas, &cfg, clk, cmd_id(13), LibraryCommand::AttachBookTag {
+        submit_local_command(&mut wtx, &cas, clk, cmd_id(13), LibraryCommand::AttachBookTag {
             book_id: b2, tag_id: t1, value: None,
         }).await.unwrap();
         wtx.commit().await.unwrap();
@@ -118,7 +117,7 @@ async fn single_read_tx_prevents_snapshot_tearing_across_concurrent_multi_table_
     {
         let mut wtx = write_db.begin_local_write_tx().await.unwrap();
         let clk = clock_in(1, 3_000);
-        submit_local_command(&mut wtx, &cas, &cfg, clk, cmd_id(14), add_book_cmd(3, 3, "Hyperion", Some(g_empty))).await.unwrap();
+        submit_local_command(&mut wtx, &cas, clk, cmd_id(14), add_book_cmd(3, 3, "Hyperion", Some(g_empty))).await.unwrap();
         wtx.commit().await.unwrap();
     }
 
@@ -161,24 +160,23 @@ async fn single_read_tx_prevents_snapshot_tearing_across_concurrent_multi_table_
 async fn deep_group_hierarchy_computes_effective_archived_and_direct_counts() {
     let dir = tempdir().unwrap();
     let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
     let cas = LocalCasRegistry::new();
     register_in_memory_cas(&cas, BookType::Epub, hash_b(9), 1024);
     let (g_root, g_mid, g_leaf, b_deep) = (group_id(10), group_id(11), group_id(12), book_id(10));
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let clk = clock_in(1, 5_000);
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(20), LibraryCommand::CreateGroup {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(20), LibraryCommand::CreateGroup {
             group_id: g_root, name: gname("Root"), parent_id: None,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(21), LibraryCommand::CreateGroup {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(21), LibraryCommand::CreateGroup {
             group_id: g_mid, name: gname("Mid"), parent_id: Some(g_root),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(22), LibraryCommand::CreateGroup {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(22), LibraryCommand::CreateGroup {
             group_id: g_leaf, name: gname("Leaf"), parent_id: Some(g_mid),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(23), add_book_cmd(10, 9, "DeepBook", Some(g_leaf))).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(24), LibraryCommand::ArchiveGroup {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(23), add_book_cmd(10, 9, "DeepBook", Some(g_leaf))).await.unwrap();
+        submit_local_command(&mut tx, &cas, clk, cmd_id(24), LibraryCommand::ArchiveGroup {
             group_id: g_root, archived: true,
         }).await.unwrap();
         tx.commit().await.unwrap();
@@ -201,7 +199,6 @@ async fn deep_group_hierarchy_computes_effective_archived_and_direct_counts() {
 async fn direct_book_archive_full_detail_metadata_and_isolated_annotation_projections() {
     let dir = tempdir().unwrap();
     let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
     let cas = LocalCasRegistry::new();
     register_in_memory_cas(&cas, BookType::Pdf, hash_b(21), 2048);
     register_in_memory_cas(&cas, BookType::Epub, hash_b(22), 1024);
@@ -223,11 +220,11 @@ async fn direct_book_archive_full_detail_metadata_and_isolated_annotation_projec
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let clk1 = clock_in(1, 6_000);
-        submit_local_command(&mut tx, &cas, &cfg, clk1, cmd_id(30), LibraryCommand::AddBook {
+        submit_local_command(&mut tx, &cas, clk1, cmd_id(30), LibraryCommand::AddBook {
             book_id: b_direct, file_hash: hash_b(21), book_type: BookType::Pdf,
             file_size: fsize(2048), page_count: PageCount::new(120), title: title("Manual"), group_id: None,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk1, cmd_id(31), add_book_cmd(22, 22, "OtherBook", None)).await.unwrap();
+        submit_local_command(&mut tx, &cas, clk1, cmd_id(31), add_book_cmd(22, 22, "OtherBook", None)).await.unwrap();
         for (cid, patch) in [
             (32, BookMetadataFieldPatch::Subtitle(Some(subtitle("Vol I")))),
             (33, BookMetadataFieldPatch::Authors(vec![author("Ada Lovelace")])),
@@ -237,27 +234,27 @@ async fn direct_book_archive_full_detail_metadata_and_isolated_annotation_projec
             (37, BookMetadataFieldPatch::Description(Some(BookDescription::parse("Desert chronicle.".into()).unwrap()))),
             (38, BookMetadataFieldPatch::Identifier(Some(BookIdentifier::parse("978-0-441-17271-9".into()).unwrap()))),
         ] {
-            submit_local_command(&mut tx, &cas, &cfg, clk1, cmd_id(cid), LibraryCommand::SetBookMetadata {
+            submit_local_command(&mut tx, &cas, clk1, cmd_id(cid), LibraryCommand::SetBookMetadata {
                 book_id: b_direct, patch,
             }).await.unwrap();
         }
-        submit_local_command(&mut tx, &cas, &cfg, clk1, cmd_id(39), LibraryCommand::AddBookmark {
+        submit_local_command(&mut tx, &cas, clk1, cmd_id(39), LibraryCommand::AddBookmark {
             bookmark_id: bm1, book_id: b_direct, locator: pdf_bm_loc(4),
             progression: Some(prog1), label: Some(bm_label("Key page")),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk1, cmd_id(40), LibraryCommand::AddBookSpan {
+        submit_local_command(&mut tx, &cas, clk1, cmd_id(40), LibraryCommand::AddBookSpan {
             span_id: sp1, book_id: b_direct, locator: pdf_span_loc.clone(),
             progression: Some(prog2), quote: quote("Multi-page excerpt"), appearance: yellow_appearance(),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk1, cmd_id(41), LibraryCommand::AddBookmark {
+        submit_local_command(&mut tx, &cas, clk1, cmd_id(41), LibraryCommand::AddBookmark {
             bookmark_id: bm2, book_id: b_other, locator: epub_bm_loc("OEBPS/ch1.xhtml", "/6/2"),
             progression: None, label: Some(bm_label("Other BM")),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk1, cmd_id(42), LibraryCommand::AddBookSpan {
+        submit_local_command(&mut tx, &cas, clk1, cmd_id(42), LibraryCommand::AddBookSpan {
             span_id: sp2, book_id: b_other, locator: epub_hl_loc("OEBPS/ch1.xhtml", "/6/2,/1:0,/1:5"),
             progression: None, quote: quote("Other excerpt"), appearance: yellow_appearance(),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 7_000), cmd_id(43), LibraryCommand::ArchiveBook {
+        submit_local_command(&mut tx, &cas, clock_in(1, 7_000), cmd_id(43), LibraryCommand::ArchiveBook {
             book_id: b_direct, archived: true,
         }).await.unwrap();
         tx.commit().await.unwrap();

@@ -23,7 +23,7 @@ import {
   startupFailedState,
 } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
-import { extractInvokeCommandId, tauriTestHost } from "../support/mock-tauri"
+import { tauriTestHost } from "../support/mock-tauri"
 import {
   renderDesktopApp,
   renderMobileApp,
@@ -612,7 +612,7 @@ describe("App runtime routing and event synchronization", () => {
       })
     })
 
-    it("proxies discoverServer, loginAndBind, automatic network-online wakeup, switchWorkspace, and logoutToLocal with commandId and resets RegionStore on workspace switch", async () => {
+    it("proxies discoverServer, loginAndBind, automatic network-online wakeup, switchWorkspace, and logoutToLocal and resets RegionStore on workspace switch", async () => {
       const localLib = new FakeLibrary().seedBooks([
         makeBook({ id: "local-1", title: "Local Workspace Book" }),
       ])
@@ -657,7 +657,6 @@ describe("App runtime routing and event synchronization", () => {
                   serverUrl: "https://remote.shiro.test",
                   username: "alice",
                   password: "secret",
-                  upgradeLocalWorkspace: true,
                 })
               }}
             >
@@ -729,9 +728,7 @@ describe("App runtime routing and event synchronization", () => {
         )
         expect(screen.getByTestId("conflicts")).toHaveTextContent("0")
       })
-      expect(
-        extractInvokeCommandId(tauriTestHost.invokeCalls("sync_login")[0]?.args)
-      ).toBeTruthy()
+      expect(tauriTestHost.invokeCalls("sync_login")).toHaveLength(1)
       expect(
         tauriTestHost.invokeCalls("library_session_connect").length
       ).toBeGreaterThan(connectsBeforeLogin)
@@ -759,11 +756,7 @@ describe("App runtime routing and event synchronization", () => {
           "remote-2"
         )
       })
-      expect(
-        extractInvokeCommandId(
-          tauriTestHost.invokeCalls("sync_switch_workspace")[0]?.args
-        )
-      ).toBeTruthy()
+      expect(tauriTestHost.invokeCalls("sync_switch_workspace")).toHaveLength(1)
 
       const connectsBeforeLogout = tauriTestHost.invokeCalls(
         "library_session_connect"
@@ -775,11 +768,7 @@ describe("App runtime routing and event synchronization", () => {
           "offline_local_only"
         )
       })
-      expect(
-        extractInvokeCommandId(
-          tauriTestHost.invokeCalls("sync_logout")[0]?.args
-        )
-      ).toBeTruthy()
+      expect(tauriTestHost.invokeCalls("sync_logout")).toHaveLength(1)
       expect(
         tauriTestHost.invokeCalls("library_session_connect").length
       ).toBeGreaterThan(connectsBeforeLogout)

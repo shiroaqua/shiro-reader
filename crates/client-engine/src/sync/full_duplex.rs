@@ -339,7 +339,6 @@ async fn evict_cas_rejected(
     cmd_id: CommandId,
     error_code: ErrorCode,
 ) -> Result<Vec<CommandId>, ClientEngineError> {
-    let cfg = &ctx.bootstrap.runtime_cfg;
     let (evicted_ids, cas_books, replay) = {
         let mut tx = ctx.workspace.write_db_mut().begin_local_write_tx().await?;
         let (rows, deps) = load_sorted_outbox(&mut tx.work_write()).await?;
@@ -362,7 +361,7 @@ async fn evict_cas_rejected(
             Some((&dag, &plan, error_code)),
         )
         .await?;
-        let replay = execute_local_work_replay(&mut tx, ctx.cas_store.registry(), cfg, seed_fp).await?;
+        let replay = execute_local_work_replay(&mut tx, ctx.cas_store.registry(), seed_fp).await?;
         tx.commit().await?;
         (plan.evicted_cmd_ids, cas_books, replay)
     };
@@ -621,7 +620,6 @@ pub(crate) async fn handle_inbound_server_frame(
     ws_tx: &WsOutboundTx,
     frame: ServerWsFrame,
 ) -> Result<InboundFrameAction, ClientEngineError> {
-    let cfg = &ctx.bootstrap.runtime_cfg;
     match frame {
         ServerWsFrame::PushAck { batch_id: _, results, server_now_ms } => {
             refresh_clock_anchor(ctx.clock_anchor, server_now_ms);
@@ -638,7 +636,6 @@ pub(crate) async fn handle_inbound_server_frame(
                                 execute_remote_delta_rebase(
                                     &mut tx,
                                     ctx.cas_store.registry(),
-                                    cfg,
                                     &InboundServerDelta {
                                         server_seq,
                                         event_id: command_id,
@@ -700,7 +697,6 @@ pub(crate) async fn handle_inbound_server_frame(
             let out = execute_remote_delta_rebase(
                 &mut tx,
                 ctx.cas_store.registry(),
-                cfg,
                 &InboundServerDelta { server_seq, event_id, chain_hash, envelope },
             )
             .await?;

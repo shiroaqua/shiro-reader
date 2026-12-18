@@ -303,7 +303,6 @@ describe("tauri-specta IPC bindings, helpers, and error parity", () => {
         tauriTestHost.invokeCalls("library_session_connect")[0]!.args
       ).toHaveProperty("channel")
 
-      const cmdId = createCommandId()
       const win = await commands.readerOpenBook(
         "book-1",
         "h".repeat(64),
@@ -341,21 +340,18 @@ describe("tauri-specta IPC bindings, helpers, and error parity", () => {
         targetLanguage: null,
       })
 
-      await commands.syncLogin(cmdId, {
+      await commands.syncLogin({
         serverUrl: "https://sync.shiro.local",
         username: "alice",
         password: "secret",
         deviceModel: "ShiroReader",
-        deviceAlias: null,
       })
       expect(tauriTestHost.invokeCalls("sync_login")[0]!.args).toEqual({
-        commandId: cmdId,
         input: {
           serverUrl: "https://sync.shiro.local",
           username: "alice",
           password: "secret",
           deviceModel: "ShiroReader",
-          deviceAlias: null,
         },
       })
     })

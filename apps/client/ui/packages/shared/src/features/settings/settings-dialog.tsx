@@ -28,7 +28,6 @@ import {
 } from "@shiro/ui-shared/components/ui/toggle-group"
 import { useAppRuntime } from "@shiro/ui-shared/context/app-runtime-context"
 import { isMobilePlatform } from "@shiro/ui-shared/hooks/use-mobile"
-import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import { useTranslation, type Locale } from "@shiro/ui-shared/lib/i18n"
 import { APP_THEME_LABEL_KEYS, APP_THEMES, type AppTheme } from "@shiro/ui-shared/lib/theme"
 import type {
@@ -504,12 +503,11 @@ function SyncSettingsSection() {
     logoutToLocal,
     switchWorkspace,
   } = useAppRuntime()
-  const [serverUrlId, usernameId, passwordId, upgradeId] = [useId(), useId(), useId(), useId()]
+  const [serverUrlId, usernameId, passwordId] = [useId(), useId(), useId()]
 
   const [serverUrl, setServerUrl] = useState("")
   const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
-  const [upgradeLocalWorkspace, setUpgradeLocalWorkspace] = useState(false)
   const [discoveredServer, setDiscoveredServer] = useState<ServerDiscoveryInfo | null>(null)
   const [discoveryError, setDiscoveryError] = useState(false)
   const [busyAction, setBusyAction] = useState<SyncBusyAction>(null)
@@ -565,7 +563,6 @@ function SyncSettingsSection() {
         serverUrl: trimmedUrl,
         username: trimmedUser,
         password,
-        upgradeLocalWorkspace,
       })
       setPassword("")
       setDiscoveredServer(null)
@@ -718,23 +715,6 @@ function SyncSettingsSection() {
             />
           </Field>
 
-          <Label
-            htmlFor={upgradeId}
-            className="flex cursor-pointer items-center gap-2 text-xs font-normal text-foreground"
-          >
-            <input
-              id={upgradeId}
-              type="checkbox"
-              checked={upgradeLocalWorkspace}
-              onChange={(e) => setUpgradeLocalWorkspace(e.target.checked)}
-              disabled={isBusy}
-              className="size-4 rounded border-input accent-primary"
-            />
-            <span>
-              {t("local.sync.workspace.local_only")} ({t("local.sync.server.login_bind")})
-            </span>
-          </Label>
-
           <div className="flex justify-end">
             <Button
               type="submit"
@@ -869,7 +849,7 @@ function ConflictInboxSection({
     if (dismissingAll || dismissingIds.has(targetCommandId)) return
     setDismissingIds((prev) => new Set(prev).add(targetCommandId))
     try {
-      await library.conflictInbox.dismiss(targetCommandId, createCommandId())
+      await library.conflictInbox.dismiss(targetCommandId)
       onDismissed(targetCommandId)
     } catch {
       // Host emits localized error event.
@@ -887,7 +867,7 @@ function ConflictInboxSection({
     setDismissingAll(true)
     try {
       for (const item of items) {
-        await library.conflictInbox.dismiss(item.commandId, createCommandId())
+        await library.conflictInbox.dismiss(item.commandId)
         onDismissed(item.commandId)
       }
     } catch {

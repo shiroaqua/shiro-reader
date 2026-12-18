@@ -24,8 +24,8 @@ mod tests {
     use error_catalog::ErrorCode;
     use protocol::{
         AppliedCommandReceipt, BookMetadataFieldPatch, ClientPlatform, CommandEnvelope, Hlc,
-        LibraryCommand, NonZeroDuration, NonZeroServerSeq, PauseEpoch, PushBatchId, PushCommandAck,
-        ServerSeq, ServerWsFrame, SnapshotChunkPayload, TimelineCursor, Tombstone,
+        LibraryCommand, NonZeroDuration, NonZeroServerSeq, PauseEpoch, PushCommandAck, ServerSeq,
+        ServerWsFrame, SnapshotChunkPayload, TimelineCursor, Tombstone,
     };
     use sqlite_models::SqliteDriverConfig;
     use sync_kernel::{
@@ -41,6 +41,7 @@ mod tests {
     use crate::{
         ActorManagerActor, CasRegistry, EpubIngestionLimits, PdfSandboxLimits, ServerLoggingConfig,
         ServerRuntimeConfig, SubscribeSessionInput, UserLibraryActor,
+        actor::types::PushBatchOutcome,
         db::projection_db::{ProjectionReadPool, ProjectionWriteDb},
     };
 
@@ -155,14 +156,18 @@ mod tests {
 
         // Step ① + Step ② commit + idempotent replay of same CommandId preserves exact server_seq!
         let env1 = group_env(1, did, 1_700_000_001_000, "Shelf Alpha", None);
-        let acks1 = handle.push_batch(sid, did, PushBatchId::from_uuid(u(0xC01)), vec![env1.clone()]).await.unwrap();
+        let PushBatchOutcome::Acks(acks1) = handle.push_batch(sid, did, vec![env1.clone()]).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert_eq!(acks1.len(), 1);
         let seq1 = match &acks1[0] {
             PushCommandAck::Accepted { server_seq, .. } => *server_seq,
             other => panic!("expected Accepted, got {other:?}"),
         };
         assert_eq!(seq1.get(), 1);
-        let acks_dup = handle.push_batch(sid, did, PushBatchId::from_uuid(u(0xC02)), vec![env1]).await.unwrap();
+        let PushBatchOutcome::Acks(acks_dup) = handle.push_batch(sid, did, vec![env1]).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert_eq!(acks_dup, acks1, "idempotent replay must return identical receipt without bumping seq");
 
         // Rule D-7(3) mixed batch [healthy, drifted] against real-time SystemTime::now():
@@ -170,17 +175,10 @@ mod tests {
         let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
         let healthy_mixed = group_env(2, did, now_ms, "Must Not Commit", None);
         let drifted = group_env(3, did, now_ms + drift_ms + 120_000, "Future Group", None);
-        let mixed_res = handle.push_batch(sid, did, PushBatchId::from_uuid(u(0xC03)), vec![healthy_mixed, drifted]).await;
-        if let Ok(acks) = mixed_res {
-            assert!(acks.is_empty(), "mixed drifted batch must commit zero commands");
-        }
-        let mut paused_info = None;
-        while let Ok(frame) = out_rx.try_recv() {
-            if let ServerWsFrame::ClockDriftPaused { pause_epoch, server_now_ms } = frame {
-                paused_info = Some((pause_epoch, server_now_ms));
-            }
-        }
-        let (ep1, srv_now1) = paused_info.expect("drifted batch must emit ClockDriftPaused");
+        let (ep1, srv_now1) = match handle.push_batch(sid, did, vec![healthy_mixed, drifted]).await.unwrap() {
+            PushBatchOutcome::DriftPaused { pause_epoch, server_now_ms } => (pause_epoch, server_now_ms),
+            other => panic!("drifted batch must emit DriftPaused, got {other:?}"),
+        };
         assert_eq!(ep1.as_u64(), 1);
         assert!(
             srv_now1.as_millis() >= now_ms as i64 && srv_now1.as_millis() < (now_ms + drift_ms + 120_000) as i64,
@@ -189,23 +187,19 @@ mod tests {
 
         // While drift_paused == true, subsequent healthy Push MUST be dropped with ZERO writes & NO extra pause_epoch!
         let healthy_while_paused = group_env(4, did, now_ms, "Dropped While Paused", None);
-        let paused_res = handle.push_batch(sid, did, PushBatchId::from_uuid(u(0xC04)), vec![healthy_while_paused]).await;
-        if let Ok(acks) = paused_res {
-            assert!(acks.is_empty(), "Push while drift_paused == true must commit zero commands");
-        }
-        while let Ok(frame) = out_rx.try_recv() {
-            assert!(
-                !matches!(frame, ServerWsFrame::ClockDriftPaused { .. }),
-                "drift_paused session must silently drop Push without bumping pause_epoch",
-            );
-        }
+        let PushBatchOutcome::Acks(paused_acks) = handle.push_batch(sid, did, vec![healthy_while_paused]).await.unwrap() else {
+            panic!("drift_paused session must silently return empty Acks without bumping pause_epoch");
+        };
+        assert!(paused_acks.is_empty(), "Push while drift_paused == true must commit zero commands");
 
         // Stale PauseEpoch fails resume_push; exact ep1 unlocks session and next healthy push (at live now_ms) gets server_seq == 2!
         assert!(!handle.resume_push(sid, did, PauseEpoch::ZERO).await.unwrap());
         assert!(handle.resume_push(sid, did, ep1).await.unwrap());
 
         let after_resume = group_env(5, did, now_ms, "Post Resume Group", None);
-        let acks_post = handle.push_batch(sid, did, PushBatchId::from_uuid(u(0xC05)), vec![after_resume]).await.unwrap();
+        let PushBatchOutcome::Acks(acks_post) = handle.push_batch(sid, did, vec![after_resume]).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert_eq!(acks_post.len(), 1);
         match &acks_post[0] {
             PushCommandAck::Accepted { server_seq, .. } => {
@@ -216,14 +210,10 @@ mod tests {
 
         // Second forward drift MUST increment pause_epoch to 2 with monotonic live server_now_ms >= now_ms.
         let drifted2 = group_env(6, did, now_ms + drift_ms + 240_000, "Second Future Drift", None);
-        let _ = handle.push_batch(sid, did, PushBatchId::from_uuid(u(0xC06)), vec![drifted2]).await;
-        let mut paused_info2 = None;
-        while let Ok(frame) = out_rx.try_recv() {
-            if let ServerWsFrame::ClockDriftPaused { pause_epoch, server_now_ms } = frame {
-                paused_info2 = Some((pause_epoch, server_now_ms));
-            }
-        }
-        let (ep2, srv_now2) = paused_info2.expect("second forward drift must emit ClockDriftPaused");
+        let (ep2, srv_now2) = match handle.push_batch(sid, did, vec![drifted2]).await.unwrap() {
+            PushBatchOutcome::DriftPaused { pause_epoch, server_now_ms } => (pause_epoch, server_now_ms),
+            other => panic!("second forward drift must emit DriftPaused, got {other:?}"),
+        };
         assert_eq!(ep2.as_u64(), 2);
         assert!(
             srv_now2.as_millis() >= now_ms as i64 && srv_now2.as_millis() >= srv_now1.as_millis(),
@@ -285,7 +275,9 @@ mod tests {
             file_size: sz1, page_count: PageCount::new(10),
             title: BookTitle::parse("Wrong Type".into()).unwrap(), group_id: None,
         });
-        let rej_acks = handle.push_batch(sid1, did1, PushBatchId::from_uuid(u(0xC20)), vec![bad_missing, bad_size, bad_type]).await.unwrap();
+        let PushBatchOutcome::Acks(rej_acks) = handle.push_batch(sid1, did1, vec![bad_missing, bad_size, bad_type]).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert_eq!(rej_acks.len(), 3);
         for ack in &rej_acks {
             assert!(matches!(ack, PushCommandAck::Rejected { code: ErrorCode::AssetNotInCas, .. }), "expected AssetNotInCas, got {ack:?}");
@@ -298,7 +290,9 @@ mod tests {
             book_id: b1, file_hash: h1, book_type: BookType::Pdf, file_size: sz1,
             page_count: PageCount::new(100), title: BookTitle::parse("Dune".into()).unwrap(), group_id: None,
         });
-        let ack_b1 = handle.push_batch(sid1, did1, PushBatchId::from_uuid(u(0xC21)), vec![add_b1]).await.unwrap();
+        let PushBatchOutcome::Acks(ack_b1) = handle.push_batch(sid1, did1, vec![add_b1]).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         match &ack_b1[0] {
             PushCommandAck::Accepted { server_seq, .. } => assert_eq!(server_seq.get(), 1, "rejected AddBooks must not bump head_seq"),
             other => panic!("expected Accepted(seq=1), got {other:?}"),
@@ -322,10 +316,12 @@ mod tests {
             book_id: b2, title: BookTitle::parse("Stale Must Be Absorbed".into()).unwrap(),
         });
         let del_b2 = make_env(109, did1, 1_700_000_005_000, LibraryCommand::DeleteBook { book_id: b2 });
-        let batch_acks = handle.push_batch(
-            sid1, did1, PushBatchId::from_uuid(u(0xC22)),
+        let PushBatchOutcome::Acks(batch_acks) = handle.push_batch(
+            sid1, did1,
             vec![add_b2, set_authors, set_lang, stale_title, del_b2],
-        ).await.unwrap();
+        ).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert_eq!(batch_acks.len(), 5);
         for ack in &batch_acks {
             assert!(matches!(ack, PushCommandAck::Accepted { .. }), "expected Accepted, got {ack:?}");
@@ -340,10 +336,12 @@ mod tests {
             book_id: b2,
             patch: BookMetadataFieldPatch::Authors(vec![BookAuthor::parse("Polluted Author".into()).unwrap()]),
         });
-        let post_del_acks = handle.push_batch(
-            sid1, did1, PushBatchId::from_uuid(u(0xC23)),
+        let PushBatchOutcome::Acks(post_del_acks) = handle.push_batch(
+            sid1, did1,
             vec![post_del_title, post_del_authors],
-        ).await.unwrap();
+        ).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert_eq!(post_del_acks.len(), 2);
         for ack in &post_del_acks {
             assert!(matches!(ack, PushCommandAck::Accepted { .. }), "expected Accepted(DeleteWinsAbsorbed), got {ack:?}");
@@ -358,8 +356,8 @@ mod tests {
         let b_move = BookId::from_uuid(u(0x114));
         let b_pre = BookId::from_uuid(u(0x115));
         let b_by = BookId::from_uuid(u(0x116));
-        let move_acks = handle.push_batch(
-            sid1, did1, PushBatchId::from_uuid(u(0xC24)),
+        let PushBatchOutcome::Acks(move_acks) = handle.push_batch(
+            sid1, did1,
             vec![
                 make_env(112, did1, 1_700_000_007_000, LibraryCommand::CreateGroup {
                     group_id: g_move, name: GroupName::parse("OrbitShelf".into()).unwrap(), parent_id: None,
@@ -390,7 +388,9 @@ mod tests {
                     book_id: b_pre, group_id: Some(g_pre),
                 }),
             ],
-        ).await.unwrap();
+        ).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert_eq!(move_acks.len(), 8);
         for ack in &move_acks {
             assert!(matches!(ack, PushCommandAck::Accepted { .. }), "expected Accepted, got {ack:?}");
@@ -454,7 +454,9 @@ mod tests {
         let g1_id = GroupId::from_uuid(u(0x200 + 10));
         let g2_id = GroupId::from_uuid(u(0x200 + 11));
         let env1 = group_env(10, did, 1_700_000_010_000, "G1", None);
-        let ack1 = handle.push_batch(sid, did, PushBatchId::from_uuid(u(0xC10)), vec![env1]).await.unwrap();
+        let PushBatchOutcome::Acks(ack1) = handle.push_batch(sid, did, vec![env1]).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         let chain1 = match &ack1[0] {
             PushCommandAck::Accepted { chain_hash, .. } => *chain_hash,
             other => panic!("expected Accepted, got {other:?}"),
@@ -548,7 +550,9 @@ mod tests {
             }),
             make_env(28, did, 1_700_000_028_000, LibraryCommand::DeleteBook { book_id: b_del_id }),
         ];
-        let rich_acks = handle2.push_batch(sid2, did, PushBatchId::from_uuid(u(0xC11)), rich_cmds).await.unwrap();
+        let PushBatchOutcome::Acks(rich_acks) = handle2.push_batch(sid2, did, rich_cmds).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         let (head_seq, head_chain) = match rich_acks.last().unwrap() {
             PushCommandAck::Accepted { server_seq, chain_hash, .. } => (*server_seq, *chain_hash),
             other => panic!("expected Accepted, got {other:?}"),
@@ -663,13 +667,17 @@ mod tests {
             session_id: sid1, device_id: did, after_seq: ServerSeq::ZERO,
             after_event_id: None, after_chain_hash: None, ever_sent_cmd_ids: vec![], outbound_tx: tx1,
         }).await.unwrap();
-        let ack1 = uh1.push_batch(sid1, did, PushBatchId::from_uuid(u(0xC50)), vec![group_env(50, did, 1_700_000_050_000, "Before Sweep", None)]).await.unwrap();
+        let PushBatchOutcome::Acks(ack1) = uh1.push_batch(sid1, did, vec![group_env(50, did, 1_700_000_050_000, "Before Sweep", None)]).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert!(matches!(ack1[0], PushCommandAck::Accepted { server_seq, .. } if server_seq.get() == 1));
 
         // Sleep past hibernation timeout WITHOUT notifying connection closed -> MUST NOT hibernate active actor!
         tokio::time::sleep(Duration::from_millis(140)).await;
         mgr_h.sweep_idle_hibernation().await.unwrap();
-        let ack2 = uh1.push_batch(sid1, did, PushBatchId::from_uuid(u(0xC51)), vec![group_env(51, did, 1_700_000_051_000, "Still Active", None)]).await.unwrap();
+        let PushBatchOutcome::Acks(ack2) = uh1.push_batch(sid1, did, vec![group_env(51, did, 1_700_000_051_000, "Still Active", None)]).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert!(matches!(ack2[0], PushCommandAck::Accepted { server_seq, .. } if server_seq.get() == 2));
 
         // Now close connection, wait past timeout, and sweep -> actor hibernates cleanly.
@@ -741,7 +749,7 @@ mod tests {
             book_id: b1, file_hash: h1, book_type: BookType::Pdf, file_size: sz1,
             page_count: PageCount::new(40), title: BookTitle::parse("Step1Committed".into()).unwrap(), group_id: None,
         });
-        let step2_res = handle.push_batch(sid1, did1, PushBatchId::from_uuid(u(0xF301)), vec![add_b1]).await;
+        let step2_res = handle.push_batch(sid1, did1, vec![add_b1]).await;
         assert!(step2_res.is_err(), "step 2 ProjectionWriteDb timeout MUST fail push_batch");
 
         // Must NOT broadcast unprojected ServerDelta to peer subscriber rx2.
@@ -759,7 +767,7 @@ mod tests {
             book_id: b2, file_hash: h1, book_type: BookType::Pdf, file_size: sz1,
             page_count: PageCount::new(50), title: BookTitle::parse("MustRejectInLoading".into()).unwrap(), group_id: None,
         });
-        let post_fail_res = handle.push_batch(sid1, did1, PushBatchId::from_uuid(u(0xF302)), vec![add_b2]).await;
+        let post_fail_res = handle.push_batch(sid1, did1, vec![add_b2]).await;
         assert!(
             post_fail_res.is_err(),
             "actor must halt online write service in Loading after step 2 failure and reject subsequent push_batch"
@@ -867,7 +875,9 @@ mod tests {
         let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
         assert!(now_ms > 1_700_000_001_000 + drift_ms, "host SystemTime::now() must be newer than 2023 seed");
         let current_ok = group_env(702, did, now_ms, "Healthy Live Clock", None);
-        let acks_old = handle_old.push_batch(sid_old, did, PushBatchId::from_uuid(u(0xC702)), vec![current_ok]).await.unwrap();
+        let PushBatchOutcome::Acks(acks_old) = handle_old.push_batch(sid_old, did, vec![current_ok]).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert_eq!(acks_old.len(), 1);
         assert!(
             matches!(&acks_old[0], PushCommandAck::Accepted { server_seq, .. } if server_seq.get() == 2),
@@ -937,7 +947,9 @@ mod tests {
 
         // Exact boundary: future_floor_ms + drift_ms MUST be Accepted!
         let at_bound = group_env(712, did, future_floor_ms + drift_ms, "At Persisted Floor Plus Drift", None);
-        let acks_bound = handle_fut.push_batch(sid_future, did, PushBatchId::from_uuid(u(0xC712)), vec![at_bound]).await.unwrap();
+        let PushBatchOutcome::Acks(acks_bound) = handle_fut.push_batch(sid_future, did, vec![at_bound]).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert_eq!(acks_bound.len(), 1);
         assert!(
             matches!(&acks_bound[0], PushCommandAck::Accepted { server_seq, .. } if server_seq.get() == 2),
@@ -952,17 +964,10 @@ mod tests {
 
         // +1 ms beyond future_floor_ms + drift_ms MUST trigger ClockDriftPaused with exact server_now_ms == future_floor_ts!
         let over_bound = group_env(713, did, future_floor_ms + drift_ms + 1, "Over Persisted Floor By 1ms", None);
-        let over_res = handle_fut.push_batch(sid_future, did, PushBatchId::from_uuid(u(0xC713)), vec![over_bound]).await;
-        if let Ok(acks) = over_res {
-            assert!(acks.is_empty(), "over-bound push beyond persisted clock floor must commit zero commands");
-        }
-        let mut rollback_pause = None;
-        while let Ok(frame) = rx_fut.try_recv() {
-            if let ServerWsFrame::ClockDriftPaused { pause_epoch, server_now_ms } = frame {
-                rollback_pause = Some((pause_epoch, server_now_ms));
-            }
-        }
-        let (ep_rb, srv_now_rb) = rollback_pause.expect("future_floor_ms + drift_ms + 1 must emit ClockDriftPaused");
+        let (ep_rb, srv_now_rb) = match handle_fut.push_batch(sid_future, did, vec![over_bound]).await.unwrap() {
+            PushBatchOutcome::DriftPaused { pause_epoch, server_now_ms } => (pause_epoch, server_now_ms),
+            other => panic!("future_floor_ms + drift_ms + 1 must emit DriftPaused, got {other:?}"),
+        };
         assert_eq!(ep_rb.as_u64(), 1);
         assert_eq!(
             srv_now_rb, future_floor_ts,
@@ -972,7 +977,9 @@ mod tests {
         // Resume and confirm over_bound performed zero writes (next healthy push gets seq = 3).
         assert!(handle_fut.resume_push(sid_future, did, ep_rb).await.unwrap());
         let post_rb = group_env(714, did, future_floor_ms, "Post Rollback Resume", None);
-        let acks_post_rb = handle_fut.push_batch(sid_future, did, PushBatchId::from_uuid(u(0xC714)), vec![post_rb]).await.unwrap();
+        let PushBatchOutcome::Acks(acks_post_rb) = handle_fut.push_batch(sid_future, did, vec![post_rb]).await.unwrap() else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert!(
             matches!(acks_post_rb.as_slice(), [PushCommandAck::Accepted { server_seq, .. }] if server_seq.get() == 3),
             "post-resume push must receive seq = 3 (proving +1ms over-floor batch committed zero writes), got {acks_post_rb:?}",

@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use domain::{CommandId, DeviceId, Timestamp};
 use protocol::{
-    CommandEnvelope, DepKind, Hlc, OutboxStatus, PauseEpoch, PushBatchId, TimelineCursor,
+    CommandEnvelope, DepKind, Hlc, OutboxStatus, PauseEpoch, PushBatchId,
 };
 use sync_kernel::{Footprint, compute_footprint};
 use tokio::time::Instant;
@@ -185,12 +185,6 @@ pub fn evaluate_pre_send_drift_gate(
     cfg: &ClientRuntimeConfig,
     next_batch_id: PushBatchId,
 ) -> PreSendDriftDecision {
-    let _ = (
-        apply_clock_drift_paused_fence,
-        apply_caught_up_fence,
-        run_clock_heal_restamp_tx,
-    );
-
     let max_allowed_ms = max_allowed_wall_ms(estimated_server_now, cfg);
     let is_drifted = |hlc: Hlc| hlc.wall_ms() > max_allowed_ms;
 
@@ -316,10 +310,8 @@ pub(crate) async fn apply_clock_drift_paused_fence(
 pub(crate) async fn apply_caught_up_fence(
     tx: &mut SyncWriteTx<'_>,
     cfg: &ClientRuntimeConfig,
-    head_cursor: TimelineCursor,
     server_now_ms: Timestamp,
 ) -> Result<usize, ClientEngineError> {
-    let _head_cursor = head_cursor;
     let mut sync_state = tx.work_write().load_sync_state().await?;
     sync_state.clock_drift_paused = false;
     sync_state.pending_server_pause_epoch = None;

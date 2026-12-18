@@ -2232,7 +2232,6 @@ mod tests {
             let out = submit_local_command(
                 &mut tx,
                 cas_store.registry(),
-                &runtime_cfg,
                 next_clock(),
                 CommandId::from_uuid(uuid::Uuid::now_v7()),
                 LibraryCommand::CreateGroup {
@@ -2254,7 +2253,6 @@ mod tests {
             let out = submit_local_command(
                 &mut tx,
                 cas_store.registry(),
-                &runtime_cfg,
                 next_clock(),
                 CommandId::from_uuid(uuid::Uuid::now_v7()),
                 LibraryCommand::ArchiveGroup {
@@ -2312,7 +2310,6 @@ mod tests {
             submit_local_command(
                 &mut tx,
                 cas_store.registry(),
-                &runtime_cfg,
                 next_clock(),
                 CommandId::from_uuid(uuid::Uuid::now_v7()),
                 LibraryCommand::CreateGroup {
@@ -2325,7 +2322,6 @@ mod tests {
             submit_local_command(
                 &mut tx,
                 cas_store.registry(),
-                &runtime_cfg,
                 next_clock(),
                 CommandId::from_uuid(uuid::Uuid::now_v7()),
                 LibraryCommand::AddBook {
@@ -2366,7 +2362,6 @@ mod tests {
             let out = submit_local_command(
                 &mut tx,
                 cas_store.registry(),
-                &runtime_cfg,
                 next_clock(),
                 CommandId::from_uuid(uuid::Uuid::now_v7()),
                 LibraryCommand::ArchiveGroup {

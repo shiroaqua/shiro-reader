@@ -20,7 +20,6 @@ use crate::db::{
 #[derive(Clone)]
 pub struct ClientReadPool {
     db: toasty::Db,
-    drain: Arc<ConnectionDrainBarrier>,
 }
 
 /// Short-lived owned read handle checked out from [`ClientReadPool`].
@@ -39,7 +38,7 @@ impl ClientReadPool {
         cfg: &SqliteDriverConfig,
         drain: Arc<ConnectionDrainBarrier>,
     ) -> Result<Self, DbError> {
-        let driver = ShiroSqliteDriver::open_read_only(db_path, *cfg, Arc::clone(&drain))?;
+        let driver = ShiroSqliteDriver::open_read_only(db_path, *cfg, drain)?;
         let models = toasty::models!(
             work_models::BookRecord,
             work_models::BookMetadataRecord,
@@ -61,11 +60,10 @@ impl ClientReadPool {
             .build(driver)
             .await
             .map_err(DbError::from)?;
-        Ok(Self { db, drain })
+        Ok(Self { db })
     }
 
     pub fn checkout(&self) -> ClientReadHandle {
-        let _ = &self.drain;
         ClientReadHandle {
             db: self.db.clone(),
         }

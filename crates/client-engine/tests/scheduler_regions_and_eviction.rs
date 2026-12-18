@@ -77,22 +77,22 @@ async fn scheduler_drives_all_8_regions_replace_snapshot_and_keyed_diff_removals
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let clk = clock_in(1, 1_000);
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(1), LibraryCommand::CreateGroup {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(1), LibraryCommand::CreateGroup {
             group_id: g1, name: gname("ShelfA"), parent_id: None,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(2), LibraryCommand::CreateTag {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(2), LibraryCommand::CreateTag {
             tag_id: t1, name: tname("TagA"), parent_id: None, color: tcolor("#112233"), value_rule: TagValueRule::FlagOnly,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(3), add_book_cmd(1, 1, "BookOne", Some(g1))).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(4), add_book_cmd(2, 2, "BookTwo", None)).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(5), LibraryCommand::AttachBookTag {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(3), add_book_cmd(1, 1, "BookOne", Some(g1))).await.unwrap();
+        submit_local_command(&mut tx, &cas, clk, cmd_id(4), add_book_cmd(2, 2, "BookTwo", None)).await.unwrap();
+        submit_local_command(&mut tx, &cas, clk, cmd_id(5), LibraryCommand::AttachBookTag {
             book_id: b1, tag_id: t1, value: None,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(6), LibraryCommand::AddBookmark {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(6), LibraryCommand::AddBookmark {
             bookmark_id: bm1, book_id: b1, locator: epub_bm_loc("ch1.xhtml", "/6/2"),
             progression: None, label: Some(bm_label("BM1")),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(7), LibraryCommand::AddBookSpan {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(7), LibraryCommand::AddBookSpan {
             span_id: sp1, book_id: b1, locator: epub_hl_loc("ch1.xhtml", "/6/2,/1:0,/1:4"),
             progression: None, quote: quote("Excerpt"), appearance: yellow_appearance(),
         }).await.unwrap();
@@ -129,13 +129,13 @@ async fn scheduler_drives_all_8_regions_replace_snapshot_and_keyed_diff_removals
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let clk = clock_in(1, 2_000);
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(10), LibraryCommand::RenameGroup {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(10), LibraryCommand::RenameGroup {
             group_id: g1, name: gname("ShelfA-Updated"),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(11), LibraryCommand::RecolorTag {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(11), LibraryCommand::RecolorTag {
             tag_id: t1, color: tcolor("#44AA66"),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(12), LibraryCommand::SetBookMetadata {
+        submit_local_command(&mut tx, &cas, clk, cmd_id(12), LibraryCommand::SetBookMetadata {
             book_id: b1, patch: BookMetadataFieldPatch::Subtitle(Some(subtitle("UpdatedSub"))),
         }).await.unwrap();
         tx.commit().await.unwrap();
@@ -156,7 +156,7 @@ async fn scheduler_drives_all_8_regions_replace_snapshot_and_keyed_diff_removals
     // 4) Archive b1 -> Bookshelf.removed contains b1 AND ArchivedBooks.upserted contains b1!
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 3_000), cmd_id(13), LibraryCommand::ArchiveBook {
+        submit_local_command(&mut tx, &cas, clock_in(1, 3_000), cmd_id(13), LibraryCommand::ArchiveBook {
             book_id: b1, archived: true,
         }).await.unwrap();
         tx.commit().await.unwrap();
@@ -170,7 +170,7 @@ async fn scheduler_drives_all_8_regions_replace_snapshot_and_keyed_diff_removals
     // 5) Unarchive b1 -> ArchivedBooks.removed contains b1 AND Bookshelf.upserted contains b1!
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 3_500), cmd_id(14), LibraryCommand::ArchiveBook {
+        submit_local_command(&mut tx, &cas, clock_in(1, 3_500), cmd_id(14), LibraryCommand::ArchiveBook {
             book_id: b1, archived: false,
         }).await.unwrap();
         tx.commit().await.unwrap();
@@ -185,10 +185,10 @@ async fn scheduler_drives_all_8_regions_replace_snapshot_and_keyed_diff_removals
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let clk = clock_in(1, 4_000);
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(15), LibraryCommand::DetachBookTag { book_id: b1, tag_id: t1 }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(16), LibraryCommand::DeleteBookmark { book_id: b1, bookmark_id: bm1 }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(17), LibraryCommand::DeleteBookSpan { book_id: b1, span_id: sp1 }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(18), LibraryCommand::DeleteBook { book_id: b2 }).await.unwrap();
+        submit_local_command(&mut tx, &cas, clk, cmd_id(15), LibraryCommand::DetachBookTag { book_id: b1, tag_id: t1 }).await.unwrap();
+        submit_local_command(&mut tx, &cas, clk, cmd_id(16), LibraryCommand::DeleteBookmark { book_id: b1, bookmark_id: bm1 }).await.unwrap();
+        submit_local_command(&mut tx, &cas, clk, cmd_id(17), LibraryCommand::DeleteBookSpan { book_id: b1, span_id: sp1 }).await.unwrap();
+        submit_local_command(&mut tx, &cas, clk, cmd_id(18), LibraryCommand::DeleteBook { book_id: b2 }).await.unwrap();
         tx.commit().await.unwrap();
     }
     handle.invalidate_footprint(Footprint {

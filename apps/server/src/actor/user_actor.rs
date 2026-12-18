@@ -7,7 +7,7 @@ use domain::{BookId, DeviceId, DeviceModel, ServerId, SessionId, Timestamp, User
 use error_catalog::{CatalogMappedError, ErrorCode};
 use protocol::{
     BookLatestPosition, ClientPlatform, CommandEnvelope, DeviceBookProgressDto, PauseEpoch,
-    PushBatchId, PushCommandAck, QueryId, ServerWsFrame, TelemetryRecord,
+    ServerWsFrame, TelemetryRecord,
 };
 use sqlite_models::WalCheckpointReport;
 use telemetry::ServerLsmStore;
@@ -162,45 +162,7 @@ impl UserLibraryActor {
                         self.sessions.remove(&device_id);
                     }
                 }
-                UserLibraryMsg::PushBatch { session_id, device_id, batch_id, envelopes, reply } => {
-                    let _batch_id = batch_id;
-                    let res = user_actor_push_ops::handle_push_batch_impl(
-                        user_actor_push_ops::PushCtx {
-                            user_id: self.user_id, lsm: &mut self.lsm,
-                            proj_write: &mut self.proj_write, proj_read: &self.proj_read,
-                            cas_registry: &self.cas_registry, config: &self.config,
-                            lifecycle: &mut self.lifecycle,
-                            server_clock_floor_ms: &mut self.server_clock_floor_ms,
-                            cached_server_id: &mut self.cached_server_id,
-                            sessions: &mut self.sessions,
-                        },
-                        session_id, device_id, envelopes,
-                    )
-                    .await;
-                    let mapped = match res {
-                        Ok(PushBatchOutcome::Acks(acks)) => Ok(acks),
-                        Ok(PushBatchOutcome::DriftPaused { pause_epoch, server_now_ms }) => {
-                            let frame = ServerWsFrame::ClockDriftPaused { pause_epoch, server_now_ms };
-                            let delivered = self
-                                .sessions
-                                .get(&device_id)
-                                .filter(|s| s.info.session_id == session_id)
-                                .is_some_and(|s| s.info.outbound_tx.try_send(frame).is_ok());
-                            if delivered {
-                                Ok(Vec::new())
-                            } else {
-                                if self.sessions.get(&device_id).is_some_and(|s| s.info.session_id == session_id) {
-                                    self.sessions.remove(&device_id);
-                                }
-                                Err(ServerError::ActorChannelClosed { actor: "ws_outbound" })
-                            }
-                        }
-                        Err(err) => Err(err),
-                    };
-                    send_reply(reply, mapped);
-                }
-                UserLibraryMsg::PushBatchWs { session_id, device_id, batch_id, envelopes, reply } => {
-                    let _batch_id = batch_id;
+                UserLibraryMsg::PushBatch { session_id, device_id, envelopes, reply } => {
                     let res = user_actor_push_ops::handle_push_batch_impl(
                         user_actor_push_ops::PushCtx {
                             user_id: self.user_id, lsm: &mut self.lsm,
@@ -223,11 +185,9 @@ impl UserLibraryActor {
                     send_reply(reply, res);
                 }
                 UserLibraryMsg::IngestTelemetry {
-                    session_check, device_id, received_at, latest_positions, records, reply,
+                    session_id, device_id, received_at, latest_positions, records, reply,
                 } => {
-                    let res = if let Some((sid, did)) = session_check
-                        && !self.sessions.get(&did).is_some_and(|s| s.info.session_id == sid)
-                    {
+                    let res = if !self.sessions.get(&device_id).is_some_and(|s| s.info.session_id == session_id) {
                         Err(ServerError::ProtocolRejection { code: ErrorCode::DeviceFenced })
                     } else {
                         let server_now_ms = user_actor_wake_ops::advance_effective_server_now(
@@ -240,11 +200,8 @@ impl UserLibraryActor {
                     };
                     send_reply(reply, res);
                 }
-                UserLibraryMsg::QueryBookProgress { session_check, query_id, book_id, reply } => {
-                    let _query_id = query_id;
-                    let res = if let Some((sid, did)) = session_check
-                        && !self.sessions.get(&did).is_some_and(|s| s.info.session_id == sid)
-                    {
+                UserLibraryMsg::QueryBookProgress { session_id, device_id, book_id, reply } => {
+                    let res = if !self.sessions.get(&device_id).is_some_and(|s| s.info.session_id == session_id) {
                         Err(ServerError::ProtocolRejection { code: ErrorCode::DeviceFenced })
                     } else {
                         user_actor_wake_ops::handle_query_book_progress_impl(&self.lsm, book_id)
@@ -310,22 +267,11 @@ impl UserLibraryHandle {
         call_actor(&self.tx, |reply| UserLibraryMsg::SubscribeCatchUp { input, reply }).await
     }
 
-    pub async fn push_batch(
-        &self, session_id: SessionId, device_id: DeviceId,
-        batch_id: PushBatchId, envelopes: Vec<CommandEnvelope>,
-    ) -> Result<Vec<PushCommandAck>, ServerError> {
-        call_actor(&self.tx, |reply| UserLibraryMsg::PushBatch {
-            session_id, device_id, batch_id, envelopes, reply,
-        })
-        .await
-    }
-
-    pub(crate) async fn push_batch_ws(
-        &self, session_id: SessionId, device_id: DeviceId,
-        batch_id: PushBatchId, envelopes: Vec<CommandEnvelope>,
+    pub(crate) async fn push_batch(
+        &self, session_id: SessionId, device_id: DeviceId, envelopes: Vec<CommandEnvelope>,
     ) -> Result<PushBatchOutcome, ServerError> {
-        call_actor(&self.tx, |reply| UserLibraryMsg::PushBatchWs {
-            session_id, device_id, batch_id, envelopes, reply,
+        call_actor(&self.tx, |reply| UserLibraryMsg::PushBatch {
+            session_id, device_id, envelopes, reply,
         })
         .await
     }
@@ -339,41 +285,21 @@ impl UserLibraryHandle {
         .await
     }
 
-    pub async fn ingest_telemetry(
-        &self, device_id: DeviceId, received_at: Timestamp,
-        latest_positions: Vec<BookLatestPosition>, records: Vec<TelemetryRecord>,
-    ) -> Result<ServerWsFrame, ServerError> {
-        call_actor(&self.tx, |reply| UserLibraryMsg::IngestTelemetry {
-            session_check: None, device_id, received_at, latest_positions, records, reply,
-        })
-        .await
-    }
-
     pub(crate) async fn ingest_telemetry_for_session(
         &self, session_id: SessionId, device_id: DeviceId, received_at: Timestamp,
         latest_positions: Vec<BookLatestPosition>, records: Vec<TelemetryRecord>,
     ) -> Result<ServerWsFrame, ServerError> {
         call_actor(&self.tx, |reply| UserLibraryMsg::IngestTelemetry {
-            session_check: Some((session_id, device_id)),
-            device_id, received_at, latest_positions, records, reply,
-        })
-        .await
-    }
-
-    pub async fn query_book_progress(
-        &self, query_id: QueryId, book_id: BookId,
-    ) -> Result<Vec<DeviceBookProgressDto>, ServerError> {
-        call_actor(&self.tx, |reply| UserLibraryMsg::QueryBookProgress {
-            session_check: None, query_id, book_id, reply,
+            session_id, device_id, received_at, latest_positions, records, reply,
         })
         .await
     }
 
     pub(crate) async fn query_book_progress_for_session(
-        &self, session_id: SessionId, device_id: DeviceId, query_id: QueryId, book_id: BookId,
+        &self, session_id: SessionId, device_id: DeviceId, book_id: BookId,
     ) -> Result<Vec<DeviceBookProgressDto>, ServerError> {
         call_actor(&self.tx, |reply| UserLibraryMsg::QueryBookProgress {
-            session_check: Some((session_id, device_id)), query_id, book_id, reply,
+            session_id, device_id, book_id, reply,
         })
         .await
     }
@@ -419,8 +345,8 @@ mod round1_actor_tests {
     use domain::{CommandId, DeviceId, GroupId, GroupName, SessionId, Timestamp, UserId};
     use error_catalog::ErrorCode;
     use protocol::{
-        CommandEnvelope, Hlc, LibraryCommand, NonZeroDuration, PushBatchId, PushCommandAck,
-        QueryId, ServerSeq, ServerWsFrame,
+        CommandEnvelope, Hlc, LibraryCommand, NonZeroDuration, PushCommandAck, ServerSeq,
+        ServerWsFrame,
     };
     use sqlite_models::SqliteDriverConfig;
     use tokio::sync::mpsc;
@@ -429,7 +355,7 @@ mod round1_actor_tests {
     use crate::{
         EpubIngestionLimits, PdfSandboxLimits, ServerError, ServerLoggingConfig,
         ServerRuntimeConfig,
-        actor::{SubscribeSessionInput, UserLibraryActor},
+        actor::{SubscribeSessionInput, UserLibraryActor, types::PushBatchOutcome},
         cas::CasRegistry,
     };
 
@@ -518,7 +444,6 @@ mod round1_actor_tests {
             .query_book_progress_for_session(
                 sid1,
                 did,
-                QueryId::from_uuid(Uuid::now_v7()),
                 domain::BookId::from_uuid(Uuid::now_v7()),
             )
             .await?;
@@ -541,11 +466,10 @@ mod round1_actor_tests {
             hlc: Hlc::new(now_ms, l, did),
             command: cmd,
         };
-        let acks = handle
+        let PushBatchOutcome::Acks(acks) = handle
             .push_batch(
                 sid1,
                 did,
-                PushBatchId::from_uuid(Uuid::now_v7()),
                 vec![
                     mk(parent_cmd, vec![], 0, LibraryCommand::DeleteGroup { group_id: GroupId::from_uuid(Uuid::now_v7()) }),
                     mk(
@@ -580,7 +504,10 @@ mod round1_actor_tests {
                     ),
                 ],
             )
-            .await?;
+            .await?
+        else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert_eq!(acks.len(), 4);
         for (idx, ack) in acks.iter().enumerate() {
             assert!(

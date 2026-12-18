@@ -3,7 +3,7 @@ mod common;
 
 use std::collections::{BTreeMap, HashMap};
 use common::{
-    add_book_cmd, book_id, clock_in, cmd_id, default_cfg, driver_cfg, gname, group_id, hash_b, hlc,
+    add_book_cmd, book_id, clock_in, cmd_id, driver_cfg, gname, group_id, hash_b, hlc,
     make_outbox_meta, register_in_memory_cas, subtitle, tag_id, tcolor, title, tname, ts,
 };
 use client_engine::{
@@ -171,7 +171,6 @@ async fn create_then_delete_cancellation_emits_eviction_preserves_cas_and_facade
     let cas_file_path = cas_store.container_path(token.content_hash());
 
     let mut ws = WorkspaceHandle::open_local(&dir.path().join("workspaces"), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
     let b1 = book_id(50);
 
     // 1) Unsent AddBook + SetBookMetadata followed by DeleteBook -> CreateThenDeleteCancellation:
@@ -181,15 +180,15 @@ async fn create_then_delete_cancellation_emits_eviction_preserves_cas_and_facade
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let clk = clock_in(1, 1_000);
-        submit_local_command(&mut tx, cas_store.registry(), &cfg, clk, cmd_id(50), LibraryCommand::AddBook {
+        submit_local_command(&mut tx, cas_store.registry(), clk, cmd_id(50), LibraryCommand::AddBook {
             book_id: b1, file_hash: token.content_hash(), book_type: token.book_type(),
             file_size: token.payload_size(), page_count: domain::PageCount::new(10),
             title: title("Ephemeral"), group_id: None,
         }).await.unwrap();
-        submit_local_command(&mut tx, cas_store.registry(), &cfg, clk, cmd_id(51), LibraryCommand::SetBookMetadata {
+        submit_local_command(&mut tx, cas_store.registry(), clk, cmd_id(51), LibraryCommand::SetBookMetadata {
             book_id: b1, patch: BookMetadataFieldPatch::Subtitle(Some(subtitle("Temp"))),
         }).await.unwrap();
-        let del_out = submit_local_command(&mut tx, cas_store.registry(), &cfg, clock_in(1, 1_500), cmd_id(52),
+        let del_out = submit_local_command(&mut tx, cas_store.registry(), clock_in(1, 1_500), cmd_id(52),
             LibraryCommand::DeleteBook { book_id: b1 }).await.unwrap();
         assert!(del_out.committed_envelopes.is_empty(), "cancelled DeleteBook must not enqueue");
         assert!(del_out.compacted_cmd_ids.contains(&cmd_id(50)));
@@ -227,33 +226,33 @@ async fn create_then_delete_cancellation_emits_eviction_preserves_cas_and_facade
         };
         tx.work_write().apply_work_slice_mutation_four_phase(&DomainSliceSnapshot::default(), &tomb_eff).await.unwrap();
 
-        submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(60), LibraryCommand::CreateGroup {
+        submit_local_command(&mut tx, &cas_mem, clk, cmd_id(60), LibraryCommand::CreateGroup {
             group_id: g1, name: gname("Parent"), parent_id: None,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(61), LibraryCommand::CreateGroup {
+        submit_local_command(&mut tx, &cas_mem, clk, cmd_id(61), LibraryCommand::CreateGroup {
             group_id: g2, name: gname("Child"), parent_id: Some(g1),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(62), LibraryCommand::CreateGroup {
+        submit_local_command(&mut tx, &cas_mem, clk, cmd_id(62), LibraryCommand::CreateGroup {
             group_id: g_book_only, name: gname("BookOnly"), parent_id: None,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(63), LibraryCommand::CreateGroup {
+        submit_local_command(&mut tx, &cas_mem, clk, cmd_id(63), LibraryCommand::CreateGroup {
             group_id: g_sub_only, name: gname("SubOnly"), parent_id: None,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(64), LibraryCommand::CreateGroup {
+        submit_local_command(&mut tx, &cas_mem, clk, cmd_id(64), LibraryCommand::CreateGroup {
             group_id: g_sub_child, name: gname("Nested"), parent_id: Some(g_sub_only),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(65), LibraryCommand::CreateTag {
+        submit_local_command(&mut tx, &cas_mem, clk, cmd_id(65), LibraryCommand::CreateTag {
             tag_id: t1, name: tname("T1"), parent_id: None, color: tcolor("#112233"), value_rule: TagValueRule::FlagOnly,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(66), LibraryCommand::CreateTag {
+        submit_local_command(&mut tx, &cas_mem, clk, cmd_id(66), LibraryCommand::CreateTag {
             tag_id: t2, name: tname("T2"), parent_id: Some(t1), color: tcolor("#112233"), value_rule: TagValueRule::FlagOnly,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(67), LibraryCommand::CreateTag {
+        submit_local_command(&mut tx, &cas_mem, clk, cmd_id(67), LibraryCommand::CreateTag {
             tag_id: t3, name: tname("T3"), parent_id: Some(t2), color: tcolor("#112233"), value_rule: TagValueRule::FlagOnly,
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(68), add_book_cmd(60, 60, "Owned", Some(g1))).await.unwrap();
-        submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(69), add_book_cmd(61, 61, "RootBook", None)).await.unwrap();
-        submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(70), add_book_cmd(62, 62, "SoloMember", Some(g_book_only))).await.unwrap();
+        submit_local_command(&mut tx, &cas_mem, clk, cmd_id(68), add_book_cmd(60, 60, "Owned", Some(g1))).await.unwrap();
+        submit_local_command(&mut tx, &cas_mem, clk, cmd_id(69), add_book_cmd(61, 61, "RootBook", None)).await.unwrap();
+        submit_local_command(&mut tx, &cas_mem, clk, cmd_id(70), add_book_cmd(62, 62, "SoloMember", Some(g_book_only))).await.unwrap();
 
         let outbox_before = tx.work_write().load_all_outbox_rows().await.unwrap().len();
         let dir_before = tx.work_write().load_work_book_directory().await.unwrap();
@@ -266,7 +265,7 @@ async fn create_then_delete_cancellation_emits_eviction_preserves_cas_and_facade
             (81, add_book_cmd(98, 63, "ReviveBook", None)),
             (82, LibraryCommand::CreateTag { tag_id: t_tomb, name: tname("ReviveTag"), parent_id: None, color: tcolor("#112233"), value_rule: TagValueRule::FlagOnly }),
         ] {
-            let err = submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(cid), cmd).await.unwrap_err();
+            let err = submit_local_command(&mut tx, &cas_mem, clk, cmd_id(cid), cmd).await.unwrap_err();
             assert_eq!(err.error_code(), ErrorCode::EntityAlreadyExists, "cmd {cid} must reject duplicate/tombstoned ID");
         }
 
@@ -277,12 +276,12 @@ async fn create_then_delete_cancellation_emits_eviction_preserves_cas_and_facade
             (85, LibraryCommand::AttachBookTag { book_id: book_id(60), tag_id: t_tomb, value: None }, &[ErrorCode::TagDeleted, ErrorCode::EntityNotFound][..]),
             (86, LibraryCommand::MoveBook { book_id: book_id(60), group_id: Some(group_id(999)) }, &[ErrorCode::EntityNotFound, ErrorCode::GroupNotFound][..]),
         ] {
-            let err = submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(cid), cmd).await.unwrap_err();
+            let err = submit_local_command(&mut tx, &cas_mem, clk, cmd_id(cid), cmd).await.unwrap_err();
             assert!(expected_codes.contains(&err.error_code()), "cmd {cid}: got {:?}", err.error_code());
         }
         for (cid, gid) in [(87, g_book_only), (88, g_sub_only), (89, g1)] {
             assert!(matches!(
-                submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(cid), LibraryCommand::DeleteGroup { group_id: gid }).await,
+                submit_local_command(&mut tx, &cas_mem, clk, cmd_id(cid), LibraryCommand::DeleteGroup { group_id: gid }).await,
                 Err(ClientEngineError::PreWriteRejected { .. })
             ), "non-empty DeleteGroup({gid:?}) must be rejected");
         }
@@ -294,7 +293,7 @@ async fn create_then_delete_cancellation_emits_eviction_preserves_cas_and_facade
             (92, LibraryCommand::MoveTag { tag_id: t1, parent_id: Some(t1) }),
             (93, LibraryCommand::MoveTag { tag_id: t1, parent_id: Some(t3) }),
         ] {
-            let err = submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(cid), cmd).await.unwrap_err();
+            let err = submit_local_command(&mut tx, &cas_mem, clk, cmd_id(cid), cmd).await.unwrap_err();
             assert!(matches!(err, ClientEngineError::PreWriteRejected { code: ErrorCode::CycleDetected, .. }), "cmd {cid} must reject cycle");
         }
 
@@ -309,18 +308,18 @@ async fn create_then_delete_cancellation_emits_eviction_preserves_cas_and_facade
             (99, LibraryCommand::CreateTag { tag_id: tag_id(66), name: tname("T2"), parent_id: Some(t1), color: tcolor("#112233"), value_rule: TagValueRule::FlagOnly }),
         ] {
             assert!(matches!(
-                submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(cid), cmd).await,
+                submit_local_command(&mut tx, &cas_mem, clk, cmd_id(cid), cmd).await,
                 Err(ClientEngineError::PreWriteRejected { .. })
             ), "sibling name conflict cmd {cid} must be rejected");
         }
         assert!(matches!(
-            submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(100), LibraryCommand::AttachBookTag {
+            submit_local_command(&mut tx, &cas_mem, clk, cmd_id(100), LibraryCommand::AttachBookTag {
                 book_id: book_id(60), tag_id: t1, value: Some(common::tval("illegal"))
             }).await,
             Err(ClientEngineError::PreWriteRejected { code: ErrorCode::TagRuleViolation, .. })
         ));
         assert!(matches!(
-            submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(101), add_book_cmd(65, 250, "NoCasBlob", None)).await,
+            submit_local_command(&mut tx, &cas_mem, clk, cmd_id(101), add_book_cmd(65, 250, "NoCasBlob", None)).await,
             Err(ClientEngineError::PreWriteRejected { code: ErrorCode::AssetNotInCas, .. })
         ));
         let reserved = format!("{RESERVED_TEMP_NAME_PREFIX}illegal");
@@ -340,12 +339,12 @@ async fn create_then_delete_cancellation_emits_eviction_preserves_cas_and_facade
         assert_eq!(tx.work_write().load_work_tag_tree().await.unwrap(), tags_before);
 
         // Self-rename to own current name MUST be permitted (not treated as sibling conflict).
-        submit_local_command(&mut tx, &cas_mem, &cfg, clk, cmd_id(102), LibraryCommand::RenameGroup {
+        submit_local_command(&mut tx, &cas_mem, clk, cmd_id(102), LibraryCommand::RenameGroup {
             group_id: g1, name: gname("Parent"),
         }).await.unwrap();
 
         // Single-Tx Fan-out evacuates children then deletes g1 cleanly.
-        let fanout = submit_single_tx_fanout(&mut tx, &cas_mem, &cfg, clk, vec![
+        let fanout = submit_single_tx_fanout(&mut tx, &cas_mem, clk, vec![
             (cmd_id(103), LibraryCommand::MoveBook { book_id: book_id(60), group_id: None }),
             (cmd_id(104), LibraryCommand::MoveGroup { group_id: g2, parent_id: None }),
             (cmd_id(105), LibraryCommand::DeleteGroup { group_id: g1 }),

@@ -13,7 +13,7 @@ use sync_kernel::{
 };
 
 use crate::{
-    ClientEngineError, ClientRuntimeConfig,
+    ClientEngineError,
     cas::LocalCasRegistry,
     dag::{FlatCausalDag, OutboxEdge, OutboxEntryMeta},
     db::{
@@ -101,10 +101,8 @@ pub struct StagedCheckpointBundle {
 pub async fn execute_local_work_replay(
     tx: &mut LocalWriteTx<'_>,
     cas: &LocalCasRegistry,
-    _cfg: &ClientRuntimeConfig,
     seed_footprint: Footprint,
 ) -> Result<RebaseOutcome, ClientEngineError> {
-    let _ = (execute_remote_delta_rebase, land_prefix_checkpoint_atomic);
     crate::rebase::scoped_paths::replay_outbox_onto_work_local(tx, cas, seed_footprint).await
 }
 
@@ -112,7 +110,6 @@ pub async fn execute_local_work_replay(
 pub(crate) async fn execute_remote_delta_rebase(
     tx: &mut SyncWriteTx<'_>,
     cas: &LocalCasRegistry,
-    _cfg: &ClientRuntimeConfig,
     delta: &InboundServerDelta,
 ) -> Result<RebaseOutcome, ClientEngineError> {
     crate::rebase::scoped_paths::execute_remote_delta_rebase_impl(tx, cas, delta).await
@@ -122,7 +119,6 @@ pub(crate) async fn execute_remote_delta_rebase(
 pub(crate) async fn land_prefix_checkpoint_atomic(
     tx: &mut SyncWriteTx<'_>,
     cas: &LocalCasRegistry,
-    _cfg: &ClientRuntimeConfig,
     bundle: &StagedCheckpointBundle,
 ) -> Result<RebaseOutcome, ClientEngineError> {
     let before_book_status = tx.work_write().load_work_book_archive_status().await?;

@@ -61,7 +61,6 @@ pub(crate) struct ProjectionWriteTx<'db> {
 #[derive(Clone)]
 pub(crate) struct ProjectionReadPool {
     db: toasty::Db,
-    drain: Arc<ConnectionDrainBarrier>,
 }
 
 /// Short-lived owned read handle checked out from [`ProjectionReadPool`].
@@ -217,7 +216,7 @@ impl ProjectionReadPool {
         cfg: &SqliteDriverConfig,
         drain: Arc<ConnectionDrainBarrier>,
     ) -> Result<Self, DbError> {
-        let driver = ShiroSqliteDriver::open_read_only(db_path, *cfg, Arc::clone(&drain))?;
+        let driver = ShiroSqliteDriver::open_read_only(db_path, *cfg, drain)?;
         let db = toasty::Db::builder()
             .models(toasty::models!(
                 pm::BookRecord, pm::BookMetadataRecord, pm::BookGroupRecord,
@@ -229,12 +228,11 @@ impl ProjectionReadPool {
             .pool_pre_ping(true)
             .build(driver)
             .await?;
-        Ok(Self { db, drain })
+        Ok(Self { db })
     }
 
     /// Checks out a short-lived owned read handle via cheap internal handle cloning.
     pub(crate) fn checkout(&self) -> ProjectionReadHandle {
-        let _ = &self.drain;
         ProjectionReadHandle {
             db: self.db.clone(),
         }

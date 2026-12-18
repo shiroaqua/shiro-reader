@@ -17,7 +17,7 @@ use client_engine::db::{
     query_tag_tree,
 };
 use client_engine::{
-    BookEvictionHandler, BookEvictionNotice, BookEvictionReason, ClientEngineError, ClientLsmStore,
+    BookEvictionHandler, BookEvictionNotice, BookEvictionReason, ClientEngineError,
     ClientNotificationEvent, ClientRuntimeConfig, ContentPlaneClient, ContentPlaneLimits,
     LibrarySchedulerActor as EngineLibrarySchedulerActor,
     LibrarySchedulerHandle as EngineLibrarySchedulerHandle, LocalCasStore, RegionKind,
@@ -27,7 +27,7 @@ use client_engine::{
 };
 use domain::{
     BookId, BookProgression, BookTitle, BookType, BookmarkId, BookmarkLabel, BookmarkLocator,
-    CommandId, ContentHash, DeviceAlias, DeviceId, DeviceModel, DomainError, EpubFragment,
+    CommandId, ContentHash, DeviceId, DeviceModel, DomainError, EpubFragment,
     EpubPointCfi, EpubPointTarget, EpubRangeCfi, EpubResourcePath, FileSize, GroupId, GroupName,
     HighlightAppearance, HighlightColor, HighlightLocator, NavigationLocator, NormalizedRect,
     PdfDestination, PdfPageRects, PdfSelectionTarget, ReadingUnitOffset, RecordId,
@@ -192,10 +192,6 @@ struct RuntimeInner {
     config: ClientConfig,
     state: ActiveRuntimeState,
     latest_book_locators: HashMap<BookId, NavigationLocator>,
-    attached_cas_store: Option<Arc<LocalCasStore>>,
-    attached_content_plane: Option<ContentPlaneClient>,
-    attached_sync_engine: Option<SyncEngineHandle>,
-    attached_lsm_store: Option<Arc<ClientLsmStore>>,
 }
 
 /// Client runtime orchestrating workspace lifecycle, settings persistence,
@@ -297,10 +293,6 @@ impl ClientRuntime {
                             config,
                             state: ActiveRuntimeState::Ready(Box::new(opened.ready)),
                             latest_book_locators: HashMap::new(),
-                            attached_cas_store: None,
-                            attached_content_plane: None,
-                            attached_sync_engine: None,
-                            attached_lsm_store: None,
                         },
                         Some(opened.attached_pool),
                         Some(opened.import_target),
@@ -321,10 +313,6 @@ impl ClientRuntime {
                             config,
                             state: ActiveRuntimeState::StartupFailed { diagnostic },
                             latest_book_locators: HashMap::new(),
-                            attached_cas_store: None,
-                            attached_content_plane: None,
-                            attached_sync_engine: None,
-                            attached_lsm_store: None,
                         },
                         None,
                         None,
@@ -408,39 +396,12 @@ impl ClientRuntime {
         Arc::clone(&self.epub_sessions)
     }
 
-    pub fn attach_cas_store(
-        &self,
-        cas_store: Arc<LocalCasStore>,
-    ) -> Result<(), Arc<LocalCasStore>> {
-        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if guard.attached_cas_store.is_some() {
-            return Err(cas_store);
-        }
-        guard.attached_cas_store = Some(cas_store);
-        Ok(())
-    }
-
     pub fn cas_store(&self) -> Option<Arc<LocalCasStore>> {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(store) = guard.attached_cas_store.as_ref() {
-            return Some(Arc::clone(store));
-        }
         match &guard.state {
             ActiveRuntimeState::Ready(ready) => Some(Arc::clone(&ready.cas_store)),
             ActiveRuntimeState::StartupFailed { .. } | ActiveRuntimeState::ShutDown => None,
         }
-    }
-
-    pub fn attach_content_plane(
-        &self,
-        content_plane: ContentPlaneClient,
-    ) -> Result<(), ContentPlaneClient> {
-        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if guard.attached_content_plane.is_some() {
-            return Err(content_plane);
-        }
-        guard.attached_content_plane = Some(content_plane);
-        Ok(())
     }
 
     pub fn set_remote_bearer_token(&self, bearer_token: Option<String>) {
@@ -459,30 +420,6 @@ impl ClientRuntime {
         guard.as_ref().filter(|token| !token.is_empty()).cloned()
     }
 
-    pub fn attach_sync_engine(
-        &self,
-        sync_engine: SyncEngineHandle,
-    ) -> Result<(), SyncEngineHandle> {
-        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if guard.attached_sync_engine.is_some() {
-            return Err(sync_engine);
-        }
-        guard.attached_sync_engine = Some(sync_engine);
-        Ok(())
-    }
-
-    pub fn attach_lsm_store(
-        &self,
-        lsm_store: Arc<ClientLsmStore>,
-    ) -> Result<(), Arc<ClientLsmStore>> {
-        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if guard.attached_lsm_store.is_some() {
-            return Err(lsm_store);
-        }
-        guard.attached_lsm_store = Some(lsm_store);
-        Ok(())
-    }
-
     fn device_id(&self) -> DeviceId {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
         guard.config.device_id
@@ -490,9 +427,6 @@ impl ClientRuntime {
 
     fn active_sync_engine(&self) -> Option<SyncEngineHandle> {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(engine) = guard.attached_sync_engine.as_ref() {
-            return Some(engine.clone());
-        }
         match &guard.state {
             ActiveRuntimeState::Ready(ready) => Some(ready.sync_engine.clone()),
             ActiveRuntimeState::StartupFailed { .. } | ActiveRuntimeState::ShutDown => None,
@@ -501,18 +435,10 @@ impl ClientRuntime {
 
     fn active_content_client(&self) -> Option<ContentPlaneClient> {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(client) = guard.attached_content_plane.as_ref() {
-            return Some(client.clone());
-        }
         match &guard.state {
             ActiveRuntimeState::Ready(ready) => ready.content_client.clone(),
             ActiveRuntimeState::StartupFailed { .. } | ActiveRuntimeState::ShutDown => None,
         }
-    }
-
-    fn attached_lsm_store(&self) -> Option<Arc<ClientLsmStore>> {
-        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        guard.attached_lsm_store.clone()
     }
 
     pub fn handle_book_eviction(&self, notice: &BookEvictionNotice) {
@@ -534,26 +460,10 @@ impl ClientRuntime {
         };
         let locator = match current_locator.and_then(navigation_locator_from_dto) {
             Some(loc) => loc,
-            None => {
-                if let Some(lsm_store) = self.attached_lsm_store() {
-                    match tokio::task::spawn_blocking(move || {
-                        lsm_store.get_local_book_latest(book_id)
-                    })
-                    .await
-                    {
-                        Ok(Ok(Some(latest))) => latest.locator,
-                        _ => {
-                            self.remove_cached_book_locator(book_id);
-                            return;
-                        }
-                    }
-                } else {
-                    match self.take_cached_book_locator(book_id) {
-                        Some(loc) => loc,
-                        None => return,
-                    }
-                }
-            }
+            None => match self.take_cached_book_locator(book_id) {
+                Some(loc) => loc,
+                None => return,
+            },
         };
         self.remove_cached_book_locator(book_id);
         let wall_time_ms = current_wall_timestamp();
@@ -622,21 +532,6 @@ impl ClientRuntime {
         &self,
         book_id: BookId,
     ) -> Result<Option<BookLatestPositionDto>, CommandErrorPayload> {
-        if let Some(lsm_store) = self.attached_lsm_store() {
-            let latest = tokio::task::spawn_blocking(move || {
-                lsm_store
-                    .get_local_book_latest(book_id)
-                    .map_err(ClientEngineError::from)
-            })
-            .await
-            .map_err(|_| {
-                self.error_dispatcher
-                    .dispatch_operation(ErrorCode::CommonInternalServerError)
-            })?
-            .map_err(|err| self.dispatch_engine_error(err))?;
-            return Ok(latest.as_ref().map(BookLatestPositionDto::from));
-        }
-
         let sync_engine = self.require_sync_engine()?;
         let latest = sync_engine
             .on_book_opened(book_id)
@@ -659,17 +554,11 @@ impl ClientRuntime {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             match &guard.state {
                 ActiveRuntimeState::Ready(ready) => {
-                    if matches!(ready.workspace_state, WorkspaceState::UnboundLocal { .. })
-                        && guard.attached_sync_engine.is_none()
-                    {
+                    if matches!(ready.workspace_state, WorkspaceState::UnboundLocal { .. }) {
                         return Ok(None);
                     }
-                    let engine = guard
-                        .attached_sync_engine
-                        .clone()
-                        .unwrap_or_else(|| ready.sync_engine.clone());
                     (
-                        engine,
+                        ready.sync_engine.clone(),
                         ready.runtime_cfg.cross_device_progress_query_timeout.get(),
                     )
                 }
@@ -894,9 +783,6 @@ impl ClientRuntime {
 
     pub fn sync_status(&self) -> SyncStatusDto {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(engine) = guard.attached_sync_engine.as_ref() {
-            return SyncStatusDto::from(engine.status_receiver().borrow().clone());
-        }
         match &guard.state {
             ActiveRuntimeState::Ready(ready) => {
                 SyncStatusDto::from(ready.sync_status_rx.borrow().clone())
@@ -950,10 +836,8 @@ impl ClientRuntime {
 
     pub async fn dismiss_conflict_inbox_item(
         &self,
-        command_id: CommandId,
         target_cmd_id: CommandId,
     ) -> Result<(), CommandErrorPayload> {
-        let _ = command_id;
         let read_pool = self.ready_read_pool()?;
         let rows = query_conflict_inbox(&read_pool)
             .await
@@ -1030,10 +914,8 @@ impl ClientRuntime {
 
     pub async fn login_and_bind_workspace(
         &self,
-        command_id: CommandId,
         input: LoginInputDto,
     ) -> Result<BootstrapStateDto, CommandErrorPayload> {
-        let _ = command_id;
         let _lifecycle = self.lifecycle_lock.lock().await;
 
         let normalized_url = normalize_server_url(&input.server_url)
@@ -1041,11 +923,6 @@ impl ClientRuntime {
         let username = UserName::parse(input.username)
             .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
         let device_model = DeviceModel::parse(input.device_model)
-            .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
-        let _device_alias = input
-            .device_alias
-            .map(DeviceAlias::parse)
-            .transpose()
             .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
 
         let (mut next_config, was_unbound_local) = {
@@ -1167,9 +1044,7 @@ impl ClientRuntime {
 
     pub async fn logout_to_local_workspace(
         &self,
-        command_id: CommandId,
     ) -> Result<BootstrapStateDto, CommandErrorPayload> {
-        let _ = command_id;
         let _lifecycle = self.lifecycle_lock.lock().await;
 
         let (mut next_config, remote_logout_ctx) = {
@@ -1243,10 +1118,8 @@ impl ClientRuntime {
 
     pub async fn switch_workspace(
         &self,
-        command_id: CommandId,
         target: PersistedWorkspaceSelection,
     ) -> Result<BootstrapStateDto, CommandErrorPayload> {
-        let _ = command_id;
         let _lifecycle = self.lifecycle_lock.lock().await;
 
         let mut next_config = {

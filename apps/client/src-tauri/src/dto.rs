@@ -1091,7 +1091,6 @@ pub struct LoginInputDto {
     pub username: String,
     pub password: String,
     pub device_model: String,
-    pub device_alias: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

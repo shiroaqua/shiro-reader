@@ -13,8 +13,8 @@ mod tests {
     };
     use error_catalog::{CatalogMappedError, ErrorCode};
     use protocol::{
-        CommandEnvelope, Hlc, LibraryCommand, NonZeroDuration, NonZeroServerSeq, PushBatchId,
-        PushCommandAck, ServerSeq, ServerWsFrame, TimelineCursor,
+        CommandEnvelope, Hlc, LibraryCommand, NonZeroDuration, NonZeroServerSeq, PushCommandAck,
+        ServerSeq, ServerWsFrame, TimelineCursor,
     };
     use sqlite_models::{ConnectionDrainBarrier, SqliteDriverConfig};
     use telemetry::{ProjectedWatermark, ServerLsmStore};
@@ -24,7 +24,7 @@ mod tests {
     use crate::{
         CasRegistry, CatchUpPlan, EpubIngestionLimits, PdfSandboxLimits, ServerError,
         ServerLoggingConfig, ServerRuntimeConfig, SubscribeSessionInput, UserLibraryActor,
-        actor::catchup::plan_catchup_after_gate2,
+        actor::{catchup::plan_catchup_after_gate2, types::PushBatchOutcome},
         db::projection_db::{PinnedWatermarkAnchor, ProjectionReadPool},
     };
 
@@ -144,16 +144,14 @@ mod tests {
 
         // Put s1 into drift_paused = true, pause_epoch == 1 via forward clock drift above real-time SystemTime::now().
         let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
-        let _ = handle
-            .push_batch(s1, did, PushBatchId::from_uuid(u(0xC00)), vec![group_env(90, did, now_ms + drift_ms + 120_000)])
-            .await;
-        let mut s1_paused = None;
-        while let Ok(f) = rx1.try_recv() {
-            if let ServerWsFrame::ClockDriftPaused { pause_epoch, server_now_ms } = f {
-                s1_paused = Some((pause_epoch, server_now_ms));
-            }
-        }
-        let (s1_ep, s1_srv_now) = s1_paused.expect("s1 must enter ClockDriftPaused");
+        let (s1_ep, s1_srv_now) = match handle
+            .push_batch(s1, did, vec![group_env(90, did, now_ms + drift_ms + 120_000)])
+            .await
+            .unwrap()
+        {
+            PushBatchOutcome::DriftPaused { pause_epoch, server_now_ms } => (pause_epoch, server_now_ms),
+            other => panic!("expected DriftPaused, got {other:?}"),
+        };
         assert_eq!(s1_ep.as_u64(), 1);
         assert!(
             s1_srv_now.as_millis() >= now_ms as i64 && s1_srv_now.as_millis() < (now_ms + drift_ms + 120_000) as i64,
@@ -175,25 +173,31 @@ mod tests {
             "expected DeviceFenced or disconnect on S1, got {old_msg:?}"
         );
         let stale_err = handle
-            .push_batch(s1, did, PushBatchId::from_uuid(u(0xC01)), vec![group_env(1, did, 1_700_000_001_000)])
+            .push_batch(s1, did, vec![group_env(1, did, 1_700_000_001_000)])
             .await
             .unwrap_err();
         assert_eq!(stale_err.error_code(), ErrorCode::DeviceFenced);
 
         // New session s2 MUST succeed push_batch directly WITHOUT ResumePush (drift latch reset to initial)!
-        let ok_acks = handle
-            .push_batch(s2, did, PushBatchId::from_uuid(u(0xC02)), vec![group_env(2, did, 1_700_000_002_000)])
+        let PushBatchOutcome::Acks(ok_acks) = handle
+            .push_batch(s2, did, vec![group_env(2, did, 1_700_000_002_000)])
             .await
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert!(matches!(ok_acks[0], PushCommandAck::Accepted { server_seq, .. } if server_seq.get() == 1));
 
         // Peer device did2 MUST NOT be fenced: it receives ServerDelta and can push normally!
         let peer_delta = tokio::time::timeout(Duration::from_secs(2), rx_peer.recv()).await.unwrap().unwrap();
         assert!(matches!(peer_delta, ServerWsFrame::ServerDelta { server_seq, .. } if server_seq.get() == 1));
-        let peer_acks = handle
-            .push_batch(s_peer, did2, PushBatchId::from_uuid(u(0xC03)), vec![group_env(3, did2, 1_700_000_003_000)])
+        let PushBatchOutcome::Acks(peer_acks) = handle
+            .push_batch(s_peer, did2, vec![group_env(3, did2, 1_700_000_003_000)])
             .await
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("expected PushBatchOutcome::Acks");
+        };
         assert!(matches!(peer_acks[0], PushCommandAck::Accepted { server_seq, .. } if server_seq.get() == 2));
 
         assert_eq!(handle.hibernate_and_drain().await.unwrap().busy, 0);
@@ -224,10 +228,13 @@ mod tests {
         let writer = tokio::spawn(async move {
             let mut first_ack = None;
             for i in 1..=16u128 {
-                let acks = h_w
-                    .push_batch(sid, did, PushBatchId::from_uuid(u(0xD00 + i)), vec![group_env(100 + i, did, 1_700_000_000_000 + (i as u64) * 1000)])
+                let PushBatchOutcome::Acks(acks) = h_w
+                    .push_batch(sid, did, vec![group_env(100 + i, did, 1_700_000_000_000 + (i as u64) * 1000)])
                     .await
-                    .unwrap();
+                    .unwrap()
+                else {
+                    panic!("expected PushBatchOutcome::Acks");
+                };
                 if i == 1 { first_ack = Some(acks[0].clone()); }
             }
             done_w.store(true, Ordering::Release);

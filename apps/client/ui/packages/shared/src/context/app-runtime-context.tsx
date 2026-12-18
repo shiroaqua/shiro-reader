@@ -20,7 +20,6 @@ import {
   setCoverUrlBase,
 } from "@shiro/ui-shared/api/ipc-helpers"
 import { resetBookImportState } from "@shiro/ui-shared/features/books/book-import-store"
-import { createCommandId } from "@shiro/ui-shared/lib/command-id"
 import {
   markRustErrorHandled,
   notifyLocalError,
@@ -422,12 +421,11 @@ export function AppRuntimeProvider({
     async (input: SyncLoginInput) => {
       const resetCountBefore = workspaceResetCountRef.current
       const next = await runRuntimeCommand(() =>
-        commands.syncLogin(createCommandId(), {
+        commands.syncLogin({
           serverUrl: input.serverUrl,
           username: input.username,
           password: input.password,
           deviceModel: input.deviceModel?.trim() || "ShiroReader",
-          deviceAlias: input.deviceAlias ?? null,
         })
       )
       applyBootstrap(next, false, {
@@ -439,7 +437,7 @@ export function AppRuntimeProvider({
 
   const logoutToLocal = useCallback(async () => {
     const resetCountBefore = workspaceResetCountRef.current
-    const next = await runRuntimeCommand(() => commands.syncLogout(createCommandId()))
+    const next = await runRuntimeCommand(() => commands.syncLogout())
     applyBootstrap(next, false, {
       forceWorkspaceReset: workspaceResetCountRef.current === resetCountBefore,
     })
@@ -449,10 +447,7 @@ export function AppRuntimeProvider({
     async (target: WorkspaceSwitchTarget) => {
       const resetCountBefore = workspaceResetCountRef.current
       const next = await runRuntimeCommand(() =>
-        commands.syncSwitchWorkspace(
-          createCommandId(),
-          normalizeWorkspaceSwitchTarget(target)
-        )
+        commands.syncSwitchWorkspace(normalizeWorkspaceSwitchTarget(target))
       )
       applyBootstrap(next, false, {
         forceWorkspaceReset: workspaceResetCountRef.current === resetCountBefore,

@@ -110,7 +110,7 @@ pub(crate) async fn handle_session_frame(
             };
             idle.mark_inbound(now);
             let was_non_empty = !envelopes.is_empty();
-            match user_actor.push_batch_ws(*session_id, *device_id, batch_id, envelopes).await? {
+            match user_actor.push_batch(*session_id, *device_id, envelopes).await? {
                 PushBatchOutcome::DriftPaused { pause_epoch, server_now_ms } => {
                     Ok(SessionStepOutput::Send(ServerWsFrame::ClockDriftPaused {
                         pause_epoch,
@@ -179,7 +179,7 @@ pub(crate) async fn handle_session_frame(
             };
             idle.mark_inbound(now);
             let device_positions = user_actor
-                .query_book_progress_for_session(*session_id, *device_id, query_id, book_id)
+                .query_book_progress_for_session(*session_id, *device_id, book_id)
                 .await?;
             Ok(SessionStepOutput::Send(ServerWsFrame::BookProgressListReply {
                 query_id,

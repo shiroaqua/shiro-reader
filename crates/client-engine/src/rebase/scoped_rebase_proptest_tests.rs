@@ -25,7 +25,7 @@ mod tests {
     use uuid::Uuid;
 
     use crate::{
-        BaseSyncMetaState, ClientRuntimeConfig, FlatCausalDag, InboundServerDelta, LocalCasRegistry,
+        BaseSyncMetaState, FlatCausalDag, InboundServerDelta, LocalCasRegistry,
         OutboxEdge, OutboxEntryMeta, PersistedConflictInboxEntry, PersistedOutboxDep,
         WorkspaceHandle,
         dag::{LocalWriteClockInput, submit_local_command},
@@ -282,11 +282,11 @@ mod tests {
 
     async fn apply_delta_both(
         ws_scoped: &mut WorkspaceHandle, ws_full: &mut WorkspaceHandle, all_fp: &Footprint,
-        cas: &LocalCasRegistry, cfg: &ClientRuntimeConfig, delta: &InboundServerDelta,
+        cas: &LocalCasRegistry, delta: &InboundServerDelta,
     ) {
         {
             let mut stx = ws_scoped.write_db_mut().begin_sync_write_tx().await.unwrap();
-            execute_remote_delta_rebase(&mut stx, cas, cfg, delta).await.unwrap();
+            execute_remote_delta_rebase(&mut stx, cas, delta).await.unwrap();
             stx.commit().await.unwrap();
         }
         // DB-FullReplay oracle: apply valid State ①/② delta to base_*, dequeue any confirmed local outbox echo,
@@ -382,7 +382,7 @@ mod tests {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             rt.block_on(async {
                 let (dir_scoped, dir_full) = (tempdir().unwrap(), tempdir().unwrap());
-                let (dcfg, cfg, cas) = (driver_cfg(), ClientRuntimeConfig::default(), LocalCasRegistry::new());
+                let (dcfg, cas) = (driver_cfg(), LocalCasRegistry::new());
                 for b in 1u8..=4 { register_mem_cas(&cas, b); }
                 let mut ws_scoped = WorkspaceHandle::open_local(dir_scoped.path(), &dcfg).await.unwrap();
                 let mut ws_full = WorkspaceHandle::open_local(dir_full.path(), &dcfg).await.unwrap();
@@ -399,17 +399,17 @@ mod tests {
                         occurred_at: ts(500 + i as i64 * 10), hlc: hlc(500 + i as u64 * 10, 0, 2), command: op.into_command(),
                     };
                     let delta = adjudicate_server_delta(&mut srv, &cas, &mut next_seq, env).unwrap();
-                    apply_delta_both(&mut ws_scoped, &mut ws_full, &all_fp, &cas, &cfg, &delta).await;
+                    apply_delta_both(&mut ws_scoped, &mut ws_full, &all_fp, &cas, &delta).await;
                 }
                 // 2) Enqueue identical valid local outbox commands on BOTH DBs via Write Path A.
                 for (i, op) in local_ops.iter().enumerate() {
                     let (cid, cmd) = (cmd_id(100 + i as u128), op.clone().into_command());
                     let clk = LocalWriteClockInput { local_device_id: dev_id(1), local_now_ms: ts(1_000 + i as i64 * 10) };
                     let mut tx_s = ws_scoped.write_db_mut().begin_local_write_tx().await.unwrap();
-                    let ok_s = submit_local_command(&mut tx_s, &cas, &cfg, clk, cid, cmd.clone()).await.is_ok();
+                    let ok_s = submit_local_command(&mut tx_s, &cas, clk, cid, cmd.clone()).await.is_ok();
                     if ok_s { tx_s.commit().await.unwrap(); } else { tx_s.rollback().await.unwrap(); }
                     let mut tx_f = ws_full.write_db_mut().begin_local_write_tx().await.unwrap();
-                    let ok_f = submit_local_command(&mut tx_f, &cas, &cfg, clk, cid, cmd).await.is_ok();
+                    let ok_f = submit_local_command(&mut tx_f, &cas, clk, cid, cmd).await.is_ok();
                     assert_eq!(ok_s, ok_f);
                     if ok_f { tx_f.commit().await.unwrap(); } else { tx_f.rollback().await.unwrap(); }
                 }
@@ -433,7 +433,7 @@ mod tests {
                         }
                     };
                     if let Some(env) = candidate && let Some(delta) = adjudicate_server_delta(&mut srv, &cas, &mut next_seq, env) {
-                        apply_delta_both(&mut ws_scoped, &mut ws_full, &all_fp, &cas, &cfg, &delta).await;
+                        apply_delta_both(&mut ws_scoped, &mut ws_full, &all_fp, &cas, &delta).await;
                     }
                 }
 

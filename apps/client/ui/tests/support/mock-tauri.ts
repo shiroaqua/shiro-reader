@@ -610,7 +610,6 @@ class TauriTestHost implements RegionHostController {
         })
       case "sync_login":
         return (args): BootstrapState => {
-          requireDefaultCommandId(command, args)
           const input = (args?.input ?? {}) as {
             readonly serverUrl?: unknown
             readonly username?: unknown
@@ -633,13 +632,11 @@ class TauriTestHost implements RegionHostController {
           })
         }
       case "sync_logout":
-        return (args): BootstrapState => {
-          requireDefaultCommandId(command, args)
+        return (): BootstrapState => {
           return createDefaultBootstrapState()
         }
       case "sync_switch_workspace":
         return (args): BootstrapState => {
-          requireDefaultCommandId(command, args)
           const target = args?.target as
             | {
                 readonly mode?: unknown
@@ -672,6 +669,7 @@ class TauriTestHost implements RegionHostController {
       case "conflict_inbox_list":
         return (): ConflictInboxItem[] => []
       case "conflict_inbox_dismiss":
+        return () => undefined
       case "merge_books":
       case "merge_groups":
       case "merge_tags":

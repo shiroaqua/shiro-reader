@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use domain::{BookId, ChainHash, CommandId, DeviceId, DeviceModel, SessionId, Timestamp};
 use protocol::{
     BookLatestPosition, ClientPlatform, CommandEnvelope, DeviceBookProgressDto, PauseEpoch,
-    PushBatchId, PushCommandAck, QueryId, ServerSeq, ServerWsFrame, TelemetryRecord,
+    PushCommandAck, ServerSeq, ServerWsFrame, TelemetryRecord,
 };
 use sqlite_models::WalCheckpointReport;
 use tokio::sync::{mpsc, oneshot};
@@ -114,14 +114,6 @@ pub(crate) enum UserLibraryMsg {
     PushBatch {
         session_id: SessionId,
         device_id: DeviceId,
-        batch_id: PushBatchId,
-        envelopes: Vec<CommandEnvelope>,
-        reply: oneshot::Sender<Result<Vec<PushCommandAck>, ServerError>>,
-    },
-    PushBatchWs {
-        session_id: SessionId,
-        device_id: DeviceId,
-        batch_id: PushBatchId,
         envelopes: Vec<CommandEnvelope>,
         reply: oneshot::Sender<Result<PushBatchOutcome, ServerError>>,
     },
@@ -132,7 +124,7 @@ pub(crate) enum UserLibraryMsg {
         reply: oneshot::Sender<Result<bool, ServerError>>,
     },
     IngestTelemetry {
-        session_check: Option<(SessionId, DeviceId)>,
+        session_id: SessionId,
         device_id: DeviceId,
         received_at: Timestamp,
         latest_positions: Vec<BookLatestPosition>,
@@ -140,8 +132,8 @@ pub(crate) enum UserLibraryMsg {
         reply: oneshot::Sender<Result<ServerWsFrame, ServerError>>,
     },
     QueryBookProgress {
-        session_check: Option<(SessionId, DeviceId)>,
-        query_id: QueryId,
+        session_id: SessionId,
+        device_id: DeviceId,
         book_id: BookId,
         reply: oneshot::Sender<Result<Vec<DeviceBookProgressDto>, ServerError>>,
     },

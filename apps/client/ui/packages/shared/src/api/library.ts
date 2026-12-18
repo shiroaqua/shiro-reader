@@ -187,10 +187,7 @@ export interface LibraryApi {
   }
   readonly conflictInbox: {
     readonly list: () => Promise<ConflictInboxItem[]>
-    readonly dismiss: (
-      targetCommandId: UUID,
-      commandId?: UUID
-    ) => Promise<void>
+    readonly dismiss: (targetCommandId: UUID) => Promise<void>
   }
 }
 
@@ -426,12 +423,9 @@ export const library: LibraryApi = {
   },
   conflictInbox: {
     list: () => runLibraryCommand(() => commands.conflictInboxList()),
-    dismiss: async (
-      targetCommandId: UUID,
-      commandId: UUID = createCommandId()
-    ) => {
+    dismiss: async (targetCommandId: UUID) => {
       await runLibraryCommand(() =>
-        commands.conflictInboxDismiss(commandId, targetCommandId)
+        commands.conflictInboxDismiss(targetCommandId)
       )
     },
   },

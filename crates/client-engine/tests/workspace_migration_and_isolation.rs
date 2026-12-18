@@ -3,7 +3,7 @@ mod common;
 
 use std::num::NonZeroUsize;
 use common::{
-    book_id, clock_in, cmd_id, default_cfg, driver_cfg, hlc, server_id, tel_header, title, ts,
+    book_id, clock_in, cmd_id, driver_cfg, hlc, server_id, tel_header, title, ts,
     user_id,
 };
 use client_engine::{
@@ -44,7 +44,6 @@ async fn local_workspace_upgrades_to_bound_preserving_library_and_unbound_offlin
         .import_payload_fsync(BookType::Epub, FileSize::try_new(raw.len() as u64).unwrap(), &mut raw)
         .unwrap();
 
-    let cfg = default_cfg();
     let dcfg = driver_cfg();
     let b1 = book_id(1);
     let srv_a = server_id(1);
@@ -63,7 +62,7 @@ async fn local_workspace_upgrades_to_bound_preserving_library_and_unbound_offlin
     {
         let (state, write_db, _read_pool, lsm) = local_ws.split_handles_mut();
         let mut tx = write_db.begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, cas_store.registry(), &cfg, clock_in(1, 1_000), cmd_id(1),
+        submit_local_command(&mut tx, cas_store.registry(), clock_in(1, 1_000), cmd_id(1),
             LibraryCommand::AddBook {
                 book_id: b1, file_hash: token.content_hash(), book_type: token.book_type(),
                 file_size: token.payload_size(), page_count: PageCount::new(42),
@@ -111,13 +110,13 @@ async fn local_workspace_upgrades_to_bound_preserving_library_and_unbound_offlin
     //    must count ONLY live work_* books (book_count == 1) and fill every WorkspaceClonePlan field!
     {
         let mut tx = bound_ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, cas_store.registry(), &cfg, clock_in(1, 1_500), cmd_id(2),
+        submit_local_command(&mut tx, cas_store.registry(), clock_in(1, 1_500), cmd_id(2),
             LibraryCommand::AddBook {
                 book_id: book_id(2), file_hash: token.content_hash(), book_type: token.book_type(),
                 file_size: token.payload_size(), page_count: PageCount::new(10),
                 title: title("DeletedBook"), group_id: None,
             }).await.unwrap();
-        submit_local_command(&mut tx, cas_store.registry(), &cfg, clock_in(1, 1_600), cmd_id(3),
+        submit_local_command(&mut tx, cas_store.registry(), clock_in(1, 1_600), cmd_id(3),
             LibraryCommand::DeleteBook { book_id: book_id(2) }).await.unwrap();
         let tomb_eff = StateTransitionEffect {
             slice_delta: None,
@@ -160,7 +159,6 @@ async fn switching_account_or_server_enforces_physical_isolation_drain_and_cross
         .import_payload_fsync(BookType::Epub, FileSize::try_new(raw.len() as u64).unwrap(), &mut raw)
         .unwrap();
 
-    let cfg = default_cfg();
     let dcfg = driver_cfg();
     let (srv_a, srv_b) = (server_id(10), server_id(20));
     let (user_1, user_2) = (user_id(10), user_id(20));
@@ -172,7 +170,7 @@ async fn switching_account_or_server_enforces_physical_isolation_drain_and_cross
     let bound_rec = {
         let (state, write_db, _read_pool, lsm) = ws_a1.split_handles_mut();
         let mut tx = write_db.begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, cas_store.registry(), &cfg, clock_in(1, 5_000), cmd_id(10),
+        submit_local_command(&mut tx, cas_store.registry(), clock_in(1, 5_000), cmd_id(10),
             LibraryCommand::AddBook {
                 book_id: b1, file_hash: token.content_hash(), book_type: token.book_type(),
                 file_size: token.payload_size(), page_count: PageCount::new(15),

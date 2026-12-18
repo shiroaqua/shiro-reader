@@ -130,7 +130,6 @@ impl EngineSchedulerCtx {
         let outcome = client_engine::dag::submit_local_command(
             &mut tx,
             self.cas.registry(),
-            &self.cfg,
             clock,
             command_id,
             command,
@@ -161,7 +160,6 @@ impl EngineSchedulerCtx {
         let outcome = submit_single_tx_fanout(
             &mut tx,
             self.cas.registry(),
-            &self.cfg,
             clock,
             batch,
         )

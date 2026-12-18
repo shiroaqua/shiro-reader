@@ -21,7 +21,7 @@ use error_catalog::ErrorCode;
 use protocol::{CommandEnvelope, Hlc, LibraryCommand, LocalSeq, OutboxStatus};
 use sync_kernel::{AdjudicationOutcome, AttrHlcMap, DomainSliceSnapshot, Footprint, FootprintTopologyLookup, StateSliceId, TombstoneSet, apply_command, compute_footprint};
 use crate::{
-    ClientEngineError, ClientRuntimeConfig, cas::LocalCasRegistry,
+    ClientEngineError, cas::LocalCasRegistry,
     dag::{AppliedCompactionPlan, CompactionDecision, CompactionLeafClass, DepExtractionContext, DependencyExtractionResult, FlatCausalDag, OutboxEdge, OutboxEntryMeta, causal_dag::BaseNamespaceCatalog, evaluate_unsent_compaction},
     db::{LocalWriteTx, PersistedOutboxDep, PersistedOutboxRow, SyncRuntimeMetaState},
     eviction::{BookEvictionNotice, BookEvictionReason},
@@ -93,7 +93,6 @@ pub struct LocalWriteOutcome {
 pub async fn submit_local_command(
     tx: &mut LocalWriteTx<'_>,
     cas: &LocalCasRegistry,
-    _cfg: &ClientRuntimeConfig,
     clock: LocalWriteClockInput,
     command_id: CommandId,
     command: LibraryCommand,
@@ -107,7 +106,6 @@ pub async fn submit_local_command(
 pub async fn submit_single_tx_fanout(
     tx: &mut LocalWriteTx<'_>,
     cas: &LocalCasRegistry,
-    _cfg: &ClientRuntimeConfig,
     clock: LocalWriteClockInput,
     commands: Vec<(CommandId, LibraryCommand)>,
 ) -> Result<LocalWriteOutcome, ClientEngineError> {

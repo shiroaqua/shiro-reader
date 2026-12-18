@@ -5,12 +5,12 @@ mod tests {
         BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, parse_container_header,
     };
     use domain::{
-        BookId, BookTitle, BookType, ChainHash, CommandId, ContentHash, DeviceId, FileSize,
+        BookId, BookTitle, BookType, CommandId, ContentHash, DeviceId, FileSize,
         NonEmptyVec, PageCount, Timestamp,
     };
     use protocol::{
         ClientWsFrame, CommandEnvelope, DepKind, Hlc, LibraryCommand, LocalSeq, NonZeroDuration,
-        NonZeroServerSeq, OutboxStatus, PauseEpoch, PushBatchId, TimelineCursor,
+        OutboxStatus, PauseEpoch, PushBatchId, TimelineCursor,
     };
     use sqlite_models::SqliteDriverConfig;
     use tempfile::tempdir;
@@ -30,7 +30,6 @@ mod tests {
     fn dev_id(n: u128) -> DeviceId { DeviceId::from_uuid(uid(0x300 + n)) }
     fn batch_id(n: u128) -> PushBatchId { PushBatchId::from_uuid(uid(0x400 + n)) }
     fn hash_b(b: u8) -> ContentHash { ContentHash::from_bytes([b; 32]) }
-    fn chain_b(b: u8) -> ChainHash { ChainHash::from_bytes([b; 32]) }
     fn hlc(w: u64, l: u16, n: u128) -> Hlc { Hlc::new(w, l, dev_id(n)) }
     fn ts(ms: i64) -> Timestamp { Timestamp::from_millis(ms) }
     fn title(s: &str) -> BookTitle { BookTitle::parse(s.to_owned()).unwrap() }
@@ -138,8 +137,7 @@ mod tests {
             let mut stx = ws.write_db_mut().begin_sync_write_tx().await.unwrap();
             stx.work_write().upsert_outbox_row(&outbox_row(1, 1, OutboxStatus::InFlight { push_batch_id: batch_id(2) }, hlc(105_000, 0, 1), 105_000, vec![], add_book(1, 1, "ExactBoundary"))).await.unwrap();
             stx.work_write().upsert_outbox_row(&outbox_row(4, 4, OutboxStatus::InFlight { push_batch_id: batch_id(2) }, hlc(105_001, 0, 1), 105_001, vec![], add_book(4, 4, "OverBy1ms"))).await.unwrap();
-            let cursor = TimelineCursor::At { server_seq: NonZeroServerSeq::try_new(1).unwrap(), event_id: cmd_id(99), chain_hash: chain_b(1) };
-            let reset_cnt = apply_caught_up_fence(&mut stx, &cfg, cursor, ts(100_000)).await.unwrap();
+            let reset_cnt = apply_caught_up_fence(&mut stx, &cfg, ts(100_000)).await.unwrap();
             assert_eq!(reset_cnt, 1, "exact boundary 105_000 stays ever_sent=true; only 105_001 resets");
             let state = stx.work_write().load_sync_state().await.unwrap();
             assert!(!state.clock_drift_paused && state.pending_server_pause_epoch.is_none());
@@ -189,8 +187,7 @@ mod tests {
         {
             let mut stx = ws.write_db_mut().begin_sync_write_tx().await.unwrap();
             seed_hole_rows(&mut stx).await;
-            let cursor = TimelineCursor::At { server_seq: NonZeroServerSeq::try_new(2).unwrap(), event_id: cmd_id(98), chain_hash: chain_b(2) };
-            let cnt = apply_caught_up_fence(&mut stx, &cfg, cursor, ts(100_000)).await.unwrap();
+            let cnt = apply_caught_up_fence(&mut stx, &cfg, ts(100_000)).await.unwrap();
             assert_eq!(cnt, 1, "Fence ② must reset ONLY strict suffix seq 3 (no hole at seq 1!)");
             let rows = stx.work_write().load_all_outbox_rows().await.unwrap();
             let by_id = |id: u128| rows.iter().find(|r| r.command_id == cmd_id(id)).unwrap();

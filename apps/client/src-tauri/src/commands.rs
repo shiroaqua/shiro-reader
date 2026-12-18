@@ -1303,10 +1303,8 @@ pub async fn conflict_inbox_list(
 #[tauri::command]
 pub async fn conflict_inbox_dismiss(
     state: State<'_, ClientAppState>,
-    command_id: String,
     target_cmd_id: String,
 ) -> Result<(), CommandErrorPayload> {
-    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::ConfigInvalid)?;
     let target_id = parse_uuid_id(
         &state,
         &target_cmd_id,
@@ -1315,7 +1313,7 @@ pub async fn conflict_inbox_dismiss(
     )?;
     state
         .runtime
-        .dismiss_conflict_inbox_item(cmd_id, target_id)
+        .dismiss_conflict_inbox_item(target_id)
         .await
 }
 
@@ -1331,11 +1329,9 @@ pub async fn sync_discover_server(
 pub async fn sync_login(
     app: AppHandle,
     state: State<'_, ClientAppState>,
-    command_id: String,
     input: LoginInputDto,
 ) -> Result<BootstrapStateDto, CommandErrorPayload> {
-    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::ConfigInvalid)?;
-    let bootstrap = state.runtime.login_and_bind_workspace(cmd_id, input).await?;
+    let bootstrap = state.runtime.login_and_bind_workspace(input).await?;
     state
         .reader_windows
         .close_all_windows_sync(&app, &state.runtime);
@@ -1346,10 +1342,8 @@ pub async fn sync_login(
 pub async fn sync_logout(
     app: AppHandle,
     state: State<'_, ClientAppState>,
-    command_id: String,
 ) -> Result<BootstrapStateDto, CommandErrorPayload> {
-    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::ConfigInvalid)?;
-    let bootstrap = state.runtime.logout_to_local_workspace(cmd_id).await?;
+    let bootstrap = state.runtime.logout_to_local_workspace().await?;
     state
         .reader_windows
         .close_all_windows_sync(&app, &state.runtime);
@@ -1360,11 +1354,9 @@ pub async fn sync_logout(
 pub async fn sync_switch_workspace(
     app: AppHandle,
     state: State<'_, ClientAppState>,
-    command_id: String,
     target: PersistedWorkspaceSelection,
 ) -> Result<BootstrapStateDto, CommandErrorPayload> {
-    let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::ConfigInvalid)?;
-    let bootstrap = state.runtime.switch_workspace(cmd_id, target).await?;
+    let bootstrap = state.runtime.switch_workspace(target).await?;
     state
         .reader_windows
         .close_all_windows_sync(&app, &state.runtime);

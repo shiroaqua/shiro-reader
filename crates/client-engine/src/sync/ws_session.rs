@@ -5,7 +5,7 @@ use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use domain::{BookId, CommandId, ServerId, Timestamp, UserId};
 use protocol::{
-    ChunkIndex, ClientPlatform, ClientWsFrame, LibraryCommand, NonZeroServerSeq, OutboxStatus,
+    ChunkIndex, ClientPlatform, ClientWsFrame, LibraryCommand, OutboxStatus,
     ROUTE_SYNC_WS, ServerSeq, ServerWsFrame, SnapshotChunkPayload, TimelineCursor,
 };
 use sync_kernel::Footprint;
@@ -436,12 +436,10 @@ pub(crate) async fn run_connect_and_catchup_network(
                 latest_server_now_ms = latest_server_now_ms.max(server_now_ms);
                 match staging {
                     CatchupStaging::PathA { deltas } if deltas.is_empty() => {
-                        let tail_u64 = ServerSeq::from(checkpoint_seq)
+                        ServerSeq::from(checkpoint_seq)
                             .as_u64()
                             .checked_add(1)
                             .ok_or_else(|| transport("checkpoint_seq overflow"))?;
-                        let _tail_from_seq = NonZeroServerSeq::try_new(tail_u64)
-                            .ok_or_else(|| transport("invalid tail_from_seq"))?;
                         params.status_tx.send_replace(SyncConnectionSnapshot::CatchingUp {
                             target_seq: Some(ServerSeq::from(checkpoint_seq)),
                         });
@@ -559,7 +557,7 @@ pub(crate) async fn commit_prepared_catchup(
         let mut tx = workspace.write_db_mut().begin_sync_write_tx().await?;
         if let Some(ckpt) = prepared.bundle.as_ref() {
             merge_rebase_outcome(
-                land_prefix_checkpoint_atomic(&mut tx, cas, cfg, ckpt).await?,
+                land_prefix_checkpoint_atomic(&mut tx, cas, ckpt).await?,
                 &mut merged_fp,
                 &mut evictions,
                 &mut evicted_inbox,
@@ -567,14 +565,14 @@ pub(crate) async fn commit_prepared_catchup(
         }
         for delta in &prepared.deltas {
             merge_rebase_outcome(
-                execute_remote_delta_rebase(&mut tx, cas, cfg, delta).await?,
+                execute_remote_delta_rebase(&mut tx, cas, delta).await?,
                 &mut merged_fp,
                 &mut evictions,
                 &mut evicted_inbox,
             );
         }
         let _reset_rows =
-            apply_caught_up_fence(&mut tx, cfg, prepared.head_cursor, prepared.caught_up_now)
+            apply_caught_up_fence(&mut tx, cfg, prepared.caught_up_now)
                 .await?;
         tx.commit().await?;
     }

@@ -78,11 +78,11 @@ export const commands = {
 	mergeGroups: (input: ManualMergeGroupsDto, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_groups", { input }, options),
 	mergeTags: (input: ManualMergeTagsDto, options?: InvokeOptions) => __TAURI_INVOKE<null>("merge_tags", { input }, options),
 	conflictInboxList: (options?: InvokeOptions) => __TAURI_INVOKE<ConflictInboxItemDto[]>("conflict_inbox_list", undefined, options),
-	conflictInboxDismiss: (commandId: string, targetCmdId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_inbox_dismiss", { commandId, targetCmdId }, options),
+	conflictInboxDismiss: (targetCmdId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("conflict_inbox_dismiss", { targetCmdId }, options),
 	syncDiscoverServer: (serverUrl: string, options?: InvokeOptions) => __TAURI_INVOKE<ServerDiscoveryDto>("sync_discover_server", { serverUrl }, options),
-	syncLogin: (commandId: string, input: LoginInputDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<BootstrapStateDto_Serialize>("sync_login", { commandId, input }, options),
-	syncLogout: (commandId: string, options?: InvokeOptions) => __TAURI_INVOKE<BootstrapStateDto_Serialize>("sync_logout", { commandId }, options),
-	syncSwitchWorkspace: (commandId: string, target: PersistedWorkspaceSelection, options?: InvokeOptions) => __TAURI_INVOKE<BootstrapStateDto_Serialize>("sync_switch_workspace", { commandId, target }, options),
+	syncLogin: (input: LoginInputDto, options?: InvokeOptions) => __TAURI_INVOKE<BootstrapStateDto_Serialize>("sync_login", { input }, options),
+	syncLogout: (options?: InvokeOptions) => __TAURI_INVOKE<BootstrapStateDto_Serialize>("sync_logout", undefined, options),
+	syncSwitchWorkspace: (target: PersistedWorkspaceSelection, options?: InvokeOptions) => __TAURI_INVOKE<BootstrapStateDto_Serialize>("sync_switch_workspace", { target }, options),
 	syncNotifyNetworkOnline: (options?: InvokeOptions) => __TAURI_INVOKE<null>("sync_notify_network_online", undefined, options),
 	syncGetStatus: (options?: InvokeOptions) => __TAURI_INVOKE<SyncStatusDto_Serialize>("sync_get_status", undefined, options),
 	readerGetLocalResume: (bookId: string, options?: InvokeOptions) => __TAURI_INVOKE<BookLatestPositionDto_Serialize | null>("reader_get_local_resume", { bookId }, options),
@@ -697,22 +697,11 @@ export type LinearUnitOutput_Serialize = {
 
 export type LocationFixTriggerDto = "session_start" | "significant_displacement";
 
-export type LoginInputDto = LoginInputDto_Serialize | LoginInputDto_Deserialize;
-
-export type LoginInputDto_Deserialize = {
+export type LoginInputDto = {
 	serverUrl: string,
 	username: string,
 	password: string,
 	deviceModel: string,
-	deviceAlias?: string | null,
-};
-
-export type LoginInputDto_Serialize = {
-	serverUrl: string,
-	username: string,
-	password: string,
-	deviceModel: string,
-	deviceAlias: string | null,
 };
 
 export type ManualMergeBooksDto = {

@@ -50,7 +50,6 @@ pub(crate) struct IdentityWriteTx<'db> { tx: toasty::Transaction<'db> }
 #[derive(Clone)]
 pub(crate) struct IdentityReadPool {
     db: toasty::Db,
-    drain: Arc<ConnectionDrainBarrier>,
 }
 
 pub(crate) struct IdentityReadHandle { db: toasty::Db }
@@ -221,13 +220,12 @@ impl IdentityReadPool {
     pub(crate) async fn open(
         db_path: &Path, cfg: &SqliteDriverConfig, drain: Arc<ConnectionDrainBarrier>,
     ) -> Result<Self, DbError> {
-        let driver = ShiroSqliteDriver::open_read_only(db_path, *cfg, Arc::clone(&drain))?;
+        let driver = ShiroSqliteDriver::open_read_only(db_path, *cfg, drain)?;
         let db = build_identity_db(driver, cfg.read_pool_max_connections.get()).await?;
-        Ok(Self { db, drain })
+        Ok(Self { db })
     }
 
     pub(crate) fn checkout(&self) -> IdentityReadHandle {
-        let _ = &self.drain;
         IdentityReadHandle { db: self.db.clone() }
     }
 }

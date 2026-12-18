@@ -5,7 +5,7 @@ mod common;
 use std::collections::{BTreeMap, HashMap};
 
 use common::{
-    add_book_cmd, bm_label, book_id, bookmark_id, clock_in, cmd_id, default_cfg, driver_cfg,
+    add_book_cmd, bm_label, book_id, bookmark_id, clock_in, cmd_id, driver_cfg,
     epub_bm_loc, epub_hl_loc, gname, group_id, hash_b, hlc, make_outbox_meta, quote,
     register_in_memory_cas, span_id, tag_id, tcolor, title, tname, ts, yellow_appearance,
 };
@@ -22,7 +22,6 @@ use tempfile::tempdir;
 async fn create_then_delete_cancellation_covers_all_five_entity_classes_zero_trace() {
     let dir = tempdir().unwrap();
     let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
     let cas = LocalCasRegistry::new();
     register_in_memory_cas(&cas, BookType::Epub, hash_b(1), 1024);
     register_in_memory_cas(&cas, BookType::Epub, hash_b(2), 1024);
@@ -35,22 +34,22 @@ async fn create_then_delete_cancellation_covers_all_five_entity_classes_zero_tra
     let clk = clock_in(1, 1_000);
 
     // 1) Group(g1): CreateGroup + RenameGroup + ArchiveGroup + MoveGroup -> DeleteGroup cancels all 4 zero-trace.
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(1), LibraryCommand::CreateGroup {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(1), LibraryCommand::CreateGroup {
         group_id: gp, name: gname("HolderG"), parent_id: None,
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(2), LibraryCommand::CreateGroup {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(2), LibraryCommand::CreateGroup {
         group_id: g1, name: gname("TempG"), parent_id: None,
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(3), LibraryCommand::RenameGroup {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(3), LibraryCommand::RenameGroup {
         group_id: g1, name: gname("TempG2"),
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(4), LibraryCommand::ArchiveGroup {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(4), LibraryCommand::ArchiveGroup {
         group_id: g1, archived: true,
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(5), LibraryCommand::MoveGroup {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(5), LibraryCommand::MoveGroup {
         group_id: g1, parent_id: Some(gp),
     }).await.unwrap();
-    let g_del = submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 1_100), cmd_id(6), LibraryCommand::DeleteGroup {
+    let g_del = submit_local_command(&mut tx, &cas, clock_in(1, 1_100), cmd_id(6), LibraryCommand::DeleteGroup {
         group_id: g1,
     }).await.unwrap();
     assert!(g_del.committed_envelopes.is_empty());
@@ -59,22 +58,22 @@ async fn create_then_delete_cancellation_covers_all_five_entity_classes_zero_tra
     assert_eq!(tx.work_write().load_all_outbox_rows().await.unwrap().len(), 1, "only gp remains");
 
     // 2) Tag(t1): CreateTag + RenameTag + RecolorTag + MoveTag -> DeleteTag cancels all 4 zero-trace.
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(10), LibraryCommand::CreateTag {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(10), LibraryCommand::CreateTag {
         tag_id: tp, name: tname("HolderT"), parent_id: None, color: tcolor("#112233"), value_rule: TagValueRule::FlagOnly,
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(11), LibraryCommand::CreateTag {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(11), LibraryCommand::CreateTag {
         tag_id: t1, name: tname("TempT"), parent_id: None, color: tcolor("#223344"), value_rule: TagValueRule::FlagOnly,
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(12), LibraryCommand::RenameTag {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(12), LibraryCommand::RenameTag {
         tag_id: t1, name: tname("TempT2"),
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(13), LibraryCommand::RecolorTag {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(13), LibraryCommand::RecolorTag {
         tag_id: t1, color: tcolor("#445566"),
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(14), LibraryCommand::MoveTag {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(14), LibraryCommand::MoveTag {
         tag_id: t1, parent_id: Some(tp),
     }).await.unwrap();
-    let t_del = submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 1_200), cmd_id(15), LibraryCommand::DeleteTag {
+    let t_del = submit_local_command(&mut tx, &cas, clock_in(1, 1_200), cmd_id(15), LibraryCommand::DeleteTag {
         tag_id: t1,
     }).await.unwrap();
     assert!(t_del.committed_envelopes.is_empty());
@@ -83,17 +82,17 @@ async fn create_then_delete_cancellation_covers_all_five_entity_classes_zero_tra
     assert_eq!(tx.work_write().load_all_outbox_rows().await.unwrap().len(), 2, "gp and tp remain");
 
     // 3) Bookmark(b_keep, bm_cancel) & BookSpan(b_keep, sp_cancel): cancel own lifecycle while retaining AddBook(b_keep) & sibling annotations.
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(20), add_book_cmd(1, 1, "Keeper", None)).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(21), LibraryCommand::AddBookmark {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(20), add_book_cmd(1, 1, "Keeper", None)).await.unwrap();
+    submit_local_command(&mut tx, &cas, clk, cmd_id(21), LibraryCommand::AddBookmark {
         bookmark_id: bm_sib, book_id: b_keep, locator: epub_bm_loc("ch1.xhtml", "/6/2"), progression: None, label: Some(bm_label("Sib")),
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(22), LibraryCommand::AddBookmark {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(22), LibraryCommand::AddBookmark {
         bookmark_id: bm_cancel, book_id: b_keep, locator: epub_bm_loc("ch1.xhtml", "/6/4"), progression: None, label: Some(bm_label("Tmp")),
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(23), LibraryCommand::UpdateBookmarkLabel {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(23), LibraryCommand::UpdateBookmarkLabel {
         book_id: b_keep, bookmark_id: bm_cancel, label: Some(bm_label("Tmp2")),
     }).await.unwrap();
-    let bm_del = submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 1_300), cmd_id(24), LibraryCommand::DeleteBookmark {
+    let bm_del = submit_local_command(&mut tx, &cas, clock_in(1, 1_300), cmd_id(24), LibraryCommand::DeleteBookmark {
         book_id: b_keep, bookmark_id: bm_cancel,
     }).await.unwrap();
     assert!(bm_del.committed_envelopes.is_empty());
@@ -103,18 +102,18 @@ async fn create_then_delete_cancellation_covers_all_five_entity_classes_zero_tra
     assert!(rows_after_bm.iter().any(|r| r.command_id == cmd_id(20)) && rows_after_bm.iter().any(|r| r.command_id == cmd_id(21)));
     assert!(!rows_after_bm.iter().any(|r| r.command_id == cmd_id(22) || r.command_id == cmd_id(23)));
 
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(25), LibraryCommand::AddBookSpan {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(25), LibraryCommand::AddBookSpan {
         span_id: sp_sib, book_id: b_keep, locator: epub_hl_loc("ch1.xhtml", "/6/2,/1:0,/1:4"),
         progression: None, quote: quote("SibQ"), appearance: yellow_appearance(),
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(26), LibraryCommand::AddBookSpan {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(26), LibraryCommand::AddBookSpan {
         span_id: sp_cancel, book_id: b_keep, locator: epub_hl_loc("ch1.xhtml", "/6/4,/1:0,/1:4"),
         progression: None, quote: quote("TmpQ"), appearance: yellow_appearance(),
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(27), LibraryCommand::RestyleBookSpan {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(27), LibraryCommand::RestyleBookSpan {
         book_id: b_keep, span_id: sp_cancel, appearance: yellow_appearance(),
     }).await.unwrap();
-    let sp_del = submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 1_400), cmd_id(28), LibraryCommand::DeleteBookSpan {
+    let sp_del = submit_local_command(&mut tx, &cas, clock_in(1, 1_400), cmd_id(28), LibraryCommand::DeleteBookSpan {
         book_id: b_keep, span_id: sp_cancel,
     }).await.unwrap();
     assert!(sp_del.committed_envelopes.is_empty());
@@ -125,21 +124,21 @@ async fn create_then_delete_cancellation_covers_all_five_entity_classes_zero_tra
     assert!(!rows_after_sp.iter().any(|r| r.command_id == cmd_id(26) || r.command_id == cmd_id(27)));
 
     // 4) Full Book(b_cancel) closed subgraph (AddBook + AttachBookTag + AddBookmark + AddBookSpan -> DeleteBook).
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(30), LibraryCommand::CreateTag {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(30), LibraryCommand::CreateTag {
         tag_id: t_keep, name: tname("SharedTag"), parent_id: None, color: tcolor("#112233"), value_rule: TagValueRule::FlagOnly,
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(31), add_book_cmd(2, 2, "EphemeralFull", None)).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(32), LibraryCommand::AttachBookTag {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(31), add_book_cmd(2, 2, "EphemeralFull", None)).await.unwrap();
+    submit_local_command(&mut tx, &cas, clk, cmd_id(32), LibraryCommand::AttachBookTag {
         book_id: b_cancel, tag_id: t_keep, value: None,
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(33), LibraryCommand::AddBookmark {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(33), LibraryCommand::AddBookmark {
         bookmark_id: bookmark_id(33), book_id: b_cancel, locator: epub_bm_loc("ch1.xhtml", "/6/2"), progression: None, label: None,
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clk, cmd_id(34), LibraryCommand::AddBookSpan {
+    submit_local_command(&mut tx, &cas, clk, cmd_id(34), LibraryCommand::AddBookSpan {
         span_id: span_id(34), book_id: b_cancel, locator: epub_hl_loc("ch1.xhtml", "/6/2,/1:0,/1:4"),
         progression: None, quote: quote("Gone"), appearance: yellow_appearance(),
     }).await.unwrap();
-    let b_del = submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 1_500), cmd_id(35), LibraryCommand::DeleteBook {
+    let b_del = submit_local_command(&mut tx, &cas, clock_in(1, 1_500), cmd_id(35), LibraryCommand::DeleteBook {
         book_id: b_cancel,
     }).await.unwrap();
     assert!(b_del.committed_envelopes.is_empty());
@@ -234,7 +233,6 @@ fn cancellation_never_pulls_subgroups_subtags_or_member_books_into_q_cancel() {
 async fn tx_level_unsent_add_book_absorption_preserves_asset_status_and_hard_precond_occurred_at_floor() {
     let dir = tempdir().unwrap();
     let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
     let cas = LocalCasRegistry::new();
     for seed in [80u8, 81, 82, 83] {
         register_in_memory_cas(&cas, BookType::Epub, hash_b(seed), 1024);
@@ -246,11 +244,11 @@ async fn tx_level_unsent_add_book_absorption_preserves_asset_status_and_hard_pre
     // Part A: BlockedOnAsset AddBook(b_blocked) absorbs MoveBook(Some(g_hi)) and SetBookTitle("Halo (1)"):
     // - Status MUST stay BlockedOnAsset;
     // - occurred_at MUST follow HardPrecondition CreateGroup(g_hi) [5_000], NOT OrderingBarrier b_sib [9_000]!
-    submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 5_000), cmd_id(1), LibraryCommand::CreateGroup {
+    submit_local_command(&mut tx, &cas, clock_in(1, 5_000), cmd_id(1), LibraryCommand::CreateGroup {
         group_id: g_hi, name: gname("HighOcc"), parent_id: None,
     }).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 9_000), cmd_id(2), add_book_cmd(80, 80, "Halo", Some(g_hi))).await.unwrap();
-    submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 1_000), cmd_id(3), add_book_cmd(81, 81, "Draft", None)).await.unwrap();
+    submit_local_command(&mut tx, &cas, clock_in(1, 9_000), cmd_id(2), add_book_cmd(80, 80, "Halo", Some(g_hi))).await.unwrap();
+    submit_local_command(&mut tx, &cas, clock_in(1, 1_000), cmd_id(3), add_book_cmd(81, 81, "Draft", None)).await.unwrap();
 
     // Ensure b_blocked row is BlockedOnAsset before absorption.
     let mut rows = tx.work_write().load_all_outbox_rows().await.unwrap();
@@ -258,7 +256,7 @@ async fn tx_level_unsent_add_book_absorption_preserves_asset_status_and_hard_pre
     b1_row.status = OutboxStatus::BlockedOnAsset { pending_blobs: NonEmptyVec::singleton(hash_b(81)) };
     tx.work_write().upsert_outbox_row(b1_row).await.unwrap();
 
-    let mv_out = submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 2_000), cmd_id(4), LibraryCommand::MoveBook {
+    let mv_out = submit_local_command(&mut tx, &cas, clock_in(1, 2_000), cmd_id(4), LibraryCommand::MoveBook {
         book_id: b_blocked, group_id: Some(g_hi),
     }).await.unwrap();
     assert_eq!(mv_out.committed_envelopes.len(), 1);
@@ -267,7 +265,7 @@ async fn tx_level_unsent_add_book_absorption_preserves_asset_status_and_hard_pre
     let absorbed_mv = rows_mid.iter().find(|r| r.command_id == mv_out.committed_envelopes[0].command_id).unwrap();
     assert_eq!(absorbed_mv.status, OutboxStatus::BlockedOnAsset { pending_blobs: NonEmptyVec::singleton(hash_b(81)) });
 
-    let ren_out = submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 3_000), cmd_id(5), LibraryCommand::SetBookTitle {
+    let ren_out = submit_local_command(&mut tx, &cas, clock_in(1, 3_000), cmd_id(5), LibraryCommand::SetBookTitle {
         book_id: b_blocked, title: title("Halo (1)"),
     }).await.unwrap();
     assert_eq!(ren_out.committed_envelopes.len(), 1);
@@ -278,26 +276,26 @@ async fn tx_level_unsent_add_book_absorption_preserves_asset_status_and_hard_pre
 
     // Part B: Asset-verified (Queued) AddBook(b_ready) absorbs SetBookTitle and stays Queued (NEVER regresses to BlockedOnAsset!);
     //         then absorbs a second SetBookTitle creating an OrderingBarrier on BlockedOnAsset b_wait -> transitions to BlockedOnCausal (NOT BlockedOnAsset!).
-    submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 1_000), cmd_id(10), add_book_cmd(83, 83, "StemWait", None)).await.unwrap();
+    submit_local_command(&mut tx, &cas, clock_in(1, 1_000), cmd_id(10), add_book_cmd(83, 83, "StemWait", None)).await.unwrap();
     let mut rows_w = tx.work_write().load_all_outbox_rows().await.unwrap();
     let bw = rows_w.iter_mut().find(|r| r.command_id == cmd_id(10)).unwrap();
     bw.status = OutboxStatus::BlockedOnAsset { pending_blobs: NonEmptyVec::singleton(hash_b(83)) };
     tx.work_write().upsert_outbox_row(bw).await.unwrap();
 
-    submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 1_000), cmd_id(11), add_book_cmd(82, 82, "ReadyDraft", None)).await.unwrap();
+    submit_local_command(&mut tx, &cas, clock_in(1, 1_000), cmd_id(11), add_book_cmd(82, 82, "ReadyDraft", None)).await.unwrap();
     let mut rows_r = tx.work_write().load_all_outbox_rows().await.unwrap();
     let br = rows_r.iter_mut().find(|r| r.command_id == cmd_id(11)).unwrap();
     br.status = OutboxStatus::Queued { ever_sent: false };
     tx.work_write().upsert_outbox_row(br).await.unwrap();
 
-    let ready_out = submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 2_000), cmd_id(12), LibraryCommand::SetBookTitle {
+    let ready_out = submit_local_command(&mut tx, &cas, clock_in(1, 2_000), cmd_id(12), LibraryCommand::SetBookTitle {
         book_id: b_ready, title: title("ReadyClean"),
     }).await.unwrap();
     let rows_r2 = tx.work_write().load_all_outbox_rows().await.unwrap();
     let r2 = rows_r2.iter().find(|r| r.command_id == ready_out.committed_envelopes[0].command_id).unwrap();
     assert_eq!(r2.status, OutboxStatus::Queued { ever_sent: false }, "verified AddBook must stay Queued, never regress to BlockedOnAsset");
 
-    let causal_out = submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 2_500), cmd_id(13), LibraryCommand::SetBookTitle {
+    let causal_out = submit_local_command(&mut tx, &cas, clock_in(1, 2_500), cmd_id(13), LibraryCommand::SetBookTitle {
         book_id: b_ready, title: title("StemWait (1)"),
     }).await.unwrap();
     let rows_r3 = tx.work_write().load_all_outbox_rows().await.unwrap();

@@ -163,10 +163,10 @@ async fn e2e_workflow1_inner_loop_g7_merge_g8_dissolve_and_g2_zero_network() {
     // Seed G2("SciFi"), child subgroup G3("Classic" under G2), split G1("SciFi (1)"), and B1 in G1.
     let fp1 = {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, cas.registry(), &cfg, clock_in(1, 10_000), cmd_id(1), LibraryCommand::CreateGroup { group_id: group_id(2), name: gname("SciFi"), parent_id: None }).await.unwrap();
-        submit_local_command(&mut tx, cas.registry(), &cfg, clock_in(1, 10_200), cmd_id(2), LibraryCommand::CreateGroup { group_id: group_id(3), name: gname("Classic"), parent_id: Some(group_id(2)) }).await.unwrap();
-        submit_local_command(&mut tx, cas.registry(), &cfg, clock_in(1, 10_500), cmd_id(3), LibraryCommand::CreateGroup { group_id: group_id(1), name: gname("SciFi (1)"), parent_id: None }).await.unwrap();
-        let o4 = submit_local_command(&mut tx, cas.registry(), &cfg, clock_in(1, 11_000), cmd_id(4), LibraryCommand::AddBook {
+        submit_local_command(&mut tx, cas.registry(), clock_in(1, 10_000), cmd_id(1), LibraryCommand::CreateGroup { group_id: group_id(2), name: gname("SciFi"), parent_id: None }).await.unwrap();
+        submit_local_command(&mut tx, cas.registry(), clock_in(1, 10_200), cmd_id(2), LibraryCommand::CreateGroup { group_id: group_id(3), name: gname("Classic"), parent_id: Some(group_id(2)) }).await.unwrap();
+        submit_local_command(&mut tx, cas.registry(), clock_in(1, 10_500), cmd_id(3), LibraryCommand::CreateGroup { group_id: group_id(1), name: gname("SciFi (1)"), parent_id: None }).await.unwrap();
+        let o4 = submit_local_command(&mut tx, cas.registry(), clock_in(1, 11_000), cmd_id(4), LibraryCommand::AddBook {
             book_id: book_id(1), file_hash: tok.content_hash(), book_type: BookType::Epub, file_size: sz,
             page_count: PageCount::new(42), title: title("Dune"), group_id: Some(group_id(1)),
         }).await.unwrap();
@@ -180,7 +180,7 @@ async fn e2e_workflow1_inner_loop_g7_merge_g8_dissolve_and_g2_zero_network() {
     // Rule G-7(3) Merge: MoveBook(B1: G1 -> G2) + DeleteGroup(G1).
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        let merge = submit_single_tx_fanout(&mut tx, cas.registry(), &cfg, clock_in(1, 12_000), vec![
+        let merge = submit_single_tx_fanout(&mut tx, cas.registry(), clock_in(1, 12_000), vec![
             (cmd_id(5), LibraryCommand::MoveBook { book_id: book_id(1), group_id: Some(group_id(2)) }),
             (cmd_id(6), LibraryCommand::DeleteGroup { group_id: group_id(1) }),
         ]).await.unwrap();
@@ -195,7 +195,7 @@ async fn e2e_workflow1_inner_loop_g7_merge_g8_dissolve_and_g2_zero_network() {
     // Rule G-8(1) DissolveGroup: lift subgroup G3 -> root + evacuate B1 -> root + DeleteGroup(G2) in one tx!
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        let dissolve = submit_single_tx_fanout(&mut tx, cas.registry(), &cfg, clock_in(1, 13_000), vec![
+        let dissolve = submit_single_tx_fanout(&mut tx, cas.registry(), clock_in(1, 13_000), vec![
             (cmd_id(7), LibraryCommand::MoveGroup { group_id: group_id(3), parent_id: None }),
             (cmd_id(8), LibraryCommand::MoveBook { book_id: book_id(1), group_id: None }),
             (cmd_id(9), LibraryCommand::DeleteGroup { group_id: group_id(2) }),
@@ -285,8 +285,8 @@ async fn e2e_workflows_2_3_4_workspace_upgrade_cas_push_and_telemetry_cycle() {
     assert!(matches!(local_ws.state(), WorkspaceState::UnboundLocal { .. }));
     {
         let mut tx = local_ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, cas.registry(), &cfg, clock_in(1, 20_000), cmd_id(10), LibraryCommand::CreateGroup { group_id: group_id(10), name: gname("Upgraded"), parent_id: None }).await.unwrap();
-        submit_local_command(&mut tx, cas.registry(), &cfg, clock_in(1, 20_500), cmd_id(11), LibraryCommand::AddBook {
+        submit_local_command(&mut tx, cas.registry(), clock_in(1, 20_000), cmd_id(10), LibraryCommand::CreateGroup { group_id: group_id(10), name: gname("Upgraded"), parent_id: None }).await.unwrap();
+        submit_local_command(&mut tx, cas.registry(), clock_in(1, 20_500), cmd_id(11), LibraryCommand::AddBook {
             book_id: bid, file_hash: book_hash, book_type: BookType::Epub, file_size: book_sz,
             page_count: PageCount::new(12), title: title("Bound E2E Book"), group_id: Some(group_id(10)),
         }).await.unwrap();

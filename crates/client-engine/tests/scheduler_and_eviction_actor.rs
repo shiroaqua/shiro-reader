@@ -51,7 +51,7 @@ async fn scheduler_emits_atomic_first_frame_snapshot_then_coalesces_burst_diffs(
     // 1) Seed B1 before subscribing.
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 1_000), cmd_id(1), add_book_cmd(1, 1, "Initial", None))
+        submit_local_command(&mut tx, &cas, clock_in(1, 1_000), cmd_id(1), add_book_cmd(1, 1, "Initial", None))
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -93,7 +93,7 @@ async fn scheduler_emits_atomic_first_frame_snapshot_then_coalesces_burst_diffs(
     //    A compliant coalescing scheduler folds both commits into ONE CoalescedBatchDiff with "FinalB2" + "BookB3".
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 2_000), cmd_id(2), add_book_cmd(2, 2, "DraftB2", None))
+        submit_local_command(&mut tx, &cas, clock_in(1, 2_000), cmd_id(2), add_book_cmd(2, 2, "DraftB2", None))
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -105,10 +105,10 @@ async fn scheduler_emits_atomic_first_frame_snapshot_then_coalesces_burst_diffs(
     tokio::time::sleep(Duration::from_millis(10)).await;
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 2_010), cmd_id(3), LibraryCommand::SetBookTitle {
+        submit_local_command(&mut tx, &cas, clock_in(1, 2_010), cmd_id(3), LibraryCommand::SetBookTitle {
             book_id: book_id(2), title: title("FinalB2"),
         }).await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 2_020), cmd_id(4), add_book_cmd(3, 3, "BookB3", None))
+        submit_local_command(&mut tx, &cas, clock_in(1, 2_020), cmd_id(4), add_book_cmd(3, 3, "BookB3", None))
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -142,7 +142,7 @@ async fn scheduler_emits_atomic_first_frame_snapshot_then_coalesces_burst_diffs(
     handle.unsubscribe(sub.id).await.unwrap();
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, &cas, &cfg, clock_in(1, 3_000), cmd_id(5), LibraryCommand::SetBookTitle {
+        submit_local_command(&mut tx, &cas, clock_in(1, 3_000), cmd_id(5), LibraryCommand::SetBookTitle {
             book_id: book_id(3), title: title("SilentAfterUnsub"),
         }).await.unwrap();
         tx.commit().await.unwrap();
@@ -196,18 +196,18 @@ async fn book_eviction_flushes_tail_progress_bypassing_debounce_before_emitting_
     // 1) Seed book in group G1 and archive G1 -> EffectivelyArchived; also directly ArchiveBook(b_direct, true) -> EffectivelyArchived.
     let (eviction_notice, direct_notice) = {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, cas_store.registry(), &cfg, clock_in(1, 10_000), cmd_id(10), LibraryCommand::CreateGroup {
+        submit_local_command(&mut tx, cas_store.registry(), clock_in(1, 10_000), cmd_id(10), LibraryCommand::CreateGroup {
             group_id: g1, name: gname("Reading"), parent_id: None,
         }).await.unwrap();
-        submit_local_command(&mut tx, cas_store.registry(), &cfg, clock_in(1, 10_000), cmd_id(11), add_book_cmd(7, 7, "ActiveRead", Some(g1)))
+        submit_local_command(&mut tx, cas_store.registry(), clock_in(1, 10_000), cmd_id(11), add_book_cmd(7, 7, "ActiveRead", Some(g1)))
             .await
             .unwrap();
-        submit_local_command(&mut tx, cas_store.registry(), &cfg, clock_in(1, 10_000), cmd_id(13), add_book_cmd(8, 8, "DirectRead", None))
+        submit_local_command(&mut tx, cas_store.registry(), clock_in(1, 10_000), cmd_id(13), add_book_cmd(8, 8, "DirectRead", None))
             .await
             .unwrap();
-        let out_group = submit_local_command(&mut tx, cas_store.registry(), &cfg, clock_in(1, 10_100), cmd_id(12),
+        let out_group = submit_local_command(&mut tx, cas_store.registry(), clock_in(1, 10_100), cmd_id(12),
             LibraryCommand::ArchiveGroup { group_id: g1, archived: true }).await.unwrap();
-        let out_direct = submit_local_command(&mut tx, cas_store.registry(), &cfg, clock_in(1, 10_150), cmd_id(14),
+        let out_direct = submit_local_command(&mut tx, cas_store.registry(), clock_in(1, 10_150), cmd_id(14),
             LibraryCommand::ArchiveBook { book_id: b_direct, archived: true }).await.unwrap();
         tx.commit().await.unwrap();
         (

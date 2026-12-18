@@ -78,9 +78,7 @@ type RustErrorListener = (event: RustErrorEvent) => void
 type SyncStateListener = (status: SyncStatusSnapshot) => void
 type ClientNotificationListener = (event: ClientNotificationEvent) => void
 
-export type FakeSyncLoginInput = Omit<SyncLoginInput, "upgradeLocalWorkspace"> & {
-  readonly upgradeLocalWorkspace?: boolean | undefined
-}
+export type FakeSyncLoginInput = SyncLoginInput
 
 export type BookFormat = "EPUB" | "PDF"
 
@@ -1758,19 +1756,10 @@ export class FakeLibrary implements LibraryRegionProvider {
   conflictInboxList = async (): Promise<ConflictInboxItem[]> =>
     this.getConflictInbox()
 
-  conflictInboxDismiss = async (
-    targetCommandId: UUID,
-    commandId: UUID = createCommandId()
-  ): Promise<void> => {
-    const cmdId = this.beginIdempotentCommand(
-      "conflict_inbox_dismiss",
-      commandId
-    )
-    if (cmdId === null) return
+  conflictInboxDismiss = async (targetCommandId: UUID): Promise<void> => {
     this.conflictInbox = this.conflictInbox.filter(
       (item) => item.commandId !== targetCommandId
     )
-    this.appliedCommandIds.add(cmdId)
     this.emitClientNotification({
       event: "conflict_inbox_updated",
       payload: this.getConflictInbox(),
@@ -1799,12 +1788,7 @@ export class FakeLibrary implements LibraryRegionProvider {
     return structuredClone(created)
   }
 
-  syncLogin = async (
-    input: FakeSyncLoginInput,
-    commandId: UUID = createCommandId()
-  ): Promise<BootstrapState> => {
-    const cmdId = this.beginIdempotentCommand("sync_login", commandId)
-    if (cmdId === null) return this.buildBootstrapState()
+  syncLogin = async (input: FakeSyncLoginInput): Promise<BootstrapState> => {
     if (!input.serverUrl.trim() || !input.username.trim()) {
       throw this.dispatchCommandError({ key: "client.config.invalid" })
     }
@@ -1822,30 +1806,18 @@ export class FakeLibrary implements LibraryRegionProvider {
         clock_drift_paused: false,
       },
     })
-    this.appliedCommandIds.add(cmdId)
     return this.buildBootstrapState()
   }
 
-  syncLogout = async (
-    commandId: UUID = createCommandId()
-  ): Promise<BootstrapState> => {
-    const cmdId = this.beginIdempotentCommand("sync_logout", commandId)
-    if (cmdId === null) return this.buildBootstrapState()
+  syncLogout = async (): Promise<BootstrapState> => {
     this.workspaceBinding = { mode: "unbound_local" }
     this.emitSyncStatus({ connection: { state: "offline_local_only" } })
-    this.appliedCommandIds.add(cmdId)
     return this.buildBootstrapState()
   }
 
   syncSwitchWorkspace = async (
-    target: WorkspaceSwitchTarget,
-    commandId: UUID = createCommandId()
+    target: WorkspaceSwitchTarget
   ): Promise<BootstrapState> => {
-    const cmdId = this.beginIdempotentCommand(
-      "sync_switch_workspace",
-      commandId
-    )
-    if (cmdId === null) return this.buildBootstrapState()
     if (target.mode === "unbound_local") {
       this.workspaceBinding = { mode: "unbound_local" }
       this.emitSyncStatus({ connection: { state: "offline_local_only" } })
@@ -1871,7 +1843,6 @@ export class FakeLibrary implements LibraryRegionProvider {
         },
       })
     }
-    this.appliedCommandIds.add(cmdId)
     this.notifyInvalidation([
       { kind: "bookshelf" },
       { kind: "archived_items" },
@@ -2273,8 +2244,7 @@ export class FakeLibrary implements LibraryRegionProvider {
       conflict_inbox_list: wrap(() => this.conflictInboxList()),
       conflict_inbox_dismiss: wrap((args) =>
         this.conflictInboxDismiss(
-          String(args?.targetCmdId ?? args?.targetCommandId ?? ""),
-          requireWireCommandId("conflict_inbox_dismiss", args?.commandId)
+          String(args?.targetCmdId ?? args?.targetCommandId ?? "")
         )
       ),
       sync_discover_server: wrap((args) =>
@@ -2286,31 +2256,20 @@ export class FakeLibrary implements LibraryRegionProvider {
           readonly username?: unknown
           readonly password?: unknown
           readonly deviceModel?: unknown
-          readonly deviceAlias?: unknown
         }
-        return this.syncLogin(
-          {
-            serverUrl: String(input.serverUrl ?? ""),
-            username: String(input.username ?? ""),
-            password: String(input.password ?? ""),
-            deviceModel:
-              typeof input.deviceModel === "string"
-                ? input.deviceModel
-                : undefined,
-            deviceAlias:
-              typeof input.deviceAlias === "string" ? input.deviceAlias : null,
-          },
-          requireWireCommandId("sync_login", args?.commandId)
-        )
+        return this.syncLogin({
+          serverUrl: String(input.serverUrl ?? ""),
+          username: String(input.username ?? ""),
+          password: String(input.password ?? ""),
+          deviceModel:
+            typeof input.deviceModel === "string"
+              ? input.deviceModel
+              : undefined,
+        })
       }),
-      sync_logout: wrap((args) =>
-        this.syncLogout(requireWireCommandId("sync_logout", args?.commandId))
-      ),
+      sync_logout: wrap(() => this.syncLogout()),
       sync_switch_workspace: wrap((args) =>
-        this.syncSwitchWorkspace(
-          args?.target as WorkspaceSwitchTarget,
-          requireWireCommandId("sync_switch_workspace", args?.commandId)
-        )
+        this.syncSwitchWorkspace(args?.target as WorkspaceSwitchTarget)
       ),
       sync_notify_network_online: wrap(() => this.syncNotifyNetworkOnline()),
       sync_get_status: wrap(() => this.syncGetStatus()),

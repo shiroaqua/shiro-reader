@@ -107,9 +107,7 @@ export interface SyncLoginInput {
   readonly serverUrl: string;
   readonly username: string;
   readonly password: string;
-  readonly upgradeLocalWorkspace: boolean;
   readonly deviceModel?: string | undefined;
-  readonly deviceAlias?: string | null | undefined;
 }
 
 export type ReaderRenderMode = ReaderRenderModeDto;

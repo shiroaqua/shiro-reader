@@ -61,7 +61,7 @@ async fn e2e_workflow1_reading_time_archive_and_delete_eviction_flushes_tail_and
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         submit_local_command(
-            &mut tx, cas.registry(), &cfg, clock_in(1, 10_000), cmd_id(1),
+            &mut tx, cas.registry(), clock_in(1, 10_000), cmd_id(1),
             LibraryCommand::AddBook {
                 book_id: book_id(1), file_hash: tok.content_hash(), book_type: BookType::Epub,
                 file_size: sz, page_count: PageCount::new(40), title: title("Reading Book"), group_id: None,
@@ -79,7 +79,7 @@ async fn e2e_workflow1_reading_time_archive_and_delete_eviction_flushes_tail_and
     let arch_notice = {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let out = submit_local_command(
-            &mut tx, cas.registry(), &cfg, clock_in(1, 14_000), cmd_id(2),
+            &mut tx, cas.registry(), clock_in(1, 14_000), cmd_id(2),
             LibraryCommand::ArchiveBook { book_id: book_id(1), archived: true },
         ).await.unwrap();
         for mut row in tx.work_write().load_all_outbox_rows().await.unwrap() {
@@ -116,7 +116,7 @@ async fn e2e_workflow1_reading_time_archive_and_delete_eviction_flushes_tail_and
     let del_notice = {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let out = submit_local_command(
-            &mut tx, cas.registry(), &cfg, clock_in(1, 15_000), cmd_id(3),
+            &mut tx, cas.registry(), clock_in(1, 15_000), cmd_id(3),
             LibraryCommand::DeleteBook { book_id: book_id(1) },
         ).await.unwrap();
         tx.commit().await.unwrap();

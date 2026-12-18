@@ -12,7 +12,7 @@ import {
   startupFailedState,
 } from "../support/builders"
 import { FakeLibrary } from "../support/fake-library"
-import { extractInvokeCommandId, tauriTestHost } from "../support/mock-tauri"
+import { tauriTestHost } from "../support/mock-tauri"
 import { renderWithProviders } from "../support/render"
 
 describe("StartupError screens and SettingsDialog", () => {
@@ -340,18 +340,15 @@ describe("StartupError screens and SettingsDialog", () => {
       tauriTestHost.attachLibrary(localLib)
       tauriTestHost.onInvoke("get_bootstrap_state", () => localLib.buildBootstrapState())
       tauriTestHost.onInvoke("sync_login", async (args) => {
-        const commandId = extractInvokeCommandId(args)
-        if (!commandId) throw new Error("Missing sync_login commandId")
         const input = (args?.input ?? {}) as { readonly serverUrl?: string; readonly username?: string; readonly password?: string }
-        const nextState = await remoteLib.syncLogin(
-          { serverUrl: input.serverUrl ?? "", username: input.username ?? "", password: input.password ?? "" },
-          commandId
-        )
+        const nextState = await remoteLib.syncLogin({
+          serverUrl: input.serverUrl ?? "",
+          username: input.username ?? "",
+          password: input.password ?? "",
+        })
         tauriTestHost.attachLibrary(remoteLib)
-        tauriTestHost.onInvoke("sync_logout", async (logoutArgs) => {
-          const logoutCmdId = extractInvokeCommandId(logoutArgs)
-          if (!logoutCmdId) throw new Error("Missing sync_logout commandId")
-          const localState = await localLib.syncLogout(logoutCmdId)
+        tauriTestHost.onInvoke("sync_logout", async () => {
+          const localState = await localLib.syncLogout()
           tauriTestHost.attachLibrary(localLib)
           return localState
         })
@@ -380,7 +377,7 @@ describe("StartupError screens and SettingsDialog", () => {
         await user.click(within(dialog).getByRole("button", { name: "Sign in and bind" }))
         expect(await within(dialog).findByText(`Bound to ${serverUrl}`)).toBeInTheDocument()
         expect(within(dialog).getByText("Online (synced)")).toBeInTheDocument()
-        expect(extractInvokeCommandId(tauriTestHost.invokeCalls("sync_login")[0]?.args)).toBeTruthy()
+        expect(tauriTestHost.invokeCalls("sync_login")).toHaveLength(1)
         await waitFor(() => {
           expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe("b-remote")
         })
@@ -390,7 +387,7 @@ describe("StartupError screens and SettingsDialog", () => {
         await user.click(within(dialog).getByRole("button", { name: "Sign out and use local" }))
         expect(await within(dialog).findByText("Switched back to local-only mode")).toBeInTheDocument()
         expect(within(dialog).getByText("Current workspace: Local library")).toBeInTheDocument()
-        expect(extractInvokeCommandId(tauriTestHost.invokeCalls("sync_logout")[0]?.args)).toBeTruthy()
+        expect(tauriTestHost.invokeCalls("sync_logout")).toHaveLength(1)
         await waitFor(() => {
           expect(getRegionSnapshot({ kind: "bookshelf" })?.[0]?.id).toBe("b-local")
         })
@@ -424,8 +421,7 @@ describe("StartupError screens and SettingsDialog", () => {
       })
       expect(within(dialog).getByText("1 conflict notices")).toBeInTheDocument()
       const dismissCalls = tauriTestHost.invokeCalls("conflict_inbox_dismiss")
-      expect(dismissCalls.map((c) => c.args)).toEqual([{ commandId: expect.any(String), targetCmdId: "cmd-conflict-1" }])
-      expect(extractInvokeCommandId(dismissCalls[0]?.args)).toBeTruthy()
+      expect(dismissCalls.map((c) => c.args)).toEqual([{ targetCmdId: "cmd-conflict-1" }])
 
       const secondRow = within(dialog).getByText("cmd-conflict-2").closest("li")!
       await user.click(within(secondRow).getByRole("button", { name: "Dismiss" }))

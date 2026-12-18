@@ -99,15 +99,15 @@ async fn run_sync_engine_cas_reject_closed_loop(reject_status: &'static str, exp
     let mut ws = WorkspaceHandle::open_bound(&tmp.path().join("workspaces"), sid, uid, &driver_cfg()).await.unwrap();
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, cas.registry(), &cfg, clock_in(1, 10_000), cmd_id(1), LibraryCommand::AddBook {
+        submit_local_command(&mut tx, cas.registry(), clock_in(1, 10_000), cmd_id(1), LibraryCommand::AddBook {
             book_id: b_bad, file_hash: bad_hash, book_type: BookType::Epub, file_size: bad_sz,
             page_count: PageCount::new(10), title: title("Dune"), group_id: None,
         }).await.unwrap();
-        submit_local_command(&mut tx, cas.registry(), &cfg, clock_in(1, 10_100), cmd_id(2), LibraryCommand::AddBookmark {
+        submit_local_command(&mut tx, cas.registry(), clock_in(1, 10_100), cmd_id(2), LibraryCommand::AddBookmark {
             bookmark_id: bookmark_id(1), book_id: b_bad, locator: epub_bm_loc("OEBPS/ch1.xhtml", "/6/2!/4/2/1:0"),
             progression: None, label: None,
         }).await.unwrap();
-        submit_local_command(&mut tx, cas.registry(), &cfg, clock_in(1, 10_200), cmd_id(3), LibraryCommand::AddBook {
+        submit_local_command(&mut tx, cas.registry(), clock_in(1, 10_200), cmd_id(3), LibraryCommand::AddBook {
             book_id: b_good, file_hash: good_hash, book_type: BookType::Epub, file_size: good_sz,
             page_count: PageCount::new(12), title: title("Dune (1)"), group_id: None,
         }).await.unwrap();
@@ -256,14 +256,14 @@ async fn sync_engine_head_instant_hit_unlocks_with_zero_put_and_triple_mismatch_
         {
             let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
             submit_local_command(
-                &mut tx, cas.registry(), &cfg, clock_in(1, 10_000), cmd_id(101),
+                &mut tx, cas.registry(), clock_in(1, 10_000), cmd_id(101),
                 LibraryCommand::AddBook {
                     book_id: b_dedup, file_hash: hash, book_type: BookType::Epub,
                     file_size: sz, page_count: PageCount::new(15), title: title("InstantDedup"), group_id: None,
                 },
             ).await.unwrap();
             submit_local_command(
-                &mut tx, cas.registry(), &cfg, clock_in(1, 11_000), cmd_id(102),
+                &mut tx, cas.registry(), clock_in(1, 11_000), cmd_id(102),
                 LibraryCommand::AddBookmark {
                     bookmark_id: bookmark_id(102), book_id: b_dedup,
                     locator: epub_bm_loc("OEBPS/ch1.xhtml", "/6/2!/4/2/1:0"),
@@ -395,7 +395,7 @@ async fn sync_engine_head_instant_hit_unlocks_with_zero_put_and_triple_mismatch_
         {
             let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
             submit_local_command(
-                &mut tx, cas.registry(), &cfg, clock_in(1, 10_000), cmd_id(201),
+                &mut tx, cas.registry(), clock_in(1, 10_000), cmd_id(201),
                 LibraryCommand::AddBook {
                     book_id: b_mm, file_hash: hash, book_type: BookType::Epub,
                     file_size: sz, page_count: PageCount::new(10), title: title("MismatchGuard"), group_id: None,

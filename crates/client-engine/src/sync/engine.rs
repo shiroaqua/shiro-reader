@@ -609,7 +609,6 @@ impl SyncEngineActor {
                         submit_local_command(
                             &mut tx,
                             self.cas_store.registry(),
-                            &self.bootstrap.runtime_cfg,
                             clock,
                             id,
                             cmd,
@@ -620,7 +619,6 @@ impl SyncEngineActor {
                         submit_single_tx_fanout(
                             &mut tx,
                             self.cas_store.registry(),
-                            &self.bootstrap.runtime_cfg,
                             clock,
                             cmds,
                         )

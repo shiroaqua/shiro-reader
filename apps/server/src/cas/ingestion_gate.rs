@@ -87,24 +87,6 @@ impl CasIngestionGate {
         }
     }
 
-    /// Returns a reference to the backing [`ServerCasStore`].
-    #[must_use]
-    pub fn store(&self) -> &Arc<ServerCasStore> {
-        &self.store
-    }
-
-    /// Returns a reference to the bounded EPUB validation pool.
-    #[must_use]
-    pub fn epub_pool(&self) -> &EpubParserPool {
-        &self.epub_pool
-    }
-
-    /// Returns a reference to the isolated PDFium subprocess worker pool.
-    #[must_use]
-    pub fn pdf_pool(&self) -> &PdfiumProcessPool {
-        &self.pdf_pool
-    }
-
     /// Validates a staged container via the EPUB or PDF track (`403`/`422` on rejection), runs the
     /// 4-step crash-safe `fsync` promotion barrier, registers the resulting `CommittedCasToken`
     /// into `CasRegistry`, and persists the derived cover.
@@ -233,9 +215,6 @@ mod tests {
         staged: StagedCasFile<Unfsynced>,
     ) {
         let gate = CasIngestionGate::new(store, epub_pool, pdf_pool);
-        let _store: &Arc<ServerCasStore> = gate.store();
-        let _epub: &EpubParserPool = gate.epub_pool();
-        let _pdf: &PdfiumProcessPool = gate.pdf_pool();
         assert_future_send(gate.validate_and_admit_staged(expected_hash, staged));
     }
 

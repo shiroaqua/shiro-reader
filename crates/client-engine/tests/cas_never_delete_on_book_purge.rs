@@ -3,7 +3,7 @@
 mod common;
 
 use std::io::{Cursor, Read};
-use common::{book_id, clock_in, cmd_id, default_cfg, driver_cfg, title};
+use common::{book_id, clock_in, cmd_id, driver_cfg, title};
 use client_engine::{
     BookEvictionReason, LocalCasStore, WorkspaceHandle, dag::submit_local_command,
     db::{query_archived_books, query_bookshelf_cards},
@@ -18,7 +18,6 @@ async fn rule_g4_archive_then_delete_book_and_cold_reopen_never_physically_delet
     let tmp = TempDir::new().unwrap();
     let cas = LocalCasStore::open_or_create(tmp.path()).unwrap();
     let mut ws = WorkspaceHandle::open_local(&tmp.path().join("workspaces"), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
 
     // Step 1 (Rule G-4(1)): 4-step fsync promote + in-memory LocalCasRegistry witness BEFORE SQLite write.
     let raw_payload = b"PK\x03\x04shiro-client-immutable-book-payload-for-rule-g4";
@@ -32,7 +31,7 @@ async fn rule_g4_archive_then_delete_book_and_cold_reopen_never_physically_delet
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let out = submit_local_command(
-            &mut tx, cas.registry(), &cfg, clock_in(1, 10_000), cmd_id(1),
+            &mut tx, cas.registry(), clock_in(1, 10_000), cmd_id(1),
             LibraryCommand::AddBook {
                 book_id: book_id(1), file_hash: token.content_hash(), book_type: BookType::Epub,
                 file_size: payload_size, page_count: PageCount::new(12), title: title("Immutable CAS Book"), group_id: None,
@@ -54,7 +53,7 @@ async fn rule_g4_archive_then_delete_book_and_cold_reopen_never_physically_delet
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let arch_out = submit_local_command(
-            &mut tx, cas.registry(), &cfg, clock_in(1, 10_500), cmd_id(2),
+            &mut tx, cas.registry(), clock_in(1, 10_500), cmd_id(2),
             LibraryCommand::ArchiveBook { book_id: book_id(1), archived: true },
         ).await.unwrap();
         assert_eq!(arch_out.committed_envelopes.len(), 1);
@@ -78,7 +77,7 @@ async fn rule_g4_archive_then_delete_book_and_cold_reopen_never_physically_delet
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let del_out = submit_local_command(
-            &mut tx, cas.registry(), &cfg, clock_in(1, 11_000), cmd_id(3),
+            &mut tx, cas.registry(), clock_in(1, 11_000), cmd_id(3),
             LibraryCommand::DeleteBook { book_id: book_id(1) },
         ).await.unwrap();
         assert_eq!(del_out.committed_envelopes.len(), 1);
@@ -110,7 +109,6 @@ async fn rule_g4_unsent_add_book_then_delete_book_compaction_retains_cas_contain
     let tmp = TempDir::new().unwrap();
     let cas = LocalCasStore::open_or_create(tmp.path()).unwrap();
     let mut ws = WorkspaceHandle::open_local(&tmp.path().join("workspaces"), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
 
     let raw_pdf = b"%PDF-1.4\nunsent-add-then-delete-immutable-cas-payload\n%%EOF";
     let payload_size = FileSize::try_new(raw_pdf.len() as u64).unwrap();
@@ -122,7 +120,7 @@ async fn rule_g4_unsent_add_book_then_delete_book_compaction_retains_cas_contain
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let add_out = submit_local_command(
-            &mut tx, cas.registry(), &cfg, clock_in(1, 20_000), cmd_id(10),
+            &mut tx, cas.registry(), clock_in(1, 20_000), cmd_id(10),
             LibraryCommand::AddBook {
                 book_id: book_id(2), file_hash: token.content_hash(), book_type: BookType::Pdf,
                 file_size: payload_size, page_count: PageCount::new(4), title: title("Ephemeral PDF"), group_id: None,
@@ -136,7 +134,7 @@ async fn rule_g4_unsent_add_book_then_delete_book_compaction_retains_cas_contain
     {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
         let del_out = submit_local_command(
-            &mut tx, cas.registry(), &cfg, clock_in(1, 20_500), cmd_id(11),
+            &mut tx, cas.registry(), clock_in(1, 20_500), cmd_id(11),
             LibraryCommand::DeleteBook { book_id: book_id(2) },
         ).await.unwrap();
         assert!(del_out.committed_envelopes.is_empty(), "Rule D-3(1): unsent AddBook + DeleteBook annihilates");

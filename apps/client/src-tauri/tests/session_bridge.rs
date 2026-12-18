@@ -51,7 +51,6 @@ async fn seed_book_in_workspace(
     title: &str,
     bytes: Vec<u8>,
 ) -> BookId {
-    let cfg = ClientRuntimeConfig::default();
     let size = FileSize::try_new(bytes.len() as u64).expect("non-empty book bytes");
     let mut cursor = Cursor::new(bytes);
     let token = cas
@@ -70,7 +69,6 @@ async fn seed_book_in_workspace(
     let _ = submit_local_command(
         &mut tx,
         cas.registry(),
-        &cfg,
         clock,
         CommandId::from_uuid(Uuid::now_v7()),
         LibraryCommand::AddBook {
