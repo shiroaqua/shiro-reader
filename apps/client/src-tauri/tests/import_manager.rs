@@ -4,7 +4,6 @@ use std::{
     collections::HashMap,
     fs,
     io::Cursor,
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -14,7 +13,7 @@ use std::{
 
 use error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{
-    config::{AppTheme, ConfigStore, PlatformCapabilities},
+    config::{AppTheme, ConfigStore},
     dto::{
         ImportActiveStage, ImportPanelSnapshotDto, ImportSessionStatsDto,
         ImportTaskStatusDto, UpdateSettingsRequest,
@@ -32,22 +31,9 @@ use tokio::{
 };
 
 use support::{
-    RecordingSink, ZipMethod, android_caps, build_minimal_epub, desktop_caps,
+    RecordingSink, ZipMethod, build_minimal_epub,
     sample_document_epub, smoke_pattern_pdf,
 };
-
-fn unsupported_platform_caps(private_root: PathBuf) -> PlatformCapabilities {
-    PlatformCapabilities {
-        can_pick_library_dir: false,
-        can_configure_log_level: false,
-        can_import_books: false,
-        retain_completed_imports: false,
-        default_library_root: private_root,
-        cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
-        font_url_base: "shiro-font://localhost/font/".to_owned(),
-        can_enumerate_system_fonts: true,
-    }
-}
 
 /// Builds a valid uncompressed EPUB of arbitrary size so `store_staged_file` performs many
 /// cooperative `tokio::fs` chunk reads/writes during `ImportActiveStage::Finalizing`.
@@ -132,7 +118,7 @@ async fn parallel_multi_thread_execution_and_lock_free_append_while_running() {
 
     let runtime = ClientRuntime::initialize_with_source_opener(
         &config_dir,
-        desktop_caps(lib_root),
+        lib_root,
         AppLocale::En,
         None,
         sink.clone(),
@@ -245,7 +231,7 @@ async fn dynamic_concurrency_scaling_and_settings_persistence_survives_theme_upd
 
     let runtime = ClientRuntime::initialize_with_source_opener(
         &config_dir,
-        desktop_caps(lib_root.clone()),
+        lib_root.clone(),
         AppLocale::En,
         None,
         sink.clone(),
@@ -310,7 +296,7 @@ async fn dynamic_concurrency_scaling_and_settings_persistence_survives_theme_upd
     // Reload runtime and verify import_concurrency == 3 persisted cleanly.
     let reloaded = ClientRuntime::initialize(
         &config_dir,
-        desktop_caps(lib_root),
+        lib_root,
         AppLocale::En,
         None,
         Arc::new(RecordingSink::default()),
@@ -409,7 +395,7 @@ async fn local_single_flight_coalesces_duplicate_hashes_and_supports_leader_canc
 
     let runtime = ClientRuntime::initialize_with_source_opener(
         &config_dir,
-        desktop_caps(lib_root),
+        lib_root,
         AppLocale::En,
         None,
         sink.clone(),
@@ -591,7 +577,7 @@ async fn shutdown_drains_active_imports_and_checkpoints_sqlite_wal_cleanly() {
 
     let runtime = ClientRuntime::initialize_with_source_opener(
         &config_dir,
-        desktop_caps(lib_root.clone()),
+        lib_root.clone(),
         AppLocale::En,
         None,
         Arc::new(RecordingSink::default()),
@@ -639,34 +625,14 @@ async fn shutdown_drains_active_imports_and_checkpoints_sqlite_wal_cleanly() {
 }
 
 #[tokio::test]
-async fn empty_directory_mobile_block_error_relocalization_and_retry_without_global_toast_spam() {
+async fn empty_directory_error_relocalization_and_retry_without_global_toast_spam() {
     let tmp = tempfile::tempdir().unwrap();
 
-    // 1. Unsupported platform (can_import_books = false) blocks import enqueue with ImportNotSupportedOnPlatform (3030).
-    let mobile_sink = Arc::new(RecordingSink::default());
-    let mobile_rt = ClientRuntime::initialize(
-        tmp.path().join("mobile_cfg"),
-        unsupported_platform_caps(tmp.path().join("mobile_lib")),
-        AppLocale::En,
-        None,
-        mobile_sink.clone(),
-    )
-    .await
-    .unwrap();
-    assert!(!mobile_rt.bootstrap_state().can_import_books);
-
-    let err = mobile_rt
-        .import_enqueue_paths(vec![tmp.path().join("any.epub")])
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, ErrorCode::ImportNotSupportedOnPlatform.code());
-    assert_eq!(mobile_sink.errors().len(), 1);
-
-    // 2. Desktop: empty directory -> ImportNoSupportedBooksFound (3031) emits global toast.
+    // 1. Empty directory -> ImportNoSupportedBooksFound (3031) emits global toast.
     let desk_sink = Arc::new(RecordingSink::default());
     let desk_rt = ClientRuntime::initialize(
         tmp.path().join("desk_cfg"),
-        desktop_caps(tmp.path().join("desk_lib")),
+        tmp.path().join("desk_lib"),
         AppLocale::En,
         None,
         desk_sink.clone(),
@@ -685,7 +651,7 @@ async fn empty_directory_mobile_block_error_relocalization_and_retry_without_glo
     assert_eq!(dir_err.code, ErrorCode::ImportNoSupportedBooksFound.code());
     assert_eq!(desk_sink.errors().len(), 1);
 
-    // 3. Per-task failure (corrupt file) stays inline inside ImportPanel (NO global toast!),
+    // 2. Per-task failure (corrupt file) stays inline inside ImportPanel (NO global toast!),
     //    relocalizes on set_locale & update_settings, and succeeds on retry once fixed!
     desk_sink.clear_errors();
     let fixable_path = tmp.path().join("Fixable.epub");
@@ -758,6 +724,7 @@ async fn empty_directory_mobile_block_error_relocalization_and_retry_without_glo
     assert_eq!(retried_ok.stats.succeeded, 1);
 }
 
+#[cfg(target_os = "android")]
 #[tokio::test]
 async fn android_retains_completed_results_clears_explicitly_and_drops_prior_succeeded_on_new_enqueue()
 {
@@ -768,7 +735,7 @@ async fn android_retains_completed_results_clears_explicitly_and_drops_prior_suc
 
     let runtime = ClientRuntime::initialize(
         &config_dir,
-        android_caps(lib_root),
+        lib_root,
         AppLocale::En,
         None,
         sink.clone(),
@@ -852,7 +819,7 @@ async fn import_clear_completed_is_noop_while_active() {
 
     let runtime = ClientRuntime::initialize_with_source_opener(
         &config_dir,
-        android_caps(lib_root),
+        lib_root,
         AppLocale::En,
         None,
         sink.clone(),
@@ -912,7 +879,7 @@ async fn cancel_all_remaining_and_dismiss_task_and_failed_across_all_states() {
 
     let runtime = ClientRuntime::initialize_with_source_opener(
         &config_dir,
-        android_caps(lib_root),
+        lib_root,
         AppLocale::En,
         None,
         sink.clone(),
@@ -997,7 +964,7 @@ async fn cancel_all_remaining_and_dismiss_task_and_failed_across_all_states() {
     let sink2 = Arc::new(RecordingSink::default());
     let rt2 = ClientRuntime::initialize(
         tmp.path().join("config2"),
-        android_caps(tmp.path().join("lib2")),
+        tmp.path().join("lib2"),
         AppLocale::En,
         None,
         sink2.clone(),

@@ -943,20 +943,14 @@ impl ReaderConfigStore {
         &self.fonts_dir
     }
 
-    pub fn snapshot(
-        &self,
-        font_url_base: String,
-        can_enumerate_system_fonts: bool,
-    ) -> ReaderSettingsSnapshotDto {
+    pub fn snapshot(&self) -> ReaderSettingsSnapshotDto {
         let guard = self.state.read().unwrap_or_else(|e| e.into_inner());
-        Self::snapshot_from_config(&guard, font_url_base, can_enumerate_system_fonts)
+        Self::snapshot_from_config(&guard)
     }
 
     pub fn update_global(
         &self,
         profile: ReaderProfileDto,
-        font_url_base: String,
-        can_enumerate_system_fonts: bool,
     ) -> Result<ReaderSettingsSnapshotDto, ErrorCode> {
         let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
         let mut next = guard.clone();
@@ -971,19 +965,13 @@ impl ReaderConfigStore {
             return Err(ErrorCode::ConfigSaveFailed);
         }
         *guard = next;
-        Ok(Self::snapshot_from_config(
-            &guard,
-            font_url_base,
-            can_enumerate_system_fonts,
-        ))
+        Ok(Self::snapshot_from_config(&guard))
     }
 
     pub fn set_book_override(
         &self,
         book_hash: &str,
         patch: ReaderProfilePatchDto,
-        font_url_base: String,
-        can_enumerate_system_fonts: bool,
     ) -> Result<ReaderSettingsSnapshotDto, ErrorCode> {
         let normalized_hash = normalize_book_hash(book_hash)?;
         let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
@@ -1010,18 +998,12 @@ impl ReaderConfigStore {
         }
 
         *guard = next;
-        Ok(Self::snapshot_from_config(
-            &guard,
-            font_url_base,
-            can_enumerate_system_fonts,
-        ))
+        Ok(Self::snapshot_from_config(&guard))
     }
 
     pub fn reset_book_override(
         &self,
         book_hash: &str,
-        font_url_base: String,
-        can_enumerate_system_fonts: bool,
     ) -> Result<ReaderSettingsSnapshotDto, ErrorCode> {
         let normalized_hash = normalize_book_hash(book_hash)?;
         let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
@@ -1035,11 +1017,7 @@ impl ReaderConfigStore {
             return Err(ErrorCode::ConfigSaveFailed);
         }
         *guard = next;
-        Ok(Self::snapshot_from_config(
-            &guard,
-            font_url_base,
-            can_enumerate_system_fonts,
-        ))
+        Ok(Self::snapshot_from_config(&guard))
     }
 
     pub fn find_custom_font(&self, font_id: &str) -> Option<CustomFontMetaDto> {
@@ -1261,17 +1239,13 @@ impl ReaderConfigStore {
         Ok(book_overrides)
     }
 
-    fn snapshot_from_config(
-        config: &ReaderSettingsConfig,
-        font_url_base: String,
-        can_enumerate_system_fonts: bool,
-    ) -> ReaderSettingsSnapshotDto {
+    fn snapshot_from_config(config: &ReaderSettingsConfig) -> ReaderSettingsSnapshotDto {
         ReaderSettingsSnapshotDto {
             global: config.global.clone(),
             book_overrides: config.book_overrides.clone(),
             custom_fonts: config.custom_fonts.clone(),
-            font_url_base,
-            can_enumerate_system_fonts,
+            font_url_base: crate::platform::FONT_URL_BASE.to_owned(),
+            can_enumerate_system_fonts: crate::platform::CAN_ENUMERATE_SYSTEM_FONTS,
         }
     }
 

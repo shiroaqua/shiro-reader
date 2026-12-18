@@ -518,7 +518,6 @@ struct CoordinatorState {
     snapshot_tx: watch::Sender<ImportPanelSnapshotDto>,
     worker_tx: mpsc::Sender<WorkerUpdate>,
     auto_dismiss_delay: Duration,
-    retain_completed_imports: bool,
 }
 
 impl CoordinatorState {
@@ -648,7 +647,7 @@ impl CoordinatorState {
             return self.snapshot_tx.borrow().clone();
         }
 
-        if self.retain_completed_imports
+        if crate::platform::RETAIN_COMPLETED_IMPORTS
             && self.pending_queue.is_empty()
             && self.active_workers.is_empty()
         {
@@ -986,7 +985,7 @@ impl CoordinatorState {
                                 };
                                 self.session_succeeded += 1;
                                 self.completed_counter = self.completed_counter.saturating_add(1);
-                                if !self.retain_completed_imports {
+                                if !crate::platform::RETAIN_COMPLETED_IMPORTS {
                                     self.auto_dismiss_deadlines
                                         .insert(task_id, Instant::now() + self.auto_dismiss_delay);
                                 }
@@ -1394,7 +1393,6 @@ where
 pub struct ImportManager {
     cmd_tx: mpsc::Sender<ImportCommand>,
     snapshot_rx: watch::Receiver<ImportPanelSnapshotDto>,
-    can_import_books: bool,
     target_handle: ImportTargetHandle,
     error_dispatcher: Arc<ErrorDispatcher>,
 }
@@ -1403,8 +1401,6 @@ impl ImportManager {
     pub(crate) fn new(
         initial_concurrency: usize,
         initial_locale: AppLocale,
-        can_import_books: bool,
-        retain_completed_imports: bool,
         error_dispatcher: Arc<ErrorDispatcher>,
         source_opener: Arc<dyn ImportSourceOpener>,
         target_handle: ImportTargetHandle,
@@ -1441,7 +1437,6 @@ impl ImportManager {
             snapshot_tx,
             worker_tx,
             auto_dismiss_delay: AUTO_DISMISS_DELAY,
-            retain_completed_imports,
         };
 
         tokio::spawn(coordinator.run(cmd_rx, worker_rx));
@@ -1449,7 +1444,6 @@ impl ImportManager {
         Self {
             cmd_tx,
             snapshot_rx,
-            can_import_books,
             target_handle,
             error_dispatcher,
         }
@@ -1460,7 +1454,7 @@ impl ImportManager {
     }
 
     fn ensure_can_enqueue(&self) -> Result<(), CommandErrorPayload> {
-        if !self.can_import_books {
+        if !crate::platform::CAN_IMPORT_BOOKS {
             return Err(self
                 .error_dispatcher
                 .dispatch_operation(ErrorCode::ImportNotSupportedOnPlatform));

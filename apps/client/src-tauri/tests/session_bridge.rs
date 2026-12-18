@@ -28,7 +28,7 @@ use shiro_reader_client_lib::{
     runtime::ClientRuntime,
 };
 use support::{
-    RecordingSink, desktop_caps, recv_frame_timeout, sample_document_epub, smoke_cover_epub,
+    RecordingSink, recv_frame_timeout, sample_document_epub, smoke_cover_epub,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -122,7 +122,7 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     let sink = Arc::new(RecordingSink::default());
     let runtime = ClientRuntime::initialize(
         tmp.path().join("config"),
-        desktop_caps(tmp.path().join("lib")),
+        tmp.path().join("lib"),
         AppLocale::En,
         None,
         sink.clone(),
@@ -523,7 +523,7 @@ async fn window_f5_reconnect_clears_previous_subscriptions_and_destroy_frees_sch
     let tmp = tempfile::tempdir().unwrap();
     let runtime = ClientRuntime::initialize(
         tmp.path().join("config"),
-        desktop_caps(tmp.path().join("lib")),
+        tmp.path().join("lib"),
         AppLocale::En,
         None,
         Arc::new(RecordingSink::default()),
@@ -671,7 +671,7 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
     // 1. Start in StartupFailed, connect "main", and buffer Bookshelf + TagTree subscriptions.
     let runtime = ClientRuntime::initialize(
         &config_dir,
-        desktop_caps(tmp.path().join("default_root")),
+        tmp.path().join("default_root"),
         AppLocale::En,
         None,
         Arc::new(RecordingSink::default()),
@@ -785,7 +785,7 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
     let sink = Arc::new(RecordingSink::default());
     let runtime = ClientRuntime::initialize(
         tmp.path().join("config"),
-        desktop_caps(tmp.path().join("lib")),
+        tmp.path().join("lib"),
         AppLocale::En,
         None,
         sink.clone(),

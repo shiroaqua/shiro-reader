@@ -214,7 +214,7 @@ pub async fn pick_library_dir(
     app: AppHandle,
     state: State<'_, ClientAppState>,
 ) -> Result<Option<String>, CommandErrorPayload> {
-    if !state.runtime.capabilities().can_pick_library_dir {
+    if !crate::platform::CAN_PICK_LIBRARY_DIR {
         return Err(state
             .runtime
             .error_dispatcher()
@@ -1434,7 +1434,7 @@ pub async fn import_pick_and_enqueue(
     app: AppHandle,
     state: State<'_, ClientAppState>,
 ) -> Result<ImportPanelSnapshotDto, CommandErrorPayload> {
-    if !state.runtime.capabilities().can_import_books {
+    if !crate::platform::CAN_IMPORT_BOOKS {
         return Err(state
             .runtime
             .error_dispatcher()
@@ -2030,7 +2030,7 @@ mod tests {
             },
             runtime::ClientRuntime,
             test_support::{
-                TTF_MAGIC, ZipMethod, build_minimal_epub, desktop_caps, minimal_sfnt,
+                TTF_MAGIC, ZipMethod, build_minimal_epub, minimal_sfnt,
                 smoke_cover_epub, smoke_pattern_pdf,
             },
         };
@@ -2207,7 +2207,7 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let runtime = ClientRuntime::initialize(
                 tmp.path().join("config"),
-                desktop_caps(tmp.path().join("library")),
+                tmp.path().join("library"),
                 AppLocale::En,
                 None,
                 Arc::new(NoopErrorSink),
@@ -2411,7 +2411,7 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let runtime = ClientRuntime::initialize(
                 tmp.path().join("config"),
-                desktop_caps(tmp.path().join("library")),
+                tmp.path().join("library"),
                 AppLocale::En,
                 None,
                 Arc::new(NoopErrorSink),
@@ -2949,7 +2949,7 @@ mod tests {
             fs::write(broken_cfg.join("settings.toml"), doc.to_string()).unwrap();
             let broken_rt = ClientRuntime::initialize(
                 broken_cfg,
-                desktop_caps(tmp.path().join("default_broken")),
+                tmp.path().join("default_broken"),
                 AppLocale::En,
                 None,
                 Arc::new(NoopErrorSink),

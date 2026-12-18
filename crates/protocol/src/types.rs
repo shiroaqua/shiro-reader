@@ -178,6 +178,18 @@ pub enum ClientPlatform {
     Android,
 }
 
+impl ClientPlatform {
+    pub const CURRENT: Self = if cfg!(target_os = "windows") {
+        Self::Windows
+    } else if cfg!(target_os = "macos") {
+        Self::Macos
+    } else if cfg!(target_os = "android") {
+        Self::Android
+    } else {
+        Self::Linux
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

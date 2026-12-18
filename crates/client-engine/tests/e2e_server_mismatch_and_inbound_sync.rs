@@ -15,7 +15,7 @@ use client_engine::{
 use domain::{BookType, ContentHash, FileSize, PageCount};
 use error_catalog::{CatalogMappedError, ErrorCode};
 use protocol::{
-    ClientPlatform, ClientWsFrame, CommandEnvelope, LibraryCommand, NonZeroDuration,
+    ClientWsFrame, CommandEnvelope, LibraryCommand, NonZeroDuration,
     NonZeroServerSeq, ProtocolVersion, ServerWsFrame, SystemInfoDto, TimelineCursor,
 };
 use sync_kernel::CasLookup;
@@ -87,7 +87,7 @@ async fn e2e_server_id_mismatch_blocks_ws_upgrade_and_sync_connection() {
     let sched_task = tokio::spawn(sched.run());
     let content = ContentPlaneClient::new(format!("http://{addr}"), Arc::clone(&cas), limits()).unwrap();
     let (engine, sync_h) = SyncEngineActor::new(ws, cas, Some(content), sched_h.clone(), SyncEngineBootstrap {
-        device_id: device_id(1), device_model: dev_model("Linux"), platform: ClientPlatform::Linux, runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
+        device_id: device_id(1), device_model: dev_model("Linux"), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
     let engine_task = tokio::spawn(engine.run());
 
@@ -205,7 +205,7 @@ async fn e2e_inbound_server_delta_add_book_strong_gates_cas_get_before_work_comm
 
     let content = ContentPlaneClient::new(format!("http://{addr}"), Arc::clone(&cas), limits()).unwrap();
     let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
-        device_id: device_id(1), device_model: dev_model("Desktop"), platform: ClientPlatform::Linux, runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
+        device_id: device_id(1), device_model: dev_model("Desktop"), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
     let engine_task = tokio::spawn(engine.run());
 

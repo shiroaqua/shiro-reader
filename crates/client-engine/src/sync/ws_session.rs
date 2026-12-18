@@ -5,8 +5,8 @@ use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use domain::{BookId, CommandId, ServerId, Timestamp, UserId};
 use protocol::{
-    ChunkIndex, ClientWsFrame, LibraryCommand, NonZeroServerSeq, OutboxStatus, ROUTE_SYNC_WS,
-    ServerSeq, ServerWsFrame, SnapshotChunkPayload, TimelineCursor,
+    ChunkIndex, ClientPlatform, ClientWsFrame, LibraryCommand, NonZeroServerSeq, OutboxStatus,
+    ROUTE_SYNC_WS, ServerSeq, ServerWsFrame, SnapshotChunkPayload, TimelineCursor,
 };
 use sync_kernel::Footprint;
 use tokio::{
@@ -345,7 +345,7 @@ pub(crate) async fn run_connect_and_catchup_network(
             access_token: params.access_token.clone(),
             device_id: params.bootstrap.device_id,
             device_model: params.bootstrap.device_model.clone(),
-            platform: params.bootstrap.platform,
+            platform: ClientPlatform::CURRENT,
         },
     )
     .await?;

@@ -207,7 +207,7 @@ async fn dual_mode_keepalive_and_cross_device_progress_prompt_with_timeout_silen
         request_timeout: NonZeroDuration::try_new(Duration::from_secs(2)).unwrap(),
     }).unwrap();
     let (engine, handle) = SyncEngineActor::new(ws, cas, Some(content), sched_h.clone(), SyncEngineBootstrap {
-        device_id: device_id(1), device_model: dev_model("Desktop"), platform: ClientPlatform::Linux, runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
+        device_id: device_id(1), device_model: dev_model("Desktop"), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
     let engine_task = tokio::spawn(engine.run());
 
@@ -308,7 +308,6 @@ fn telemetry_payload_for(kind: TelemetryStreamKind, step: u64) -> TelemetryPaylo
 }
 
 async fn assert_sync_engine_reconnect_resume(
-    platform: ClientPlatform,
     device_label: &str,
     expected_streams: &[TelemetryStreamKind],
 ) {
@@ -412,7 +411,7 @@ async fn assert_sync_engine_reconnect_resume(
             request_timeout: NonZeroDuration::try_new(Duration::from_secs(2)).unwrap(),
         }).unwrap();
         let (engine, handle) = SyncEngineActor::new(ws1, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
-            device_id: device_id(1), device_model: dev_model(device_label), platform, runtime_cfg: cfg.clone(), mailbox_capacity: NonZeroUsize::new(32).unwrap(),
+            device_id: device_id(1), device_model: dev_model(device_label), runtime_cfg: cfg.clone(), mailbox_capacity: NonZeroUsize::new(32).unwrap(),
         });
         let engine_task = tokio::spawn(engine.run());
 
@@ -469,7 +468,7 @@ async fn assert_sync_engine_reconnect_resume(
             request_timeout: NonZeroDuration::try_new(Duration::from_secs(2)).unwrap(),
         }).unwrap();
         let (engine, handle) = SyncEngineActor::new(ws2, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
-            device_id: device_id(1), device_model: dev_model(device_label), platform, runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
+            device_id: device_id(1), device_model: dev_model(device_label), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
         });
         let engine_task = tokio::spawn(engine.run());
 
@@ -525,13 +524,11 @@ async fn assert_sync_engine_reconnect_resume(
 #[tokio::test]
 async fn sync_engine_desktop_2stream_and_android_4stream_disconnect_reconnect_cursor_resume() {
     assert_sync_engine_reconnect_resume(
-        ClientPlatform::Linux,
         "Linux Desktop",
         &[TelemetryStreamKind::Progress, TelemetryStreamKind::Interaction],
     )
     .await;
     assert_sync_engine_reconnect_resume(
-        ClientPlatform::Android,
         "Android Phone",
         &TelemetryStreamKind::ALL,
     )

@@ -16,7 +16,7 @@ use shiro_reader_client_lib::{
     runtime::ClientRuntime,
 };
 use support::{
-    RecordingSink, android_caps, desktop_caps, sample_document_epub, smoke_cover_epub,
+    RecordingSink, sample_document_epub, smoke_cover_epub,
     smoke_pattern_pdf, snapshot_archived_items, snapshot_book_bookmarks, snapshot_book_detail,
     snapshot_bookshelf, snapshot_group_tree, snapshot_tag_tree,
 };
@@ -39,7 +39,7 @@ async fn first_launch_settings_theme_persistence_and_restart_isolation() {
     //    auto-generates reader/common.toml, and never creates multi-user identity DB files.
     let runtime = ClientRuntime::initialize(
         &config_dir,
-        desktop_caps(default_root.clone()),
+        default_root.clone(),
         AppLocale::Zh,
         None,
         sink.clone(),
@@ -126,7 +126,7 @@ async fn first_launch_settings_theme_persistence_and_restart_isolation() {
     // 4. Restarting opens custom_root cleanly (empty library) with persisted locale and theme.
     let restarted_custom = ClientRuntime::initialize(
         &config_dir,
-        desktop_caps(default_root.clone()),
+        default_root.clone(),
         AppLocale::Zh,
         None,
         sink.clone(),
@@ -160,7 +160,7 @@ async fn first_launch_settings_theme_persistence_and_restart_isolation() {
 
     let restarted_default = ClientRuntime::initialize(
         &config_dir,
-        desktop_caps(default_root.clone()),
+        default_root.clone(),
         AppLocale::Zh,
         None,
         sink,
@@ -218,7 +218,7 @@ async fn broken_library_path_and_corrupted_db_never_create_empty_library_and_can
 
     let runtime = ClientRuntime::initialize(
         &config_dir,
-        desktop_caps(default_root.clone()),
+        default_root.clone(),
         AppLocale::En,
         None,
         sink,
@@ -270,6 +270,7 @@ async fn broken_library_path_and_corrupted_db_never_create_empty_library_and_can
     assert_eq!(repair_again_err.code, ErrorCode::RuntimeNotReady.code());
 }
 
+#[cfg(target_os = "android")]
 #[tokio::test]
 async fn android_uses_fixed_private_dir_and_rejects_custom_library_root() {
     let tmp = tempfile::tempdir().unwrap();
@@ -278,7 +279,7 @@ async fn android_uses_fixed_private_dir_and_rejects_custom_library_root() {
 
     let runtime = ClientRuntime::initialize(
         &config_dir,
-        android_caps(android_private.clone()),
+        android_private.clone(),
         AppLocale::En,
         None,
         Arc::new(RecordingSink::default()),
@@ -318,7 +319,7 @@ async fn streaming_import_cancellation_restore_pairing_and_tag_value_adapter() {
 
     let runtime = ClientRuntime::initialize(
         &config_dir,
-        desktop_caps(lib_root.clone()),
+        lib_root.clone(),
         AppLocale::En,
         None,
         sink.clone(),
@@ -513,7 +514,7 @@ async fn editable_metadata_empty_string_conversion_and_error_sink_pairing() {
     let sink = Arc::new(RecordingSink::default());
     let runtime = ClientRuntime::initialize(
         tmp.path().join("config"),
-        desktop_caps(tmp.path().join("library")),
+        tmp.path().join("library"),
         AppLocale::En,
         None,
         sink.clone(),
@@ -711,7 +712,7 @@ async fn set_locale_theme_and_update_settings_emit_runtime_state() {
 
     let runtime = ClientRuntime::initialize(
         &config_dir,
-        desktop_caps(tmp.path().join("default_lib")),
+        tmp.path().join("default_lib"),
         AppLocale::En,
         None,
         sink.clone(),
@@ -760,7 +761,7 @@ async fn client_runtime_group_commands_and_best_effort_restore_work_end_to_end()
     let sink = Arc::new(RecordingSink::default());
     let runtime = ClientRuntime::initialize(
         tmp.path().join("cfg"),
-        desktop_caps(tmp.path().join("lib")),
+        tmp.path().join("lib"),
         AppLocale::En,
         None,
         sink.clone(),

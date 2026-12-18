@@ -28,7 +28,7 @@ use domain::{
     RecordId, UserId,
 };
 use protocol::{
-    CasUploadResponseDto, ClientPlatform, ClientWsFrame, CommandEnvelope, InteractionEventKind,
+    CasUploadResponseDto, ClientWsFrame, CommandEnvelope, InteractionEventKind,
     LibraryCommand, LocalSeq, NonZeroDuration, NonZeroServerSeq, OutboxStatus, PageTurnDirection,
     ProtocolVersion, PushCommandAck, ReaderRenderMode, ServerWsFrame, SystemInfoDto,
     TelemetryPayload, TelemetryStreamKind, TimelineCursor,
@@ -221,7 +221,6 @@ async fn e2e_workflow1_inner_loop_g7_merge_g8_dissolve_and_g2_zero_network() {
         SyncEngineBootstrap {
             device_id: device_id(1),
             device_model: dev_model("Offline Local Desktop"),
-            platform: ClientPlatform::Linux,
             runtime_cfg: cfg,
             mailbox_capacity: NonZeroUsize::new(32).unwrap(),
         },
@@ -410,7 +409,7 @@ async fn e2e_workflows_2_3_4_workspace_upgrade_cas_push_and_telemetry_cycle() {
         max_concurrent_transfers: NonZeroUsize::new(2).unwrap(), request_timeout: NonZeroDuration::try_new(Duration::from_secs(3)).unwrap(),
     }).unwrap();
     let (engine, sync_h) = SyncEngineActor::new(bound_ws, cas, Some(content), sched_h.clone(), SyncEngineBootstrap {
-        device_id: device_id(1), device_model: dev_model("Linux Laptop"), platform: ClientPlatform::Linux, runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
+        device_id: device_id(1), device_model: dev_model("Linux Laptop"), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
     let engine_task = tokio::spawn(engine.run());
 

@@ -26,7 +26,7 @@ use domain::{
     BookProgression, BookType, CommandId, FileSize, NavigationLocator, PageCount, PdfDestination,
 };
 use protocol::{
-    CasUploadResponseDto, ClientPlatform, ClientWsFrame, CommandEnvelope, HEADER_SHIRO_BOOK_TYPE,
+    CasUploadResponseDto, ClientWsFrame, CommandEnvelope, HEADER_SHIRO_BOOK_TYPE,
     HEADER_SHIRO_PAYLOAD_SIZE, Hlc, InteractionEventKind, LibraryCommand, NonZeroDuration,
     NonZeroServerSeq, OutboxStatus, ProtocolVersion, PushCommandAck, ReaderRenderMode,
     ServerWsFrame, SystemInfoDto, TelemetryPayload, TimelineCursor,
@@ -280,7 +280,7 @@ async fn sync_engine_online_facade_submit_fanout_and_remote_server_delta_reading
         request_timeout: NonZeroDuration::try_new(Duration::from_secs(5)).unwrap(),
     }).unwrap();
     let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
-        device_id: device_id(1), device_model: dev_model("OnlineFacadeClient"), platform: ClientPlatform::Linux,
+        device_id: device_id(1), device_model: dev_model("OnlineFacadeClient"),
         runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
     let engine_task = tokio::spawn(engine.run());

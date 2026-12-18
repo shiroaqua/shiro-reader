@@ -8,7 +8,6 @@ use futures_util::future::join_all;
 use domain::{BookId, BookType, CommandId, ContentHash, FileSize};
 use error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{
-    config::PlatformCapabilities,
     dto::StartupPhase,
     reader_config::{ReaderProfilePatchDto, ReaderSurfacePreset, ReaderTypographyPatchDto},
     runtime::ClientRuntime,
@@ -61,7 +60,7 @@ async fn local_epub_reader_reads_entries_blocks_pdf_evicts_deleted_and_enforces_
 
     let rt = ClientRuntime::initialize(
         &config_dir,
-        PlatformCapabilities::current_host(lib_dir),
+        lib_dir,
         AppLocale::En,
         None,
         sink.clone(),
@@ -318,7 +317,7 @@ async fn reader_settings_persist_independently_before_setup_and_across_restart()
 
     let rt = ClientRuntime::initialize(
         &config_dir,
-        PlatformCapabilities::current_host(broken_lib),
+        broken_lib,
         AppLocale::En,
         None,
         sink.clone(),
@@ -356,7 +355,7 @@ async fn reader_settings_persist_independently_before_setup_and_across_restart()
     fs::remove_file(config_dir.join("settings.toml")).unwrap();
     let reloaded = ClientRuntime::initialize(
         &config_dir,
-        PlatformCapabilities::current_host(app_root.path().join("library")),
+        app_root.path().join("library"),
         AppLocale::Zh,
         None,
         sink,
@@ -392,7 +391,7 @@ async fn validate_reader_open_target_checks_readiness_uuid_and_normalizes_hash()
 
     let rt = ClientRuntime::initialize(
         &config_dir,
-        PlatformCapabilities::current_host(broken_lib),
+        broken_lib,
         AppLocale::En,
         None,
         sink,
@@ -459,7 +458,7 @@ async fn missing_local_book_file_returns_2105_not_found() {
 
     let rt = ClientRuntime::initialize(
         &config_dir,
-        PlatformCapabilities::current_host(lib_dir.clone()),
+        lib_dir.clone(),
         AppLocale::En,
         None,
         sink.clone(),
@@ -496,7 +495,7 @@ async fn missing_local_book_file_returns_2105_not_found() {
 
     let rt = ClientRuntime::initialize(
         &config_dir,
-        PlatformCapabilities::current_host(lib_dir),
+        lib_dir,
         AppLocale::En,
         None,
         sink,

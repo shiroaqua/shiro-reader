@@ -9,7 +9,7 @@ use std::{
 
 use domain::{BookId, CommandId, ContentHash, DeviceId, DeviceModel, NonEmptySet, Timestamp, UserId};
 use protocol::{
-    BookLatestPosition, ClientPlatform, ClientWsFrame, LibraryCommand, LocalTelemetryHeader,
+    BookLatestPosition, ClientWsFrame, LibraryCommand, LocalTelemetryHeader,
     QueryId, ServerWsFrame, TelemetryPayload,
 };
 use sync_kernel::CasLookup;
@@ -60,7 +60,6 @@ const RECONNECT_BACKOFF_MAX_SECS: u64 = 30;
 pub struct SyncEngineBootstrap {
     pub device_id: DeviceId,
     pub device_model: DeviceModel,
-    pub platform: ClientPlatform,
     pub runtime_cfg: ClientRuntimeConfig,
     pub mailbox_capacity: NonZeroUsize,
 }

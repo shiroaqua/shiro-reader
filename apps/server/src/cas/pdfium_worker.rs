@@ -223,26 +223,19 @@ mod pdfium_dyn {
     const PDFIUM_LIB_NAME: &str = "libpdfium.so";
 
     #[cfg(any(debug_assertions, test))]
-    fn dev_staging_subdir() -> &'static str {
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-        { "linux-x64" }
-        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-        { "linux-arm64" }
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-        { "windows-x64" }
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        { "macos-arm64" }
-        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-        { "macos-x64" }
-        #[cfg(not(any(
-            all(target_os = "linux", target_arch = "x86_64"),
-            all(target_os = "linux", target_arch = "aarch64"),
-            all(target_os = "windows", target_arch = "x86_64"),
-            all(target_os = "macos", target_arch = "aarch64"),
-            all(target_os = "macos", target_arch = "x86_64"),
-        )))]
-        { "linux-x64" }
-    }
+    const DEV_STAGING_SUBDIR: &str = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        "linux-x64"
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "linux-arm64"
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        "windows-x64"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "macos-arm64"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "macos-x64"
+    } else {
+        "linux-x64"
+    };
 
     fn candidate_library_paths() -> Vec<PathBuf> {
         let mut paths = Vec::new();
@@ -264,7 +257,7 @@ mod pdfium_dyn {
                 .join("client")
                 .join("src-tauri")
                 .join("staging")
-                .join(dev_staging_subdir())
+                .join(DEV_STAGING_SUBDIR)
                 .join("native")
                 .join(PDFIUM_LIB_NAME);
             paths.push(staging);

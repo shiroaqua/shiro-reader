@@ -55,7 +55,7 @@ use uuid::Uuid;
 use crate::{
     config::{
         AppTheme, ClientConfig, ConfigStore, HostServerProfile, PersistedWorkspaceSelection,
-        PlatformCapabilities, clamp_import_concurrency,
+        clamp_import_concurrency,
     },
     cover::{CoverAssetPayload, MAX_COVER_BYTES, detect_cover_mime, read_cover_file_bounded},
     dto::{
@@ -87,6 +87,7 @@ use crate::{
         ImportProgressCallback, ImportTarget, ImportedBookInfo, import_reader_into_target,
     },
     pdfium::{PdfContainerNavigation, PdfTocNode, PdfiumHandle},
+    platform,
     reader_config::{
         CustomFontFormat, ReaderConfigStore, ReaderProfileDto, ReaderProfilePatchDto,
         ReaderSettingsSnapshotDto,
@@ -202,7 +203,7 @@ struct RuntimeInner {
 pub struct ClientRuntime {
     config_store: ConfigStore,
     reader_config: ReaderConfigStore,
-    capabilities: PlatformCapabilities,
+    default_library_root: PathBuf,
     pdfium: Option<PdfiumHandle>,
     error_dispatcher: Arc<ErrorDispatcher>,
     lifecycle_lock: AsyncMutex<()>,
@@ -221,14 +222,14 @@ impl ClientRuntime {
     /// Initializes the client runtime from disk, returning any config loading error via `anyhow`.
     pub async fn initialize(
         config_dir: impl Into<PathBuf>,
-        capabilities: PlatformCapabilities,
+        default_library_root: impl Into<PathBuf>,
         detected_locale: AppLocale,
         pdfium: Option<PdfiumHandle>,
         error_sink: Arc<dyn ErrorSink>,
     ) -> anyhow::Result<Arc<Self>> {
         Self::initialize_with_source_opener(
             config_dir,
-            capabilities,
+            default_library_root,
             detected_locale,
             pdfium,
             error_sink,
@@ -241,7 +242,7 @@ impl ClientRuntime {
     /// file/URI opener on desktop and mobile).
     pub async fn initialize_with_source_opener(
         config_dir: impl Into<PathBuf>,
-        capabilities: PlatformCapabilities,
+        default_library_root: impl Into<PathBuf>,
         detected_locale: AppLocale,
         pdfium: Option<PdfiumHandle>,
         error_sink: Arc<dyn ErrorSink>,
@@ -252,7 +253,7 @@ impl ClientRuntime {
         Self::initialize_with_config(
             config_dir,
             config,
-            capabilities,
+            default_library_root,
             pdfium,
             error_sink,
             source_opener,
@@ -264,19 +265,20 @@ impl ClientRuntime {
     pub async fn initialize_with_config(
         config_dir: impl Into<PathBuf>,
         config: ClientConfig,
-        capabilities: PlatformCapabilities,
+        default_library_root: impl Into<PathBuf>,
         pdfium: Option<PdfiumHandle>,
         error_sink: Arc<dyn ErrorSink>,
         source_opener: Arc<dyn ImportSourceOpener>,
     ) -> anyhow::Result<Arc<Self>> {
         let config_dir = config_dir.into();
+        let default_library_root = default_library_root.into();
         let config_store = ConfigStore::new(&config_dir);
         let reader_config = ReaderConfigStore::load_or_init(&config_dir)?;
         let error_dispatcher = Arc::new(ErrorDispatcher::new(config.locale, error_sink));
         let library_scheduler = LibrarySchedulerHandle::new(None);
         let eviction_handler = library_scheduler.eviction_handler();
 
-        let effective_root = config.effective_local_root(&capabilities);
+        let effective_root = config.effective_local_root(&default_library_root);
         let (inner, initial_pool, initial_import_target, initial_bearer_token) =
             match open_engine_workspace(
                 effective_root.clone(),
@@ -352,8 +354,6 @@ impl ClientRuntime {
 
         let initial_concurrency = inner.config.import_concurrency;
         let initial_locale = error_dispatcher.locale();
-        let can_import_books = capabilities.can_import_books;
-        let retain_completed_imports = capabilities.retain_completed_imports;
         let epub_sessions = Arc::new(EpubSessionManager::new());
         let sessions_for_evict = Arc::clone(&epub_sessions);
         let mut eviction_rx = library_scheduler.subscribe_book_evictions().await;
@@ -367,8 +367,6 @@ impl ClientRuntime {
         let import_manager = ImportManager::new(
             initial_concurrency,
             initial_locale,
-            can_import_books,
-            retain_completed_imports,
             Arc::clone(&error_dispatcher),
             source_opener,
             ImportTargetHandle::new(import_target_rx),
@@ -377,7 +375,7 @@ impl ClientRuntime {
         let runtime = Arc::new(Self {
             config_store,
             reader_config,
-            capabilities,
+            default_library_root,
             pdfium,
             error_dispatcher,
             lifecycle_lock: AsyncMutex::new(()),
@@ -820,10 +818,6 @@ impl ClientRuntime {
         Ok(())
     }
 
-    pub fn capabilities(&self) -> &PlatformCapabilities {
-        &self.capabilities
-    }
-
     pub fn error_dispatcher(&self) -> &Arc<ErrorDispatcher> {
         &self.error_dispatcher
     }
@@ -834,7 +828,7 @@ impl ClientRuntime {
 
     pub fn bootstrap_state(&self) -> BootstrapStateDto {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        let configured_root = guard.config.effective_local_root(&self.capabilities);
+        let configured_root = guard.config.effective_local_root(&self.default_library_root);
         let (
             phase,
             active_library_root,
@@ -886,10 +880,10 @@ impl ClientRuntime {
             locale: guard.config.locale,
             theme: guard.config.theme,
             configured_library_root: configured_root.display().to_string(),
-            default_library_root: self.capabilities.default_library_root.display().to_string(),
-            can_pick_library_dir: self.capabilities.can_pick_library_dir,
-            can_import_books: self.capabilities.can_import_books,
-            cover_url_base: self.capabilities.cover_url_base.clone(),
+            default_library_root: self.default_library_root.display().to_string(),
+            can_pick_library_dir: platform::CAN_PICK_LIBRARY_DIR,
+            can_import_books: platform::CAN_IMPORT_BOOKS,
+            cover_url_base: platform::COVER_URL_BASE.to_owned(),
             startup_error,
             buffered_errors: self.error_dispatcher.buffered_snapshot(),
             workspace_binding,
@@ -1079,7 +1073,7 @@ impl ClientRuntime {
             password: input.password,
             device_id: next_config.device_id,
             device_model: device_model.clone(),
-            platform: current_client_platform(),
+            platform: ClientPlatform::CURRENT,
         };
         let auth = probe_client
             .login(&login_req)
@@ -1110,7 +1104,7 @@ impl ClientRuntime {
             user_id: auth.user_id,
         };
 
-        let effective_root = next_config.effective_local_root(&self.capabilities);
+        let effective_root = next_config.effective_local_root(&self.default_library_root);
         let prev_ready = self.take_ready_state();
         if let Some(old_ready) = prev_ready {
             self.drain_and_shutdown_ready_state(old_ready).await;
@@ -1216,7 +1210,7 @@ impl ClientRuntime {
         }
         next_config.active_workspace = PersistedWorkspaceSelection::UnboundLocal;
 
-        let effective_root = next_config.effective_local_root(&self.capabilities);
+        let effective_root = next_config.effective_local_root(&self.default_library_root);
         let prev_ready = self.take_ready_state();
         if let Some(old_ready) = prev_ready {
             self.drain_and_shutdown_ready_state(old_ready).await;
@@ -1260,7 +1254,7 @@ impl ClientRuntime {
             guard.config.clone()
         };
         next_config.active_workspace = target;
-        let effective_root = next_config.effective_local_root(&self.capabilities);
+        let effective_root = next_config.effective_local_root(&self.default_library_root);
 
         let prev_ready = self.take_ready_state();
         if let Some(old_ready) = prev_ready {
@@ -1355,7 +1349,7 @@ impl ClientRuntime {
         }
 
         if let Some(root_raw) = request.local_library_root {
-            if !self.capabilities.can_pick_library_dir {
+            if !platform::CAN_PICK_LIBRARY_DIR {
                 return Err(self
                     .error_dispatcher
                     .dispatch_operation(ErrorCode::FolderPickerNotImplemented));
@@ -1404,7 +1398,7 @@ impl ClientRuntime {
         let new_root = new_root.into();
         let _lifecycle = self.lifecycle_lock.lock().await;
 
-        if !self.capabilities.can_pick_library_dir {
+        if !platform::CAN_PICK_LIBRARY_DIR {
             return Err(self
                 .error_dispatcher
                 .dispatch_operation(ErrorCode::FolderPickerNotImplemented));
@@ -1474,7 +1468,7 @@ impl ClientRuntime {
             }
         };
 
-        let target_root = config_snapshot.effective_local_root(&self.capabilities);
+        let target_root = config_snapshot.effective_local_root(&self.default_library_root);
         match open_engine_workspace(
             target_root.clone(),
             config_snapshot.active_workspace,
@@ -1760,7 +1754,7 @@ impl ClientRuntime {
         }
         let root = {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-            guard.config.effective_local_root(&self.capabilities)
+            guard.config.effective_local_root(&self.default_library_root)
         };
         LocalCasStore::open_or_create(&root)
             .map(Arc::new)
@@ -2706,19 +2700,8 @@ impl ClientRuntime {
     // Reader Preferences & Fonts (Host-Local, KEEP contract)
     // -------------------------------------------------------------------------
 
-    fn reader_font_url_base(&self) -> String {
-        self.capabilities.font_url_base.clone()
-    }
-
-    fn reader_can_enumerate_system_fonts(&self) -> bool {
-        self.capabilities.can_enumerate_system_fonts
-    }
-
     pub fn get_reader_settings(&self) -> ReaderSettingsSnapshotDto {
-        self.reader_config.snapshot(
-            self.reader_font_url_base(),
-            self.reader_can_enumerate_system_fonts(),
-        )
+        self.reader_config.snapshot()
     }
 
     pub fn update_reader_global_settings(
@@ -2726,11 +2709,7 @@ impl ClientRuntime {
         settings: ReaderProfileDto,
     ) -> Result<ReaderSettingsSnapshotDto, CommandErrorPayload> {
         self.reader_config
-            .update_global(
-                settings,
-                self.reader_font_url_base(),
-                self.reader_can_enumerate_system_fonts(),
-            )
+            .update_global(settings)
             .map_err(|code| self.error_dispatcher.dispatch_operation(code))
     }
 
@@ -2740,12 +2719,7 @@ impl ClientRuntime {
         patch: ReaderProfilePatchDto,
     ) -> Result<ReaderSettingsSnapshotDto, CommandErrorPayload> {
         self.reader_config
-            .set_book_override(
-                &book_hash,
-                patch,
-                self.reader_font_url_base(),
-                self.reader_can_enumerate_system_fonts(),
-            )
+            .set_book_override(&book_hash, patch)
             .map_err(|code| self.error_dispatcher.dispatch_operation(code))
     }
 
@@ -2754,16 +2728,12 @@ impl ClientRuntime {
         book_hash: String,
     ) -> Result<ReaderSettingsSnapshotDto, CommandErrorPayload> {
         self.reader_config
-            .reset_book_override(
-                &book_hash,
-                self.reader_font_url_base(),
-                self.reader_can_enumerate_system_fonts(),
-            )
+            .reset_book_override(&book_hash)
             .map_err(|code| self.error_dispatcher.dispatch_operation(code))
     }
 
     pub async fn list_system_fonts(&self) -> Vec<SystemFontFamilyDto> {
-        list_host_system_fonts(self.reader_can_enumerate_system_fonts()).await
+        list_host_system_fonts().await
     }
 
     pub fn import_custom_font_bytes(
@@ -3454,44 +3424,6 @@ fn default_content_plane_limits() -> Result<ContentPlaneLimits, ClientEngineErro
     })
 }
 
-fn current_client_platform() -> ClientPlatform {
-    #[cfg(target_os = "windows")]
-    {
-        ClientPlatform::Windows
-    }
-    #[cfg(target_os = "macos")]
-    {
-        ClientPlatform::Macos
-    }
-    #[cfg(target_os = "android")]
-    {
-        ClientPlatform::Android
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
-    {
-        ClientPlatform::Linux
-    }
-}
-
-fn default_device_model_label() -> &'static str {
-    #[cfg(target_os = "windows")]
-    {
-        "ShiroReader Windows"
-    }
-    #[cfg(target_os = "macos")]
-    {
-        "ShiroReader macOS"
-    }
-    #[cfg(target_os = "android")]
-    {
-        "ShiroReader Android"
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
-    {
-        "ShiroReader Linux"
-    }
-}
-
 struct WorkspaceAssemblyInput<'a> {
     library_root: PathBuf,
     workspace: WorkspaceHandle,
@@ -3694,13 +3626,12 @@ async fn assemble_engine_workspace(
             .and_then(|raw| DeviceModel::parse(raw.to_owned()).ok())
         {
             Some(persisted) => persisted,
-            None => DeviceModel::parse(default_device_model_label().to_owned())?,
+            None => DeviceModel::parse(platform::DEFAULT_DEVICE_MODEL_LABEL.to_owned())?,
         },
     };
     let bootstrap = SyncEngineBootstrap {
         device_id: config.device_id,
         device_model,
-        platform: current_client_platform(),
         runtime_cfg: runtime_cfg.clone(),
         mailbox_capacity: SYNC_ENGINE_MAILBOX_CAPACITY,
     };

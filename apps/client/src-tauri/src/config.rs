@@ -106,91 +106,6 @@ impl ClientLogLevel {
     }
 }
 
-/// Platform-specific capabilities supplied by the host (Windows/Linux desktop vs Android).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlatformCapabilities {
-    pub can_pick_library_dir: bool,
-    pub can_configure_log_level: bool,
-    pub can_import_books: bool,
-    pub retain_completed_imports: bool,
-    pub default_library_root: PathBuf,
-    pub cover_url_base: String,
-    pub font_url_base: String,
-    pub can_enumerate_system_fonts: bool,
-}
-
-impl PlatformCapabilities {
-    pub fn current_host(default_library_root: PathBuf) -> Self {
-        #[cfg(target_os = "android")]
-        let (
-            can_pick_library_dir,
-            can_configure_log_level,
-            can_import_books,
-            retain_completed_imports,
-            cover_url_base,
-            font_url_base,
-            can_enumerate_system_fonts,
-        ) = (
-            false,
-            false,
-            true,
-            true,
-            "http://shiro-cover.localhost/book/".to_owned(),
-            "http://shiro-font.localhost/font/".to_owned(),
-            false,
-        );
-
-        #[cfg(target_os = "windows")]
-        let (
-            can_pick_library_dir,
-            can_configure_log_level,
-            can_import_books,
-            retain_completed_imports,
-            cover_url_base,
-            font_url_base,
-            can_enumerate_system_fonts,
-        ) = (
-            true,
-            true,
-            true,
-            false,
-            "http://shiro-cover.localhost/book/".to_owned(),
-            "http://shiro-font.localhost/font/".to_owned(),
-            true,
-        );
-
-        #[cfg(not(any(target_os = "android", target_os = "windows")))]
-        let (
-            can_pick_library_dir,
-            can_configure_log_level,
-            can_import_books,
-            retain_completed_imports,
-            cover_url_base,
-            font_url_base,
-            can_enumerate_system_fonts,
-        ) = (
-            true,
-            true,
-            true,
-            false,
-            "shiro-cover://localhost/book/".to_owned(),
-            "shiro-font://localhost/font/".to_owned(),
-            true,
-        );
-
-        Self {
-            can_pick_library_dir,
-            can_configure_log_level,
-            can_import_books,
-            retain_completed_imports,
-            default_library_root,
-            cover_url_base,
-            font_url_base,
-            can_enumerate_system_fonts,
-        }
-    }
-}
-
 /// Host-local active workspace binding anchored strictly by `(server_id, user_id)`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "mode", rename_all = "snake_case")]
@@ -278,21 +193,21 @@ impl ClientConfig {
 
     /// Resolves the effective local library root respecting platform rules:
     /// Android ALWAYS uses the fixed private app directory.
-    pub fn effective_local_root(&self, capabilities: &PlatformCapabilities) -> PathBuf {
-        if !capabilities.can_pick_library_dir {
-            return capabilities.default_library_root.clone();
+    pub fn effective_local_root(&self, default_library_root: &Path) -> PathBuf {
+        if !crate::platform::CAN_PICK_LIBRARY_DIR {
+            return default_library_root.to_path_buf();
         }
         self.local_library_root
             .as_ref()
             .filter(|path| !path.as_os_str().is_empty())
             .cloned()
-            .unwrap_or_else(|| capabilities.default_library_root.clone())
+            .unwrap_or_else(|| default_library_root.to_path_buf())
     }
 
     /// Resolves the effective log level respecting platform rules:
     /// mobile targets ALWAYS use the compile-time default log level.
-    pub fn effective_log_level(&self, capabilities: &PlatformCapabilities) -> ClientLogLevel {
-        if !capabilities.can_configure_log_level {
+    pub fn effective_log_level(&self) -> ClientLogLevel {
+        if !crate::platform::CAN_CONFIGURE_LOG_LEVEL {
             return ClientLogLevel::compile_default();
         }
         self.log_level
@@ -301,8 +216,8 @@ impl ClientConfig {
 
     /// Resolves whether daily file logging is enabled respecting platform rules:
     /// mobile targets ALWAYS disable file logging.
-    pub fn effective_log_to_file(&self, capabilities: &PlatformCapabilities) -> bool {
-        capabilities.can_configure_log_level && self.log_to_file
+    pub fn effective_log_to_file(&self) -> bool {
+        crate::platform::CAN_CONFIGURE_LOG_LEVEL && self.log_to_file
     }
 }
 

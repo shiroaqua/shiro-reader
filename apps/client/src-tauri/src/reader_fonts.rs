@@ -31,8 +31,8 @@ pub struct SystemFontFamilyDto {
 static SYSTEM_FONT_FAMILIES_CACHE: OnceCell<Vec<SystemFontFamilyDto>> = OnceCell::const_new();
 
 /// Enumerates installed system font families on desktop platforms and caches them in memory.
-pub async fn list_system_fonts(can_enumerate: bool) -> Vec<SystemFontFamilyDto> {
-    if !can_enumerate {
+pub async fn list_system_fonts() -> Vec<SystemFontFamilyDto> {
+    if !crate::platform::CAN_ENUMERATE_SYSTEM_FONTS {
         return Vec::new();
     }
 
@@ -336,13 +336,13 @@ mod tests {
         // Re-importing identical bytes is idempotent.
         let meta_dup = import_custom_font_bytes(&store, "another.ttf", &ttf_bytes).unwrap();
         assert_eq!(meta_dup.font_id, meta.font_id);
-        assert_eq!(store.snapshot("u".into(), true).custom_fonts.len(), 1);
+        assert_eq!(store.snapshot().custom_fonts.len(), 1);
 
         let otf_bytes = minimal_sfnt(OTF_MAGIC, "Shiro OTF Test");
         let otf_meta = import_custom_font_bytes(&store, "display.otf", &otf_bytes).unwrap();
         assert_eq!(otf_meta.format, CustomFontFormat::Otf);
         assert_eq!(otf_meta.family_name, "Shiro OTF Test");
-        assert_eq!(store.snapshot("u".into(), true).custom_fonts.len(), 2);
+        assert_eq!(store.snapshot().custom_fonts.len(), 2);
 
         // Reject .ttc collection, .woff2, and corrupted bytes.
         let mut ttc = b"ttcf\x00\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00\x10".to_vec();
@@ -408,11 +408,11 @@ mod tests {
         assert_eq!(read_fmt, CustomFontFormat::Ttf);
         assert_eq!(read_bytes, ttf_bytes);
 
-        let mut global = store.snapshot("u".into(), true).global;
+        let mut global = store.snapshot().global;
         global.typography.font = ReaderFontChoiceDto::Custom {
             font_id: meta.font_id.clone(),
         };
-        store.update_global(global, "u".into(), true).unwrap();
+        store.update_global(global).unwrap();
 
         let book_hash = blake3::hash(b"font-ref-book").to_hex().to_string();
         store
@@ -428,15 +428,13 @@ mod tests {
                     }),
                     ..Default::default()
                 },
-                "u".into(),
-                true,
             )
             .unwrap();
 
         delete_custom_font(&store, &meta.font_id).unwrap();
         assert!(!store.fonts_dir().join(format!("{}.ttf", meta.font_id)).exists());
 
-        let after = store.snapshot("u".into(), true);
+        let after = store.snapshot();
         assert!(after.custom_fonts.is_empty());
         assert_eq!(after.global.typography.font, ReaderFontChoiceDto::Publisher);
         assert_eq!(
@@ -476,11 +474,13 @@ mod tests {
 
     #[tokio::test]
     async fn list_system_fonts_respects_capability_flag_and_caches_results() {
-        assert!(list_system_fonts(false).await.is_empty());
-
-        let first = list_system_fonts(true).await;
+        let first = list_system_fonts().await;
+        if !crate::platform::CAN_ENUMERATE_SYSTEM_FONTS {
+            assert!(first.is_empty());
+            return;
+        }
         assert!(first.iter().all(|item| !item.family.trim().is_empty()));
-        let second = list_system_fonts(true).await;
+        let second = list_system_fonts().await;
         assert_eq!(first, second);
     }
 

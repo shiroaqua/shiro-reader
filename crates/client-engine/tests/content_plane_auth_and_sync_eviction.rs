@@ -27,7 +27,7 @@ use client_engine::{
 use domain::{BookType, CommandId, FileSize, PageCount};
 use error_catalog::ErrorCode;
 use protocol::{
-    CasUploadResponseDto, ClientPlatform, ClientWsFrame, CommandEnvelope, HEADER_SHIRO_BOOK_TYPE,
+    CasUploadResponseDto, ClientWsFrame, CommandEnvelope, HEADER_SHIRO_BOOK_TYPE,
     HEADER_SHIRO_PAYLOAD_SIZE, HttpErrorResponseDto, LibraryCommand, NonZeroDuration,
     NonZeroServerSeq, ProtocolVersion, PushCommandAck, ServerWsFrame, SystemInfoDto,
     TimelineCursor,
@@ -181,7 +181,7 @@ async fn run_sync_engine_cas_reject_closed_loop(reject_status: &'static str, exp
         request_timeout: NonZeroDuration::try_new(Duration::from_secs(5)).unwrap(),
     }).unwrap();
     let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
-        device_id: device_id(1), device_model: dev_model("Desktop"), platform: ClientPlatform::Linux, runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
+        device_id: device_id(1), device_model: dev_model("Desktop"), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
     let engine_task = tokio::spawn(engine.run());
 
@@ -343,7 +343,7 @@ async fn sync_engine_head_instant_hit_unlocks_with_zero_put_and_triple_mismatch_
             request_timeout: NonZeroDuration::try_new(Duration::from_secs(5)).unwrap(),
         }).unwrap();
         let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
-            device_id: device_id(1), device_model: dev_model("DedupClient"), platform: ClientPlatform::Linux,
+            device_id: device_id(1), device_model: dev_model("DedupClient"),
             runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
         });
         let engine_task = tokio::spawn(engine.run());
@@ -474,7 +474,7 @@ async fn sync_engine_head_instant_hit_unlocks_with_zero_put_and_triple_mismatch_
             request_timeout: NonZeroDuration::try_new(Duration::from_secs(5)).unwrap(),
         }).unwrap();
         let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
-            device_id: device_id(1), device_model: dev_model("MismatchClient"), platform: ClientPlatform::Linux,
+            device_id: device_id(1), device_model: dev_model("MismatchClient"),
             runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
         });
         let engine_task = tokio::spawn(engine.run());

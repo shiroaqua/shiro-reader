@@ -16,7 +16,6 @@ use std::{
 use flate2::{Compression, Crc, write::DeflateEncoder};
 use error_catalog::ErrorEventPayload;
 use shiro_reader_client_lib::{
-    config::PlatformCapabilities,
     dto::{
         ArchivedItemDto, BookDetailDto, BookSpanItemDto, BookSummaryDto, BookmarkItemDto,
         BootstrapStateDto, GroupTreeNodeDto, ImportPanelSnapshotDto, TagTreeNodeDto,
@@ -34,7 +33,7 @@ use tokio::{
 use uuid::Uuid;
 
 // -----------------------------------------------------------------------------
-// Paths, fixtures & platform capabilities
+// Paths & fixtures
 // -----------------------------------------------------------------------------
 
 pub fn workspace_root() -> PathBuf {
@@ -61,32 +60,6 @@ pub fn smoke_pattern_pdf() -> Vec<u8> {
 
 pub fn sample_document_epub() -> Vec<u8> {
     fixture_bytes("apps/client/src-tauri/tests/samples/sample_document.epub")
-}
-
-pub fn desktop_caps(default_root: PathBuf) -> PlatformCapabilities {
-    PlatformCapabilities {
-        can_pick_library_dir: true,
-        can_configure_log_level: true,
-        can_import_books: true,
-        retain_completed_imports: false,
-        default_library_root: default_root,
-        cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
-        font_url_base: "shiro-font://localhost/font/".to_owned(),
-        can_enumerate_system_fonts: true,
-    }
-}
-
-pub fn android_caps(private_root: PathBuf) -> PlatformCapabilities {
-    PlatformCapabilities {
-        can_pick_library_dir: false,
-        can_configure_log_level: false,
-        can_import_books: true,
-        retain_completed_imports: true,
-        default_library_root: private_root,
-        cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
-        font_url_base: "http://shiro-font.localhost/font/".to_owned(),
-        can_enumerate_system_fonts: false,
-    }
 }
 
 // -----------------------------------------------------------------------------

@@ -436,15 +436,17 @@ fn write_png_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], data: &[u8]) -> Resul
 }
 
 #[cfg(target_os = "android")]
+const ANDROID_PDFIUM_LIB_NAME: &str = "libpdfium.so";
+
+#[cfg(target_os = "android")]
 fn init_bundled_with<T, E: Display>(
     _resource_dir: Option<&Path>,
     loader: impl FnOnce(&Path) -> Result<T, E>,
 ) -> Option<T> {
-    let library_name = "libpdfium.so";
-    match loader(Path::new(library_name)) {
+    match loader(Path::new(ANDROID_PDFIUM_LIB_NAME)) {
         Ok(loaded) => Some(loaded),
         Err(err) => {
-            warn!(path = library_name, error = %err, "failed to load bundled Android Pdfium library");
+            warn!(path = ANDROID_PDFIUM_LIB_NAME, error = %err, "failed to load bundled Android Pdfium library");
             None
         }
     }
@@ -488,6 +490,15 @@ fn init_bundled_with<T, E: Display>(
     None
 }
 
+#[cfg(all(not(target_os = "android"), any(debug_assertions, test)))]
+const DEV_STAGING_RELATIVE_PATH: Option<&str> = if cfg!(target_os = "windows") {
+    Some("staging/windows-x64/native/pdfium.dll")
+} else if cfg!(target_os = "linux") {
+    Some("staging/linux-x64/native/libpdfium.so")
+} else {
+    None
+};
+
 /// Computes ordered candidate paths for the bundled desktop PDFium library.
 ///
 /// In debug/test builds, an explicit `SHIRO_PDFIUM_PATH` override takes precedence so
@@ -520,17 +531,9 @@ pub fn resolve_desktop_candidates(
         ));
     }
 
-    #[cfg(all(target_os = "windows", any(debug_assertions, test)))]
-    {
-        let staging = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("staging/windows-x64/native/pdfium.dll");
-        candidates.push(("dev_staging", staging));
-    }
-
-    #[cfg(all(target_os = "linux", any(debug_assertions, test)))]
-    {
-        let staging = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("staging/linux-x64/native/libpdfium.so");
+    #[cfg(any(debug_assertions, test))]
+    if let Some(rel) = DEV_STAGING_RELATIVE_PATH {
+        let staging = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
         candidates.push(("dev_staging", staging));
     }
 

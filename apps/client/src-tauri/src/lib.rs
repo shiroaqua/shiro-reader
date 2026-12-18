@@ -10,6 +10,7 @@ pub mod import_manager;
 pub mod library_scheduler;
 pub mod local_import;
 pub mod pdfium;
+pub mod platform;
 pub mod reader_config;
 pub mod reader_fonts;
 pub mod reader_windows;
@@ -40,7 +41,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::{
     bindings::ShiroErrorEvent,
-    config::{ClientConfig, ClientLogLevel, ConfigStore, PlatformCapabilities},
+    config::{ClientConfig, ClientLogLevel, ConfigStore},
     dto::{BootstrapStateDto, ImportPanelSnapshotDto, StartupPhase},
     error_sink::ErrorSink,
     import_manager::{ImportSourceLocator, ImportSourceOpener, OpenImportSourceFuture},
@@ -141,18 +142,14 @@ pub(crate) fn sync_window_title(app: &AppHandle, locale: AppLocale) {
     let _ = (app, locale);
 }
 
-fn resolve_client_log_to_file(
-    capabilities: &PlatformCapabilities,
-    configured_log_to_file: bool,
-) -> bool {
-    capabilities.can_configure_log_level && configured_log_to_file
+fn resolve_client_log_to_file(configured_log_to_file: bool) -> bool {
+    platform::CAN_CONFIGURE_LOG_LEVEL && configured_log_to_file
 }
 
 fn build_client_env_filter(
-    capabilities: &PlatformCapabilities,
     configured_level: Option<ClientLogLevel>,
 ) -> tracing_subscriber::EnvFilter {
-    if !capabilities.can_configure_log_level {
+    if !platform::CAN_CONFIGURE_LOG_LEVEL {
         return tracing_subscriber::EnvFilter::new(ClientLogLevel::compile_default().as_str());
     }
 
@@ -216,13 +213,9 @@ impl Drop for ClientLogGuard {
     }
 }
 
-fn init_client_logging(
-    config: &ClientConfig,
-    logs_dir: &Path,
-    capabilities: &PlatformCapabilities,
-) -> Option<WorkerGuard> {
-    let filter = build_client_env_filter(capabilities, config.log_level);
-    let log_to_file = resolve_client_log_to_file(capabilities, config.log_to_file);
+fn init_client_logging(config: &ClientConfig, logs_dir: &Path) -> Option<WorkerGuard> {
+    let filter = build_client_env_filter(config.log_level);
+    let log_to_file = resolve_client_log_to_file(config.log_to_file);
     let (subscriber, guard, warning) =
         build_client_subscriber(filter, log_to_file.then_some(logs_dir));
     let _ = subscriber.try_init();
@@ -295,12 +288,11 @@ pub fn run() {
                 .or_else(|_| handle.path().app_data_dir().map(|dir| dir.join("logs")))
                 .unwrap_or_else(|_| PathBuf::from("logs"));
 
-            let capabilities = PlatformCapabilities::current_host(default_library_root);
             let detected_locale = detect_system_locale();
             let config = ConfigStore::new(&config_dir)
                 .load_or_create(detected_locale)
                 .map_err(|err| format!("{err:#}"))?;
-            let log_guard = init_client_logging(&config, &log_dir, &capabilities);
+            let log_guard = init_client_logging(&config, &log_dir);
             app.manage(ClientLogGuard::new(log_guard));
 
             let resource_dir = handle.path().resource_dir().ok();
@@ -316,7 +308,7 @@ pub fn run() {
                 ClientRuntime::initialize_with_config(
                     config_dir,
                     config,
-                    capabilities,
+                    default_library_root,
                     pdfium,
                     sink,
                     source_opener,
@@ -449,7 +441,6 @@ mod tests {
     use std::{
         fs,
         io::Cursor,
-        path::PathBuf,
         sync::Arc,
     };
 
@@ -459,11 +450,12 @@ mod tests {
 
     use crate::{
         build_client_env_filter, build_client_subscriber,
-        config::{ClientLogLevel, PlatformCapabilities},
+        config::ClientLogLevel,
         cover::handle_cover_request,
         dto::StartupPhase,
         error_sink::NoopErrorSink,
         font_protocol::handle_font_request,
+        platform,
         resolve_client_log_to_file,
         runtime::ClientRuntime,
         test_support::{OTF_MAGIC, TTF_MAGIC, minimal_sfnt, smoke_cover_epub},
@@ -478,7 +470,7 @@ mod tests {
 
         let runtime = ClientRuntime::initialize(
             &config_dir,
-            PlatformCapabilities::current_host(lib_dir),
+            lib_dir,
             AppLocale::En,
             None,
             Arc::new(NoopErrorSink),
@@ -504,7 +496,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let runtime = ClientRuntime::initialize(
             tmp.path().join("config"),
-            PlatformCapabilities::current_host(tmp.path().join("library")),
+            tmp.path().join("library"),
             AppLocale::En,
             None,
             Arc::new(NoopErrorSink),
@@ -538,71 +530,46 @@ mod tests {
 
     #[test]
     fn client_env_filter_respects_platform_capabilities_and_precedence() {
-        let desktop_caps = PlatformCapabilities {
-            can_pick_library_dir: true,
-            can_configure_log_level: true,
-            can_import_books: true,
-            retain_completed_imports: false,
-            default_library_root: PathBuf::from("library"),
-            cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
-            font_url_base: "shiro-font://localhost/font/".to_owned(),
-            can_enumerate_system_fonts: true,
-        };
-        let mobile_caps = PlatformCapabilities {
-            can_pick_library_dir: false,
-            can_configure_log_level: false,
-            can_import_books: true,
-            retain_completed_imports: true,
-            default_library_root: PathBuf::from("library"),
-            cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
-            font_url_base: "http://shiro-font.localhost/font/".to_owned(),
-            can_enumerate_system_fonts: false,
-        };
-
         assert_eq!(
-            build_client_env_filter(&desktop_caps, None).to_string(),
+            build_client_env_filter(None).to_string(),
             ClientLogLevel::compile_default().as_str()
         );
-        assert_eq!(
-            build_client_env_filter(&desktop_caps, Some(ClientLogLevel::Warn)).to_string(),
+        let expected_warn = if platform::CAN_CONFIGURE_LOG_LEVEL {
             "warn"
-        );
-        assert_eq!(
-            build_client_env_filter(&desktop_caps, Some(ClientLogLevel::Error)).to_string(),
-            "error"
-        );
-        assert_eq!(
-            build_client_env_filter(&mobile_caps, Some(ClientLogLevel::Trace)).to_string(),
+        } else {
             ClientLogLevel::compile_default().as_str()
+        };
+        assert_eq!(
+            build_client_env_filter(Some(ClientLogLevel::Warn)).to_string(),
+            expected_warn
+        );
+        let expected_error = if platform::CAN_CONFIGURE_LOG_LEVEL {
+            "error"
+        } else {
+            ClientLogLevel::compile_default().as_str()
+        };
+        assert_eq!(
+            build_client_env_filter(Some(ClientLogLevel::Error)).to_string(),
+            expected_error
+        );
+        let expected_trace = if platform::CAN_CONFIGURE_LOG_LEVEL {
+            "trace"
+        } else {
+            ClientLogLevel::compile_default().as_str()
+        };
+        assert_eq!(
+            build_client_env_filter(Some(ClientLogLevel::Trace)).to_string(),
+            expected_trace
         );
     }
 
     #[test]
     fn client_log_to_file_respects_platform_capabilities_and_precedence() {
-        let desktop_caps = PlatformCapabilities {
-            can_pick_library_dir: true,
-            can_configure_log_level: true,
-            can_import_books: true,
-            retain_completed_imports: false,
-            default_library_root: PathBuf::from("library"),
-            cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
-            font_url_base: "shiro-font://localhost/font/".to_owned(),
-            can_enumerate_system_fonts: true,
-        };
-        let mobile_caps = PlatformCapabilities {
-            can_pick_library_dir: false,
-            can_configure_log_level: false,
-            can_import_books: true,
-            retain_completed_imports: true,
-            default_library_root: PathBuf::from("library"),
-            cover_url_base: "http://shiro-cover.localhost/book/".to_owned(),
-            font_url_base: "http://shiro-font.localhost/font/".to_owned(),
-            can_enumerate_system_fonts: false,
-        };
-
-        assert!(!resolve_client_log_to_file(&desktop_caps, false));
-        assert!(resolve_client_log_to_file(&desktop_caps, true));
-        assert!(!resolve_client_log_to_file(&mobile_caps, true));
+        assert!(!resolve_client_log_to_file(false));
+        assert_eq!(
+            resolve_client_log_to_file(true),
+            platform::CAN_CONFIGURE_LOG_LEVEL
+        );
     }
 
     #[test]
@@ -640,7 +607,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let runtime = ClientRuntime::initialize(
             tmp.path().join("config"),
-            PlatformCapabilities::current_host(tmp.path().join("library")),
+            tmp.path().join("library"),
             AppLocale::En,
             None,
             Arc::new(NoopErrorSink),

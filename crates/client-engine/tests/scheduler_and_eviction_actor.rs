@@ -264,7 +264,7 @@ async fn book_eviction_flushes_tail_progress_bypassing_debounce_before_emitting_
         ws, cas_store, None, sched_handle.clone(),
         SyncEngineBootstrap {
             device_id: device_id(1), device_model: dev_model("DesktopTest"),
-            platform: ClientPlatform::Linux, runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
+            runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
         },
     );
     assert_eq!(*sync_handle.status_receiver().borrow(), SyncConnectionSnapshot::OfflineLocalOnly);

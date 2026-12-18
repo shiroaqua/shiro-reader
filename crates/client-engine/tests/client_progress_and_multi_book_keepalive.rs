@@ -74,7 +74,7 @@ async fn rule_d9_cross_device_progress_offline_and_triple_filter_negative_cases(
         let (sched, sched_h, _nrx) = LibrarySchedulerActor::spawn_channel(offline_ws.read_pool().clone(), cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
         let sched_task = tokio::spawn(sched.run());
         let (engine, handle) = SyncEngineActor::new(offline_ws, Arc::clone(&cas), None, sched_h.clone(), SyncEngineBootstrap {
-            device_id: device_id(1), device_model: dev_model("Offline"), platform: ClientPlatform::Linux, runtime_cfg: cfg.clone(), mailbox_capacity: NonZeroUsize::new(32).unwrap(),
+            device_id: device_id(1), device_model: dev_model("Offline"), runtime_cfg: cfg.clone(), mailbox_capacity: NonZeroUsize::new(32).unwrap(),
         });
         let engine_task = tokio::spawn(engine.run());
         assert_eq!(*handle.status_receiver().borrow(), SyncConnectionSnapshot::OfflineLocalOnly);
@@ -138,7 +138,7 @@ async fn rule_d9_cross_device_progress_offline_and_triple_filter_negative_cases(
         request_timeout: NonZeroDuration::try_new(Duration::from_secs(2)).unwrap(),
     }).unwrap();
     let (engine, handle) = SyncEngineActor::new(ws, cas, Some(content), sched_h.clone(), SyncEngineBootstrap {
-        device_id: device_id(1), device_model: dev_model("Desktop"), platform: ClientPlatform::Linux, runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
+        device_id: device_id(1), device_model: dev_model("Desktop"), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
     let engine_task = tokio::spawn(engine.run());
 
@@ -247,7 +247,7 @@ async fn rule_d9_multi_book_keepalive_switch_and_reading_pulse_ack_cursor_advanc
         request_timeout: NonZeroDuration::try_new(Duration::from_secs(2)).unwrap(),
     }).unwrap();
     let (engine, handle) = SyncEngineActor::new(ws, cas, Some(content), sched_h.clone(), SyncEngineBootstrap {
-        device_id: device_id(1), device_model: dev_model("Desktop"), platform: ClientPlatform::Linux, runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
+        device_id: device_id(1), device_model: dev_model("Desktop"), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
     let engine_task = tokio::spawn(engine.run());
 

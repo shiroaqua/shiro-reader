@@ -29,7 +29,7 @@ use domain::{
     ArchiveState, BookSnapshot, BookType, ChainHash, ContentHash, FileSize, PageCount,
 };
 use protocol::{
-    AttrKey, ChunkIndex, ClientPlatform, ClientWsFrame, HEADER_SHIRO_BOOK_TYPE,
+    AttrKey, ChunkIndex, ClientWsFrame, HEADER_SHIRO_BOOK_TYPE,
     HEADER_SHIRO_PAYLOAD_SIZE, HistoricalCasManifestEntry, NonZeroDuration, NonZeroServerSeq,
     ProtocolVersion, ServerWsFrame, SnapshotChunkPayload, SystemInfoDto, TimelineCursor, Tombstone,
 };
@@ -262,7 +262,6 @@ async fn e2e_path_b_snapshot_strong_gates_live_book_and_nonblocking_backfills_hi
     let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
         device_id: device_id(1),
         device_model: dev_model("PathBClient"),
-        platform: ClientPlatform::Linux,
         runtime_cfg: cfg,
         mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
