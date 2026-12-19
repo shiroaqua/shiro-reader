@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
-use domain::{BookId, BookTitle, CanonicalStem, GroupId};
+use domain::{BookId, BookTitle, GroupId};
 use protocol::LibraryCommand;
 
-use crate::FootprintTopologyLookup;
+use crate::{CanonicalStem, FootprintTopologyLookup};
 
 /// Rule D-4(1): Pairwise-orthogonal atomic state slice identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -168,7 +168,7 @@ macro_rules! define_layer_slice_loaders {
             }
 
             let db_book_ids: Vec<DbBookId> = book_ids.iter().copied().map(DbBookId::from).collect();
-            for &bid in &book_ids { slice_scopes.push(format!("book:{}", bid.as_uuid())); }
+            for &bid in &book_ids { slice_scopes.push(format!("book:{}", bid.into_inner())); }
             for chunk in db_book_ids.chunks(chunk_size) {
                 for r in BookRecord::all().filter(Expr::in_list(BookRecord::fields().id(), chunk)).exec(tx).await? {
                     let book = BookSnapshot {

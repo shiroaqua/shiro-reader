@@ -5,15 +5,15 @@
 use serde::{Deserialize, Serialize};
 use domain::{
     BookId, BookMetadataSnapshot, BookSnapshot, BookSpanSnapshot, BookTagSnapshot, BookType,
-    BookmarkSnapshot, ChainHash, CommandId, ContentHash, DeviceId, DeviceModel, FileSize,
-    GroupSnapshot, ServerId, TagSnapshot, Timestamp, UserId,
+    BookmarkSnapshot, ContentHash, FileSize, GroupSnapshot, TagSnapshot, Timestamp,
 };
 use error_catalog::ErrorCode;
 
 use crate::{
-    AttrKey, BookLatestPosition, ChunkIndex, ClientPlatform, CommandEnvelope,
-    DeviceBookProgressDto, Hlc, LocalSeq, NonZeroServerSeq, PauseEpoch, PushBatchId, QueryId,
-    ServerSeq, TelemetryRecord, TelemetryStreamKind, TimelineCursor, Tombstone,
+    AttrKey, BookLatestPosition, ChainHash, ChunkIndex, ClientPlatform, CommandEnvelope, CommandId,
+    DeviceBookProgressDto, DeviceId, DeviceModel, Hlc, LocalSeq, NonZeroServerSeq, PauseEpoch,
+    PushBatchId, QueryId, ServerId, ServerSeq, TelemetryRecord, TelemetryStreamKind,
+    TimelineCursor, Tombstone, UserId,
 };
 
 /// Rule G-6(1) + Rule D-5(1): deterministic per-command receipt for a `Push` batch.

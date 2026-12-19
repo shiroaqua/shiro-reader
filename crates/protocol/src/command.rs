@@ -7,12 +7,15 @@ use serde::{Deserialize, Serialize};
 use domain::{
     BookAuthor, BookDescription, BookId, BookIdentifier, BookLanguage, BookProgression,
     BookPublishedDate, BookPublisher, BookSubtitle, BookTitle, BookType, BookmarkId,
-    BookmarkLabel, BookmarkLocator, CommandId, ContentHash, FileSize, GroupId, GroupName,
+    BookmarkLabel, BookmarkLocator, ContentHash, FileSize, GroupId, GroupName,
     HighlightAppearance, HighlightLocator, PageCount, SpanId, SpanQuote, TagColor, TagId,
     TagName, TagValue, TagValueRule, Timestamp,
 };
 
+use crate::macros::define_uuid_id;
 use crate::{Hlc, ProtocolError};
+
+define_uuid_id!(CommandId);
 
 /// `Rule D-1(1)`: 7 orthogonal single-field metadata patches for a book.
 ///

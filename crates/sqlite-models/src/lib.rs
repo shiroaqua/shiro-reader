@@ -20,8 +20,10 @@ pub mod families;
 pub mod family_macro;
 pub mod migrations;
 pub mod scalars;
+pub mod sentinel;
 pub mod server_identity_models;
 pub mod server_proj_meta_models;
+pub mod views;
 
 pub use drain::{
     ConnectionDrainBarrier, DrainedSqlitePath, SqliteDriverConfig, WalCheckpointReport,
@@ -38,3 +40,5 @@ pub use scalars::{
     DbBookId, DbBookmarkId, DbCommandId, DbDeviceId, DbGroupId, DbServerId, DbSessionId, DbSpanId,
     DbTagId, DbUserId,
 };
+pub use sentinel::temp_sentinel_name;
+pub use views::BookAuthorsView;

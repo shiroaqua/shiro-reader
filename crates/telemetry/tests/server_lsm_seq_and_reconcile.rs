@@ -2,7 +2,8 @@
 
 use std::num::NonZeroUsize;
 use crypto::{compute_chain_step_bytes, compute_genesis_chain_hash};
-use domain::{BookId, BookTitle, ChainHash, CommandId, DeviceId, ServerId, Timestamp, UserId};
+use domain::{BookId, BookTitle, Timestamp};
+use protocol::{ChainHash, CommandId, DeviceId, ServerId, UserId};
 use error_catalog::ErrorCode;
 use protocol::{
     AppliedCommandReceipt, CommandEnvelope, Hlc, LibraryCommand, NonZeroServerSeq, ServerSeq,
@@ -25,7 +26,7 @@ fn receipt_cmd_id(receipt: &AppliedCommandReceipt) -> CommandId {
 }
 
 fn make_title_event(seq: u64, prev_hash: ChainHash, dev: DeviceId, book_id: BookId) -> ServerEventRecord {
-    let cid = CommandId::from_uuid(u(0x10_000 + u128::from(seq)));
+    let cid = CommandId::from(u(0x10_000 + u128::from(seq)));
     let nz = NonZeroServerSeq::try_new(seq).unwrap();
     let occ_ms = 10_000 + (seq as i64) * 10;
     let env = CommandEnvelope {
@@ -63,10 +64,10 @@ fn projected_watermark_try_from_meta_validates_all_four_combinations() {
 #[test]
 fn server_lsm_genesis_big_endian_260_seq_monotonic_clock_and_applied_command_scans() {
     let tmp = TempDir::new().unwrap();
-    let sid = ServerId::from_uuid(u(1));
-    let uid = UserId::from_uuid(u(2));
-    let dev = DeviceId::from_uuid(u(3));
-    let book = BookId::from_uuid(u(10));
+    let sid = ServerId::from(u(1));
+    let uid = UserId::from(u(2));
+    let dev = DeviceId::from(u(3));
+    let book = BookId::from(u(10));
     let g_hash = compute_genesis_chain_hash(sid, uid);
 
     let mut store = ServerLsmStore::open(tmp.path(), uid).unwrap();
@@ -111,7 +112,7 @@ fn server_lsm_genesis_big_endian_260_seq_monotonic_clock_and_applied_command_sca
         server_clock_floor_ms: Timestamp::from_millis(500_000),
     }).unwrap();
 
-    let cmd_rej = CommandId::from_uuid(u(0x99_999));
+    let cmd_rej = CommandId::from(u(0x99_999));
     let batch2_events = events_all[255..].to_vec();
     let mut batch2_receipts: Vec<AppliedCommandReceipt> = batch2_events
         .iter()
@@ -156,7 +157,7 @@ fn server_lsm_genesis_big_endian_260_seq_monotonic_clock_and_applied_command_sca
         snap.get_applied_command(cmd_rej).unwrap(),
         Some(AppliedCommandReceipt::Rejected { command_id: cmd_rej, code: ErrorCode::EntityNotFound })
     );
-    assert_eq!(snap.get_applied_command(CommandId::from_uuid(u(0xEE_EEE))).unwrap(), None);
+    assert_eq!(snap.get_applied_command(CommandId::from(u(0xEE_EEE))).unwrap(), None);
     let page1 = snap.scan_applied_commands(None, NonZeroUsize::new(10).unwrap()).unwrap();
     assert_eq!(page1.len(), 10);
     let last_p1 = receipt_cmd_id(page1.last().unwrap());

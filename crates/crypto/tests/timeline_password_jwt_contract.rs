@@ -5,19 +5,20 @@ use std::num::NonZeroU32;
 
 use crypto::{
     AccessTokenClaims, Argon2Params, CryptoError, JwtSigningKey, JwtVerifyingKey, PasswordHash,
-    TIMELINE_CHAIN_DOMAIN_TAG, compute_chain_step_bytes, compute_genesis_chain_hash, hash_password,
-    sign_access_jwt, verify_access_jwt, verify_password,
+    TIMELINE_CHAIN_DOMAIN_TAG, compute_chain_step_bytes, compute_genesis_chain_hash,
+    compute_next_chain_hash, hash_password, sign_access_jwt, verify_access_jwt, verify_password,
 };
-use domain::{CommandId, DeviceId, ServerId, SessionId, Timestamp, UserId};
+use domain::Timestamp;
 use error_catalog::{CatalogMappedError, ErrorCode};
+use protocol::{CommandId, DeviceId, NonZeroServerSeq, ServerId, SessionId, UserId};
 use uuid::Uuid;
 
 fn sample_claims() -> AccessTokenClaims {
     AccessTokenClaims {
-        server_id: ServerId::from_uuid(Uuid::from_u128(0x0001)),
-        user_id: UserId::from_uuid(Uuid::from_u128(0x0002)),
-        device_id: DeviceId::from_uuid(Uuid::from_u128(0x0003)),
-        session_id: SessionId::from_uuid(Uuid::from_u128(0x0004)),
+        server_id: ServerId::from(Uuid::from_u128(0x0001)),
+        user_id: UserId::from(Uuid::from_u128(0x0002)),
+        device_id: DeviceId::from(Uuid::from_u128(0x0003)),
+        session_id: SessionId::from(Uuid::from_u128(0x0004)),
         issued_at: Timestamp::from_millis(1_700_000_000_000),
         expires_at: Timestamp::from_millis(1_700_000_900_000),
     }
@@ -30,10 +31,10 @@ fn timeline_domain_tag_and_genesis_chain_hash_domain_separation() {
     assert_eq!(TIMELINE_CHAIN_DOMAIN_TAG, b"shiro-timeline-chain");
     assert_ne!(TIMELINE_CHAIN_DOMAIN_TAG, b"shiro-book-v1");
 
-    let s1 = ServerId::from_uuid(Uuid::from_u128(0x1001));
-    let s2 = ServerId::from_uuid(Uuid::from_u128(0x1002));
-    let u1 = UserId::from_uuid(Uuid::from_u128(0x2001));
-    let u2 = UserId::from_uuid(Uuid::from_u128(0x2002));
+    let s1 = ServerId::from(Uuid::from_u128(0x1001));
+    let s2 = ServerId::from(Uuid::from_u128(0x1002));
+    let u1 = UserId::from(Uuid::from_u128(0x2001));
+    let u2 = UserId::from(Uuid::from_u128(0x2002));
 
     let g_s1_u1 = compute_genesis_chain_hash(s1, u1);
     assert_eq!(g_s1_u1, compute_genesis_chain_hash(s1, u1));
@@ -41,42 +42,42 @@ fn timeline_domain_tag_and_genesis_chain_hash_domain_separation() {
     assert_ne!(g_s1_u1, compute_genesis_chain_hash(s1, u2));
 
     // Swapping UUID values between server_id and user_id MUST NOT collide.
-    let swapped_s = ServerId::from_uuid(u1.as_uuid());
-    let swapped_u = UserId::from_uuid(s1.as_uuid());
+    let swapped_s = ServerId::from(u1.into_inner());
+    let swapped_u = UserId::from(s1.into_inner());
     assert_ne!(g_s1_u1, compute_genesis_chain_hash(swapped_s, swapped_u));
 
     // Exact Rule G-5(1): BLAKE3(TIMELINE_CHAIN_DOMAIN_TAG || server_id || user_id).
     let mut expected = blake3::Hasher::new();
     expected.update(TIMELINE_CHAIN_DOMAIN_TAG);
-    expected.update(s1.as_uuid().as_bytes());
-    expected.update(u1.as_uuid().as_bytes());
+    expected.update(s1.into_inner().as_bytes());
+    expected.update(u1.into_inner().as_bytes());
     assert_eq!(g_s1_u1.as_bytes(), expected.finalize().as_bytes());
 
     // Strict domain separation vs untagged BLAKE3 and `.book` container domain tag.
     let mut untagged = blake3::Hasher::new();
-    untagged.update(s1.as_uuid().as_bytes());
-    untagged.update(u1.as_uuid().as_bytes());
+    untagged.update(s1.into_inner().as_bytes());
+    untagged.update(u1.into_inner().as_bytes());
     assert_ne!(g_s1_u1.as_bytes(), untagged.finalize().as_bytes());
 
     let mut book_domain = blake3::Hasher::new();
     book_domain.update(b"shiro-book-v1");
-    book_domain.update(s1.as_uuid().as_bytes());
-    book_domain.update(u1.as_uuid().as_bytes());
+    book_domain.update(s1.into_inner().as_bytes());
+    book_domain.update(u1.into_inner().as_bytes());
     assert_ne!(g_s1_u1.as_bytes(), book_domain.finalize().as_bytes());
 }
 
 #[test]
 fn timeline_chain_step_bytes_sensitivity_and_single_bit_flips() {
-    let s1 = ServerId::from_uuid(Uuid::from_u128(0x1001));
-    let s2 = ServerId::from_uuid(Uuid::from_u128(0x1002));
-    let u1 = UserId::from_uuid(Uuid::from_u128(0x2001));
+    let s1 = ServerId::from(Uuid::from_u128(0x1001));
+    let s2 = ServerId::from(Uuid::from_u128(0x1002));
+    let u1 = UserId::from(Uuid::from_u128(0x2001));
     let g0 = compute_genesis_chain_hash(s1, u1);
     let g_alt = compute_genesis_chain_hash(s2, u1);
 
     let seq1 = 1u64.to_be_bytes();
-    let ev1 = CommandId::from_uuid(Uuid::from_u128(0x3001));
-    let ev2 = CommandId::from_uuid(Uuid::from_u128(0x3002));
-    let ev1_bit_flip = CommandId::from_uuid(Uuid::from_u128(0x3001 ^ 1));
+    let ev1 = CommandId::from(Uuid::from_u128(0x3001));
+    let ev2 = CommandId::from(Uuid::from_u128(0x3002));
+    let ev1_bit_flip = CommandId::from(Uuid::from_u128(0x3001 ^ 1));
     let payload = b"{\"cmd\":1}";
 
     let h1 = compute_chain_step_bytes(g0, seq1, ev1, payload);
@@ -86,7 +87,7 @@ fn timeline_chain_step_bytes_sensitivity_and_single_bit_flips() {
     let mut expected_step = blake3::Hasher::new();
     expected_step.update(g0.as_bytes());
     expected_step.update(&seq1);
-    expected_step.update(ev1.as_uuid().as_bytes());
+    expected_step.update(ev1.into_inner().as_bytes());
     expected_step.update(payload);
     assert_eq!(h1.as_bytes(), expected_step.finalize().as_bytes());
 
@@ -113,6 +114,38 @@ fn timeline_chain_step_bytes_sensitivity_and_single_bit_flips() {
     let h2 = compute_chain_step_bytes(h1, 2u64.to_be_bytes(), ev2, payload);
     assert_ne!(h2, h1);
     assert_ne!(h2, compute_chain_step_bytes(g0, 2u64.to_be_bytes(), ev2, payload));
+}
+
+#[test]
+fn compute_next_chain_hash_matches_step_bytes_across_seq_boundaries() {
+    let sid = ServerId::from(Uuid::from_u128(10));
+    let uid = UserId::from(Uuid::from_u128(20));
+    let ev1 = CommandId::from(Uuid::from_u128(30));
+    let ev2 = CommandId::from(Uuid::from_u128(31));
+    let g0 = compute_genesis_chain_hash(sid, uid);
+    let s1 = NonZeroServerSeq::try_new(1).unwrap();
+    let s2 = NonZeroServerSeq::try_new(2).unwrap();
+    let h1 = compute_next_chain_hash(g0, s1, ev1, b"canonical-bytes");
+    let h2 = compute_next_chain_hash(h1, s2, ev2, b"canonical-bytes-2");
+
+    assert_eq!(
+        h1,
+        crypto::timeline::compute_chain_step_bytes(g0, 1u64.to_be_bytes(), ev1, b"canonical-bytes")
+    );
+    assert_eq!(
+        h2,
+        crypto::timeline::compute_chain_step_bytes(h1, 2u64.to_be_bytes(), ev2, b"canonical-bytes-2")
+    );
+    assert_ne!(h1, g0);
+    assert_ne!(h2, h1);
+
+    let s_max = NonZeroServerSeq::try_new(u64::MAX).unwrap();
+    let h_max = compute_next_chain_hash(h2, s_max, ev2, b"canonical-max");
+    assert_eq!(
+        h_max,
+        crypto::timeline::compute_chain_step_bytes(h2, u64::MAX.to_be_bytes(), ev2, b"canonical-max")
+    );
+    assert_ne!(h_max, h2);
 }
 
 #[test]

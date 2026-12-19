@@ -2,14 +2,14 @@ use std::collections::BTreeSet;
 
 use domain::{
     AnnotationId, BookId, BookProgression, BookSpanSnapshot, BookmarkId, BookmarkLabel,
-    BookmarkLocator, BookmarkSnapshot, EntityRef, HighlightAppearance, HighlightLocator,
-    SectionKey, SpanId, SpanQuote,
+    BookmarkLocator, BookmarkSnapshot, HighlightAppearance, HighlightLocator, SectionKey, SpanId,
+    SpanQuote,
 };
 use protocol::{AttrKey, CommandEnvelope, Hlc, Tombstone};
 
 use super::name_split::bump_updated_at;
 use crate::{
-    AdjudicationOutcome, AttrClearScope, AttrHlcMap, DomainSliceSnapshot, HlcDelta,
+    AdjudicationOutcome, AttrClearScope, AttrHlcMap, DomainSliceSnapshot, EntityRef, HlcDelta,
     ReconciliationKind, RejectionReason, SliceMutation, StateTransitionEffect, TombstoneDelta,
     TombstoneSet,
 };

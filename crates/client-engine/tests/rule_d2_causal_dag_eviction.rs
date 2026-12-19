@@ -7,7 +7,8 @@ use common::{
     make_outbox_meta, pdf_bm_loc, subtitle, tag_id, tcolor, title, tname, ts,
 };
 use client_engine::{DepExtractionContext, FlatCausalDag, OutboxEdge};
-use domain::{NonEmptyVec, TagValueRule};
+use domain::TagValueRule;
+use protocol::NonEmptyVec;
 use protocol::{BookMetadataFieldPatch, DepKind, LibraryCommand, OutboxStatus};
 
 #[test]

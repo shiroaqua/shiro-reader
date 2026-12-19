@@ -1,10 +1,8 @@
 //! Server-side LSM payload records and wake reconciliation ADTs (`L4 -> L6`).
 
 use serde::{Deserialize, Serialize};
-use domain::{
-    BookAuthor, BookId, BookLanguage, BookTitle, BookType, ChainHash, CommandId, ContentHash,
-    DeviceAlias, DeviceId, DeviceModel, Timestamp,
-};
+use domain::{BookAuthor, BookId, BookLanguage, BookTitle, BookType, ContentHash, Timestamp};
+use protocol::{ChainHash, CommandId, DeviceAlias, DeviceId, DeviceModel};
 use protocol::{
     AppliedCommandReceipt, BookLatestPosition, ClientPlatform, CommandEnvelope, LocalSeq,
     NonZeroServerSeq, ServerSeq, TelemetryRecord, TelemetryStreamKind, TimelineCursor,

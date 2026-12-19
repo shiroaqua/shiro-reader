@@ -14,7 +14,8 @@ use client_engine::{
     WorkspaceHandle,
     dag::{CompactionDecision, evaluate_unsent_compaction, submit_local_command},
 };
-use domain::{BookType, NonEmptyVec, TagValueRule};
+use domain::{BookType, TagValueRule};
+use protocol::NonEmptyVec;
 use protocol::{DepKind, LibraryCommand, OutboxStatus};
 use tempfile::tempdir;
 

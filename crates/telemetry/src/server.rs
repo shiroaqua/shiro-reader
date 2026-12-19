@@ -3,7 +3,8 @@
 use std::{collections::BTreeSet, num::NonZeroUsize, ops::Bound, path::Path};
 
 use fjall::{Database, Keyspace, PersistMode, Readable, Snapshot};
-use domain::{BookId, CommandId, DeviceAlias, DeviceId, Timestamp, UserId};
+use domain::{BookId, Timestamp};
+use protocol::{CommandId, DeviceAlias, DeviceId, UserId};
 use protocol::{
     AppliedCommandReceipt, DeviceBookProgressDto, NonZeroServerSeq, ServerSeq, TimelineCursor,
 };
@@ -243,7 +244,7 @@ impl ServerLsmSnapshot {
         command_id: CommandId,
     ) -> Result<Option<AppliedCommandReceipt>, TelemetryStoreError> {
         self.snapshot
-            .get(&self.ks_applied_commands, command_id.as_uuid().as_bytes())?
+            .get(&self.ks_applied_commands, command_id.into_inner().as_bytes())?
             .map(|bytes| server_codec::decode_json(KS_APPLIED_COMMANDS, bytes.as_ref()))
             .transpose()
     }
@@ -284,7 +285,7 @@ impl ServerLsmSnapshot {
         limit: NonZeroUsize,
     ) -> Result<Vec<AppliedCommandReceipt>, TelemetryStoreError> {
         let start = match after_cmd_id {
-            Some(cmd_id) => Bound::Excluded(*cmd_id.as_uuid().as_bytes()),
+            Some(cmd_id) => Bound::Excluded(*cmd_id.into_inner().as_bytes()),
             None => Bound::Unbounded,
         };
         let end: Bound<[u8; 16]> = Bound::Unbounded;
@@ -309,7 +310,7 @@ impl ServerLsmSnapshot {
         book_id: BookId,
     ) -> Result<Option<BookCatalogSnapshotRecord>, TelemetryStoreError> {
         self.snapshot
-            .get(&self.ks_book_catalog_snapshots, book_id.as_uuid().as_bytes())?
+            .get(&self.ks_book_catalog_snapshots, book_id.into_inner().as_bytes())?
             .map(|bytes| server_codec::decode_json(KS_BOOK_CATALOG_SNAPSHOTS, bytes.as_ref()))
             .transpose()
     }
@@ -392,7 +393,7 @@ impl ServerLsmSnapshot {
         device_id: DeviceId,
     ) -> Result<Option<DeviceProfileRecord>, TelemetryStoreError> {
         self.snapshot
-            .get(&self.ks_devices, device_id.as_uuid().as_bytes())?
+            .get(&self.ks_devices, device_id.into_inner().as_bytes())?
             .map(|bytes| server_codec::decode_json(KS_DEVICES, bytes.as_ref()))
             .transpose()
     }

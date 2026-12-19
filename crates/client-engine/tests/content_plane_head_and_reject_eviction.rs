@@ -18,7 +18,8 @@ use client_engine::{
     LocalCasStore, OutboxEdge, PersistedConflictInboxEntry, WorkspaceHandle,
     db::query_conflict_inbox,
 };
-use domain::{BookType, FileSize, NonEmptyVec, PageCount};
+use domain::{BookType, FileSize, PageCount};
+use protocol::NonEmptyVec;
 use error_catalog::ErrorCode;
 use protocol::{
     CasUploadResponseDto, DepKind, HEADER_SHIRO_BOOK_TYPE, HEADER_SHIRO_PAYLOAD_SIZE,

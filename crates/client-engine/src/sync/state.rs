@@ -1,7 +1,8 @@
 //! Client WebSocket four-phase sync FSM, catch-up path, and dual-mode keepalive states (`§1.2.2`, `Rule D-8`, `Rule D-9(3)`).
 
 use serde::{Deserialize, Serialize};
-use domain::{BookId, ChainHash, CommandId, NonEmptySet};
+use domain::BookId;
+use protocol::{ChainHash, CommandId, NonEmptySet};
 use protocol::{NonZeroServerSeq, ServerSeq, TimelineCursor};
 use tokio::time::Instant;
 

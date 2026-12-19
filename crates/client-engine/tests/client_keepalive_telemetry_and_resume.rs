@@ -15,7 +15,8 @@ use client_engine::{
     SyncEngineBootstrap, WorkspaceHandle,
     workspace::{flush_book_close_or_eviction_tail, open_book_instant_resume, record_local_telemetry_event},
 };
-use domain::{BookProgression, NavigationLocator, PdfDestination, UserId};
+use domain::{BookProgression, NavigationLocator, PdfDestination};
+use protocol::UserId;
 use protocol::{
     BookLatestPosition, ClientPlatform, ClientWsFrame, DeviceBookProgressDto, DurationRange,
     InteractionEventKind, LocalSeq, LocationFixTrigger, NonZeroDuration, PageTurnDirection,

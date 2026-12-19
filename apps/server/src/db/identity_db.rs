@@ -3,7 +3,8 @@
 use std::{path::{Path, PathBuf}, sync::Arc};
 
 use crypto::PasswordHash;
-use domain::{ContentHash, DeviceId, ServerId, SessionId, Timestamp, UserId, UserName};
+use domain::{ContentHash, Timestamp};
+use protocol::{DeviceId, ServerId, SessionId, UserId, UserName};
 use sqlite_models::{
     ConnectionDrainBarrier, DbError, PersistedScalarError, SchemaKind, ShiroSqliteDriver,
     SqliteDriverConfig, apply_tier2_migrations,

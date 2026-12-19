@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use crypto::{Argon2Params, JwtSigningKey, JwtVerifyingKey};
-use domain::UserId;
+use protocol::UserId;
 use protocol::NonZeroDuration;
 use sqlite_models::SqliteDriverConfig;
 use tempfile::NamedTempFile;
@@ -493,7 +493,7 @@ impl ServerRuntimeConfig {
 }
 
 fn user_dir(root_dir: &Path, user_id: UserId) -> PathBuf {
-    root_dir.join("users").join(user_id.as_uuid().to_string())
+    root_dir.join("users").join(user_id.into_inner().to_string())
 }
 
 fn load_or_create_server_toml(path: &Path, defaults: &ServerRuntimeConfig) -> Result<DocumentMut> {

@@ -876,7 +876,7 @@ impl CoordinatorCore {
         let target_by_str: HashMap<String, BookId> = book_ids
             .iter()
             .copied()
-            .map(|id| (id.as_uuid().to_string(), id))
+            .map(|id| (id.into_inner().to_string(), id))
             .collect();
         let mut best_by_book: HashMap<BookId, (u64, Option<NavigationLocatorDto>, f64)> =
             HashMap::new();
@@ -2151,7 +2151,7 @@ impl ReaderWindowCoordinator {
 
         let book_id_strings: Vec<String> = notice_book_ids
             .iter()
-            .map(|id| id.as_uuid().to_string())
+            .map(|id| id.into_inner().to_string())
             .collect();
         let epub_sessions = runtime.epub_sessions();
         self.evict_books_sync_with_host(host, &epub_sessions, &book_id_strings);
@@ -2921,8 +2921,8 @@ mod tests {
     #[test]
     fn open_book_with_resume_and_tail_snapshots_preserve_open_positions() {
         let mut core = CoordinatorCore::new(true);
-        let book_a = domain::BookId::from_uuid(uuid::Uuid::new_v4());
-        let book_b = domain::BookId::from_uuid(uuid::Uuid::new_v4());
+        let book_a = domain::BookId::from(uuid::Uuid::new_v4());
+        let book_b = domain::BookId::from(uuid::Uuid::new_v4());
         let resumed_locator = NavigationLocatorDto::Epub {
             spine_index: Some(3),
             href: "ch3.xhtml".to_owned(),
@@ -2932,7 +2932,7 @@ mod tests {
         };
 
         let win = core.open_book_with_resume(
-            make_spec(&book_a.as_uuid().to_string(), "Book A"),
+            make_spec(&book_a.into_inner().to_string(), "Book A"),
             true,
             Some(resumed_locator.clone()),
             0.35,

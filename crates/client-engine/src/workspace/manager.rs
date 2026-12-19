@@ -5,7 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use domain::{BookId, ServerId, UserId};
+use domain::BookId;
+use protocol::{ServerId, UserId};
 use sqlite_models::{
     DrainedSqlitePath, SqliteDriverConfig, WalCheckpointReport, run_wal_checkpoint,
 };
@@ -17,7 +18,7 @@ use crate::{
 };
 
 fn bound_root_dir(workspaces_root: &Path, server_id: ServerId, user_id: UserId) -> PathBuf {
-    workspaces_root.join(format!("{}_{}", server_id.as_uuid(), user_id.as_uuid()))
+    workspaces_root.join(format!("{}_{}", server_id.into_inner(), user_id.into_inner()))
 }
 
 fn io_err(stage: &'static str, source: std::io::Error) -> ClientEngineError {
@@ -270,7 +271,7 @@ mod tests {
     fn sample_book(id: u128, seed: u8, name: &str, archive_state: ArchiveState) -> Result<BookSnapshot, Box<dyn std::error::Error>> {
         let ts = Timestamp::from_millis(1_000);
         Ok(BookSnapshot {
-            id: BookId::from_uuid(uuid::Uuid::from_u128(id)), group_id: None, file_hash: ContentHash::from_bytes([seed; 32]),
+            id: BookId::from(uuid::Uuid::from_u128(id)), group_id: None, file_hash: ContentHash::from_bytes([seed; 32]),
             book_type: BookType::Epub, file_size: FileSize::try_new(512)?, page_count: PageCount::new(10),
             title: BookTitle::parse(name.to_owned())?, archive_state, created_at: ts, updated_at: ts,
         })
@@ -284,8 +285,8 @@ mod tests {
             busy_timeout: NonZeroDuration::try_new(Duration::from_secs(2))?,
             read_pool_max_connections: NonZeroUsize::new(2).ok_or("pool size")?,
         };
-        let (srv_a, srv_b) = (ServerId::from_uuid(uuid::Uuid::from_u128(1)), ServerId::from_uuid(uuid::Uuid::from_u128(2)));
-        let user_1 = UserId::from_uuid(uuid::Uuid::from_u128(10));
+        let (srv_a, srv_b) = (ServerId::from(uuid::Uuid::from_u128(1)), ServerId::from(uuid::Uuid::from_u128(2)));
+        let user_1 = UserId::from(uuid::Uuid::from_u128(10));
 
         let mut local = WorkspaceHandle::open_local(&ws_root, &dcfg).await?;
         let archived = ArchiveState::Archived { archived_at: Timestamp::from_millis(2_000) };
@@ -301,7 +302,7 @@ mod tests {
 
         let bound = local.upgrade_local_to_bound(&ws_root, srv_a, user_1, &dcfg).await?;
         assert!(!ws_root.join("local").join("client.db").exists());
-        assert_eq!(bound.state().root_dir(), ws_root.join(format!("{}_{}", srv_a.as_uuid(), user_1.as_uuid())));
+        assert_eq!(bound.state().root_dir(), ws_root.join(format!("{}_{}", srv_a.into_inner(), user_1.into_inner())));
         assert_eq!(bound.plan_full_library_clone_repush(srv_b, user_1).await?.book_count, 2);
 
         let pool_clone = bound.read_pool().clone();

@@ -1,8 +1,7 @@
 //! Single-field `#[derive(toasty::Embed)]` UUID identity scalars.
 
-use domain::{
-    BookId, BookmarkId, CommandId, DeviceId, GroupId, ServerId, SessionId, SpanId, TagId, UserId,
-};
+use domain::{BookId, BookmarkId, GroupId, SpanId, TagId};
+use protocol::{CommandId, DeviceId, ServerId, SessionId, UserId};
 use uuid::Uuid;
 
 macro_rules! define_db_uuid_scalar {
@@ -22,13 +21,13 @@ macro_rules! define_db_uuid_scalar {
 
         impl From<$domain_ty> for $db_ty {
             fn from(id: $domain_ty) -> Self {
-                Self(id.as_uuid())
+                Self(id.into_inner())
             }
         }
 
         impl From<$db_ty> for $domain_ty {
             fn from(raw: $db_ty) -> Self {
-                Self::from_uuid(raw.0)
+                Self::from(raw.0)
             }
         }
     };
@@ -52,7 +51,7 @@ mod tests {
     macro_rules! assert_uuid_scalar_roundtrip {
         ($db_ty:ident <=> $domain_ty:ident, $val:expr) => {{
             let raw = Uuid::from_u128($val);
-            let domain = $domain_ty::from_uuid(raw);
+            let domain = $domain_ty::from(raw);
             let db: $db_ty = domain.into();
             assert_eq!(db.as_uuid(), raw);
             assert_eq!($db_ty::from_uuid(raw), db);

@@ -24,7 +24,8 @@ use client_engine::{
     dag::submit_local_command,
     db::{query_bookshelf_cards, query_conflict_inbox},
 };
-use domain::{BookType, CommandId, FileSize, PageCount};
+use domain::{BookType, FileSize, PageCount};
+use protocol::CommandId;
 use error_catalog::ErrorCode;
 use protocol::{
     CasUploadResponseDto, ClientWsFrame, CommandEnvelope, HEADER_SHIRO_BOOK_TYPE,

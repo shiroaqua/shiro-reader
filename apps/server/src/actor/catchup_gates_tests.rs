@@ -8,9 +8,8 @@ mod tests {
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
     use crypto::{Argon2Params, JwtSigningKey, JwtVerifyingKey};
-    use domain::{
-        ChainHash, CommandId, DeviceId, GroupId, GroupName, SessionId, Timestamp, UserId,
-    };
+    use domain::{GroupId, GroupName, Timestamp};
+    use protocol::{ChainHash, CommandId, DeviceId, SessionId, UserId};
     use error_catalog::{CatalogMappedError, ErrorCode};
     use protocol::{
         CommandEnvelope, Hlc, LibraryCommand, NonZeroDuration, NonZeroServerSeq, PushCommandAck,
@@ -71,12 +70,12 @@ mod tests {
 
     fn group_env(n: u128, dev: DeviceId, wall_ms: u64) -> CommandEnvelope {
         CommandEnvelope {
-            command_id: CommandId::from_uuid(u(0x600 + n)),
+            command_id: CommandId::from(u(0x600 + n)),
             precondition_cmd_ids: vec![],
             occurred_at: Timestamp::from_millis(wall_ms as i64),
             hlc: Hlc::new(wall_ms, 0, dev),
             command: LibraryCommand::CreateGroup {
-                group_id: GroupId::from_uuid(u(0x200 + n)),
+                group_id: GroupId::from(u(0x200 + n)),
                 name: GroupName::parse(format!("Group-{n}")).unwrap(),
                 parent_id: None,
             },
@@ -89,19 +88,19 @@ mod tests {
         let drift_ms: u64 = 60_000;
         let cfg = make_cfg(tmp.path().to_path_buf(), 4, 1_000, drift_ms);
         let cas = Arc::new(CasRegistry::new());
-        let uid = UserId::from_uuid(u(1));
-        let did = DeviceId::from_uuid(u(2));
-        let did2 = DeviceId::from_uuid(u(202));
-        let s1 = SessionId::from_uuid(u(3));
-        let s2 = SessionId::from_uuid(u(4));
-        let s_peer = SessionId::from_uuid(u(5));
+        let uid = UserId::from(u(1));
+        let did = DeviceId::from(u(2));
+        let did2 = DeviceId::from(u(202));
+        let s1 = SessionId::from(u(3));
+        let s2 = SessionId::from(u(4));
+        let s_peer = SessionId::from(u(5));
 
         let (actor, handle) = UserLibraryActor::open_and_wake(uid, Arc::clone(&cfg), cas).await.unwrap();
         let task = tokio::spawn(actor.run());
 
         // Subscribe with ever_sent_cmd_ids.len() == 5 > MAX_UNACKED_EVER_SENT (4) MUST be rejected!
         let (tx_over, _rx_over) = mpsc::channel(8);
-        let over_ids: Vec<CommandId> = (1..=5).map(|i| CommandId::from_uuid(u(0x900 + i))).collect();
+        let over_ids: Vec<CommandId> = (1..=5).map(|i| CommandId::from(u(0x900 + i))).collect();
         let err_budget = handle.subscribe_catch_up(SubscribeSessionInput {
             session_id: s1, device_id: did, after_seq: ServerSeq::ZERO,
             after_event_id: None, after_chain_hash: None, ever_sent_cmd_ids: over_ids, outbound_tx: tx_over,
@@ -112,7 +111,7 @@ mod tests {
         let (tx_g3a, _rx_g3a) = mpsc::channel(4);
         let err_g3_id = handle.subscribe_catch_up(SubscribeSessionInput {
             session_id: s1, device_id: did, after_seq: ServerSeq::ZERO,
-            after_event_id: Some(CommandId::from_uuid(u(0x999))), after_chain_hash: None,
+            after_event_id: Some(CommandId::from(u(0x999))), after_chain_hash: None,
             ever_sent_cmd_ids: vec![], outbound_tx: tx_g3a,
         }).await.unwrap_err();
         assert!(matches!(err_g3_id, ServerError::ProtocolRejection { code: ErrorCode::TimelineDiverged }));
@@ -126,7 +125,7 @@ mod tests {
         assert!(matches!(err_g3_hash, ServerError::ProtocolRejection { code: ErrorCode::TimelineDiverged }));
 
         // Exact boundary ever_sent_cmd_ids.len() == 4 == MAX_UNACKED_EVER_SENT MUST be accepted!
-        let exact_budget_ids: Vec<CommandId> = (1..=4).map(|i| CommandId::from_uuid(u(0x910 + i))).collect();
+        let exact_budget_ids: Vec<CommandId> = (1..=4).map(|i| CommandId::from(u(0x910 + i))).collect();
         let (tx1, mut rx1) = mpsc::channel(16);
         handle.subscribe_catch_up(SubscribeSessionInput {
             session_id: s1, device_id: did, after_seq: ServerSeq::ZERO,
@@ -209,9 +208,9 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cfg = make_cfg(tmp.path().to_path_buf(), 500, 1_000, 300_000);
         let cas = Arc::new(CasRegistry::new());
-        let uid = UserId::from_uuid(u(20));
-        let did = DeviceId::from_uuid(u(21));
-        let sid = SessionId::from_uuid(u(22));
+        let uid = UserId::from(u(20));
+        let did = DeviceId::from(u(21));
+        let sid = SessionId::from(u(22));
 
         let (actor, handle) = UserLibraryActor::open_and_wake(uid, Arc::clone(&cfg), Arc::clone(&cas)).await.unwrap();
         let actor_task = tokio::spawn(actor.run());
@@ -298,7 +297,7 @@ mod tests {
         assert_eq!(err_bad_hash.error_code(), ErrorCode::TimelineDiverged);
 
         let err_bad_id = plan_catchup_after_gate2(
-            TimelineCursor::At { server_seq: seq1, event_id: CommandId::from_uuid(u(0xFFF)), chain_hash: hash1 },
+            TimelineCursor::At { server_seq: seq1, event_id: CommandId::from(u(0xFFF)), chain_hash: hash1 },
             &[], anchor, &lsm_snap, &cas, cfg.checkpoint_lag_threshold, now,
         ).unwrap_err();
         assert_eq!(err_bad_id.error_code(), ErrorCode::TimelineDiverged);

@@ -9,9 +9,10 @@ use common::{
 };
 use domain::{
     AnnotationId, ArchiveState, BookAuthor, BookId, BookTitle, BookType, BookmarkLocator,
-    ChainHash, ContentHash, FileSize, GroupId, GroupName, HighlightAppearance, HighlightLocator,
-    NonEmptyVec, PageCount, TagValueRule, Timestamp,
+    ContentHash, FileSize, GroupId, GroupName, HighlightAppearance, HighlightLocator, PageCount,
+    TagValueRule, Timestamp,
 };
+use protocol::{ChainHash, NonEmptyVec};
 use protocol::{
     CommandEnvelope, DepKind, Hlc, LibraryCommand, OutboxStatus, PushBatchId, RichGroupTombstone,
     TagTombstone,
@@ -107,16 +108,16 @@ async fn toasty_twelve_column_max_width_tombstone_flat_tuple_projection_round_tr
     {
         let mut tx = rw_db.transaction_builder().mode(TransactionMode::Immediate).begin().await.unwrap();
         work_models::TombstoneRecord::create()
-            .tombstone_key(format!("group:{}", g_del.as_uuid())).kind(rich_kind.clone())
-            .slice_scope("group_tree".to_owned()).entity_id(g_del.as_uuid().to_string()).parent_book_id(None)
+            .tombstone_key(format!("group:{}", g_del.into_inner())).kind(rich_kind.clone())
+            .slice_scope("group_tree".to_owned()).entity_id(g_del.into_inner().to_string()).parent_book_id(None)
             .deleted_hlc(DbHlc::from(del_hlc_group)).last_name(Some("ArchivedShelf".to_owned()))
-            .last_parent_id(Some(g_parent.as_uuid().to_string())).last_created_at(Some(DbTimestamp::from(ts(1_000))))
+            .last_parent_id(Some(g_parent.into_inner().to_string())).last_created_at(Some(DbTimestamp::from(ts(1_000))))
             .last_updated_at(Some(DbTimestamp::from(ts(2_000)))).last_archived(Some(true))
             .last_archived_at(Some(DbTimestamp::from(ts(2_500))))
             .exec(&mut tx).await.unwrap();
         work_models::TombstoneRecord::create()
-            .tombstone_key(format!("ann:{}:{}", b_ann.as_uuid(), bookmark_id(50).as_uuid())).kind(ann_kind.clone())
-            .slice_scope(format!("book:{}", b_ann.as_uuid())).entity_id(bookmark_id(50).as_uuid().to_string())
+            .tombstone_key(format!("ann:{}:{}", b_ann.into_inner(), bookmark_id(50).into_inner())).kind(ann_kind.clone())
+            .slice_scope(format!("book:{}", b_ann.into_inner())).entity_id(bookmark_id(50).into_inner().to_string())
             .parent_book_id(Some(DbBookId::from(b_ann))).deleted_hlc(DbHlc::from(del_hlc_ann))
             .last_name(None).last_parent_id(None).last_created_at(None)
             .last_updated_at(None).last_archived(None).last_archived_at(None)
@@ -136,10 +137,10 @@ async fn toasty_twelve_column_max_width_tombstone_flat_tuple_projection_round_tr
     rtx.commit().await.unwrap();
 
     assert_eq!(rows.len(), 2);
-    let rich_row = rows.iter().find(|r| r.0 == format!("group:{}", g_del.as_uuid())).unwrap();
-    assert_eq!((&rich_row.1, rich_row.2.as_str(), rich_row.3.as_str()), (&rich_kind, "group_tree", g_del.as_uuid().to_string().as_str()));
+    let rich_row = rows.iter().find(|r| r.0 == format!("group:{}", g_del.into_inner())).unwrap();
+    assert_eq!((&rich_row.1, rich_row.2.as_str(), rich_row.3.as_str()), (&rich_kind, "group_tree", g_del.into_inner().to_string().as_str()));
     assert_eq!((rich_row.4, Hlc::try_from(rich_row.5.clone()).unwrap()), (None, del_hlc_group));
-    assert_eq!((rich_row.6.as_deref(), rich_row.7.as_deref()), (Some("ArchivedShelf"), Some(g_parent.as_uuid().to_string().as_str())));
+    assert_eq!((rich_row.6.as_deref(), rich_row.7.as_deref()), (Some("ArchivedShelf"), Some(g_parent.into_inner().to_string().as_str())));
     assert_eq!((rich_row.8.map(Timestamp::from), rich_row.9.map(Timestamp::from)), (Some(ts(1_000)), Some(ts(2_000))));
     assert_eq!((rich_row.10, rich_row.11.map(Timestamp::from)), (Some(true), Some(ts(2_500))));
 

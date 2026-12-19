@@ -1,7 +1,8 @@
 mod common;
 
 use common::{InMemoryCas, KernelWorld, env, hlc, tag_id, tcolor, tname, ts};
-use domain::{EntityRef, TagValueRule};
+use domain::TagValueRule;
+use sync_kernel::EntityRef;
 use protocol::{AttrKey, LibraryCommand};
 use sync_kernel::{AdjudicationOutcome, AttrClearScope, ReconciliationKind, RejectionReason};
 

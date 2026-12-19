@@ -14,9 +14,9 @@ use book_container::{
     BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, compute_header_bound_hash,
 };
 use domain::{
-    BookProgression, BookType, ChainHash, CommandId, ContentHash, FileSize, NavigationLocator,
-    PageCount, PdfDestination,
+    BookProgression, BookType, ContentHash, FileSize, NavigationLocator, PageCount, PdfDestination,
 };
+use protocol::{ChainHash, CommandId};
 use protocol::{
     AuthTokenPairDto, BookLatestPosition, CasUploadResponseDto, ClientPlatform, ClientWsFrame,
     CommandEnvelope, HEADER_SHIRO_BOOK_TYPE, HEADER_SHIRO_PAYLOAD_SIZE, HistoricalCasManifestEntry,

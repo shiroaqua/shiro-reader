@@ -11,10 +11,8 @@ use std::{
 use crypto::{
     AccessTokenClaims, Argon2Params, JwtSigningKey, JwtVerifyingKey, hash_password, sign_access_jwt,
 };
-use domain::{
-    BookId, BookTitle, CommandId, DeviceId, DeviceModel, FileSize, GroupId, GroupName, RecordId,
-    ServerId, SessionId, TagId, Timestamp, UserId, UserName,
-};
+use domain::{BookId, BookTitle, FileSize, GroupId, GroupName, TagId, Timestamp};
+use protocol::{CommandId, DeviceId, DeviceModel, RecordId, ServerId, SessionId, UserId, UserName};
 use protocol::{Hlc, NonZeroDuration, PushBatchId, QueryId};
 use server::{
     ActorManagerActor, CasIngestionGate, EpubIngestionLimits, EpubParserPool, IdentityAuthActor,
@@ -29,15 +27,15 @@ use tokio::{net::TcpListener, task::JoinHandle};
 use uuid::Uuid;
 
 pub fn uuid_n(n: u128) -> Uuid { Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000u128 | n) }
-pub fn book_id(n: u128) -> BookId { BookId::from_uuid(uuid_n(0x0100 + n)) }
-pub fn group_id(n: u128) -> GroupId { GroupId::from_uuid(uuid_n(0x0200 + n)) }
-pub fn tag_id(n: u128) -> TagId { TagId::from_uuid(uuid_n(0x0300 + n)) }
-pub fn cmd_id(n: u128) -> CommandId { CommandId::from_uuid(uuid_n(0x0600 + n)) }
-pub fn server_id(n: u128) -> ServerId { ServerId::from_uuid(uuid_n(0x0700 + n)) }
-pub fn user_id(n: u128) -> UserId { UserId::from_uuid(uuid_n(0x0800 + n)) }
-pub fn device_id(n: u128) -> DeviceId { DeviceId::from_uuid(uuid_n(0x0900 + n)) }
-pub fn session_id(n: u128) -> SessionId { SessionId::from_uuid(uuid_n(0x0A00 + n)) }
-pub fn record_id(n: u128) -> RecordId { RecordId::from_uuid(uuid_n(0x0B00 + n)) }
+pub fn book_id(n: u128) -> BookId { BookId::from(uuid_n(0x0100 + n)) }
+pub fn group_id(n: u128) -> GroupId { GroupId::from(uuid_n(0x0200 + n)) }
+pub fn tag_id(n: u128) -> TagId { TagId::from(uuid_n(0x0300 + n)) }
+pub fn cmd_id(n: u128) -> CommandId { CommandId::from(uuid_n(0x0600 + n)) }
+pub fn server_id(n: u128) -> ServerId { ServerId::from(uuid_n(0x0700 + n)) }
+pub fn user_id(n: u128) -> UserId { UserId::from(uuid_n(0x0800 + n)) }
+pub fn device_id(n: u128) -> DeviceId { DeviceId::from(uuid_n(0x0900 + n)) }
+pub fn session_id(n: u128) -> SessionId { SessionId::from(uuid_n(0x0A00 + n)) }
+pub fn record_id(n: u128) -> RecordId { RecordId::from(uuid_n(0x0B00 + n)) }
 pub fn batch_id(n: u128) -> PushBatchId { PushBatchId::from_uuid(uuid_n(0x0C00 + n)) }
 pub fn query_id(n: u128) -> QueryId { QueryId::from_uuid(uuid_n(0x0D00 + n)) }
 pub fn ts(ms: i64) -> Timestamp { Timestamp::from_millis(ms) }

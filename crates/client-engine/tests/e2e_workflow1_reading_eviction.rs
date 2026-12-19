@@ -22,9 +22,8 @@ use client_engine::{
     db::{query_archived_books, query_bookshelf_cards},
     workspace::{flush_book_close_or_eviction_tail, open_book_instant_resume},
 };
-use domain::{
-    BookProgression, BookType, CommandId, FileSize, NavigationLocator, PageCount, PdfDestination,
-};
+use domain::{BookProgression, BookType, FileSize, NavigationLocator, PageCount, PdfDestination};
+use protocol::CommandId;
 use protocol::{
     CasUploadResponseDto, ClientWsFrame, CommandEnvelope, HEADER_SHIRO_BOOK_TYPE,
     HEADER_SHIRO_PAYLOAD_SIZE, Hlc, InteractionEventKind, LibraryCommand, NonZeroDuration,

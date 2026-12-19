@@ -3,7 +3,8 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use domain::{BookId, DeviceId, DeviceModel, ServerId, SessionId, Timestamp, UserId};
+use domain::{BookId, Timestamp};
+use protocol::{DeviceId, DeviceModel, ServerId, SessionId, UserId};
 use error_catalog::{CatalogMappedError, ErrorCode};
 use protocol::{
     BookLatestPosition, ClientPlatform, CommandEnvelope, DeviceBookProgressDto, PauseEpoch,
@@ -342,7 +343,8 @@ mod round1_actor_tests {
     };
 
     use crypto::{Argon2Params, JwtSigningKey, JwtVerifyingKey};
-    use domain::{CommandId, DeviceId, GroupId, GroupName, SessionId, Timestamp, UserId};
+    use domain::{GroupId, GroupName, Timestamp};
+    use protocol::{CommandId, DeviceId, SessionId, UserId};
     use error_catalog::ErrorCode;
     use protocol::{
         CommandEnvelope, Hlc, LibraryCommand, NonZeroDuration, PushCommandAck, ServerSeq,
@@ -350,7 +352,6 @@ mod round1_actor_tests {
     };
     use sqlite_models::SqliteDriverConfig;
     use tokio::sync::mpsc;
-    use uuid::Uuid;
 
     use crate::{
         EpubIngestionLimits, PdfSandboxLimits, ServerError, ServerLoggingConfig,
@@ -405,10 +406,10 @@ mod round1_actor_tests {
         let tmp = tempfile::tempdir()?;
         let cfg = test_config(tmp.path())?;
         let cas = Arc::new(CasRegistry::new());
-        let uid = UserId::from_uuid(Uuid::now_v7());
-        let did = DeviceId::from_uuid(Uuid::now_v7());
-        let sid1 = SessionId::from_uuid(Uuid::now_v7());
-        let sid2 = SessionId::from_uuid(Uuid::now_v7());
+        let uid = UserId::new();
+        let did = DeviceId::new();
+        let sid1 = SessionId::new();
+        let sid2 = SessionId::new();
 
         let (actor, handle) = UserLibraryActor::open_and_wake(uid, Arc::clone(&cfg), cas).await?;
         let task = tokio::spawn(actor.run());
@@ -444,7 +445,7 @@ mod round1_actor_tests {
             .query_book_progress_for_session(
                 sid1,
                 did,
-                domain::BookId::from_uuid(Uuid::now_v7()),
+                domain::BookId::new(),
             )
             .await?;
 
@@ -453,11 +454,11 @@ mod round1_actor_tests {
         // 2) child CreateGroup with precondition_cmd_ids = [parent] -> cascade Rejected(EntityNotFound)
         // 3) grandchild CreateGroup with precondition_cmd_ids = [child] -> cascade Rejected(EntityNotFound)
         // 4) orphan CreateGroup with unapplied precondition_cmd_ids -> Rejected(EntityNotFound)
-        let parent_cmd = CommandId::from_uuid(Uuid::now_v7());
-        let child_cmd = CommandId::from_uuid(Uuid::now_v7());
-        let grand_cmd = CommandId::from_uuid(Uuid::now_v7());
-        let orphan_cmd = CommandId::from_uuid(Uuid::now_v7());
-        let unapplied_cmd = CommandId::from_uuid(Uuid::now_v7());
+        let parent_cmd = CommandId::new();
+        let child_cmd = CommandId::new();
+        let grand_cmd = CommandId::new();
+        let orphan_cmd = CommandId::new();
+        let unapplied_cmd = CommandId::new();
         let now_ms = 1_700_000_001_000u64;
         let mk = |cid: CommandId, preconds: Vec<CommandId>, l: u16, cmd: LibraryCommand| CommandEnvelope {
             command_id: cid,
@@ -471,13 +472,13 @@ mod round1_actor_tests {
                 sid1,
                 did,
                 vec![
-                    mk(parent_cmd, vec![], 0, LibraryCommand::DeleteGroup { group_id: GroupId::from_uuid(Uuid::now_v7()) }),
+                    mk(parent_cmd, vec![], 0, LibraryCommand::DeleteGroup { group_id: GroupId::new() }),
                     mk(
                         child_cmd,
                         vec![parent_cmd],
                         1,
                         LibraryCommand::CreateGroup {
-                            group_id: GroupId::from_uuid(Uuid::now_v7()),
+                            group_id: GroupId::new(),
                             name: GroupName::parse("MustCascadeRejectChild".to_owned())?,
                             parent_id: None,
                         },
@@ -487,7 +488,7 @@ mod round1_actor_tests {
                         vec![child_cmd],
                         2,
                         LibraryCommand::CreateGroup {
-                            group_id: GroupId::from_uuid(Uuid::now_v7()),
+                            group_id: GroupId::new(),
                             name: GroupName::parse("MustCascadeRejectGrand".to_owned())?,
                             parent_id: None,
                         },
@@ -497,7 +498,7 @@ mod round1_actor_tests {
                         vec![unapplied_cmd],
                         3,
                         LibraryCommand::CreateGroup {
-                            group_id: GroupId::from_uuid(Uuid::now_v7()),
+                            group_id: GroupId::new(),
                             name: GroupName::parse("MustRejectUnappliedParent".to_owned())?,
                             parent_id: None,
                         },

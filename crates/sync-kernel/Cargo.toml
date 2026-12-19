@@ -9,6 +9,7 @@ description = "Isomorphic zero-I/O pure-function sync adjudication kernel for Sh
 domain.workspace = true
 error-catalog.workspace = true
 protocol.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

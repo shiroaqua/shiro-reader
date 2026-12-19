@@ -1,12 +1,12 @@
-//! Contract tests for 32-byte `ContentHash` / `ChainHash` lowercase hex codecs,
+//! Contract tests for 32-byte `ContentHash` lowercase hex codec,
 //! server `<xx>` shard prefixes, strict Serde rejection, and exhaustive `DomainError`
 //! to `ErrorCode` catalog mapping (`§1.3.2`, `§1.3.4`, `Rule G-3`, `Rule G-5`, `附录 B.1`).
 
-use domain::{ChainHash, ContentHash, DomainError};
+use domain::{ContentHash, DomainError};
 use error_catalog::{CatalogMappedError, ErrorCode};
 
 #[test]
-fn content_hash_and_chain_hash_asymmetric_hex_shard_prefix_and_serde_roundtrip() {
+fn content_hash_asymmetric_hex_shard_prefix_and_serde_roundtrip() {
     let seq_bytes: [u8; 32] = std::array::from_fn(|i| i as u8);
     let expected_seq_hex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
@@ -30,16 +30,6 @@ fn content_hash_and_chain_hash_asymmetric_hex_shard_prefix_and_serde_roundtrip()
         let ch_json = serde_json::to_string(&ch).expect("serialize ContentHash");
         assert_eq!(ch_json, format!("\"{expected_hex}\""));
         assert_eq!(serde_json::from_str::<ContentHash>(&ch_json).expect("deserialize ContentHash"), ch);
-
-        let chain = ChainHash::from_bytes(bytes);
-        let chain_hex = chain.to_hex();
-        assert_eq!(chain_hex.len(), 64);
-        assert_eq!(chain_hex, expected_hex);
-        assert_eq!(ChainHash::parse_hex(&chain_hex), Ok(chain));
-
-        let chain_json = serde_json::to_string(&chain).expect("serialize ChainHash");
-        assert_eq!(chain_json, format!("\"{expected_hex}\""));
-        assert_eq!(serde_json::from_str::<ChainHash>(&chain_json).expect("deserialize ChainHash"), chain);
     }
 
     let valid = expected_mixed_hex;
@@ -62,16 +52,13 @@ fn content_hash_and_chain_hash_asymmetric_hex_shard_prefix_and_serde_roundtrip()
 
     for bad in bad_hex_inputs {
         assert_eq!(ContentHash::parse_hex(&bad), Err(DomainError::InvalidHashFormat), "bad={bad:?}");
-        assert_eq!(ChainHash::parse_hex(&bad), Err(DomainError::InvalidHashFormat), "bad={bad:?}");
 
         let bad_json = serde_json::to_string(&bad).expect("encode bad hex string");
         assert!(serde_json::from_str::<ContentHash>(&bad_json).is_err(), "bad={bad:?}");
-        assert!(serde_json::from_str::<ChainHash>(&bad_json).is_err(), "bad={bad:?}");
     }
 
     for non_str_token in ["123", "null", "true", "[]", "{}"] {
         assert!(serde_json::from_str::<ContentHash>(non_str_token).is_err());
-        assert!(serde_json::from_str::<ChainHash>(non_str_token).is_err());
     }
 }
 

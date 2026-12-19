@@ -1,24 +1,11 @@
-//! Annotation text value objects and closed highlight appearance ADTs.
+//! Highlight span annotation value objects and closed appearance ADTs.
 
 use serde::{Deserialize, Serialize};
 
 use crate::DomainError;
-use crate::locator::impl_string_value_object;
+use crate::macros::{define_uuid_id, impl_string_value_object};
 
-/// Validated bookmark label text.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String")]
-pub struct BookmarkLabel(String);
-
-impl BookmarkLabel {
-    pub fn parse(raw: String) -> Result<Self, DomainError> {
-        if raw.is_empty() || raw.trim() != raw || raw.chars().any(char::is_control) {
-            return Err(DomainError::InvalidAnnotation { kind: "bookmark_label" });
-        }
-        Ok(Self(raw))
-    }
-}
-impl_string_value_object!(BookmarkLabel);
+define_uuid_id!(SpanId);
 
 /// Validated quoted text excerpt for a book span.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -27,8 +14,9 @@ pub struct SpanQuote(String);
 
 impl SpanQuote {
     pub fn parse(raw: String) -> Result<Self, DomainError> {
-        let has_disallowed_control =
-            raw.chars().any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'));
+        let has_disallowed_control = raw
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'));
         if raw.is_empty() || raw.trim() != raw || has_disallowed_control {
             return Err(DomainError::InvalidAnnotation { kind: "span_quote" });
         }
@@ -114,27 +102,7 @@ impl HighlightAppearance {
 mod tests {
     use crate::DomainError;
 
-    use super::{BookmarkLabel, HighlightColor, SpanQuote};
-
-    #[test]
-    fn bookmark_label_and_span_quote_boundaries() {
-        assert_eq!(BookmarkLabel::parse("Chapter 1".to_owned()).as_ref().map(BookmarkLabel::as_str), Ok("Chapter 1"));
-        for bad in ["", "   ", " a", "a ", "a\nb", "a\tb", "a\0b"] {
-            assert_eq!(
-                BookmarkLabel::parse(bad.to_owned()),
-                Err(DomainError::InvalidAnnotation { kind: "bookmark_label" })
-            );
-        }
-
-        let multiline = "Line 1\nLine 2\r\n\tIndented";
-        assert_eq!(SpanQuote::parse(multiline.to_owned()).as_ref().map(SpanQuote::as_str), Ok(multiline));
-        for bad in ["", "   ", "\n", " a", "a ", "a\0b", "a\x1fb"] {
-            assert_eq!(
-                SpanQuote::parse(bad.to_owned()),
-                Err(DomainError::InvalidAnnotation { kind: "span_quote" })
-            );
-        }
-    }
+    use super::HighlightColor;
 
     #[test]
     fn highlight_color_hex_and_min_alpha_boundaries() {

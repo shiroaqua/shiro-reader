@@ -5,9 +5,8 @@ use common::{
     group_id, hash, highlight_appearance, hlc, pdf_bookmark_locator, span_id, tag_id, tcolor,
     title, tname, ts,
 };
-use domain::{
-    ArchiveState, BookSubtitle, BookType, EntityRef, PageCount, SpanQuote, TagValueRule,
-};
+use domain::{ArchiveState, BookSubtitle, BookType, PageCount, SpanQuote, TagValueRule};
+use sync_kernel::EntityRef;
 use protocol::{AttrKey, BookMetadataFieldPatch, LibraryCommand, RichGroupTombstone};
 use sync_kernel::{AdjudicationOutcome, AttrClearScope, ReconciliationKind, RejectionReason};
 

@@ -1,14 +1,40 @@
-//! Tag color, compiled regex, immutable `TagValueRule` ADT (`Rule D-1(2)`),
-//! and constrained `TagValue`.
+//! Tag aggregate value objects: `TagId`, `TagName`, `TagColor`, `CompiledTagRegex`,
+//! immutable `TagValueRule` ADT (`Rule D-1(2)`), and constrained `TagValue`.
 
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
 use crate::DomainError;
+use crate::library::validate_domain_name;
+use crate::macros::define_uuid_id;
 
 const MAX_TAG_REGEX_LEN: usize = 1024;
 const TAG_REGEX_SIZE_LIMIT_BYTES: usize = 64 * 1024;
 const TAG_REGEX_DFA_SIZE_LIMIT_BYTES: usize = 64 * 1024;
+
+define_uuid_id!(TagId);
+
+/// Constrained tag name: non-empty, trimmed, no control characters, must not start with
+/// [`crate::library::RESERVED_TEMP_NAME_PREFIX`], and supports canonical ` (1)`, ` (2)` split suffixes (`§1.3.1`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct TagName(String);
+
+impl TagName {
+    pub fn parse(raw: String) -> Result<Self, DomainError> {
+        validate_domain_name(&raw, false, DomainError::InvalidTagName)?;
+        Ok(Self(raw))
+    }
+    pub fn as_str(&self) -> &str { &self.0 }
+    pub fn into_inner(self) -> String { self.0 }
+}
+impl TryFrom<String> for TagName {
+    type Error = DomainError;
+    fn try_from(value: String) -> Result<Self, Self::Error> { Self::parse(value) }
+}
+impl From<TagName> for String {
+    fn from(value: TagName) -> Self { value.0 }
+}
 
 /// Strict 7-byte `#RRGGBB` hexadecimal tag color.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

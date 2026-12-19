@@ -15,9 +15,8 @@ use client_engine::{
     db::ConflictInboxItemView,
     scheduler::map_footprint_to_regions,
 };
-use domain::{
-    BookProgression, BookType, NavigationLocator, NonEmptyVec, PdfDestination,
-};
+use domain::{BookProgression, BookType, NavigationLocator, PdfDestination};
+use protocol::NonEmptyVec;
 use error_catalog::ErrorCode;
 use protocol::{
     ClientPlatform, DeviceBookProgressDto, LibraryCommand, ReaderRenderMode, TelemetryPayload,

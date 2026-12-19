@@ -106,18 +106,18 @@ mod round1_regression_tests {
 
     use domain::{
         AnnotationId, ArchiveState, BookId, BookSnapshot, BookTitle, BookType, BookmarkId,
-        BookmarkLocator, CommandId, ContentHash, DeviceId, DomainError, EntityRef, FileSize,
-        GroupId, GroupName, GroupSnapshot, PageCount, PdfDestination, TagColor, TagId, TagName,
-        TagSnapshot, TagValueRule, Timestamp,
+        BookmarkLocator, ContentHash, DomainError, FileSize, GroupId, GroupName, GroupSnapshot,
+        PageCount, PdfDestination, TagColor, TagId, TagName, TagSnapshot, TagValueRule, Timestamp,
     };
+    use protocol::{CommandId, DeviceId};
     use protocol::{
         AttrKey, CommandEnvelope, Hlc, LibraryCommand, RichGroupTombstone,
     };
     use uuid::Uuid;
 
     use crate::{
-        AdjudicationOutcome, AttrHlcMap, CasLookup, DomainSliceSnapshot, ReconciliationKind,
-        RejectionReason, TombstoneSet, apply_command,
+        AdjudicationOutcome, AttrHlcMap, CasLookup, DomainSliceSnapshot, EntityRef,
+        ReconciliationKind, RejectionReason, TombstoneSet, apply_command,
     };
 
     struct MapCas(BTreeMap<ContentHash, (BookType, FileSize)>);
@@ -128,7 +128,7 @@ mod round1_regression_tests {
     }
 
     fn hlc(ms: u64, logical: u16, dev: u128) -> Hlc {
-        Hlc::new(ms, logical, DeviceId::from_uuid(Uuid::from_u128(dev)))
+        Hlc::new(ms, logical, DeviceId::from(Uuid::from_u128(dev)))
     }
 
     fn ts(ms: i64) -> Timestamp {
@@ -137,7 +137,7 @@ mod round1_regression_tests {
 
     fn env(id: u128, h: Hlc, cmd: LibraryCommand) -> CommandEnvelope {
         CommandEnvelope {
-            command_id: CommandId::from_uuid(Uuid::from_u128(id)),
+            command_id: CommandId::from(Uuid::from_u128(id)),
             hlc: h,
             occurred_at: ts(i64::try_from(h.wall_ms()).unwrap_or(0)),
             precondition_cmd_ids: Vec::new(),
@@ -157,9 +157,9 @@ mod round1_regression_tests {
     fn move_group_branch2_resurrected_u_min_preserves_bystander_and_acyclic_vacates_gid() -> Result<(), DomainError> {
         let cas = MapCas(BTreeMap::new());
         // Case 1: Branch 2 resurrected u_min must not collide with bystander under u_min.last_parent_id
-        let ga = GroupId::from_uuid(Uuid::from_u128(1));
-        let gb = GroupId::from_uuid(Uuid::from_u128(2));
-        let gbys = GroupId::from_uuid(Uuid::from_u128(3));
+        let ga = GroupId::from(Uuid::from_u128(1));
+        let gb = GroupId::from(Uuid::from_u128(2));
+        let gbys = GroupId::from(Uuid::from_u128(3));
         let mut snap = DomainSliceSnapshot::default();
         snap.groups.insert(ga, GroupSnapshot {
             id: ga, parent_id: None, name: gname("Alpha")?,
@@ -199,8 +199,8 @@ mod round1_regression_tests {
         assert_eq!(snap.groups.get(&ga).map(|g| (g.parent_id, g.name.as_str())), Some((Some(gb), "Alpha")));
 
         // Case 2: Acyclic move detaches gid from root BEFORE resurrecting ancestor at root with same name
-        let g1 = GroupId::from_uuid(Uuid::from_u128(11));
-        let g2 = GroupId::from_uuid(Uuid::from_u128(12));
+        let g1 = GroupId::from(Uuid::from_u128(11));
+        let g2 = GroupId::from(Uuid::from_u128(12));
         let mut snap2 = DomainSliceSnapshot::default();
         snap2.groups.insert(g1, GroupSnapshot {
             id: g1, parent_id: None, name: gname("Shared")?,
@@ -236,9 +236,9 @@ mod round1_regression_tests {
     #[test]
     fn tag_split_with_missing_sibling_watermark_converges_across_orders() -> Result<(), DomainError> {
         let cas = MapCas(BTreeMap::new());
-        let t_base = TagId::from_uuid(Uuid::from_u128(5));
-        let t1 = TagId::from_uuid(Uuid::from_u128(1));
-        let t9 = TagId::from_uuid(Uuid::from_u128(9));
+        let t_base = TagId::from(Uuid::from_u128(5));
+        let t1 = TagId::from(Uuid::from_u128(1));
+        let t9 = TagId::from(Uuid::from_u128(9));
         let color = TagColor::parse("#112233".to_owned())?;
         let mut base_snap = DomainSliceSnapshot::default();
         base_snap.tags.insert(t_base, TagSnapshot {
@@ -282,9 +282,9 @@ mod round1_regression_tests {
         cas_map.insert(hash_b, (BookType::Pdf, sz));
         let cas = MapCas(cas_map);
 
-        let b1 = BookId::from_uuid(Uuid::from_u128(1));
-        let b2 = BookId::from_uuid(Uuid::from_u128(2));
-        let g_missing = GroupId::from_uuid(Uuid::from_u128(99));
+        let b1 = BookId::from(Uuid::from_u128(1));
+        let b2 = BookId::from(Uuid::from_u128(2));
+        let g_missing = GroupId::from(Uuid::from_u128(99));
 
         // Purged book + unknown group => AlreadyExists(Book), not EntityNotFound(Group)
         let mut tombs = TombstoneSet::default();
@@ -315,7 +315,7 @@ mod round1_regression_tests {
         assert_eq!(out_mismatch, AdjudicationOutcome::HardRejection(RejectionReason::AlreadyExists { entity: EntityRef::Book(b2) }));
 
         // Cross-book tombstoned BookmarkId reuse => AlreadyExists(Bookmark)
-        let bm = BookmarkId::from_uuid(Uuid::from_u128(7));
+        let bm = BookmarkId::from(Uuid::from_u128(7));
         let mut tombs_ann = TombstoneSet::default();
         tombs_ann.annotations.insert((b1, AnnotationId::Bookmark(bm)), hlc(15, 0, 1));
         let out_bm = apply_command(

@@ -25,9 +25,8 @@ use client_engine::{
     SyncEngineActor, SyncEngineBootstrap, WorkspaceHandle,
     db::{query_bookshelf_cards, query_pending_historical_cas},
 };
-use domain::{
-    ArchiveState, BookSnapshot, BookType, ChainHash, ContentHash, FileSize, PageCount,
-};
+use domain::{ArchiveState, BookSnapshot, BookType, ContentHash, FileSize, PageCount};
+use protocol::ChainHash;
 use protocol::{
     AttrKey, ChunkIndex, ClientWsFrame, HEADER_SHIRO_BOOK_TYPE,
     HEADER_SHIRO_PAYLOAD_SIZE, HistoricalCasManifestEntry, NonZeroDuration, NonZeroServerSeq,

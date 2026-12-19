@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use domain::UserId;
+use crate::UserId;
 use error_catalog::{CatalogMappedError, ErrorCode};
 use thiserror::Error;
 

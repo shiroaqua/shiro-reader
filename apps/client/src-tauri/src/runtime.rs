@@ -27,13 +27,13 @@ use client_engine::{
 };
 use domain::{
     BookId, BookProgression, BookTitle, BookType, BookmarkId, BookmarkLabel, BookmarkLocator,
-    CommandId, ContentHash, DeviceId, DeviceModel, DomainError, EpubFragment,
-    EpubPointCfi, EpubPointTarget, EpubRangeCfi, EpubResourcePath, FileSize, GroupId, GroupName,
-    HighlightAppearance, HighlightColor, HighlightLocator, NavigationLocator, NormalizedRect,
-    PdfDestination, PdfPageRects, PdfSelectionTarget, ReadingUnitOffset, RecordId,
-    SessionId, SpanId, SpanQuote, TagColor, TagId, TagName, TagValue, TagValueRule, Timestamp,
-    UserName,
+    ContentHash, DomainError, EpubFragment, EpubPointCfi, EpubPointTarget, EpubRangeCfi,
+    EpubResourcePath, FileSize, GroupId, GroupName, HighlightAppearance, HighlightColor,
+    HighlightLocator, NavigationLocator, NormalizedRect, PdfDestination, PdfPageRects,
+    PdfSelectionTarget, ReadingUnitOffset, SpanId, SpanQuote, TagColor, TagId, TagName, TagValue,
+    TagValueRule, Timestamp,
 };
+use protocol::{CommandId, DeviceId, DeviceModel, RecordId, SessionId, UserName};
 use error_catalog::{
     AppLocale, CatalogMappedError, CommandErrorPayload, ErrorCode, PairedClientError,
 };
@@ -473,9 +473,9 @@ impl ClientRuntime {
             return;
         };
         let device_id = self.device_id();
-        let session_id = SessionId::from_uuid(Uuid::now_v7());
+        let session_id = SessionId::new();
         let progress_header = LocalTelemetryHeader {
-            record_id: RecordId::from_uuid(Uuid::now_v7()),
+            record_id: RecordId::new(),
             session_id,
             device_id,
             book_id,
@@ -484,7 +484,7 @@ impl ClientRuntime {
             tz_offset_min,
         };
         let close_header = LocalTelemetryHeader {
-            record_id: RecordId::from_uuid(Uuid::now_v7()),
+            record_id: RecordId::new(),
             session_id,
             device_id,
             book_id,
@@ -518,7 +518,7 @@ impl ClientRuntime {
             .await
         {
             warn!(
-                book_id = %book_id.as_uuid(),
+                book_id = %book_id.into_inner(),
                 reason = ?reason,
                 error = %err,
                 "failed to flush closing tail telemetry for evicted book"
@@ -600,7 +600,7 @@ impl ClientRuntime {
             self.cache_book_locator(book_id, locator.clone());
         }
         let header = LocalTelemetryHeader {
-            record_id: RecordId::from_uuid(Uuid::now_v7()),
+            record_id: RecordId::new(),
             device_id: self.device_id(),
             session_id,
             book_id,
@@ -631,7 +631,7 @@ impl ClientRuntime {
         let device_id = self.device_id();
 
         let tail_header = LocalTelemetryHeader {
-            record_id: RecordId::from_uuid(Uuid::now_v7()),
+            record_id: RecordId::new(),
             device_id,
             session_id,
             book_id,
@@ -640,7 +640,7 @@ impl ClientRuntime {
             monotonic_ms,
         };
         let close_header = LocalTelemetryHeader {
-            record_id: RecordId::from_uuid(Uuid::now_v7()),
+            record_id: RecordId::new(),
             device_id,
             session_id,
             book_id,
@@ -1732,7 +1732,7 @@ impl ClientRuntime {
         batch.push((command_id, first));
         for cmd in rest {
             cmds_for_regions.push(cmd.clone());
-            batch.push((CommandId::from_uuid(Uuid::now_v7()), cmd));
+            batch.push((CommandId::new(), cmd));
         }
         let sync_engine = self.require_sync_engine()?;
         let outcome = sync_engine
@@ -1895,7 +1895,7 @@ impl ClientRuntime {
                 let paired = self.error_dispatcher.dispatch(
                     ErrorCode::BookNotFound,
                     operation_id.clone(),
-                    Some(book_id.as_uuid().to_string()),
+                    Some(book_id.into_inner().to_string()),
                 );
                 if first_missing_err.is_none() {
                     first_missing_err = Some(paired.command);
@@ -2162,7 +2162,7 @@ impl ClientRuntime {
                 .transpose()
                 .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
             commands.push(LibraryCommand::AddBookmark {
-                bookmark_id: BookmarkId::from_uuid(Uuid::now_v7()),
+                bookmark_id: BookmarkId::new(),
                 book_id: target_book_id,
                 locator: bm.locator,
                 progression: bm.progression,
@@ -2173,7 +2173,7 @@ impl ClientRuntime {
             let parsed_quote = SpanQuote::parse(span.quote)
                 .map_err(|err| self.error_dispatcher.dispatch_operation(err.error_code()))?;
             commands.push(LibraryCommand::AddBookSpan {
-                span_id: SpanId::from_uuid(Uuid::now_v7()),
+                span_id: SpanId::new(),
                 book_id: target_book_id,
                 locator: span.locator,
                 progression: span.progression,
@@ -2521,7 +2521,7 @@ impl ClientRuntime {
         self.ensure_ready()
             .map_err(|code| self.error_dispatcher.dispatch_operation(code))?;
         let parsed_book_id = Uuid::parse_str(&book_id)
-            .map(BookId::from_uuid)
+            .map(BookId::from)
             .map_err(|_| self.error_dispatcher.dispatch_operation(ErrorCode::BookInvalidId))?;
         let info = self.resolve_reader_book_open_info(parsed_book_id).await?;
         self.ensure_book_file_exists_hash(info.file_hash)?;
@@ -2685,7 +2685,7 @@ impl ClientRuntime {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
                 warn!(
-                    book_id = %book_id.as_uuid(),
+                    book_id = %book_id.into_inner(),
                     path = %cache_path.display(),
                     error = %err,
                     "failed to read cached cover file"
@@ -2713,14 +2713,14 @@ impl ClientRuntime {
                             Ok(Ok(_path)) => {}
                             Ok(Err(err)) => {
                                 warn!(
-                                    book_id = %book_id.as_uuid(),
+                                    book_id = %book_id.into_inner(),
                                     code = err.error_code().code(),
                                     "failed to persist remote cover into local cache"
                                 );
                             }
                             Err(_) => {
                                 warn!(
-                                    book_id = %book_id.as_uuid(),
+                                    book_id = %book_id.into_inner(),
                                     "cover cache write task failed"
                                 );
                             }
@@ -2732,7 +2732,7 @@ impl ClientRuntime {
                 Ok(_) => {}
                 Err(err) => {
                     warn!(
-                        book_id = %book_id.as_uuid(),
+                        book_id = %book_id.into_inner(),
                         code = err.error_code().code(),
                         "remote cover backfill failed; falling back to local container"
                     );
@@ -2771,7 +2771,7 @@ impl ClientRuntime {
                     Ok(None) => Err(ErrorCode::BookFileNotFound),
                     Err(err) => {
                         warn!(
-                            book_id = %book_id.as_uuid(),
+                            book_id = %book_id.into_inner(),
                             code = err.error_code().code(),
                             "failed to derive cover from local EPUB container"
                         );
@@ -3583,8 +3583,8 @@ struct StatusAuthTaskCtx {
 }
 
 struct BoundRefreshTarget {
-    server_id: domain::ServerId,
-    user_id: domain::UserId,
+    server_id: protocol::ServerId,
+    user_id: protocol::UserId,
     device_id: DeviceId,
     refresh_token: String,
 }
@@ -4090,8 +4090,8 @@ fn workspace_binding_from_config(config: &ClientConfig) -> WorkspaceBindingDto {
         PersistedWorkspaceSelection::UnboundLocal => WorkspaceBindingDto::UnboundLocal,
         PersistedWorkspaceSelection::BoundRemote { server_id, user_id } => {
             WorkspaceBindingDto::BoundRemote {
-                server_id: server_id.as_uuid().to_string(),
-                user_id: user_id.as_uuid().to_string(),
+                server_id: server_id.into_inner().to_string(),
+                user_id: user_id.into_inner().to_string(),
                 server_url: config
                     .find_server_profile(server_id, user_id)
                     .map(|p| p.server_url.clone())
@@ -4643,7 +4643,7 @@ fn parse_book_id(
     raw: &str,
 ) -> Result<BookId, CommandErrorPayload> {
     Uuid::parse_str(raw)
-        .map(BookId::from_uuid)
+        .map(BookId::from)
         .map_err(|_| dispatcher.dispatch_operation(ErrorCode::BookInvalidId))
 }
 
@@ -4652,7 +4652,7 @@ fn parse_group_id(
     raw: &str,
 ) -> Result<GroupId, CommandErrorPayload> {
     Uuid::parse_str(raw)
-        .map(GroupId::from_uuid)
+        .map(GroupId::from)
         .map_err(|_| dispatcher.dispatch_operation(DomainError::InvalidId(raw.to_owned()).error_code()))
 }
 
@@ -4661,7 +4661,7 @@ fn parse_tag_id(
     raw: &str,
 ) -> Result<TagId, CommandErrorPayload> {
     Uuid::parse_str(raw)
-        .map(TagId::from_uuid)
+        .map(TagId::from)
         .map_err(|_| dispatcher.dispatch_operation(DomainError::InvalidId(raw.to_owned()).error_code()))
 }
 
@@ -4670,7 +4670,7 @@ fn parse_session_id(
     raw: &str,
 ) -> Result<SessionId, CommandErrorPayload> {
     Uuid::parse_str(raw)
-        .map(SessionId::from_uuid)
+        .map(SessionId::from)
         .map_err(|_| dispatcher.dispatch_operation(DomainError::InvalidId(raw.to_owned()).error_code()))
 }
 
@@ -4907,7 +4907,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join(WORKSPACE_LOCAL_META_FILENAME);
-        let cmd_id = CommandId::from_uuid(Uuid::now_v7());
+        let cmd_id = CommandId::new();
         update_workspace_local_meta(&path, |meta| {
             meta.dismissed_conflicts.insert(cmd_id);
             meta.device_model = Some("ThinkPad X1 Carbon".to_owned());

@@ -4,10 +4,10 @@
 use domain::{
     ArchiveState, BookAuthor, BookDescription, BookId, BookIdentifier, BookLanguage,
     BookProgression, BookPublishedDate, BookPublisher, BookSubtitle, BookTitle, BookType,
-    BookmarkId, BookmarkLabel, CompiledTagRegex, DomainError, EntityRef, FileSize, GroupId,
-    GroupName, HighlightAppearance, HighlightColor, HighlightStyle, MAX_BOOK_AUTHORS,
+    BookmarkId, BookmarkLabel, CompiledTagRegex, DomainError, FileSize, GroupId, GroupName,
+    HighlightAppearance, HighlightColor, HighlightStyle, MAX_BOOK_AUTHORS,
     RESERVED_TEMP_NAME_PREFIX, ReadingUnitOffset, SpanId, SpanQuote, TagColor, TagId, TagName,
-    TagValue, TagValueRule, Timestamp, temp_sentinel_name,
+    TagValue, TagValueRule, Timestamp,
 };
 use error_catalog::{CatalogMappedError, ErrorCode};
 use uuid::Uuid;
@@ -20,26 +20,20 @@ const _: () = assert!(HighlightColor::MIN_ALPHA == 0x1A);
 fn tier_p2_reserved_prefix_and_whitespace_bypass_rejected_for_all_three_names() {
     assert_eq!(RESERVED_TEMP_NAME_PREFIX, "__shiro_tmp_");
 
-    let bid = BookId::from_uuid(Uuid::from_u128(1));
-    let bid_other = BookId::from_uuid(Uuid::from_u128(11));
-    let gid = GroupId::from_uuid(Uuid::from_u128(2));
-    let tid = TagId::from_uuid(Uuid::from_u128(3));
-    let bmid = BookmarkId::from_uuid(Uuid::from_u128(4));
-    let spid = SpanId::from_uuid(Uuid::from_u128(5));
+    let bid = BookId::from(Uuid::from_u128(1));
+    let bid_other = BookId::from(Uuid::from_u128(11));
+    let gid = GroupId::from(Uuid::from_u128(2));
+    let tid = TagId::from(Uuid::from_u128(3));
+    let bmid = BookmarkId::from(Uuid::from_u128(4));
+    let spid = SpanId::from(Uuid::from_u128(5));
 
-    let book_sentinel = bid.temp_sentinel_name();
-    let book_other_sentinel = bid_other.temp_sentinel_name();
-    let group_sentinel = gid.temp_sentinel_name();
-    let tag_sentinel = tid.temp_sentinel_name();
-    let bookmark_sentinel = temp_sentinel_name(EntityRef::Bookmark(bmid));
-    let span_sentinel = temp_sentinel_name(EntityRef::Span(spid));
+    let book_sentinel = format!("{RESERVED_TEMP_NAME_PREFIX}{}", bid.into_inner());
+    let book_other_sentinel = format!("{RESERVED_TEMP_NAME_PREFIX}{}", bid_other.into_inner());
+    let group_sentinel = format!("{RESERVED_TEMP_NAME_PREFIX}{}", gid.into_inner());
+    let tag_sentinel = format!("{RESERVED_TEMP_NAME_PREFIX}{}", tid.into_inner());
+    let bookmark_sentinel = format!("{RESERVED_TEMP_NAME_PREFIX}{}", bmid.into_inner());
+    let span_sentinel = format!("{RESERVED_TEMP_NAME_PREFIX}{}", spid.into_inner());
 
-    assert_eq!(book_sentinel, format!("{RESERVED_TEMP_NAME_PREFIX}{}", bid.as_uuid()));
-    assert_eq!(book_other_sentinel, format!("{RESERVED_TEMP_NAME_PREFIX}{}", bid_other.as_uuid()));
-    assert_eq!(group_sentinel, format!("{RESERVED_TEMP_NAME_PREFIX}{}", gid.as_uuid()));
-    assert_eq!(tag_sentinel, format!("{RESERVED_TEMP_NAME_PREFIX}{}", tid.as_uuid()));
-    assert_eq!(bookmark_sentinel, format!("{RESERVED_TEMP_NAME_PREFIX}{}", bmid.as_uuid()));
-    assert_eq!(span_sentinel, format!("{RESERVED_TEMP_NAME_PREFIX}{}", spid.as_uuid()));
     assert_ne!(book_sentinel, book_other_sentinel);
     assert_ne!(book_sentinel, group_sentinel);
     assert_ne!(group_sentinel, tag_sentinel);

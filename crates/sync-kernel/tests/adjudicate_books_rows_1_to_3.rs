@@ -5,8 +5,9 @@ use common::{
 };
 use domain::{
     ArchiveState, BookAuthor, BookDescription, BookIdentifier, BookLanguage, BookPublishedDate,
-    BookPublisher, BookSubtitle, BookType, EntityRef, PageCount,
+    BookPublisher, BookSubtitle, BookType, PageCount,
 };
+use sync_kernel::EntityRef;
 use protocol::{AttrKey, BookMetadataFieldPatch, LibraryCommand, RichGroupTombstone};
 use sync_kernel::{AdjudicationOutcome, ReconciliationKind, RejectionReason};
 

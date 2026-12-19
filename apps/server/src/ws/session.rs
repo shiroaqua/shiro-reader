@@ -3,11 +3,11 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crypto::{CryptoError, verify_access_jwt};
-use domain::{DeviceId, SessionId, Timestamp, UserId};
+use domain::Timestamp;
+use protocol::{DeviceId, SessionId, UserId};
 use error_catalog::{CatalogMappedError, ErrorCode};
 use protocol::{ClientWsFrame, ServerWsFrame};
 use tokio::{sync::mpsc, time::Instant};
-use uuid::Uuid;
 
 use crate::{
     ServerAppState, ServerError,
@@ -70,11 +70,11 @@ pub(crate) async fn handle_session_frame(
             let user_actor = state.actor_manager.acquire_user_actor(claims.user_id).await?;
             if let Err(err) = user_actor.register_device(device_id, device_model, platform, wall_now).await {
                 if let Err(close_err) = state.actor_manager.notify_connection_closed(claims.user_id).await {
-                    tracing::warn!(user_id = %claims.user_id.as_uuid(), %close_err, "failed to release ws connection count");
+                    tracing::warn!(user_id = %claims.user_id.into_inner(), %close_err, "failed to release ws connection count");
                 }
                 return Err(err);
             }
-            let ws_session_id = SessionId::from_uuid(Uuid::now_v7());
+            let ws_session_id = SessionId::new();
             *session = WsSessionState::Authenticated {
                 user_id: claims.user_id, device_id, session_id: ws_session_id, user_actor, outbound_rx: None,
             };
@@ -194,10 +194,10 @@ pub(crate) async fn cleanup_session(state: &ServerAppState, session: WsSessionSt
     if let WsSessionState::Authenticated { user_id, device_id, session_id, user_actor, outbound_rx } = session {
         drop(outbound_rx);
         if let Err(err) = user_actor.disconnect_session(device_id, session_id).await {
-            tracing::warn!(user_id = %user_id.as_uuid(), %err, "failed to disconnect ws session");
+            tracing::warn!(user_id = %user_id.into_inner(), %err, "failed to disconnect ws session");
         }
         if let Err(err) = state.actor_manager.notify_connection_closed(user_id).await {
-            tracing::warn!(user_id = %user_id.as_uuid(), %err, "failed to notify actor manager of ws close");
+            tracing::warn!(user_id = %user_id.into_inner(), %err, "failed to notify actor manager of ws close");
         }
     }
 }

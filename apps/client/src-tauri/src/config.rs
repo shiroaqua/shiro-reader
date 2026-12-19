@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use domain::{DeviceId, ServerId, SessionId, UserId};
+use protocol::{DeviceId, ServerId, SessionId, UserId};
 use error_catalog::AppLocale;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
@@ -22,7 +22,7 @@ pub const fn default_import_concurrency() -> usize {
 }
 
 pub fn default_device_id() -> DeviceId {
-    DeviceId::from_uuid(Uuid::now_v7())
+    DeviceId::new()
 }
 
 pub fn clamp_import_concurrency(value: usize) -> usize {
@@ -340,7 +340,7 @@ fn parse_client_config(root: &dyn TableLike) -> Result<ClientConfig> {
     );
 
     let device_id = match opt_str(root, "device_id")? {
-        Some(raw) => DeviceId::from_uuid(parse_uuid(&raw, "device_id")?),
+        Some(raw) => DeviceId::from(parse_uuid(&raw, "device_id")?),
         None => default_device_id(),
     };
 
@@ -397,8 +397,8 @@ fn parse_client_config(root: &dyn TableLike) -> Result<ClientConfig> {
                     "workspace.user_id",
                 )?;
                 PersistedWorkspaceSelection::BoundRemote {
-                    server_id: ServerId::from_uuid(sid),
-                    user_id: UserId::from_uuid(uid),
+                    server_id: ServerId::from(sid),
+                    user_id: UserId::from(uid),
                 }
             }
             Some(other) => bail!("invalid workspace.mode '{other}'"),
@@ -409,15 +409,15 @@ fn parse_client_config(root: &dyn TableLike) -> Result<ClientConfig> {
     let mut server_profiles = Vec::new();
     for tbl in opt_table_array(root, "server_profiles")? {
         server_profiles.push(HostServerProfile {
-            server_id: ServerId::from_uuid(parse_uuid(
+            server_id: ServerId::from(parse_uuid(
                 &req_str(tbl, "server_id", "server_profiles.server_id")?,
                 "server_profiles.server_id",
             )?),
-            user_id: UserId::from_uuid(parse_uuid(
+            user_id: UserId::from(parse_uuid(
                 &req_str(tbl, "user_id", "server_profiles.user_id")?,
                 "server_profiles.user_id",
             )?),
-            session_id: SessionId::from_uuid(parse_uuid(
+            session_id: SessionId::from(parse_uuid(
                 &req_str(tbl, "session_id", "server_profiles.session_id")?,
                 "server_profiles.session_id",
             )?),
@@ -449,7 +449,7 @@ fn client_config_to_toml_doc(config: &ClientConfig) -> Result<DocumentMut> {
     );
     doc.insert(
         "device_id",
-        toml_edit::value(config.device_id.as_uuid().to_string()),
+        toml_edit::value(config.device_id.into_inner().to_string()),
     );
 
     let mut app = Table::new();
@@ -488,9 +488,9 @@ fn client_config_to_toml_doc(config: &ClientConfig) -> Result<DocumentMut> {
             workspace.insert("mode", toml_edit::value("bound_remote"));
             workspace.insert(
                 "server_id",
-                toml_edit::value(server_id.as_uuid().to_string()),
+                toml_edit::value(server_id.into_inner().to_string()),
             );
-            workspace.insert("user_id", toml_edit::value(user_id.as_uuid().to_string()));
+            workspace.insert("user_id", toml_edit::value(user_id.into_inner().to_string()));
         }
     }
     doc.insert("workspace", Item::Table(workspace));
@@ -501,15 +501,15 @@ fn client_config_to_toml_doc(config: &ClientConfig) -> Result<DocumentMut> {
             let mut tbl = Table::new();
             tbl.insert(
                 "server_id",
-                toml_edit::value(profile.server_id.as_uuid().to_string()),
+                toml_edit::value(profile.server_id.into_inner().to_string()),
             );
             tbl.insert(
                 "user_id",
-                toml_edit::value(profile.user_id.as_uuid().to_string()),
+                toml_edit::value(profile.user_id.into_inner().to_string()),
             );
             tbl.insert(
                 "session_id",
-                toml_edit::value(profile.session_id.as_uuid().to_string()),
+                toml_edit::value(profile.session_id.into_inner().to_string()),
             );
             tbl.insert("server_url", toml_edit::value(profile.server_url.as_str()));
             if let Some(token) = &profile.access_token {

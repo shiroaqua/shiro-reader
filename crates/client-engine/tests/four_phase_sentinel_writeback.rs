@@ -16,9 +16,10 @@ use client_engine::{
 };
 use domain::{
     ArchiveState, BookMetadataSnapshot, BookSnapshot, BookSpanSnapshot, BookTagSnapshot, BookType,
-    BookmarkSnapshot, EntityRef, GroupSnapshot, PageCount, RESERVED_TEMP_NAME_PREFIX, SectionKey,
-    TagSnapshot, TagValueRule,
+    BookmarkSnapshot, GroupSnapshot, PageCount, RESERVED_TEMP_NAME_PREFIX, SectionKey, TagSnapshot,
+    TagValueRule,
 };
+use sync_kernel::EntityRef;
 use sync_kernel::{
     DomainSliceSnapshot, HlcDelta, SliceMutation, StateTransitionEffect, TombstoneDelta,
 };
@@ -26,11 +27,11 @@ use tempfile::tempdir;
 
 fn expected_sentinel_formula(entity: EntityRef) -> String {
     let uuid = match entity {
-        EntityRef::Book(id) => id.as_uuid(),
-        EntityRef::Group(id) => id.as_uuid(),
-        EntityRef::Tag(id) => id.as_uuid(),
-        EntityRef::Bookmark(id) => id.as_uuid(),
-        EntityRef::Span(id) => id.as_uuid(),
+        EntityRef::Book(id) => id.into_inner(),
+        EntityRef::Group(id) => id.into_inner(),
+        EntityRef::Tag(id) => id.into_inner(),
+        EntityRef::Bookmark(id) => id.into_inner(),
+        EntityRef::Span(id) => id.into_inner(),
     };
     format!("{RESERVED_TEMP_NAME_PREFIX}{uuid}")
 }

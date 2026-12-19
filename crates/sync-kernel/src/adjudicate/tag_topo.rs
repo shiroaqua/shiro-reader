@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use domain::{BookId, EntityRef, TagId, TagName, TagSnapshot};
+use domain::{BookId, TagId, TagName, TagSnapshot};
 use error_catalog::CatalogMappedError;
 use protocol::Hlc;
 
 use crate::{
-    AdjudicationOutcome, AttrClearScope, AttrHlcMap, AttrKey, HlcDelta, ReconciliationKind,
+    AdjudicationOutcome, AttrClearScope, AttrHlcMap, AttrKey, EntityRef, HlcDelta,
+    ReconciliationKind,
     RejectionReason, SliceMutation, StateTransitionEffect, TagTombstone, Tombstone, TombstoneDelta,
 };
 

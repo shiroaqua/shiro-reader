@@ -5,10 +5,11 @@ use common::{
     highlight_appearance, hlc, pdf_bookmark_locator, span_id, title, ts,
 };
 use domain::{
-    AnnotationId, BookType, BookmarkLabel, EntityRef, EpubResourcePath, HighlightAppearance,
-    HighlightColor, HighlightLocator, NormalizedRect, PageCount, PdfPageRects, PdfSelectionTarget,
-    SectionKey, SpanQuote,
+    AnnotationId, BookType, BookmarkLabel, EpubResourcePath, HighlightAppearance, HighlightColor,
+    HighlightLocator, NormalizedRect, PageCount, PdfPageRects, PdfSelectionTarget, SectionKey,
+    SpanQuote,
 };
+use sync_kernel::EntityRef;
 use protocol::{AttrKey, LibraryCommand};
 use sync_kernel::{AdjudicationOutcome, AttrClearScope, ReconciliationKind, RejectionReason};
 

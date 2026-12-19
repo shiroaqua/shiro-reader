@@ -5,7 +5,7 @@ mod common;
 use std::{num::NonZeroUsize, sync::{Arc, Mutex}, time::Duration};
 use common::{dev_model, device_id, hash_b, server_id, session_id, ts, user_id};
 use client_engine::{ContentPlaneClient, ContentPlaneLimits, LocalCasStore};
-use domain::UserName;
+use protocol::UserName;
 use protocol::{
     AuthTokenPairDto, ClientPlatform, LoginRequestDto, LogoutRequestDto, NonZeroDuration,
     ProtocolVersion, RefreshTokenRequestDto, SystemInfoDto,

@@ -2,7 +2,8 @@
 mod tests {
     use std::{num::{NonZeroU32, NonZeroUsize}, sync::Arc, time::Duration};
     use crypto::{Argon2Params, hash_password, verify_password};
-    use domain::{ContentHash, DeviceId, ServerId, SessionId, Timestamp, UserId, UserName};
+    use domain::{ContentHash, Timestamp};
+    use protocol::{DeviceId, ServerId, SessionId, UserId, UserName};
     use protocol::NonZeroDuration;
     use sqlite_models::{
         ConnectionDrainBarrier, DrainedSqlitePath, SqliteDriverConfig, run_wal_checkpoint,
@@ -28,8 +29,8 @@ mod tests {
         };
 
         let mut wdb = IdentityWriteDb::open(&db_path, &cfg).await.unwrap();
-        let cand1 = ServerId::from_uuid(u(1));
-        let cand2 = ServerId::from_uuid(u(2));
+        let cand1 = ServerId::from(u(1));
+        let cand2 = ServerId::from(u(2));
         let now = Timestamp::from_millis(1_700_000_000_000);
 
         // First ensure_server_id creates singleton; second call MUST return original ServerId!
@@ -49,11 +50,11 @@ mod tests {
         assert_eq!(sys2.server_id, cand1);
 
         // Insert Argon2id user & AuthSession, then rotate refresh token hash and revoke session.
-        let uid = UserId::from_uuid(u(10));
+        let uid = UserId::from(u(10));
         let uname = UserName::parse("alice".into()).unwrap();
         let phc = hash_password("correct-horse-battery-staple", &argon2).unwrap();
-        let sid = SessionId::from_uuid(u(20));
-        let did = DeviceId::from_uuid(u(21));
+        let sid = SessionId::from(u(20));
+        let did = DeviceId::from(u(21));
         let h_old = ContentHash::from_bytes([0xAA; 32]);
         let h_new = ContentHash::from_bytes([0xBB; 32]);
 
@@ -70,9 +71,9 @@ mod tests {
         }
 
         // Verify IdentityWriteTx::rollback atomically discards inserted user & session.
-        let uid_rb = UserId::from_uuid(u(30));
+        let uid_rb = UserId::from(u(30));
         let uname_rb = UserName::parse("rolled_back_user".into()).unwrap();
-        let sid_rb = SessionId::from_uuid(u(31));
+        let sid_rb = SessionId::from(u(31));
         let h_rb = ContentHash::from_bytes([0xCC; 32]);
         {
             let mut tx = wdb.begin_identity_tx().await.unwrap();

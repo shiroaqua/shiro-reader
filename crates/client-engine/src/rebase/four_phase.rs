@@ -1,7 +1,7 @@
 //! Four-phase sentinel primary-key differential writeback plan (`Rule D-5(3)(c)`).
 //!
 //! Avoids whole-table `delete + create_many` on `GroupTree` / `TagTree` by planning:
-//! 1. Atomic sentinel staging and foreign-key unbinding via `domain::temp_sentinel_name`
+//! 1. Atomic sentinel staging and foreign-key unbinding via `sqlite_models::temp_sentinel_name`
 //!    (including passive `SliceMutation::rename_books_title_only` bystander live books);
 //! 2. Child-before-parent and leaf-to-root (descending depth) primary-key deletions;
 //! 3. Parent-before-child and root-to-leaf (ascending depth) chunked `create_many` insertions
@@ -12,11 +12,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
-use domain::{BookId, BookTitle, EntityRef, GroupId, TagId, temp_sentinel_name};
+use domain::{BookId, BookTitle, GroupId, TagId};
+use sync_kernel::EntityRef;
+use sqlite_models::temp_sentinel_name;
 use sqlite_models::RELATIONAL_BATCH_CHUNK_SIZE;
 use sync_kernel::{DomainSliceSnapshot, SliceMutation};
 
-/// Phase ① sentinel staging entry generated exclusively via `domain::temp_sentinel_name`.
+/// Phase ① sentinel staging entry generated exclusively via `sqlite_models::temp_sentinel_name`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SentinelStagedRow {
     pub entity: EntityRef,

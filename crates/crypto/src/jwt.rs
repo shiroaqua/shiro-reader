@@ -2,9 +2,10 @@
 
 use std::fmt;
 
+use domain::Timestamp;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, decode_header, encode};
+use protocol::{DeviceId, ServerId, SessionId, UserId};
 use serde::{Deserialize, Serialize};
-use domain::{DeviceId, ServerId, SessionId, Timestamp, UserId};
 
 use crate::CryptoError;
 

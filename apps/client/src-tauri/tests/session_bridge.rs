@@ -10,9 +10,9 @@ use client_engine::{
     dag::{LocalWriteClockInput, submit_local_command},
 };
 use domain::{
-    BookId, BookTitle, BookType, BookmarkId, CommandId, DeviceId, FileSize, PageCount, SpanId,
-    TagId, Timestamp,
+    BookId, BookTitle, BookType, BookmarkId, FileSize, PageCount, SpanId, TagId, Timestamp,
 };
+use protocol::{CommandId, DeviceId};
 use error_catalog::{AppLocale, ErrorCode};
 use protocol::{LibraryCommand, NonZeroDuration};
 use shiro_reader_client_lib::{
@@ -34,7 +34,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 fn parse_book_id(raw: &str) -> BookId {
-    BookId::from_uuid(Uuid::parse_str(raw).expect("valid book uuid"))
+    BookId::from(Uuid::parse_str(raw).expect("valid book uuid"))
 }
 
 fn test_driver_config() -> SqliteDriverConfig {
@@ -56,9 +56,9 @@ async fn seed_book_in_workspace(
     let token = cas
         .import_payload_fsync(BookType::Epub, size, &mut cursor)
         .expect("import payload into local CAS");
-    let book_id = BookId::from_uuid(Uuid::now_v7());
+    let book_id = BookId::new();
     let clock = LocalWriteClockInput {
-        local_device_id: DeviceId::from_uuid(Uuid::now_v7()),
+        local_device_id: DeviceId::new(),
         local_now_ms: Timestamp::from_millis(1_700_000_000_000),
     };
     let mut tx = workspace
@@ -70,7 +70,7 @@ async fn seed_book_in_workspace(
         &mut tx,
         cas.registry(),
         clock,
-        CommandId::from_uuid(Uuid::now_v7()),
+        CommandId::new(),
         LibraryCommand::AddBook {
             book_id,
             file_hash: token.content_hash(),
@@ -245,7 +245,7 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     let epub_id = parse_book_id(&epub.id);
     runtime
         .rename_book_with_cmd(
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             epub_id,
             "Renamed Reactive Title".to_owned(),
         )
@@ -290,11 +290,11 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     assert_eq!(queries_after - queries_before, 3);
 
     // 3. TagTree TagTreeNodeDto conversion + BookshelfTagIndex diff + BookDetail tag refresh.
-    let tag_id = TagId::from_uuid(Uuid::now_v7());
-    let tag_id_str = tag_id.as_uuid().to_string();
+    let tag_id = TagId::new();
+    let tag_id_str = tag_id.into_inner().to_string();
     runtime
         .define_tag_with_cmd(
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             tag_id,
             "Series".to_owned(),
             None,
@@ -317,7 +317,7 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
 
     runtime
         .bind_book_tag_with_cmd(
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             epub_id,
             tag_id,
             Some("2026-05-01".into()),
@@ -337,7 +337,7 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
 
     runtime
         .undefine_tag_with_cmd(
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             tag_id,
             UndefineTagStrategyDto::Cascade,
         )
@@ -358,7 +358,7 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     // 4. Metadata edit, bookmark add/relabel/remove, highlight add/restyle/remove with pre-generated IDs.
     runtime
         .edit_book_metadata_patch(
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             epub_id,
             DirtyBookMetadataPatchDto {
                 subtitle: Some(Some("Sub".into())),
@@ -374,11 +374,11 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
         "Sub"
     );
 
-    let bm_id = BookmarkId::from_uuid(Uuid::now_v7());
-    let bm_id_str = bm_id.as_uuid().to_string();
+    let bm_id = BookmarkId::new();
+    let bm_id_str = bm_id.into_inner().to_string();
     runtime
         .add_bookmark_with_cmd(
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             bm_id,
             epub_id,
             BookmarkLocatorDto::Epub {
@@ -399,7 +399,7 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
 
     runtime
         .update_bookmark_label_with_cmd(
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             epub_id,
             bm_id,
             Some("Updated".into()),
@@ -413,7 +413,7 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     );
 
     runtime
-        .remove_bookmark_with_cmd(CommandId::from_uuid(Uuid::now_v7()), epub_id, bm_id)
+        .remove_bookmark_with_cmd(CommandId::new(), epub_id, bm_id)
         .await
         .unwrap();
     let bm_removed = recv_frame_timeout(&mut reader_rx).await;
@@ -422,11 +422,11 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
         serde_json::json!([bm_id_str])
     );
 
-    let hl_id = SpanId::from_uuid(Uuid::now_v7());
-    let hl_id_str = hl_id.as_uuid().to_string();
+    let hl_id = SpanId::new();
+    let hl_id_str = hl_id.into_inner().to_string();
     runtime
         .add_highlight_with_cmd(
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             hl_id,
             epub_id,
             HighlightLocatorDto::Epub {
@@ -453,7 +453,7 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
 
     runtime
         .restyle_highlight_with_cmd(
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             epub_id,
             hl_id,
             HighlightAppearanceDto {
@@ -470,7 +470,7 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
     );
 
     runtime
-        .remove_highlight_with_cmd(CommandId::from_uuid(Uuid::now_v7()), epub_id, hl_id)
+        .remove_highlight_with_cmd(CommandId::new(), epub_id, hl_id)
         .await
         .unwrap();
     let hl_removed = recv_frame_timeout(&mut reader_rx).await;
@@ -746,7 +746,7 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
         sample_document_epub(),
     )
     .await;
-    let book_b_id_str = book_b_id.as_uuid().to_string();
+    let book_b_id_str = book_b_id.into_inner().to_string();
 
     let scheduler = LibrarySchedulerHandle::new(None);
     scheduler.attach_engine_pool(attached_a).await;
@@ -856,7 +856,7 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
     let second_id = parse_book_id(&second.id);
     runtime
         .archive_books_with_cmd(
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             vec![queued_id, second_id],
             true,
         )
@@ -873,7 +873,7 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
     let bad_2 = "00000000-0000-0000-0000-000000000002".to_owned();
     runtime
         .archive_books_with_cmd(
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             vec![
                 parse_book_id(&bad_1),
                 queued_id,
@@ -923,11 +923,11 @@ async fn local_import_pushes_bookshelf_keyed_diff_and_partial_restore_emits_erro
 
     // Verify archived descriptor check directly through ClientRuntime:
     runtime
-        .archive_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![second_id], true)
+        .archive_books_with_cmd(CommandId::new(), vec![second_id], true)
         .await
         .unwrap();
     let archived_desc = runtime
-        .resolve_reader_book_open_info(BookId::from_uuid(Uuid::parse_str(&second.id).unwrap()))
+        .resolve_reader_book_open_info(BookId::from(Uuid::parse_str(&second.id).unwrap()))
         .await
         .unwrap();
     assert!(archived_desc.is_archived);

@@ -2,9 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use domain::DomainError;
 use serde::{Deserialize, Serialize};
-
-use crate::DomainError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NonEmptyVec<T> {
@@ -123,8 +122,9 @@ impl<T: Ord> NonEmptySet<T> {
 mod tests {
     use std::collections::BTreeSet;
 
+    use domain::DomainError;
+
     use super::{NonEmptySet, NonEmptyVec};
-    use crate::DomainError;
 
     #[test]
     fn non_empty_collections_invariants() -> Result<(), DomainError> {

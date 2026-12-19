@@ -62,20 +62,21 @@ pub fn flush_book_close_or_eviction_tail(
 
 #[cfg(test)]
 mod tests {
-    use domain::{BookProgression, DeviceId, NavigationLocator, PdfDestination, RecordId, ServerId, SessionId, Timestamp, UserId};
+    use domain::{BookProgression, NavigationLocator, PdfDestination, Timestamp};
+    use protocol::{DeviceId, RecordId, ServerId, SessionId, UserId};
     use protocol::{MonotonicMillis, ReaderRenderMode, TzOffsetMinutes};
     use super::*;
 
     #[test]
     fn telemetry_bridge_unbound_bound_resume_and_closing_flush() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
-        let (bid, uid) = (BookId::from_uuid(uuid::Uuid::from_u128(7)), UserId::from_uuid(uuid::Uuid::from_u128(9)));
+        let (bid, uid) = (BookId::from(uuid::Uuid::from_u128(7)), UserId::from(uuid::Uuid::from_u128(9)));
         let unbound = WorkspaceState::UnboundLocal { root_dir: dir.path().join("local") };
-        let bound = WorkspaceState::BoundRemote { server_id: ServerId::from_uuid(uuid::Uuid::from_u128(8)), user_id: uid, root_dir: dir.path().join("bound") };
+        let bound = WorkspaceState::BoundRemote { server_id: ServerId::from(uuid::Uuid::from_u128(8)), user_id: uid, root_dir: dir.path().join("bound") };
         let hdr = |id, ms| -> Result<LocalTelemetryHeader, Box<dyn std::error::Error>> {
             Ok(LocalTelemetryHeader {
-                record_id: RecordId::from_uuid(uuid::Uuid::from_u128(id)), device_id: DeviceId::from_uuid(uuid::Uuid::from_u128(1)),
-                book_id: bid, session_id: SessionId::from_uuid(uuid::Uuid::from_u128(1)),
+                record_id: RecordId::from(uuid::Uuid::from_u128(id)), device_id: DeviceId::from(uuid::Uuid::from_u128(1)),
+                book_id: bid, session_id: SessionId::from(uuid::Uuid::from_u128(1)),
                 wall_time_ms: Timestamp::from_millis(ms), monotonic_ms: MonotonicMillis::new(ms as u64), tz_offset_min: TzOffsetMinutes::try_new(0)?,
             })
         };

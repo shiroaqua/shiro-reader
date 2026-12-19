@@ -1,7 +1,8 @@
 mod common;
 
 use common::{InMemoryCas, KernelWorld, book_id, env, fsize, gname, group_id, hash, hlc, title, ts};
-use domain::{ArchiveState, BookType, EntityRef, PageCount};
+use domain::{ArchiveState, BookType, PageCount};
+use sync_kernel::EntityRef;
 use protocol::{AttrKey, LibraryCommand};
 use sync_kernel::{AdjudicationOutcome, ReconciliationKind, RejectionReason};
 

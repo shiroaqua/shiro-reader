@@ -219,6 +219,5 @@ mod tests {
         assert!(PushBatchId::parse("not-a-uuid").is_err());
         assert!(QueryId::parse("00000000-0000-0000-0000-000000000000").is_ok());
         assert!(!crate::RESERVED_TEMP_NAME_PREFIX.is_empty());
-        assert!(!crate::TIMELINE_CHAIN_DOMAIN_TAG.is_empty());
     }
 }

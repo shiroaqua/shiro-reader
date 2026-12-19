@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use fjall::{Database, Keyspace, PersistMode, Readable, Snapshot};
-use domain::{BookId, CommandId, DeviceAlias, DeviceId, Timestamp, UserId};
+use domain::{BookId, Timestamp};
+use protocol::{CommandId, DeviceAlias, DeviceId, UserId};
 use protocol::{
     AppliedCommandReceipt, BookLatestPosition, DeviceBookProgressDto, LocalSeq, TelemetryStreamKind,
 };
@@ -97,10 +98,10 @@ pub(crate) fn commit_authoritative_batch_impl(
         wb.insert(ks_event_log, server_codec::encode_event_seq_key(ev.server_seq.get()), server_codec::encode_json(ev)?);
     }
     for receipt in &batch.applied_receipts {
-        wb.insert(ks_applied_commands, *receipt_command_id(receipt).as_uuid().as_bytes(), server_codec::encode_json(receipt)?);
+        wb.insert(ks_applied_commands, *receipt_command_id(receipt).into_inner().as_bytes(), server_codec::encode_json(receipt)?);
     }
     for snap in &batch.catalog_snapshot_upserts {
-        wb.insert(ks_book_catalog_snapshots, *snap.book_id.as_uuid().as_bytes(), server_codec::encode_json(snap)?);
+        wb.insert(ks_book_catalog_snapshots, *snap.book_id.into_inner().as_bytes(), server_codec::encode_json(snap)?);
     }
     wb.insert(ks_actor_meta, KEY_SERVER_CLOCK_FLOOR_MS, server_codec::encode_timestamp_be(new_floor));
     wb.commit()?;
@@ -112,7 +113,7 @@ pub(crate) fn upsert_device_profile_impl(
     db: &Database,
     reg: &DeviceRegistration,
 ) -> Result<DeviceProfileRecord, TelemetryStoreError> {
-    let key = *reg.device_id.as_uuid().as_bytes();
+    let key = *reg.device_id.into_inner().as_bytes();
     let existing: Option<DeviceProfileRecord> = ks_devices
         .get(key)?
         .map(|b| server_codec::decode_json(KS_DEVICES, b.as_ref()))
@@ -138,7 +139,7 @@ pub(crate) fn set_device_alias_impl(
     device_id: DeviceId,
     alias: Option<DeviceAlias>,
 ) -> Result<Option<DeviceProfileRecord>, TelemetryStoreError> {
-    let key = *device_id.as_uuid().as_bytes();
+    let key = *device_id.into_inner().as_bytes();
     let Some(bytes) = ks_devices.get(key)? else {
         return Ok(None);
     };
@@ -195,7 +196,7 @@ pub(crate) fn ingest_telemetry_batch_impl(
         }
     }
 
-    let dev_key = *batch.device_id.as_uuid().as_bytes();
+    let dev_key = *batch.device_id.into_inner().as_bytes();
     if let Some(bytes) = ks.devices.get(dev_key)? {
         let mut profile: DeviceProfileRecord = server_codec::decode_json(KS_DEVICES, bytes.as_ref())?;
         let new_active = profile.last_active_at.max(batch.received_at);
@@ -220,14 +221,14 @@ pub(crate) fn query_book_device_progress_impl(
     book_id: BookId,
 ) -> Result<Vec<DeviceBookProgressDto>, TelemetryStoreError> {
     let mut results = Vec::new();
-    for guard in snapshot.prefix(ks_book_device_latest, *book_id.as_uuid().as_bytes()) {
+    for guard in snapshot.prefix(ks_book_device_latest, *book_id.into_inner().as_bytes()) {
         let (raw_key, raw_val) = guard.into_inner()?;
         let (key_book_id, device_id) = server_codec::decode_book_device_key(raw_key.as_ref())?;
         if key_book_id != book_id {
             return Err(corrupted(KS_BOOK_DEVICE_LATEST, format!("prefix scan yielded mismatched book_id {key_book_id:?}")));
         }
         let pos: BookLatestPosition = server_codec::decode_json(KS_BOOK_DEVICE_LATEST, raw_val.as_ref())?;
-        let Some(dev_bytes) = snapshot.get(ks_devices, *device_id.as_uuid().as_bytes())? else {
+        let Some(dev_bytes) = snapshot.get(ks_devices, *device_id.into_inner().as_bytes())? else {
             continue;
         };
         let profile: DeviceProfileRecord = server_codec::decode_json(KS_DEVICES, dev_bytes.as_ref())?;
@@ -241,6 +242,6 @@ pub(crate) fn query_book_device_progress_impl(
             progression: pos.progression,
         });
     }
-    results.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.device_id.as_uuid().cmp(&b.device_id.as_uuid())));
+    results.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.device_id.into_inner().cmp(&b.device_id.into_inner())));
     Ok(results)
 }

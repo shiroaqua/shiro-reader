@@ -126,7 +126,7 @@ mod tests {
         let mut wdb = ClientWriteDb::open(&db_path, &cfg).await?;
         let pool = ClientReadPool::open(&db_path, &cfg, ConnectionDrainBarrier::new()).await?;
         let lim = NonZeroUsize::new(8).ok_or("limit")?;
-        let (bid, hash) = (DbBookId::from(BookId::from_uuid(uuid::Uuid::from_u128(1))), DbContentHash::from(ContentHash::from_bytes([7_u8; 32])));
+        let (bid, hash) = (DbBookId::from(BookId::from(uuid::Uuid::from_u128(1))), DbContentHash::from(ContentHash::from_bytes([7_u8; 32])));
         let (fsize, btype) = (DbFileSize::from(FileSize::try_new(1024)?), DbBookType::from(BookType::Epub));
         let mut rh = pool.checkout();
         let mut rtx = rh.begin_read_tx().await?;

@@ -23,10 +23,8 @@ use client_engine::{
     db::{query_bookshelf_cards, query_group_tree},
     workspace::record_local_telemetry_event,
 };
-use domain::{
-    BookProgression, BookType, CommandId, FileSize, NavigationLocator, PageCount, PdfDestination,
-    RecordId, UserId,
-};
+use domain::{BookProgression, BookType, FileSize, NavigationLocator, PageCount, PdfDestination};
+use protocol::{CommandId, RecordId, UserId};
 use protocol::{
     CasUploadResponseDto, ClientWsFrame, CommandEnvelope, InteractionEventKind,
     LibraryCommand, LocalSeq, NonZeroDuration, NonZeroServerSeq, OutboxStatus, PageTurnDirection,

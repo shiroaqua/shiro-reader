@@ -7,7 +7,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use domain::{BookId, CommandId, ContentHash, DeviceId, DeviceModel, NonEmptySet, Timestamp, UserId};
+use domain::{BookId, ContentHash, Timestamp};
+use protocol::{CommandId, DeviceId, DeviceModel, NonEmptySet, UserId};
 use protocol::{
     BookLatestPosition, ClientWsFrame, LibraryCommand, LocalTelemetryHeader,
     QueryId, ServerWsFrame, TelemetryPayload,

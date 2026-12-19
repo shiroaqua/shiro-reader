@@ -113,8 +113,8 @@ mod tests {
 
     fn binding(book: u128, tag: u128, value: Option<&str>) -> BookTagBindingView {
         BookTagBindingView {
-            book_id: BookId::from_uuid(uuid::Uuid::from_u128(book)),
-            tag_id: TagId::from_uuid(uuid::Uuid::from_u128(tag)),
+            book_id: BookId::from(uuid::Uuid::from_u128(book)),
+            tag_id: TagId::from(uuid::Uuid::from_u128(tag)),
             value: value.map(str::to_owned),
             created_at: Timestamp::from_millis(1), updated_at: Timestamp::from_millis(1),
         }
@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn footprint_mapping_and_diff_engine_are_deterministic() {
-        let (b1, b2) = (BookId::from_uuid(uuid::Uuid::from_u128(1)), BookId::from_uuid(uuid::Uuid::from_u128(2)));
+        let (b1, b2) = (BookId::from(uuid::Uuid::from_u128(1)), BookId::from(uuid::Uuid::from_u128(2)));
         let fp = Footprint { slices: BTreeSet::from([StateSliceId::GroupTree, StateSliceId::TagTree, StateSliceId::BookSlice(b1)]) };
         assert_eq!(map_footprint_to_regions(&fp), vec![
             RegionKind::GroupTree, RegionKind::Bookshelf, RegionKind::ArchivedBooks,
@@ -135,7 +135,7 @@ mod tests {
         let next = RegionSnapshotPayload::BookTagIndex(vec![binding(3, 1, None), binding(2, 1, Some("b"))]);
         assert_eq!(compute_region_batch_diff(&prev, &next), Some(RegionBatchDiffPayload::BookTagIndex {
             upserted: vec![binding(2, 1, Some("b")), binding(3, 1, None)],
-            removed: vec![(b1, TagId::from_uuid(uuid::Uuid::from_u128(1)))],
+            removed: vec![(b1, TagId::from(uuid::Uuid::from_u128(1)))],
         }));
         let bm1 = RegionSnapshotPayload::Bookmarks { book_id: b1, items: Vec::new() };
         let bm2 = RegionSnapshotPayload::Bookmarks { book_id: b2, items: Vec::new() };
@@ -161,7 +161,7 @@ mod tests {
         let write_db = ClientWriteDb::open(&db_path, &cfg).await?;
         let drain = ConnectionDrainBarrier::new();
         let pool = ClientReadPool::open(&db_path, &cfg, Arc::clone(&drain)).await?;
-        let b1 = BookId::from_uuid(uuid::Uuid::from_u128(9));
+        let b1 = BookId::from(uuid::Uuid::from_u128(9));
         for region in [
             RegionKind::Bookshelf, RegionKind::ArchivedBooks, RegionKind::BookTagIndex,
             RegionKind::Bookmarks(b1), RegionKind::BookSpans(b1),

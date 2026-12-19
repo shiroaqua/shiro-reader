@@ -71,7 +71,7 @@ pub async fn handle_cover_request(runtime: &ClientRuntime, path: &str) -> Respon
         return plain_text_response(503, b"library unavailable");
     }
 
-    let Ok(book_id) = uuid::Uuid::parse_str(raw_book_id).map(BookId::from_uuid) else {
+    let Ok(book_id) = uuid::Uuid::parse_str(raw_book_id).map(BookId::from) else {
         warn!(
             book_id = raw_book_id,
             code = ErrorCode::BookInvalidId.code(),

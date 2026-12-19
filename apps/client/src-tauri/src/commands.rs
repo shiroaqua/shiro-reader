@@ -1,6 +1,7 @@
 use std::{io, path::PathBuf};
 
-use domain::{BookId, BookmarkId, CommandId, GroupId, SpanId, TagId};
+use domain::{BookId, BookmarkId, GroupId, SpanId, TagId};
+use protocol::CommandId;
 use error_catalog::{AppLocale, CommandErrorPayload, ErrorCode};
 #[cfg(target_os = "android")]
 use tauri::Manager;
@@ -35,7 +36,7 @@ fn parse_command_id(raw: &str, invalid_code: ErrorCode) -> Result<CommandId, Err
     if uuid.get_version_num() != 7 {
         return Err(invalid_code);
     }
-    Ok(CommandId::from_uuid(uuid))
+    Ok(CommandId::from(uuid))
 }
 
 fn parse_cmd_for_state(
@@ -395,7 +396,7 @@ pub async fn book_rename(
     title: String,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookInvalidId)?;
-    let book_id = parse_uuid_id(&state, &id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &id, ErrorCode::BookInvalidId, BookId::from)?;
     state.runtime.rename_book_with_cmd(cmd_id, book_id, title).await
 }
 
@@ -406,7 +407,7 @@ pub async fn books_archive(
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookInvalidId)?;
-    let book_ids = parse_uuid_ids(&state, ids, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_ids = parse_uuid_ids(&state, ids, ErrorCode::BookInvalidId, BookId::from)?;
     state
         .runtime
         .archive_books_with_cmd(cmd_id, book_ids, true)
@@ -420,7 +421,7 @@ pub async fn archived_books_restore(
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookInvalidId)?;
-    let book_ids = parse_uuid_ids(&state, ids, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_ids = parse_uuid_ids(&state, ids, ErrorCode::BookInvalidId, BookId::from)?;
     state
         .runtime
         .archive_books_with_cmd(cmd_id, book_ids, false)
@@ -434,7 +435,7 @@ pub async fn archived_books_purge(
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookInvalidId)?;
-    let book_ids = parse_uuid_ids(&state, ids, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_ids = parse_uuid_ids(&state, ids, ErrorCode::BookInvalidId, BookId::from)?;
     state.runtime.purge_books_with_cmd(cmd_id, book_ids).await
 }
 
@@ -454,7 +455,7 @@ pub async fn book_metadata_edit(
     patch: DirtyBookMetadataPatchDto,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookInvalidId)?;
-    let book_id = parse_uuid_id(&state, &id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &id, ErrorCode::BookInvalidId, BookId::from)?;
     state
         .runtime
         .edit_book_metadata_patch(cmd_id, book_id, patch)
@@ -478,8 +479,8 @@ pub async fn book_bookmark_add(
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookmarkInvalidId)?;
     let bookmark_id =
-        parse_uuid_id(&state, &id, ErrorCode::BookmarkInvalidId, BookmarkId::from_uuid)?;
-    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+        parse_uuid_id(&state, &id, ErrorCode::BookmarkInvalidId, BookmarkId::from)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from)?;
     state
         .runtime
         .add_bookmark_with_cmd(cmd_id, bookmark_id, book_id, locator, progression, label)
@@ -495,12 +496,12 @@ pub async fn book_bookmark_label_change(
     label: String,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookmarkInvalidId)?;
-    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from)?;
     let bookmark_id = parse_uuid_id(
         &state,
         &bookmark_id,
         ErrorCode::BookmarkInvalidId,
-        BookmarkId::from_uuid,
+        BookmarkId::from,
     )?;
     state
         .runtime
@@ -516,12 +517,12 @@ pub async fn book_bookmark_label_clear(
     bookmark_id: String,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookmarkInvalidId)?;
-    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from)?;
     let bookmark_id = parse_uuid_id(
         &state,
         &bookmark_id,
         ErrorCode::BookmarkInvalidId,
-        BookmarkId::from_uuid,
+        BookmarkId::from,
     )?;
     state
         .runtime
@@ -537,12 +538,12 @@ pub async fn book_bookmark_remove(
     bookmark_id: String,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookmarkInvalidId)?;
-    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from)?;
     let bookmark_id = parse_uuid_id(
         &state,
         &bookmark_id,
         ErrorCode::BookmarkInvalidId,
-        BookmarkId::from_uuid,
+        BookmarkId::from,
     )?;
     state
         .runtime
@@ -563,8 +564,8 @@ pub async fn book_highlight_add(
     appearance: HighlightAppearanceDto,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::HighlightInvalidId)?;
-    let span_id = parse_uuid_id(&state, &id, ErrorCode::HighlightInvalidId, SpanId::from_uuid)?;
-    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let span_id = parse_uuid_id(&state, &id, ErrorCode::HighlightInvalidId, SpanId::from)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from)?;
     state
         .runtime
         .add_highlight_with_cmd(cmd_id, span_id, book_id, locator, progression, quote, appearance)
@@ -580,12 +581,12 @@ pub async fn book_highlight_restyle(
     appearance: HighlightAppearanceDto,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::HighlightInvalidId)?;
-    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from)?;
     let span_id = parse_uuid_id(
         &state,
         &highlight_id,
         ErrorCode::HighlightInvalidId,
-        SpanId::from_uuid,
+        SpanId::from,
     )?;
     state
         .runtime
@@ -601,12 +602,12 @@ pub async fn book_highlight_remove(
     highlight_id: String,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::HighlightInvalidId)?;
-    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from)?;
     let span_id = parse_uuid_id(
         &state,
         &highlight_id,
         ErrorCode::HighlightInvalidId,
-        SpanId::from_uuid,
+        SpanId::from,
     )?;
     state
         .runtime
@@ -1027,8 +1028,8 @@ pub async fn tag_define(
     value_rule: TagValueRuleDto,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
-    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
-    let parent_id = parse_opt_uuid_id(&state, parent_id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from)?;
+    let parent_id = parse_opt_uuid_id(&state, parent_id, ErrorCode::TagInvalidId, TagId::from)?;
     state
         .runtime
         .define_tag_with_cmd(cmd_id, tag_id, name, parent_id, color, value_rule)
@@ -1043,7 +1044,7 @@ pub async fn tag_rename(
     name: String,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
-    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from)?;
     state.runtime.rename_tag_with_cmd(cmd_id, tag_id, name).await
 }
 
@@ -1055,7 +1056,7 @@ pub async fn tag_recolor(
     color: String,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
-    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from)?;
     state
         .runtime
         .recolor_tag_with_cmd(cmd_id, tag_id, color)
@@ -1070,8 +1071,8 @@ pub async fn tag_move(
     parent_id: Option<String>,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
-    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
-    let parent_id = parse_opt_uuid_id(&state, parent_id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from)?;
+    let parent_id = parse_opt_uuid_id(&state, parent_id, ErrorCode::TagInvalidId, TagId::from)?;
     state
         .runtime
         .move_tag_with_cmd(cmd_id, tag_id, parent_id)
@@ -1086,7 +1087,7 @@ pub async fn tag_undefine(
     strategy: UndefineTagStrategyDto,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
-    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    let tag_id = parse_uuid_id(&state, &id, ErrorCode::TagInvalidId, TagId::from)?;
     state
         .runtime
         .undefine_tag_with_cmd(cmd_id, tag_id, strategy)
@@ -1102,8 +1103,8 @@ pub async fn book_tag_bind(
     value: Option<String>,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
-    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
-    let tag_id = parse_uuid_id(&state, &tag_id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from)?;
+    let tag_id = parse_uuid_id(&state, &tag_id, ErrorCode::TagInvalidId, TagId::from)?;
     state
         .runtime
         .bind_book_tag_with_cmd(cmd_id, book_id, tag_id, value)
@@ -1118,8 +1119,8 @@ pub async fn book_tag_unbind(
     tag_id: String,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::TagInvalidId)?;
-    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
-    let tag_id = parse_uuid_id(&state, &tag_id, ErrorCode::TagInvalidId, TagId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from)?;
+    let tag_id = parse_uuid_id(&state, &tag_id, ErrorCode::TagInvalidId, TagId::from)?;
     state
         .runtime
         .unbind_book_tag_with_cmd(cmd_id, book_id, tag_id)
@@ -1139,9 +1140,9 @@ pub async fn group_create(
     parent_id: Option<String>,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
-    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from)?;
     let parent_id =
-        parse_opt_uuid_id(&state, parent_id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+        parse_opt_uuid_id(&state, parent_id, ErrorCode::GroupInvalidId, GroupId::from)?;
     state
         .runtime
         .create_group_with_cmd(cmd_id, group_id, name, parent_id)
@@ -1156,7 +1157,7 @@ pub async fn group_rename(
     name: String,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
-    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from)?;
     state
         .runtime
         .rename_group_with_cmd(cmd_id, group_id, name)
@@ -1171,9 +1172,9 @@ pub async fn group_move(
     parent_id: Option<String>,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
-    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from)?;
     let parent_id =
-        parse_opt_uuid_id(&state, parent_id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+        parse_opt_uuid_id(&state, parent_id, ErrorCode::GroupInvalidId, GroupId::from)?;
     state
         .runtime
         .move_group_with_cmd(cmd_id, group_id, parent_id)
@@ -1187,7 +1188,7 @@ pub async fn group_dissolve(
     id: String,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
-    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from)?;
     state.runtime.dissolve_group_with_cmd(cmd_id, group_id).await
 }
 
@@ -1198,7 +1199,7 @@ pub async fn group_archive(
     id: String,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
-    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    let group_id = parse_uuid_id(&state, &id, ErrorCode::GroupInvalidId, GroupId::from)?;
     state
         .runtime
         .archive_group_with_cmd(cmd_id, group_id, true)
@@ -1212,7 +1213,7 @@ pub async fn archived_groups_restore(
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
-    let group_ids = parse_uuid_ids(&state, ids, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    let group_ids = parse_uuid_ids(&state, ids, ErrorCode::GroupInvalidId, GroupId::from)?;
     if group_ids.is_empty() {
         state.runtime.ensure_library_ready(&command_id)?;
         return Ok(());
@@ -1221,7 +1222,7 @@ pub async fn archived_groups_restore(
         let item_cmd_id = if idx == 0 {
             cmd_id
         } else {
-            CommandId::from_uuid(Uuid::now_v7())
+            CommandId::new()
         };
         state
             .runtime
@@ -1238,7 +1239,7 @@ pub async fn archived_groups_purge(
     ids: Vec<String>,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::GroupInvalidId)?;
-    let group_ids = parse_uuid_ids(&state, ids, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+    let group_ids = parse_uuid_ids(&state, ids, ErrorCode::GroupInvalidId, GroupId::from)?;
     state
         .runtime
         .purge_archived_groups_with_cmd(cmd_id, group_ids)
@@ -1253,9 +1254,9 @@ pub async fn books_move_to_group(
     group_id: Option<String>,
 ) -> Result<(), CommandErrorPayload> {
     let cmd_id = parse_cmd_for_state(&state, &command_id, ErrorCode::BookInvalidId)?;
-    let book_ids = parse_uuid_ids(&state, book_ids, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_ids = parse_uuid_ids(&state, book_ids, ErrorCode::BookInvalidId, BookId::from)?;
     let group_id =
-        parse_opt_uuid_id(&state, group_id, ErrorCode::GroupInvalidId, GroupId::from_uuid)?;
+        parse_opt_uuid_id(&state, group_id, ErrorCode::GroupInvalidId, GroupId::from)?;
     state
         .runtime
         .move_books_to_group_with_cmd(cmd_id, book_ids, group_id)
@@ -1309,7 +1310,7 @@ pub async fn conflict_inbox_dismiss(
         &state,
         &target_cmd_id,
         ErrorCode::ConfigInvalid,
-        CommandId::from_uuid,
+        CommandId::from,
     )?;
     state
         .runtime
@@ -1381,7 +1382,7 @@ pub async fn reader_get_local_resume(
     state: State<'_, ClientAppState>,
     book_id: String,
 ) -> Result<Option<BookLatestPositionDto>, CommandErrorPayload> {
-    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from)?;
     state.runtime.get_local_book_resume(book_id).await
 }
 
@@ -1390,7 +1391,7 @@ pub async fn reader_query_cross_device_progress(
     state: State<'_, ClientAppState>,
     book_id: String,
 ) -> Result<Option<CrossDeviceProgressPromptDto>, CommandErrorPayload> {
-    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from)?;
     state.runtime.query_cross_device_progress(book_id).await
 }
 
@@ -1408,7 +1409,7 @@ pub async fn reader_flush_book_close(
     book_id: String,
     tail: TelemetryEventInputDto,
 ) -> Result<(), CommandErrorPayload> {
-    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from_uuid)?;
+    let book_id = parse_uuid_id(&state, &book_id, ErrorCode::BookInvalidId, BookId::from)?;
     state.runtime.flush_book_close_telemetry(book_id, tail).await
 }
 
@@ -1998,7 +1999,8 @@ mod tests {
             sync::{Arc, Mutex},
         };
 
-        use domain::{BookId, CommandId, GroupId};
+        use domain::{BookId, GroupId};
+        use protocol::CommandId;
         use error_catalog::{AppLocale, CommandErrorPayload, ErrorCode};
         use uuid::Uuid;
 
@@ -2286,10 +2288,10 @@ mod tests {
             // 3. Archived book returns 2006 (BookNotFound) in reader_open_book, and metadata fallback resolves
             //    book_hash, title, and "EPUB" via O(1) get_book_file_descriptor and emits shiro://reader-window-state.
             {
-                let epub_id = BookId::from_uuid(Uuid::parse_str(&epub.id).unwrap());
+                let epub_id = BookId::from(Uuid::parse_str(&epub.id).unwrap());
                 state
                     .runtime
-                    .archive_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub_id], true)
+                    .archive_books_with_cmd(CommandId::new(), vec![epub_id], true)
                     .await
                     .unwrap();
                 let archived_open_err = state
@@ -2300,7 +2302,7 @@ mod tests {
                 assert_eq!(archived_open_err.code, ErrorCode::BookNotFound.code());
                 state
                     .runtime
-                    .archive_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub_id], false)
+                    .archive_books_with_cmd(CommandId::new(), vec![epub_id], false)
                     .await
                     .unwrap();
                 host.clear_events();
@@ -2573,10 +2575,10 @@ mod tests {
                 .drag_over_with_host(host.as_ref(), &win_a.window_id, 1050.0, 20.0);
             host.clear_events();
 
-            let epub1_id = BookId::from_uuid(Uuid::parse_str(&epub1.id).unwrap());
+            let epub1_id = BookId::from(Uuid::parse_str(&epub1.id).unwrap());
             state
                 .runtime
-                .archive_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub1_id], true)
+                .archive_books_with_cmd(CommandId::new(), vec![epub1_id], true)
                 .await
                 .unwrap();
             tokio::time::timeout(std::time::Duration::from_secs(2), evict_done_rx.recv())
@@ -2611,7 +2613,7 @@ mod tests {
             // purge_archived_books also triggers scheduler eviction for any remaining tab/window!
             state
                 .runtime
-                .archive_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub1_id], false)
+                .archive_books_with_cmd(CommandId::new(), vec![epub1_id], false)
                 .await
                 .unwrap();
             let win_purge = state
@@ -2648,7 +2650,7 @@ mod tests {
             host.closed_labels.lock().unwrap().clear();
             state
                 .runtime
-                .archive_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub1_id], true)
+                .archive_books_with_cmd(CommandId::new(), vec![epub1_id], true)
                 .await
                 .unwrap();
             tokio::time::timeout(std::time::Duration::from_secs(2), evict_done_rx.recv())
@@ -2674,7 +2676,7 @@ mod tests {
 
             state
                 .runtime
-                .purge_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub1_id])
+                .purge_books_with_cmd(CommandId::new(), vec![epub1_id])
                 .await
                 .unwrap();
             tokio::time::timeout(std::time::Duration::from_secs(2), evict_done_rx.recv())
@@ -2695,13 +2697,13 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let g_evict_id = GroupId::from_uuid(Uuid::now_v7());
+            let g_evict_id = GroupId::new();
             let epub_group_book_id =
-                BookId::from_uuid(Uuid::parse_str(&epub_group_book.id).unwrap());
+                BookId::from(Uuid::parse_str(&epub_group_book.id).unwrap());
             state
                 .runtime
                 .create_group_with_cmd(
-                    CommandId::from_uuid(Uuid::now_v7()),
+                    CommandId::new(),
                     g_evict_id,
                     "Evict Group".to_owned(),
                     None,
@@ -2711,7 +2713,7 @@ mod tests {
             state
                 .runtime
                 .move_books_to_group_with_cmd(
-                    CommandId::from_uuid(Uuid::now_v7()),
+                    CommandId::new(),
                     vec![epub_group_book_id],
                     Some(g_evict_id),
                 )
@@ -2752,7 +2754,7 @@ mod tests {
 
             state
                 .runtime
-                .archive_group_with_cmd(CommandId::from_uuid(Uuid::now_v7()), g_evict_id, true)
+                .archive_group_with_cmd(CommandId::new(), g_evict_id, true)
                 .await
                 .unwrap();
             tokio::time::timeout(std::time::Duration::from_secs(2), evict_done_rx.recv())
@@ -2774,7 +2776,7 @@ mod tests {
             // also triggers scheduler eviction for any remaining tab referencing the archived book.
             state
                 .runtime
-                .archive_group_with_cmd(CommandId::from_uuid(Uuid::now_v7()), g_evict_id, false)
+                .archive_group_with_cmd(CommandId::new(), g_evict_id, false)
                 .await
                 .unwrap();
             let win_group_purge = state
@@ -2811,7 +2813,7 @@ mod tests {
             host.closed_labels.lock().unwrap().clear();
             state
                 .runtime
-                .archive_group_with_cmd(CommandId::from_uuid(Uuid::now_v7()), g_evict_id, true)
+                .archive_group_with_cmd(CommandId::new(), g_evict_id, true)
                 .await
                 .unwrap();
             tokio::time::timeout(std::time::Duration::from_secs(2), evict_done_rx.recv())
@@ -2837,7 +2839,7 @@ mod tests {
             state
                 .runtime
                 .purge_archived_groups_with_cmd(
-                    CommandId::from_uuid(Uuid::now_v7()),
+                    CommandId::new(),
                     vec![g_evict_id],
                 )
                 .await
@@ -2971,7 +2973,7 @@ mod tests {
             let valid_v7 = Uuid::now_v7();
             assert_eq!(
                 parse_command_id(&valid_v7.to_string(), ErrorCode::BookInvalidId),
-                Ok(CommandId::from_uuid(valid_v7))
+                Ok(CommandId::from(valid_v7))
             );
 
             let v4 = Uuid::new_v4();

@@ -7,7 +7,7 @@ use client_engine::{
     FlatCausalDag, MonotonicServerClockAnchor, OutboxEdge, PreSendDriftDecision,
     SyncRuntimeMetaState, evaluate_pre_send_drift_gate,
 };
-use domain::NonEmptyVec;
+use protocol::NonEmptyVec;
 use protocol::{DepKind, LibraryCommand, LocalSeq, OutboxStatus, PauseEpoch};
 use tokio::time::Instant;
 

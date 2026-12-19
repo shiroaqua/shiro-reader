@@ -10,7 +10,7 @@ use axum::{
     Router,
     routing::{get, head, post},
 };
-use domain::ServerId;
+use protocol::ServerId;
 use protocol::{
     ROUTE_AUTH_LOGIN, ROUTE_AUTH_LOGOUT, ROUTE_AUTH_REFRESH, ROUTE_CAS_BLOB, ROUTE_CAS_COVER,
     ROUTE_SYNC_WS, ROUTE_SYSTEM_INFO,

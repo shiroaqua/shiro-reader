@@ -81,7 +81,7 @@ async fn local_workspace_upgrades_to_bound_preserving_library_and_unbound_offlin
         .upgrade_local_to_bound(&ws_root, srv_a, user_1, &dcfg)
         .await
         .unwrap();
-    let expected_bound_dir = ws_root.join(format!("{}_{}", srv_a.as_uuid(), user_1.as_uuid()));
+    let expected_bound_dir = ws_root.join(format!("{}_{}", srv_a.into_inner(), user_1.into_inner()));
     assert_eq!(bound_ws.state().bound_identity(), Some((srv_a, user_1)));
     assert_eq!(bound_ws.state().root_dir(), expected_bound_dir.as_path());
     assert_eq!(bound_ws.state().relational_db_path(), expected_bound_dir.join("client.db"));

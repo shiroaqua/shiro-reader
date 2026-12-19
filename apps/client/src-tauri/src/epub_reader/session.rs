@@ -127,7 +127,7 @@ impl EpubSessionManager {
     pub fn evict_notice(&self, notice: &BookEvictionNotice) {
         let evicted_ids: HashSet<String> = std::iter::once(notice.book_ids.head())
             .chain(notice.book_ids.tail().iter())
-            .map(|id| id.as_uuid().to_string())
+            .map(|id| id.into_inner().to_string())
             .collect();
 
         debug!(
@@ -248,8 +248,8 @@ mod tests {
 
     #[tokio::test]
     async fn evict_notice_releases_target_sessions_for_book_scoped_reasons() {
-        use domain::{BookId, NonEmptyVec};
-        use uuid::Uuid;
+        use domain::BookId;
+        use protocol::NonEmptyVec;
 
         let manager = EpubSessionManager::new();
         let (source, index) = empty_zip_index().await;
@@ -261,10 +261,10 @@ mod tests {
             BookEvictionReason::CasRejected,
             BookEvictionReason::CheckpointRemoved,
         ] {
-            let target_id = BookId::from_uuid(Uuid::now_v7());
-            let survivor_id = BookId::from_uuid(Uuid::now_v7());
-            let target_key = target_id.as_uuid().to_string();
-            let survivor_key = survivor_id.as_uuid().to_string();
+            let target_id = BookId::new();
+            let survivor_id = BookId::new();
+            let target_key = target_id.into_inner().to_string();
+            let survivor_key = survivor_id.into_inner().to_string();
 
             let token = manager.snapshot_token();
             let target_session = manager
@@ -316,21 +316,21 @@ mod tests {
 
     #[tokio::test]
     async fn evict_notice_handles_multi_book_and_workspace_switch() {
-        use domain::{BookId, NonEmptyVec};
-        use uuid::Uuid;
+        use domain::BookId;
+        use protocol::NonEmptyVec;
 
         let manager = EpubSessionManager::new();
         let (source, index) = empty_zip_index().await;
 
-        let id1 = BookId::from_uuid(Uuid::now_v7());
-        let id2 = BookId::from_uuid(Uuid::now_v7());
-        let id3 = BookId::from_uuid(Uuid::now_v7());
+        let id1 = BookId::new();
+        let id2 = BookId::new();
+        let id3 = BookId::new();
 
         let token = manager.snapshot_token();
         let s1 = manager
             .try_insert(
                 token,
-                id1.as_uuid().to_string(),
+                id1.into_inner().to_string(),
                 source.clone(),
                 Arc::clone(&index),
             )
@@ -338,7 +338,7 @@ mod tests {
         let s2 = manager
             .try_insert(
                 token,
-                id2.as_uuid().to_string(),
+                id2.into_inner().to_string(),
                 source.clone(),
                 Arc::clone(&index),
             )
@@ -346,7 +346,7 @@ mod tests {
         let s3 = manager
             .try_insert(
                 token,
-                id3.as_uuid().to_string(),
+                id3.into_inner().to_string(),
                 source.clone(),
                 Arc::clone(&index),
             )
@@ -368,7 +368,7 @@ mod tests {
         assert!(manager.get(s3.session_id).is_none());
         assert_eq!(
             manager
-                .try_insert(before_switch, id3.as_uuid().to_string(), source, index)
+                .try_insert(before_switch, id3.into_inner().to_string(), source, index)
                 .err(),
             Some(InsertSessionError::LifecycleChanged)
         );

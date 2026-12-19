@@ -7,9 +7,9 @@ use std::{
     num::NonZeroUsize,
 };
 
-use domain::{
-    BookId, BookTitle, CanonicalStem, CommandId, GroupId, GroupName, TagId, TagName, Timestamp,
-};
+use domain::{BookId, BookTitle, GroupId, GroupName, TagId, TagName, Timestamp};
+use protocol::CommandId;
+use sync_kernel::CanonicalStem;
 use protocol::{
     CommandEnvelope, DepKind, Hlc, LibraryCommand, LocalSeq, OutboxStatus,
 };

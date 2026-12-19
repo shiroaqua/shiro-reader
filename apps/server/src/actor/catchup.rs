@@ -15,7 +15,8 @@
 
 use std::collections::BTreeSet;
 
-use domain::{BookId, ChainHash, CommandId, Timestamp};
+use domain::{BookId, Timestamp};
+use protocol::{ChainHash, CommandId};
 use error_catalog::ErrorCode;
 use protocol::{
     AppliedCommandReceipt, ChunkIndex, HistoricalCasManifestEntry, Hlc, LibraryCommand,

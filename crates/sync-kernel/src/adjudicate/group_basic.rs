@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
-use domain::{ArchiveState, EntityRef, GroupId, GroupName, GroupSnapshot};
+use domain::{ArchiveState, GroupId, GroupName, GroupSnapshot};
 use protocol::{AttrKey, CommandEnvelope, Hlc, RichGroupTombstone, Tombstone};
 
 use super::group_resurrect::{place_group_with_split, resurrect_group_chain};
 use super::name_split::{bump_updated_at, has_reserved_prefix};
 use crate::{
-    AdjudicationOutcome, AttrHlcMap, DomainSliceSnapshot, HlcDelta, ReconciliationKind,
+    AdjudicationOutcome, AttrHlcMap, DomainSliceSnapshot, EntityRef, HlcDelta, ReconciliationKind,
     RejectionReason, SliceMutation, StateTransitionEffect, TombstoneDelta, TombstoneSet,
 };
 

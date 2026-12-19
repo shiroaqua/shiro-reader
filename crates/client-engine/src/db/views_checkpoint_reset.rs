@@ -2,9 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use domain::{
     AnnotationId, ArchiveState, BookId, BookMetadataSnapshot, BookPublishedDate, BookSnapshot,
-    BookSpanSnapshot, BookTagSnapshot, BookmarkId, BookmarkSnapshot, EntityRef, GroupId,
-    GroupSnapshot, SpanId, TagId, TagSnapshot, temp_sentinel_name,
+    BookSpanSnapshot, BookTagSnapshot, BookmarkId, BookmarkSnapshot, GroupId, GroupSnapshot,
+    SpanId, TagId, TagSnapshot,
 };
+use sync_kernel::EntityRef;
+use sqlite_models::temp_sentinel_name;
 use protocol::{AttrKey, SnapshotChunkPayload, Tombstone};
 use sqlite_models::{DbError, PersistedScalarError, RELATIONAL_BATCH_CHUNK_SIZE, scalars::*};
 use toasty::stmt::Expr;
@@ -20,26 +22,26 @@ fn encode_archive(state: ArchiveState) -> (bool, Option<DbTimestamp>) {
     }
 }
 
-fn book_scope(id: BookId) -> String { format!("book:{}", id.as_uuid()) }
+fn book_scope(id: BookId) -> String { format!("book:{}", id.into_inner()) }
 
 fn ann_scope(book_id: BookId, annotation_id: AnnotationId) -> String {
     match annotation_id {
-        AnnotationId::Bookmark(id) => format!("ann:{}:bookmark:{}", book_id.as_uuid(), id.as_uuid()),
-        AnnotationId::Span(id) => format!("ann:{}:span:{}", book_id.as_uuid(), id.as_uuid()),
+        AnnotationId::Bookmark(id) => format!("ann:{}:bookmark:{}", book_id.into_inner(), id.into_inner()),
+        AnnotationId::Span(id) => format!("ann:{}:span:{}", book_id.into_inner(), id.into_inner()),
     }
 }
 
 fn attr_scopes(key: AttrKey) -> (String, String) {
     match key {
         AttrKey::GroupCreate(id) | AttrKey::GroupName(id) | AttrKey::GroupParent(id)
-        | AttrKey::GroupArchive(id) => ("group_tree".to_owned(), format!("group:{}", id.as_uuid())),
+        | AttrKey::GroupArchive(id) => ("group_tree".to_owned(), format!("group:{}", id.into_inner())),
         AttrKey::TagCreate(id) | AttrKey::TagName(id) | AttrKey::TagParent(id)
-        | AttrKey::TagColor(id) => ("tag_tree".to_owned(), format!("tag:{}", id.as_uuid())),
+        | AttrKey::TagColor(id) => ("tag_tree".to_owned(), format!("tag:{}", id.into_inner())),
         AttrKey::BookCreate(id) | AttrKey::BookTitle(id) | AttrKey::BookGroup(id)
         | AttrKey::BookArchive(id) | AttrKey::BookSubtitle(id) | AttrKey::BookAuthors(id)
         | AttrKey::BookPublisher(id) | AttrKey::BookPublishedDate(id) | AttrKey::BookLanguage(id)
         | AttrKey::BookDescription(id) | AttrKey::BookIdentifier(id) => (book_scope(id), book_scope(id)),
-        AttrKey::BookTagVal { book_id, tag_id } => (book_scope(book_id), format!("book_tag:{}:{}", book_id.as_uuid(), tag_id.as_uuid())),
+        AttrKey::BookTagVal { book_id, tag_id } => (book_scope(book_id), format!("book_tag:{}:{}", book_id.into_inner(), tag_id.into_inner())),
         AttrKey::BookmarkCreate { book_id, bookmark_id } | AttrKey::BookmarkLabel { book_id, bookmark_id } => (book_scope(book_id), ann_scope(book_id, AnnotationId::Bookmark(bookmark_id))),
         AttrKey::SpanCreate { book_id, span_id } | AttrKey::SpanAppearance { book_id, span_id } => (book_scope(book_id), ann_scope(book_id, AnnotationId::Span(span_id))),
     }
@@ -104,19 +106,19 @@ fn base_tomb(key: String, kind: DbTombstoneKind, slice_scope: String, entity_id:
 fn encode_tombstone(tomb: &Tombstone) -> Result<EncodedTombstone, DbError> {
     let kind = DbTombstoneKind::from(tomb);
     Ok(match tomb {
-        Tombstone::Book { book_id, deleted_hlc } => base_tomb(book_scope(*book_id), kind, book_scope(*book_id), book_id.as_uuid().to_string(), None, DbHlc::from(*deleted_hlc)),
+        Tombstone::Book { book_id, deleted_hlc } => base_tomb(book_scope(*book_id), kind, book_scope(*book_id), book_id.into_inner().to_string(), None, DbHlc::from(*deleted_hlc)),
         Tombstone::RichGroup(rg) => {
             let (archived, archived_at) = encode_archive(rg.last_archive_state);
             EncodedTombstone {
-                last_name: Some(rg.last_name.as_str().to_owned()), last_parent_id: rg.last_parent_id.map(|id| id.as_uuid().to_string()),
+                last_name: Some(rg.last_name.as_str().to_owned()), last_parent_id: rg.last_parent_id.map(|id| id.into_inner().to_string()),
                 last_created_at: Some(DbTimestamp::from(rg.last_created_at)), last_updated_at: Some(DbTimestamp::from(rg.last_updated_at)),
                 last_archived: Some(archived), last_archived_at: archived_at,
-                ..base_tomb(format!("rich_group:{}", rg.group_id.as_uuid()), kind, "group_tree".to_owned(), rg.group_id.as_uuid().to_string(), None, DbHlc::from(rg.deleted_hlc))
+                ..base_tomb(format!("rich_group:{}", rg.group_id.into_inner()), kind, "group_tree".to_owned(), rg.group_id.into_inner().to_string(), None, DbHlc::from(rg.deleted_hlc))
             }
         }
         Tombstone::Tag(tag) => EncodedTombstone {
-            last_parent_id: tag.last_parent_id.map(|id| id.as_uuid().to_string()),
-            ..base_tomb(format!("tag:{}", tag.tag_id.as_uuid()), kind, "tag_tree".to_owned(), tag.tag_id.as_uuid().to_string(), None, DbHlc::from(tag.deleted_hlc))
+            last_parent_id: tag.last_parent_id.map(|id| id.into_inner().to_string()),
+            ..base_tomb(format!("tag:{}", tag.tag_id.into_inner()), kind, "tag_tree".to_owned(), tag.tag_id.into_inner().to_string(), None, DbHlc::from(tag.deleted_hlc))
         },
         Tombstone::Annotation { book_id, annotation_id, deleted_hlc } => base_tomb(
             ann_scope(*book_id, *annotation_id), kind, book_scope(*book_id),

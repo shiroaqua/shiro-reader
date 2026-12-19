@@ -4,7 +4,8 @@ use common::{
     InMemoryCas, KernelWorld, book_id, env, fsize, hash, hlc, tag_id, tcolor, title, tname, ts,
     tval,
 };
-use domain::{BookType, CompiledTagRegex, EntityRef, PageCount, TagValueRule};
+use domain::{BookType, CompiledTagRegex, PageCount, TagValueRule};
+use sync_kernel::EntityRef;
 use protocol::{AttrKey, LibraryCommand};
 use sync_kernel::{
     AdjudicationOutcome, ReconciliationKind, RejectionReason, TombstoneDelta, TombstoneSet,

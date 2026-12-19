@@ -8,9 +8,8 @@ use std::{
 
 use book_container::{CommittedCasToken, compute_header_bound_hash};
 use client_engine::{LocalCasStore, RegionKind, SyncEngineHandle, map_footprint_to_regions};
-use domain::{
-    BookId, BookMetadataSnapshot, BookTitle, BookType, CommandId, ContentHash, FileSize, PageCount,
-};
+use domain::{BookId, BookMetadataSnapshot, BookTitle, BookType, ContentHash, FileSize, PageCount};
+use protocol::CommandId;
 use error_catalog::{CatalogMappedError, ErrorCode};
 use protocol::{BookMetadataFieldPatch, LibraryCommand};
 use tokio::{
@@ -20,7 +19,6 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
-use uuid::Uuid;
 
 use crate::pdfium::PdfiumHandle;
 
@@ -250,8 +248,8 @@ impl ImportTarget {
             extracted.title.as_ref().map(BookTitle::as_str),
         )?;
         let title_str = book_title.as_str().to_owned();
-        let book_id = BookId::from_uuid(Uuid::now_v7());
-        let add_command_id = CommandId::from_uuid(Uuid::now_v7());
+        let book_id = BookId::new();
+        let add_command_id = CommandId::new();
 
         let add_cmd = LibraryCommand::AddBook {
             book_id,
@@ -293,7 +291,7 @@ impl ImportTarget {
         }
 
         Ok(ImportedBookInfo {
-            id: book_id.as_uuid().to_string(),
+            id: book_id.into_inner().to_string(),
             title: title_str,
             file_hash: content_hash.to_hex(),
         })
@@ -417,7 +415,7 @@ fn build_metadata_fanout_commands(
     let mut commands = Vec::with_capacity(7);
     if let Some(subtitle) = metadata.subtitle {
         commands.push((
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             LibraryCommand::SetBookMetadata {
                 book_id,
                 patch: BookMetadataFieldPatch::Subtitle(Some(subtitle)),
@@ -426,7 +424,7 @@ fn build_metadata_fanout_commands(
     }
     if !metadata.authors.is_empty() {
         commands.push((
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             LibraryCommand::SetBookMetadata {
                 book_id,
                 patch: BookMetadataFieldPatch::Authors(metadata.authors),
@@ -435,7 +433,7 @@ fn build_metadata_fanout_commands(
     }
     if let Some(publisher) = metadata.publisher {
         commands.push((
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             LibraryCommand::SetBookMetadata {
                 book_id,
                 patch: BookMetadataFieldPatch::Publisher(Some(publisher)),
@@ -444,7 +442,7 @@ fn build_metadata_fanout_commands(
     }
     if let Some(published_date) = metadata.published_date {
         commands.push((
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             LibraryCommand::SetBookMetadata {
                 book_id,
                 patch: BookMetadataFieldPatch::PublishedDate(Some(published_date)),
@@ -453,7 +451,7 @@ fn build_metadata_fanout_commands(
     }
     if let Some(language) = metadata.language {
         commands.push((
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             LibraryCommand::SetBookMetadata {
                 book_id,
                 patch: BookMetadataFieldPatch::Language(Some(language)),
@@ -462,7 +460,7 @@ fn build_metadata_fanout_commands(
     }
     if let Some(description) = metadata.description {
         commands.push((
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             LibraryCommand::SetBookMetadata {
                 book_id,
                 patch: BookMetadataFieldPatch::Description(Some(description)),
@@ -471,7 +469,7 @@ fn build_metadata_fanout_commands(
     }
     if let Some(identifier) = metadata.identifier {
         commands.push((
-            CommandId::from_uuid(Uuid::now_v7()),
+            CommandId::new(),
             LibraryCommand::SetBookMetadata {
                 book_id,
                 patch: BookMetadataFieldPatch::Identifier(Some(identifier)),

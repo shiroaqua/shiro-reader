@@ -6,11 +6,11 @@ mod tests {
     use crypto::{compute_chain_step_bytes, compute_genesis_chain_hash};
     use domain::{
         BookAuthor, BookId, BookProgression, BookTitle, BookType, BookmarkId, BookmarkLabel,
-        BookmarkLocator, CommandId, ContentHash, DeviceId, FileSize, GroupId, GroupName,
-        HighlightAppearance, HighlightColor, HighlightLocator, NormalizedRect, PageCount,
-        PdfDestination, PdfPageRects, PdfSelectionTarget, ServerId, SpanId, SpanQuote, TagColor,
-        TagId, TagName, TagValueRule, Timestamp, UserId,
+        BookmarkLocator, ContentHash, FileSize, GroupId, GroupName, HighlightAppearance,
+        HighlightColor, HighlightLocator, NormalizedRect, PageCount, PdfDestination, PdfPageRects,
+        PdfSelectionTarget, SpanId, SpanQuote, TagColor, TagId, TagName, TagValueRule, Timestamp,
     };
+    use protocol::{CommandId, DeviceId, ServerId, UserId};
     use error_catalog::ErrorCode;
     use protocol::{
         AppliedCommandReceipt, BookMetadataFieldPatch, CommandEnvelope, Hlc, LibraryCommand,
@@ -30,12 +30,12 @@ mod tests {
     };
 
     fn u(n: u128) -> Uuid { Uuid::from_u128(0x0195_0000_0000_7000_8000_0000_0000_0000u128 | n) }
-    fn bid(n: u8) -> BookId { BookId::from_uuid(u(0x100 + u128::from(n))) }
-    fn gid(n: u8) -> GroupId { GroupId::from_uuid(u(0x200 + u128::from(n))) }
-    fn tid(n: u8) -> TagId { TagId::from_uuid(u(0x300 + u128::from(n))) }
-    fn bmid(n: u8) -> BookmarkId { BookmarkId::from_uuid(u(0x400 + u128::from(n))) }
-    fn spid(n: u8) -> SpanId { SpanId::from_uuid(u(0x500 + u128::from(n))) }
-    fn cid(n: u128) -> CommandId { CommandId::from_uuid(u(0x600 + n)) }
+    fn bid(n: u8) -> BookId { BookId::from(u(0x100 + u128::from(n))) }
+    fn gid(n: u8) -> GroupId { GroupId::from(u(0x200 + u128::from(n))) }
+    fn tid(n: u8) -> TagId { TagId::from(u(0x300 + u128::from(n))) }
+    fn bmid(n: u8) -> BookmarkId { BookmarkId::from(u(0x400 + u128::from(n))) }
+    fn spid(n: u8) -> SpanId { SpanId::from(u(0x500 + u128::from(n))) }
+    fn cid(n: u128) -> CommandId { CommandId::from(u(0x600 + n)) }
 
     #[derive(Debug, Clone)]
     enum SimOp {
@@ -160,7 +160,7 @@ mod tests {
 
     async fn verify_path_a_equals_path_b(ops: Vec<SimOp>, from_genesis: bool) -> Option<EquivalenceSummary> {
         let tmp = TempDir::new().unwrap();
-        let (sid, uid, dev) = (ServerId::from_uuid(u(1)), UserId::from_uuid(u(2)), DeviceId::from_uuid(u(3)));
+        let (sid, uid, dev) = (ServerId::from(u(1)), UserId::from(u(2)), DeviceId::from(u(3)));
         let cas = CasRegistry::new();
         let cas_map: BTreeMap<_, _> = (1..=4u8).map(|s| (s, register_cas(&cas, s))).collect();
         let driver_cfg = SqliteDriverConfig { busy_timeout: NonZeroDuration::try_new(Duration::from_millis(2_000)).unwrap(), read_pool_max_connections: NonZeroUsize::new(2).unwrap() };

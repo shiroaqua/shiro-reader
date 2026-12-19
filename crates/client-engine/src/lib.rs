@@ -2,9 +2,9 @@
 //!
 //! Strictly zero Tauri/UI dependencies and zero `Db*` / `*_models::*` ORM leakage to `L6: apps/client/src-tauri`.
 
-// Closed L5 -> L6 re-export whitelist (exact 8 non-ORM symbols).
+// Closed L5 -> L6 re-export whitelist (exact 9 non-ORM symbols).
 pub use sqlite_models::{
-    ConnectionDrainBarrier, DbError, DrainedSqlitePath, SqliteDriverConfig,
+    BookAuthorsView, ConnectionDrainBarrier, DbError, DrainedSqlitePath, SqliteDriverConfig,
     WalCheckpointReport, run_wal_checkpoint,
 };
 pub use telemetry::{ClientLsmStore, TelemetryStoreError};

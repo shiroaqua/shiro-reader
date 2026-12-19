@@ -1,6 +1,6 @@
 //! Structured `thiserror` error types for `telemetry` mapped to `error-catalog`.
 
-use domain::{DeviceId, UserId};
+use protocol::{DeviceId, UserId};
 use error_catalog::{CatalogMappedError, ErrorCode};
 use protocol::ProtocolError;
 use thiserror::Error;

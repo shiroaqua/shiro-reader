@@ -1,7 +1,8 @@
 //! 8 reactive `RegionStore` definitions (`§1.4.4`: 5 `KeyedDiff` + 3 `Snapshot`) and client notification events.
 
 use serde::{Deserialize, Serialize};
-use domain::{BookId, BookmarkId, NonEmptyVec, SpanId, TagId};
+use domain::{BookId, BookmarkId, SpanId, TagId};
+use protocol::NonEmptyVec;
 use protocol::DeviceBookProgressDto;
 use sync_kernel::{Footprint, StateSliceId};
 

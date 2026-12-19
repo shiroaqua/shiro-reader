@@ -1,5 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use domain::{ArchiveState, BookId, BookSnapshot, BookTitle, BookType, CommandId, ContentHash, FileSize, GroupId, GroupSnapshot, NonEmptyVec, TagId};
+use domain::{
+    ArchiveState, BookId, BookSnapshot, BookTitle, BookType, ContentHash, FileSize, GroupId,
+    GroupSnapshot, TagId,
+};
+use protocol::{CommandId, NonEmptyVec};
 use protocol::{LibraryCommand, TimelineCursor};
 use sync_kernel::{AdjudicationOutcome, CasLookup, DomainSliceSnapshot, Footprint, HlcDelta, SliceMutation, StateSliceId, StateTransitionEffect, Tombstone, TombstoneDelta, apply_command, compute_footprint};
 use crate::{

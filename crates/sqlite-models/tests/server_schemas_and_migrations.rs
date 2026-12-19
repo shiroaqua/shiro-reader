@@ -3,7 +3,8 @@ mod common;
 
 use std::sync::Arc;
 use common::{book_id, bookmark_id, chain_b, device_id, driver_cfg, epub_bookmark_locator, group_id, hash_b, hlc, tag_id, ts, uuid_n};
-use domain::{BookType, FileSize, PageCount, ServerId, SessionId, TagValueRule, UserId};
+use domain::{BookType, FileSize, PageCount, TagValueRule};
+use protocol::{ServerId, SessionId, UserId};
 use protocol::ServerSeq;
 use sqlite_models::{
     ConnectionDrainBarrier, SchemaKind, ShiroSqliteDriver, Tier2MigrationSpec,
@@ -185,7 +186,7 @@ async fn server_identity_schema_enforces_username_and_refresh_token_uniqueness()
         .unwrap();
 
     // 1) SystemIdentityRecord singleton write/read
-    let sid = ServerId::from_uuid(uuid_n(0x9001));
+    let sid = ServerId::from(uuid_n(0x9001));
     SystemIdentityRecord::create()
         .singleton_id(1)
         .server_id(DbServerId::from(sid))
@@ -198,8 +199,8 @@ async fn server_identity_schema_enforces_username_and_refresh_token_uniqueness()
     assert_eq!(ServerId::from(sys_rows[0].server_id), sid);
 
     // 2) UserRecord unique username constraint
-    let u1 = UserId::from_uuid(uuid_n(0x9101));
-    let u2 = UserId::from_uuid(uuid_n(0x9102));
+    let u1 = UserId::from(uuid_n(0x9101));
+    let u2 = UserId::from(uuid_n(0x9102));
     UserRecord::create()
         .id(DbUserId::from(u1)).username("alice".to_owned())
         .password_hash("$argon2id$stub_hash_1".to_owned())
@@ -221,9 +222,9 @@ async fn server_identity_schema_enforces_username_and_refresh_token_uniqueness()
     assert_eq!(UserRecord::all().exec(&mut db).await.unwrap().len(), 2);
 
     // 3) AuthSessionRecord unique refresh_token_hash constraint
-    let s1 = SessionId::from_uuid(uuid_n(0x9201));
-    let s2 = SessionId::from_uuid(uuid_n(0x9202));
-    let s3 = SessionId::from_uuid(uuid_n(0x9203));
+    let s1 = SessionId::from(uuid_n(0x9201));
+    let s2 = SessionId::from(uuid_n(0x9202));
+    let s3 = SessionId::from(uuid_n(0x9203));
     let tok1 = DbContentHash::from(hash_b(0xA1));
     let tok2 = DbContentHash::from(hash_b(0xA2));
     AuthSessionRecord::create()

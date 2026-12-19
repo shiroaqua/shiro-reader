@@ -1,6 +1,7 @@
 use std::{collections::{HashMap, HashSet}, num::NonZeroUsize};
 
-use domain::{ArchiveState, BookAuthorsView, BookId, BookProgression, GroupId, SectionKey, SpanId, TagId};
+use domain::{ArchiveState, BookId, BookProgression, GroupId, SectionKey, SpanId, TagId};
+use sqlite_models::BookAuthorsView;
 use error_catalog::ErrorCode;
 use sqlite_models::{
     DbError, PersistedScalarError,

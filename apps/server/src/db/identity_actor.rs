@@ -4,7 +4,8 @@ use std::{sync::Arc, time::{SystemTime, UNIX_EPOCH}};
 
 use rand::distr::{Alphanumeric, SampleString};
 use crypto::AccessTokenClaims;
-use domain::{ChainHash, CommandId, ContentHash, DeviceId, ServerId, SessionId, Timestamp, UserId, UserName};
+use domain::{ContentHash, Timestamp};
+use protocol::{ChainHash, CommandId, DeviceId, ServerId, SessionId, UserId, UserName};
 use protocol::{AuthTokenPairDto, LoginRequestDto, LogoutRequestDto, NonZeroDuration, RefreshTokenRequestDto};
 use sqlite_models::{DrainedSqlitePath, WalCheckpointReport, run_wal_checkpoint};
 use tokio::sync::{mpsc, oneshot};
@@ -67,7 +68,7 @@ fn derive_refresh_hash(raw_token: &str) -> ContentHash {
     let digest = crypto::compute_chain_step_bytes(
         ChainHash::from_bytes(REFRESH_HASH_DOMAIN_SEED),
         0u64.to_be_bytes(),
-        CommandId::from_uuid(Uuid::from_u128(1)),
+        CommandId::from(Uuid::from_u128(1)),
         raw_token.as_bytes(),
     );
     ContentHash::from_bytes(*digest.as_bytes())
@@ -158,7 +159,7 @@ impl IdentityAuthActor {
     async fn handle_ensure_server_id(&mut self) -> Result<ServerId, ServerError> {
         let now = current_timestamp()?;
         let mut tx = self.write_db.begin_identity_tx().await?;
-        let identity = tx.ensure_server_id(ServerId::from_uuid(Uuid::now_v7()), now).await?;
+        let identity = tx.ensure_server_id(ServerId::new(), now).await?;
         tx.commit().await?;
         Ok(identity.server_id)
     }
@@ -190,14 +191,14 @@ impl IdentityAuthActor {
             tx.rollback().await?;
             return Ok(false);
         }
-        let user_id = UserId::from_uuid(Uuid::now_v7());
+        let user_id = UserId::new();
         let now = current_timestamp()?;
         tx.insert_user(user_id, &username, &password_hash, now).await?;
         tx.commit().await?;
 
         if cfg!(debug_assertions) {
             tracing::info!(
-                user_id = %user_id.as_uuid(),
+                user_id = %user_id.into_inner(),
                 username = %username.as_str(),
                 password = %plain_password,
                 mode = "debug",
@@ -205,7 +206,7 @@ impl IdentityAuthActor {
             );
         } else {
             tracing::info!(
-                user_id = %user_id.as_uuid(),
+                user_id = %user_id.into_inner(),
                 username = %username.as_str(),
                 password = %plain_password,
                 mode = "release",
@@ -234,9 +235,9 @@ impl IdentityAuthActor {
         }
 
         let now = current_timestamp()?;
-        let session_id = SessionId::from_uuid(Uuid::now_v7());
+        let session_id = SessionId::new();
         let mut tx = self.write_db.begin_identity_tx().await?;
-        let identity = tx.ensure_server_id(ServerId::from_uuid(Uuid::now_v7()), now).await?;
+        let identity = tx.ensure_server_id(ServerId::new(), now).await?;
         let (refresh_token_hash, pair) =
             issue_tokens(&self.config, identity.server_id, user.user_id, req.device_id, session_id, now)?;
         let session = AuthSessionView {
@@ -268,7 +269,7 @@ impl IdentityAuthActor {
         }
 
         let mut tx = self.write_db.begin_identity_tx().await?;
-        let identity = tx.ensure_server_id(ServerId::from_uuid(Uuid::now_v7()), now).await?;
+        let identity = tx.ensure_server_id(ServerId::new(), now).await?;
         let (new_hash, pair) =
             issue_tokens(&self.config, identity.server_id, session.user_id, session.device_id, session.session_id, now)?;
         tx.rotate_session_refresh(session.session_id, new_hash, pair.refresh_expires_at).await?;

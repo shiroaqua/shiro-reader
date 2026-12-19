@@ -3,7 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use domain::{BookId, BookTitle, ChainHash, CommandId, GroupId, NonEmptyVec, TagId};
+use domain::{BookId, BookTitle, GroupId, TagId};
+use protocol::{ChainHash, CommandId, NonEmptyVec};
 use protocol::{
     AppliedCommandReceipt, CommandEnvelope, Hlc, HistoricalCasManifestEntry, NonZeroServerSeq,
     SnapshotChunkPayload, TimelineCursor,

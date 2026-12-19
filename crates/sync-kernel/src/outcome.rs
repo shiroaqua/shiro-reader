@@ -1,7 +1,7 @@
-use domain::{BookId, ContentHash, EntityRef, TagId};
+use domain::{BookId, ContentHash, TagId};
 use error_catalog::ErrorCode;
 
-use crate::{HlcDelta, SliceMutation, TombstoneDelta};
+use crate::{EntityRef, HlcDelta, SliceMutation, TombstoneDelta};
 
 /// Deterministic state side-effect payload shared by State ① and State ② outcomes.
 #[derive(Debug, Clone, Default, PartialEq)]

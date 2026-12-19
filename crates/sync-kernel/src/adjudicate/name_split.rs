@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 
-use domain::{CanonicalStem, RESERVED_TEMP_NAME_PREFIX, Timestamp};
+use domain::{RESERVED_TEMP_NAME_PREFIX, Timestamp};
 use protocol::Hlc;
+
+use crate::CanonicalStem;
 
 pub(super) struct NameSplitResult<Id> {
     pub(super) target_name: String,

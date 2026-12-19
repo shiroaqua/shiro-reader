@@ -1,10 +1,8 @@
 use proptest::prelude::*;
-use domain::{CommandId, DeviceId, ServerId, UserId};
 use error_catalog::ErrorCode;
 use protocol::{
-    Hlc, NonZeroServerSeq, ProtocolError, ServerSeq, TimelineCursor, compute_genesis_chain_hash,
-    compute_next_chain_hash,
-    constants::{RESERVED_TEMP_NAME_PREFIX, TIMELINE_CHAIN_DOMAIN_TAG},
+    ChainHash, CommandId, DeviceId, Hlc, NonZeroServerSeq, ProtocolError, ServerSeq,
+    TimelineCursor, constants::RESERVED_TEMP_NAME_PREFIX,
 };
 use uuid::Uuid;
 
@@ -18,12 +16,8 @@ fn dev(n: u128) -> DeviceId {
 #[test]
 fn tier_p2_reexports_and_tier_p3_hlc_constants_locked() {
     assert_eq!(RESERVED_TEMP_NAME_PREFIX, "__shiro_tmp_");
-    assert_eq!(RESERVED_TEMP_NAME_PREFIX, domain::constants::RESERVED_TEMP_NAME_PREFIX);
+    assert_eq!(RESERVED_TEMP_NAME_PREFIX, domain::RESERVED_TEMP_NAME_PREFIX);
     assert_eq!(RESERVED_TEMP_NAME_PREFIX, protocol::RESERVED_TEMP_NAME_PREFIX);
-
-    assert_eq!(TIMELINE_CHAIN_DOMAIN_TAG, b"shiro-timeline-chain");
-    assert_eq!(TIMELINE_CHAIN_DOMAIN_TAG, crypto::timeline::TIMELINE_CHAIN_DOMAIN_TAG);
-    assert_eq!(TIMELINE_CHAIN_DOMAIN_TAG, protocol::TIMELINE_CHAIN_DOMAIN_TAG);
 
     assert_eq!(Hlc::LOGICAL_MAX, 65535);
     assert_eq!(Hlc::LOGICAL_MAX, u16::MAX);
@@ -228,26 +222,12 @@ proptest! {
 
 #[test]
 fn timeline_cursor_adt_rejects_all_malformed_wire_combinations() {
-    let sid = ServerId::from_uuid(Uuid::from_u128(10));
-    let uid = UserId::from_uuid(Uuid::from_u128(20));
-    let ev1 = CommandId::from_uuid(Uuid::from_u128(30));
-    let ev2 = CommandId::from_uuid(Uuid::from_u128(31));
-    let g0 = compute_genesis_chain_hash(sid, uid);
+    let ev1 = CommandId::from(Uuid::from_u128(30));
+    let ev2 = CommandId::from(Uuid::from_u128(31));
+    let g0 = ChainHash::from_bytes([0x11; 32]);
     let s1 = NonZeroServerSeq::try_new(1).unwrap();
-    let s2 = NonZeroServerSeq::try_new(2).unwrap();
-    let h1 = compute_next_chain_hash(g0, s1, ev1, b"canonical-bytes");
-    let h2 = compute_next_chain_hash(h1, s2, ev2, b"canonical-bytes-2");
-
-    assert_eq!(
-        h1,
-        crypto::timeline::compute_chain_step_bytes(g0, 1u64.to_be_bytes(), ev1, b"canonical-bytes")
-    );
-    assert_eq!(
-        h2,
-        crypto::timeline::compute_chain_step_bytes(h1, 2u64.to_be_bytes(), ev2, b"canonical-bytes-2")
-    );
-    assert_ne!(h1, g0);
-    assert_ne!(h2, h1);
+    let h1 = ChainHash::from_bytes([0x22; 32]);
+    let h_max = ChainHash::from_bytes([0x33; 32]);
 
     // Valid Genesis state and lossless projection
     let genesis = TimelineCursor::try_from_wire(ServerSeq::ZERO, None, None).unwrap();
@@ -273,8 +253,6 @@ fn timeline_cursor_adt_rejects_all_malformed_wire_combinations() {
     assert_eq!((seq, ev, hash), (ServerSeq::new(1), Some(ev1), Some(h1)));
     assert_eq!(TimelineCursor::try_from_wire(seq, ev, hash), Ok(cursor));
 
-    let s_max = NonZeroServerSeq::try_new(u64::MAX).unwrap();
-    let h_max = compute_next_chain_hash(h2, s_max, ev2, b"canonical-max");
     let max_cursor = TimelineCursor::try_from_wire(ServerSeq::new(u64::MAX), Some(ev2), Some(h_max)).unwrap();
     assert_eq!(max_cursor.server_seq(), ServerSeq::new(u64::MAX));
     assert_eq!(max_cursor.to_subscribe_fields(), (ServerSeq::new(u64::MAX), Some(ev2), Some(h_max)));

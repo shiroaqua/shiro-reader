@@ -1,12 +1,15 @@
 //! 4-stream telemetry wire contracts and userless local telemetry layering.
 
 use serde::{Deserialize, Serialize};
-use domain::{
-    BookId, BookProgression, DeviceAlias, DeviceId, DeviceModel, NavigationLocator, RecordId,
-    SessionId, Timestamp, UserId,
+use domain::{BookId, BookProgression, NavigationLocator, Timestamp};
+
+use crate::macros::define_uuid_id;
+use crate::{
+    ClientPlatform, DeviceAlias, DeviceId, DeviceModel, LocalSeq, MonotonicMillis, ProtocolError,
+    SessionId, TzOffsetMinutes, UserId,
 };
 
-use crate::{ClientPlatform, LocalSeq, MonotonicMillis, ProtocolError, TzOffsetMinutes};
+define_uuid_id!(RecordId);
 
 /// Latest reading position per book (`ks_local_book_latest` and `ReadingPulse`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

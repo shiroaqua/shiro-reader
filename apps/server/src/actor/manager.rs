@@ -8,7 +8,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use domain::UserId;
+use protocol::UserId;
 use tokio::{
     sync::{mpsc, oneshot},
     time::Instant,
@@ -123,7 +123,7 @@ impl ActorManagerActor {
         tokio::spawn(async move {
             if let Err(err) = actor.run().await {
                 tracing::warn!(
-                    user_id = %user_id.as_uuid(),
+                    user_id = %user_id.into_inner(),
                     %err,
                     "user library actor terminated with error"
                 );
@@ -165,7 +165,7 @@ impl ActorManagerActor {
                 match entry.handle.hibernate_and_drain().await {
                     Ok(report) if report.busy > 0 => {
                         tracing::warn!(
-                            user_id = %user_id.as_uuid(),
+                            user_id = %user_id.into_inner(),
                             busy = report.busy,
                             "idle hibernation WAL checkpoint reported busy frames"
                         );
@@ -173,7 +173,7 @@ impl ActorManagerActor {
                     Ok(_) => {}
                     Err(err) => {
                         tracing::warn!(
-                            user_id = %user_id.as_uuid(),
+                            user_id = %user_id.into_inner(),
                             %err,
                             "idle hibernation drain failed for user actor"
                         );
@@ -192,7 +192,7 @@ impl ActorManagerActor {
             }
             if let Err(err) = entry.handle.hibernate_and_drain().await {
                 tracing::warn!(
-                    user_id = %user_id.as_uuid(),
+                    user_id = %user_id.into_inner(),
                     %err,
                     "shutdown drain failed for user actor"
                 );

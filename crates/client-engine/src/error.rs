@@ -1,7 +1,8 @@
 //! Structured error types for `client-engine`.
 
 use book_container::ContainerIoError;
-use domain::{DomainError, ServerId};
+use domain::DomainError;
+use protocol::ServerId;
 use error_catalog::{CatalogMappedError, ErrorCode};
 use protocol::{ConfigError, ProtocolError};
 use sqlite_models::DbError;

@@ -3,9 +3,8 @@
 //! Enforces `Rule G-5(2)`, `Rule D-6(1)`, `Rule D-9(2)`, and `Tier P-3` (`HLC::LOGICAL_MAX`).
 
 use serde::{Deserialize, Serialize};
-use domain::DeviceId;
 
-use crate::ProtocolError;
+use crate::{DeviceId, ProtocolError};
 
 /// Hybrid Logical Clock with strict lexicographical total order `(wall_ms, logical_u16, node_id)` (`Rule G-5(2)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

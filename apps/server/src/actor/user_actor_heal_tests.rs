@@ -15,12 +15,12 @@ mod tests {
     };
     use domain::{
         ArchiveState, BookAuthor, BookId, BookLanguage, BookProgression, BookTitle, BookType,
-        BookmarkId, BookmarkLabel, BookmarkLocator, ChainHash, CommandId, ContentHash, DeviceId,
-        DeviceModel, FileSize, GroupId, GroupName, GroupSnapshot, HighlightAppearance,
-        HighlightColor, HighlightLocator, NormalizedRect, PageCount, PdfDestination, PdfPageRects,
-        PdfSelectionTarget, SectionKey, ServerId, SessionId, SpanId, SpanQuote, TagColor, TagId,
-        TagName, TagValue, TagValueRule, Timestamp, UserId,
+        BookmarkId, BookmarkLabel, BookmarkLocator, ContentHash, FileSize, GroupId, GroupName,
+        GroupSnapshot, HighlightAppearance, HighlightColor, HighlightLocator, NormalizedRect,
+        PageCount, PdfDestination, PdfPageRects, PdfSelectionTarget, SectionKey, SpanId, SpanQuote,
+        TagColor, TagId, TagName, TagValue, TagValueRule, Timestamp,
     };
+    use protocol::{ChainHash, CommandId, DeviceId, DeviceModel, ServerId, SessionId, UserId};
     use error_catalog::ErrorCode;
     use protocol::{
         AppliedCommandReceipt, BookMetadataFieldPatch, ClientPlatform, CommandEnvelope, Hlc,
@@ -88,7 +88,7 @@ mod tests {
 
     fn make_env(n: u128, dev: DeviceId, wall_ms: u64, command: LibraryCommand) -> CommandEnvelope {
         CommandEnvelope {
-            command_id: CommandId::from_uuid(u(0x600 + n)),
+            command_id: CommandId::from(u(0x600 + n)),
             precondition_cmd_ids: vec![],
             occurred_at: Timestamp::from_millis(wall_ms as i64),
             hlc: Hlc::new(wall_ms, 0, dev),
@@ -100,7 +100,7 @@ mod tests {
         make_env(
             n, dev, wall_ms,
             LibraryCommand::CreateGroup {
-                group_id: GroupId::from_uuid(u(0x200 + n)),
+                group_id: GroupId::from(u(0x200 + n)),
                 name: GroupName::parse(name.into()).unwrap(),
                 parent_id,
             },
@@ -139,9 +139,9 @@ mod tests {
         let drift_ms: u64 = 60_000;
         let cfg = make_cfg(tmp.path().to_path_buf(), 60_000, drift_ms);
         let cas = Arc::new(CasRegistry::new());
-        let uid = UserId::from_uuid(u(1));
-        let did = DeviceId::from_uuid(u(2));
-        let sid = SessionId::from_uuid(u(3));
+        let uid = UserId::from(u(1));
+        let did = DeviceId::from(u(2));
+        let sid = SessionId::from(u(3));
 
         let (actor, handle) = UserLibraryActor::open_and_wake(uid, Arc::clone(&cfg), Arc::clone(&cas)).await.unwrap();
         let task = tokio::spawn(actor.run());
@@ -234,11 +234,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cfg = make_cfg(tmp.path().to_path_buf(), 60_000, 300_000);
         let cas = Arc::new(CasRegistry::new());
-        let uid = UserId::from_uuid(u(20));
-        let did1 = DeviceId::from_uuid(u(21));
-        let did2 = DeviceId::from_uuid(u(22));
-        let sid1 = SessionId::from_uuid(u(23));
-        let sid2 = SessionId::from_uuid(u(24));
+        let uid = UserId::from(u(20));
+        let did1 = DeviceId::from(u(21));
+        let did2 = DeviceId::from(u(22));
+        let sid1 = SessionId::from(u(23));
+        let sid2 = SessionId::from(u(24));
 
         let (actor, handle) = UserLibraryActor::open_and_wake(uid, Arc::clone(&cfg), Arc::clone(&cas)).await.unwrap();
         let task = tokio::spawn(actor.run());
@@ -261,17 +261,17 @@ mod tests {
         let (h1, sz1) = register_cas_blob(tmp.path(), &cas, BookType::Pdf, b"%PDF-1.4 book-one-cas-bytes");
         let (h2, sz2) = register_cas_blob(tmp.path(), &cas, BookType::Pdf, b"%PDF-1.4 book-two-cas-bytes-extended");
         let bad_missing = make_env(101, did1, 1_700_000_001_000, LibraryCommand::AddBook {
-            book_id: BookId::from_uuid(u(0x101)), file_hash: missing_hash, book_type: BookType::Pdf,
+            book_id: BookId::from(u(0x101)), file_hash: missing_hash, book_type: BookType::Pdf,
             file_size: FileSize::try_new(100).unwrap(), page_count: PageCount::new(10),
             title: BookTitle::parse("Ghost".into()).unwrap(), group_id: None,
         });
         let bad_size = make_env(102, did1, 1_700_000_001_100, LibraryCommand::AddBook {
-            book_id: BookId::from_uuid(u(0x102)), file_hash: h1, book_type: BookType::Pdf,
+            book_id: BookId::from(u(0x102)), file_hash: h1, book_type: BookType::Pdf,
             file_size: FileSize::try_new(sz1.as_u64() + 1).unwrap(), page_count: PageCount::new(10),
             title: BookTitle::parse("Wrong Size".into()).unwrap(), group_id: None,
         });
         let bad_type = make_env(103, did1, 1_700_000_001_200, LibraryCommand::AddBook {
-            book_id: BookId::from_uuid(u(0x103)), file_hash: h1, book_type: BookType::Epub,
+            book_id: BookId::from(u(0x103)), file_hash: h1, book_type: BookType::Epub,
             file_size: sz1, page_count: PageCount::new(10),
             title: BookTitle::parse("Wrong Type".into()).unwrap(), group_id: None,
         });
@@ -284,8 +284,8 @@ mod tests {
         }
 
         // 2) Add two same-title books in same root group -> Rule G-7 disambiguates b2 to "Dune (1)"!
-        let b1 = BookId::from_uuid(u(0x111));
-        let b2 = BookId::from_uuid(u(0x112));
+        let b1 = BookId::from(u(0x111));
+        let b2 = BookId::from(u(0x112));
         let add_b1 = make_env(104, did1, 1_700_000_002_000, LibraryCommand::AddBook {
             book_id: b1, file_hash: h1, book_type: BookType::Pdf, file_size: sz1,
             page_count: PageCount::new(100), title: BookTitle::parse("Dune".into()).unwrap(), group_id: None,
@@ -350,12 +350,12 @@ mod tests {
         // Non-AddBook command (`MoveBook`, carrying no title field) triggering Rule G-7 same-group collision:
         // (a) mover yields to "Orbit (1)"; (b) preemptor bumps existing bystander to "Nova (1)".
         // Both MUST refresh ks_book_catalog_snapshots strictly from post-adjudication authoritative live rows!
-        let g_move = GroupId::from_uuid(u(0x220));
-        let g_pre = GroupId::from_uuid(u(0x221));
-        let b_occ = BookId::from_uuid(u(0x113));
-        let b_move = BookId::from_uuid(u(0x114));
-        let b_pre = BookId::from_uuid(u(0x115));
-        let b_by = BookId::from_uuid(u(0x116));
+        let g_move = GroupId::from(u(0x220));
+        let g_pre = GroupId::from(u(0x221));
+        let b_occ = BookId::from(u(0x113));
+        let b_move = BookId::from(u(0x114));
+        let b_pre = BookId::from(u(0x115));
+        let b_by = BookId::from(u(0x116));
         let PushBatchOutcome::Acks(move_acks) = handle.push_batch(
             sid1, did1,
             vec![
@@ -438,9 +438,9 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cfg = make_cfg(tmp.path().to_path_buf(), 60_000, 300_000);
         let cas = Arc::new(CasRegistry::new());
-        let uid = UserId::from_uuid(u(10));
-        let did = DeviceId::from_uuid(u(11));
-        let sid = SessionId::from_uuid(u(12));
+        let uid = UserId::from(u(10));
+        let did = DeviceId::from(u(11));
+        let sid = SessionId::from(u(12));
         let (h_pdf, sz_pdf) = register_cas_blob(tmp.path(), &cas, BookType::Pdf, b"%PDF-1.4 nine-table-rebuild-body");
 
         // Commit seq = 1 (parent group G1) cleanly across both LSM & Projection DB.
@@ -451,8 +451,8 @@ mod tests {
             session_id: sid, device_id: did, after_seq: ServerSeq::ZERO,
             after_event_id: None, after_chain_hash: None, ever_sent_cmd_ids: vec![], outbound_tx: out_tx,
         }).await.unwrap();
-        let g1_id = GroupId::from_uuid(u(0x200 + 10));
-        let g2_id = GroupId::from_uuid(u(0x200 + 11));
+        let g1_id = GroupId::from(u(0x200 + 10));
+        let g2_id = GroupId::from(u(0x200 + 11));
         let env1 = group_env(10, did, 1_700_000_010_000, "G1", None);
         let PushBatchOutcome::Acks(ack1) = handle.push_batch(sid, did, vec![env1]).await.unwrap() else {
             panic!("expected PushBatchOutcome::Acks");
@@ -476,7 +476,7 @@ mod tests {
                 }],
                 applied_receipts: vec![AppliedCommandReceipt::Accepted { command_id: env2.command_id, server_seq: nz2 }],
                 catalog_snapshot_upserts: vec![BookCatalogSnapshotRecord {
-                    book_id: BookId::from_uuid(u(900)), file_hash: ContentHash::from_bytes([0x55; 32]),
+                    book_id: BookId::from(u(900)), file_hash: ContentHash::from_bytes([0x55; 32]),
                     title_snapshot: BookTitle::parse("Meta".into()).unwrap(), authors_snapshot: vec![],
                     book_type: BookType::Epub, language: None,
                 }],
@@ -491,18 +491,18 @@ mod tests {
         actor2.wake_and_reconcile().await.unwrap();
         let t2 = tokio::spawn(actor2.run());
         let (tx2, _rx2) = mpsc::channel(32);
-        let sid2 = SessionId::from_uuid(u(13));
+        let sid2 = SessionId::from(u(13));
         handle2.subscribe_catch_up(SubscribeSessionInput {
             session_id: sid2, device_id: did, after_seq: ServerSeq::ZERO,
             after_event_id: None, after_chain_hash: None, ever_sent_cmd_ids: vec![], outbound_tx: tx2,
         }).await.unwrap();
 
-        let t1_id = TagId::from_uuid(u(0x301));
-        let t2_id = TagId::from_uuid(u(0x302));
-        let b1_id = BookId::from_uuid(u(0x401));
-        let b_del_id = BookId::from_uuid(u(0x402));
-        let bm1_id = BookmarkId::from_uuid(u(0x501));
-        let sp1_id = SpanId::from_uuid(u(0x502));
+        let t1_id = TagId::from(u(0x301));
+        let t2_id = TagId::from(u(0x302));
+        let b1_id = BookId::from(u(0x401));
+        let b_del_id = BookId::from(u(0x402));
+        let bm1_id = BookmarkId::from(u(0x501));
+        let sp1_id = SpanId::from(u(0x502));
         let rect = NormalizedRect::try_new(0.1, 0.1, 0.5, 0.2).unwrap();
 
         let rich_cmds = vec![
@@ -564,7 +564,7 @@ mod tests {
         // Fault Injection B: inject SQLite-only orphan group row AND tamper projected_seq = 99 > head_seq
         // -> forces FullRebuildRequired across all 9 FK-constrained tables in strict child-to-parent leaf-to-root order!
         let proj_path = cfg.user_projection_db_path(uid);
-        let g_orphan = GroupId::from_uuid(u(0x2FF));
+        let g_orphan = GroupId::from(u(0x2FF));
         let mut pw = ProjectionWriteDb::open(&proj_path, &cfg.sqlite_driver).await.unwrap();
         {
             let mut tx = pw.begin_projection_tx().await.unwrap();
@@ -653,9 +653,9 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cfg = make_cfg(tmp.path().to_path_buf(), 100, 300_000);
         let cas = Arc::new(CasRegistry::new());
-        let uid = UserId::from_uuid(u(50));
-        let did = DeviceId::from_uuid(u(51));
-        let sid1 = SessionId::from_uuid(u(52));
+        let uid = UserId::from(u(50));
+        let did = DeviceId::from(u(51));
+        let sid1 = SessionId::from(u(52));
         let (mgr, mgr_h) = ActorManagerActor::new(Arc::clone(&cfg), cas);
         let mgr_task = tokio::spawn(mgr.run());
 
@@ -690,7 +690,7 @@ mod tests {
         let uh2 = mgr_h.acquire_user_actor(uid).await.unwrap();
         assert_eq!(uh2.user_id(), uid);
         let (tx2, mut rx2) = mpsc::channel(32);
-        let sid2 = SessionId::from_uuid(u(53));
+        let sid2 = SessionId::from(u(53));
         uh2.subscribe_catch_up(SubscribeSessionInput {
             session_id: sid2, device_id: did, after_seq: ServerSeq::ZERO,
             after_event_id: None, after_chain_hash: None, ever_sent_cmd_ids: vec![], outbound_tx: tx2,
@@ -715,11 +715,11 @@ mod tests {
         cfg_val.sqlite_driver.busy_timeout = NonZeroDuration::try_new(Duration::from_millis(50)).unwrap();
         let cfg = Arc::new(cfg_val);
         let cas = Arc::new(CasRegistry::new());
-        let uid = UserId::from_uuid(u(60));
-        let did1 = DeviceId::from_uuid(u(61));
-        let did2 = DeviceId::from_uuid(u(62));
-        let sid1 = SessionId::from_uuid(u(63));
-        let sid2 = SessionId::from_uuid(u(64));
+        let uid = UserId::from(u(60));
+        let did1 = DeviceId::from(u(61));
+        let did2 = DeviceId::from(u(62));
+        let sid1 = SessionId::from(u(63));
+        let sid2 = SessionId::from(u(64));
         let (h1, sz1) = register_cas_blob(tmp.path(), &cas, BookType::Pdf, b"%PDF-1.4 step2-fail-heal-body");
 
         let (actor, handle) = UserLibraryActor::open_and_wake(uid, Arc::clone(&cfg), Arc::clone(&cas)).await.unwrap();
@@ -743,8 +743,8 @@ mod tests {
         let mut competing_db = ProjectionWriteDb::open(&proj_path, &cfg.sqlite_driver).await.unwrap();
         let competing_tx = competing_db.begin_projection_tx().await.unwrap();
 
-        let b1 = BookId::from_uuid(u(0x611));
-        let b2 = BookId::from_uuid(u(0x612));
+        let b1 = BookId::from(u(0x611));
+        let b2 = BookId::from(u(0x612));
         let add_b1 = make_env(601, did1, 1_700_000_001_000, LibraryCommand::AddBook {
             book_id: b1, file_hash: h1, book_type: BookType::Pdf, file_size: sz1,
             page_count: PageCount::new(40), title: BookTitle::parse("Step1Committed".into()).unwrap(), group_id: None,
@@ -819,15 +819,15 @@ mod tests {
         let drift_ms: u64 = 60_000;
         let cfg = make_cfg(tmp.path().to_path_buf(), 60_000, drift_ms);
         let cas = Arc::new(CasRegistry::new());
-        let did = DeviceId::from_uuid(u(0x702));
-        let srv_id = ServerId::from_uuid(u(0x700));
+        let did = DeviceId::from(u(0x702));
+        let srv_id = ServerId::from(u(0x700));
         let nz1 = NonZeroServerSeq::try_new(1).unwrap();
 
         // Branch 1: persisted server_clock_floor_ms is old (1_700_000_001_000 < SystemTime::now()).
         // A healthy command with hlc.wall_ms == now_ms (> old_floor + drift_ms, <= SystemTime::now() + drift_ms)
         // MUST be Accepted without falsely triggering ClockDriftPaused.
-        let uid_old = UserId::from_uuid(u(0x710));
-        let sid_old = SessionId::from_uuid(u(0x711));
+        let uid_old = UserId::from(u(0x710));
+        let sid_old = SessionId::from(u(0x711));
         {
             let old_floor_ms = 1_700_000_001_000u64;
             let seed_env = group_env(701, did, old_floor_ms, "Old Floor Seed", None);
@@ -896,8 +896,8 @@ mod tests {
         // effective_server_now_ms MUST hold at future_floor_ms:
         //   - hlc.wall_ms == future_floor_ms + drift_ms     -> Accepted (seq = 2)
         //   - hlc.wall_ms == future_floor_ms + drift_ms + 1 -> ClockDriftPaused { pause_epoch: 1, server_now_ms: future_floor_ms }
-        let uid_future = UserId::from_uuid(u(0x720));
-        let sid_future = SessionId::from_uuid(u(0x721));
+        let uid_future = UserId::from(u(0x720));
+        let sid_future = SessionId::from(u(0x721));
         let now_ms2 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
         let future_floor_ms = now_ms2 + 10_000_000;
         let future_floor_ts = Timestamp::from_millis(future_floor_ms as i64);

@@ -3,9 +3,9 @@
 use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Serialize};
-use domain::{ContentHash, NonEmptyVec};
+use domain::ContentHash;
 
-use crate::PushBatchId;
+use crate::{NonEmptyVec, PushBatchId};
 
 /// Directed causal dependency edge kind in `outbox_deps` (`Rule D-2(1)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

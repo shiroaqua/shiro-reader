@@ -1,13 +1,13 @@
 //! Value, binary, enum, and structured JSON `#[derive(toasty::Embed)]` scalars.
 
 use domain::{
-    BookAuthor, BookAuthorsView, BookType, BookmarkLocator, ChainHash, ContentHash, FileSize,
-    HighlightAppearance, HighlightLocator, MAX_BOOK_AUTHORS, PageCount, TagValueRule, Timestamp,
+    BookAuthor, BookType, BookmarkLocator, ContentHash, FileSize, HighlightAppearance,
+    HighlightLocator, MAX_BOOK_AUTHORS, PageCount, TagValueRule, Timestamp,
 };
-use protocol::{CommandEnvelope, DepKind, Hlc, LocalSeq, OutboxStatus, ServerSeq};
+use protocol::{ChainHash, CommandEnvelope, DepKind, Hlc, LocalSeq, OutboxStatus, ServerSeq};
 use sync_kernel::Tombstone;
 
-use crate::PersistedScalarError;
+use crate::{BookAuthorsView, PersistedScalarError};
 
 fn encode_json<T: serde::Serialize>(value: &T) -> String {
     match serde_json::to_string(value) {

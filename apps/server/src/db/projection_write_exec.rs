@@ -37,16 +37,16 @@ fn dec_arch(archived: bool, at: Option<sc::DbTimestamp>) -> Result<dom::ArchiveS
         _ => Err(PersistedScalarError::InvalidDomainValue { column: "archived_at", reason: "inconsistent archive state".to_owned() }.into()),
     }
 }
-fn book_scope(id: dom::BookId) -> String { format!("book:{}", id.as_uuid()) }
+fn book_scope(id: dom::BookId) -> String { format!("book:{}", id.into_inner()) }
 fn ann_scope(bid: dom::BookId, ann: dom::AnnotationId) -> String {
-    match ann { dom::AnnotationId::Bookmark(id) => format!("ann:{}:bookmark:{}", bid.as_uuid(), id.as_uuid()), dom::AnnotationId::Span(id) => format!("ann:{}:span:{}", bid.as_uuid(), id.as_uuid()) }
+    match ann { dom::AnnotationId::Bookmark(id) => format!("ann:{}:bookmark:{}", bid.into_inner(), id.into_inner()), dom::AnnotationId::Span(id) => format!("ann:{}:span:{}", bid.into_inner(), id.into_inner()) }
 }
 fn attr_scopes(key: sk::AttrKey) -> (String, String) {
     match key {
-        sk::AttrKey::GroupCreate(g) | sk::AttrKey::GroupName(g) | sk::AttrKey::GroupParent(g) | sk::AttrKey::GroupArchive(g) => ("group_tree".to_owned(), format!("group:{}", g.as_uuid())),
-        sk::AttrKey::TagCreate(t) | sk::AttrKey::TagName(t) | sk::AttrKey::TagParent(t) | sk::AttrKey::TagColor(t) => ("tag_tree".to_owned(), format!("tag:{}", t.as_uuid())),
+        sk::AttrKey::GroupCreate(g) | sk::AttrKey::GroupName(g) | sk::AttrKey::GroupParent(g) | sk::AttrKey::GroupArchive(g) => ("group_tree".to_owned(), format!("group:{}", g.into_inner())),
+        sk::AttrKey::TagCreate(t) | sk::AttrKey::TagName(t) | sk::AttrKey::TagParent(t) | sk::AttrKey::TagColor(t) => ("tag_tree".to_owned(), format!("tag:{}", t.into_inner())),
         sk::AttrKey::BookCreate(b) | sk::AttrKey::BookTitle(b) | sk::AttrKey::BookGroup(b) | sk::AttrKey::BookArchive(b) | sk::AttrKey::BookSubtitle(b) | sk::AttrKey::BookAuthors(b) | sk::AttrKey::BookPublisher(b) | sk::AttrKey::BookPublishedDate(b) | sk::AttrKey::BookLanguage(b) | sk::AttrKey::BookDescription(b) | sk::AttrKey::BookIdentifier(b) => { let s = book_scope(b); (s.clone(), s) }
-        sk::AttrKey::BookTagVal { book_id, tag_id } => (book_scope(book_id), format!("book_tag:{}:{}", book_id.as_uuid(), tag_id.as_uuid())),
+        sk::AttrKey::BookTagVal { book_id, tag_id } => (book_scope(book_id), format!("book_tag:{}:{}", book_id.into_inner(), tag_id.into_inner())),
         sk::AttrKey::BookmarkCreate { book_id, bookmark_id } | sk::AttrKey::BookmarkLabel { book_id, bookmark_id } => (book_scope(book_id), ann_scope(book_id, dom::AnnotationId::Bookmark(bookmark_id))),
         sk::AttrKey::SpanCreate { book_id, span_id } | sk::AttrKey::SpanAppearance { book_id, span_id } => (book_scope(book_id), ann_scope(book_id, dom::AnnotationId::Span(span_id))),
     }
@@ -54,8 +54,8 @@ fn attr_scopes(key: sk::AttrKey) -> (String, String) {
 fn tomb_key(ts: &sk::Tombstone) -> String {
     match ts {
         sk::Tombstone::Book { book_id, .. } => book_scope(*book_id),
-        sk::Tombstone::RichGroup(rg) => format!("rich_group:{}", rg.group_id.as_uuid()),
-        sk::Tombstone::Tag(t) => format!("tag:{}", t.tag_id.as_uuid()),
+        sk::Tombstone::RichGroup(rg) => format!("rich_group:{}", rg.group_id.into_inner()),
+        sk::Tombstone::Tag(t) => format!("tag:{}", t.tag_id.into_inner()),
         sk::Tombstone::Annotation { book_id, annotation_id, .. } => ann_scope(*book_id, *annotation_id),
     }
 }
@@ -185,10 +185,10 @@ pub(crate) async fn apply_transition_four_phase_with_chunk_size_impl(
         let book_exists = |id: &dom::BookId| before.books.contains_key(id) || before.book_directory.contains_key(id);
         for (entity, sent) in &plan.sentinel_renames {
             match *entity {
-                dom::EntityRef::Group(gid) => { let q = pm::BookGroupRecord::filter_by_id(sc::DbGroupId::from(gid)).update().name(sent.as_str()); if up_g.get(&gid).is_some_and(|g| before.groups.get(&gid).is_some_and(|o| o.parent_id != g.parent_id)) { q.parent_id(None::<sc::DbGroupId>).exec(&mut *tx).await?; } else { q.exec(&mut *tx).await?; } }
-                dom::EntityRef::Tag(tid) => { let q = pm::TagDefinitionRecord::filter_by_id(sc::DbTagId::from(tid)).update().name(sent.as_str()); if up_t.get(&tid).is_some_and(|t| before.tags.get(&tid).is_some_and(|o| o.parent_id != t.parent_id)) { q.parent_id(None::<sc::DbTagId>).exec(&mut *tx).await?; } else { q.exec(&mut *tx).await?; } }
-                dom::EntityRef::Book(bid) => { let q = pm::BookRecord::filter_by_id(sc::DbBookId::from(bid)).update().title(sent.as_str()); let og = before.books.get(&bid).map(|o| o.group_id).or_else(|| before.book_directory.get(&bid).map(|(g, _)| *g)); if up_b.get(&bid).is_some_and(|b| og.is_some_and(|g| g != b.group_id)) { q.group_id(None::<sc::DbGroupId>).exec(&mut *tx).await?; } else { q.exec(&mut *tx).await?; } }
-                dom::EntityRef::Bookmark(_) | dom::EntityRef::Span(_) => {}
+                sk::EntityRef::Group(gid) => { let q = pm::BookGroupRecord::filter_by_id(sc::DbGroupId::from(gid)).update().name(sent.as_str()); if up_g.get(&gid).is_some_and(|g| before.groups.get(&gid).is_some_and(|o| o.parent_id != g.parent_id)) { q.parent_id(None::<sc::DbGroupId>).exec(&mut *tx).await?; } else { q.exec(&mut *tx).await?; } }
+                sk::EntityRef::Tag(tid) => { let q = pm::TagDefinitionRecord::filter_by_id(sc::DbTagId::from(tid)).update().name(sent.as_str()); if up_t.get(&tid).is_some_and(|t| before.tags.get(&tid).is_some_and(|o| o.parent_id != t.parent_id)) { q.parent_id(None::<sc::DbTagId>).exec(&mut *tx).await?; } else { q.exec(&mut *tx).await?; } }
+                sk::EntityRef::Book(bid) => { let q = pm::BookRecord::filter_by_id(sc::DbBookId::from(bid)).update().title(sent.as_str()); let og = before.books.get(&bid).map(|o| o.group_id).or_else(|| before.book_directory.get(&bid).map(|(g, _)| *g)); if up_b.get(&bid).is_some_and(|b| og.is_some_and(|g| g != b.group_id)) { q.group_id(None::<sc::DbGroupId>).exec(&mut *tx).await?; } else { q.exec(&mut *tx).await?; } }
+                sk::EntityRef::Bookmark(_) | sk::EntityRef::Span(_) => {}
             }
         }
         let (db_b, db_sp, db_bm, db_t): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = (del_b.iter().copied().map(sc::DbBookId::from).collect(), del_sp.iter().copied().map(sc::DbSpanId::from).collect(), del_bm.iter().copied().map(sc::DbBookmarkId::from).collect(), del_t.iter().copied().map(sc::DbTagId::from).collect());
@@ -240,7 +240,7 @@ pub(crate) async fn apply_transition_four_phase_with_chunk_size_impl(
     for &sc_item in &effect.hlc_delta.cleared_scopes {
         match sc_item {
             sk::AttrClearScope::BookSlice(bid) => cs.push(book_scope(bid)),
-            sk::AttrClearScope::TagOwnAttrs(tid) => ce.push(format!("tag:{}", tid.as_uuid())),
+            sk::AttrClearScope::TagOwnAttrs(tid) => ce.push(format!("tag:{}", tid.into_inner())),
             sk::AttrClearScope::Annotation { book_id, annotation_id } => ce.push(ann_scope(book_id, annotation_id)),
         }
     }
@@ -253,7 +253,7 @@ pub(crate) async fn apply_transition_four_phase_with_chunk_size_impl(
         del_in!(tx, pm::AttrHlcRecord, attr_key, &keys, sz);
         ins_many!(tx, pm::AttrHlcRecord, c, sz, |x| pm::AttrHlcRecord::create().attr_key(x.0.as_str()).slice_scope(x.1.as_str()).entity_scope(x.2.as_str()).hlc(x.3.clone()));
     }
-    let rem_g: Vec<_> = effect.tombstone_delta.removed_rich_groups.iter().map(|g| format!("rich_group:{}", g.as_uuid())).collect();
+    let rem_g: Vec<_> = effect.tombstone_delta.removed_rich_groups.iter().map(|g| format!("rich_group:{}", g.into_inner())).collect();
     del_in!(tx, pm::TombstoneRecord, tombstone_key, &rem_g, sz);
     let up_t: Vec<_> = effect.tombstone_delta.upserted.iter().map(|t| (tomb_key(t), t)).collect::<BTreeMap<_, _>>().into_iter().collect();
     for c in up_t.chunks(sz) {
@@ -262,9 +262,9 @@ pub(crate) async fn apply_transition_four_phase_with_chunk_size_impl(
         let mut cm = pm::TombstoneRecord::create_many();
         for (key, ts) in c {
             let (ss, eid, pbid, dhlc, ln, lp, lc, lu, la, lat) = match ts {
-                sk::Tombstone::Book { book_id, deleted_hlc } => (book_scope(*book_id), book_id.as_uuid().to_string(), None, *deleted_hlc, None, None, None, None, None, None),
-                sk::Tombstone::RichGroup(rg) => ("group_tree".to_owned(), rg.group_id.as_uuid().to_string(), None, rg.deleted_hlc, Some(rg.last_name.as_str().to_owned()), rg.last_parent_id.map(|id| id.as_uuid().to_string()), Some(sc::DbTimestamp::from(rg.last_created_at)), Some(sc::DbTimestamp::from(rg.last_updated_at)), Some(rg.last_archive_state.is_archived()), rg.last_archive_state.archived_at().map(sc::DbTimestamp::from)),
-                sk::Tombstone::Tag(t) => ("tag_tree".to_owned(), t.tag_id.as_uuid().to_string(), None, t.deleted_hlc, None, t.last_parent_id.map(|id| id.as_uuid().to_string()), None, None, None, None),
+                sk::Tombstone::Book { book_id, deleted_hlc } => (book_scope(*book_id), book_id.into_inner().to_string(), None, *deleted_hlc, None, None, None, None, None, None),
+                sk::Tombstone::RichGroup(rg) => ("group_tree".to_owned(), rg.group_id.into_inner().to_string(), None, rg.deleted_hlc, Some(rg.last_name.as_str().to_owned()), rg.last_parent_id.map(|id| id.into_inner().to_string()), Some(sc::DbTimestamp::from(rg.last_created_at)), Some(sc::DbTimestamp::from(rg.last_updated_at)), Some(rg.last_archive_state.is_archived()), rg.last_archive_state.archived_at().map(sc::DbTimestamp::from)),
+                sk::Tombstone::Tag(t) => ("tag_tree".to_owned(), t.tag_id.into_inner().to_string(), None, t.deleted_hlc, None, t.last_parent_id.map(|id| id.into_inner().to_string()), None, None, None, None),
                 sk::Tombstone::Annotation { book_id, annotation_id, deleted_hlc } => (book_scope(*book_id), ejson(annotation_id, "entity_id")?, Some(sc::DbBookId::from(*book_id)), *deleted_hlc, None, None, None, None, None, None),
             };
             cm = cm.item(pm::TombstoneRecord::create().tombstone_key(key.as_str()).kind(sc::DbTombstoneKind::from(*ts)).slice_scope(ss).entity_id(eid).parent_book_id(pbid).deleted_hlc(sc::DbHlc::from(dhlc)).last_name(ln).last_parent_id(lp).last_created_at(lc).last_updated_at(lu).last_archived(la).last_archived_at(lat));

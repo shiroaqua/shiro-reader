@@ -2,7 +2,8 @@
 
 use std::num::NonZeroUsize;
 
-use domain::{BookId, NonEmptyVec};
+use domain::BookId;
+use protocol::NonEmptyVec;
 use tokio::sync::mpsc;
 
 use crate::ClientEngineError;

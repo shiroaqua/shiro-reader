@@ -3,13 +3,12 @@
 //! Aligns with `§1.2.3`, `§1.5.1`, `§1.5.4`, and `Rule D-8(4)`.
 
 use serde::{Deserialize, Serialize};
-use domain::{
-    BookType, ContentHash, DeviceId, DeviceModel, FileSize, PageCount, ServerId, SessionId,
-    Timestamp, UserId, UserName,
-};
+use domain::{BookType, ContentHash, FileSize, PageCount, Timestamp};
 use error_catalog::ErrorCode;
 
-use crate::{ClientPlatform, ProtocolVersion};
+use crate::{
+    ClientPlatform, DeviceId, DeviceModel, ProtocolVersion, ServerId, SessionId, UserId, UserName,
+};
 
 /// Rule G-3(4) / Rule D-8(4): fixed 42-byte `.book` container header length
 /// (`1B version + 1B book_type + 32B content_hash + 8B big-endian payload_size`),

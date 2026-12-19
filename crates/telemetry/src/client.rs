@@ -63,7 +63,7 @@ impl ClientLsmStore {
         &self,
         book_id: BookId,
     ) -> Result<Option<BookLatestPosition>, TelemetryStoreError> {
-        let Some(bytes) = self.ks_local_book_latest.get(book_id.as_uuid().as_bytes())? else {
+        let Some(bytes) = self.ks_local_book_latest.get(book_id.into_inner().as_bytes())? else {
             return Ok(None);
         };
         Ok(Some(serde_json::from_slice(&bytes)?))
@@ -83,7 +83,7 @@ impl ClientLsmStore {
         }
         let value = serde_json::to_vec(pos)?;
         self.ks_local_book_latest
-            .insert(pos.book_id.as_uuid().as_bytes().as_slice(), value)?;
+            .insert(pos.book_id.into_inner().as_bytes().as_slice(), value)?;
         Ok(true)
     }
 
@@ -168,7 +168,7 @@ impl ClientLsmStore {
             if let Some(pos) = maybe_pos {
                 wb.insert(
                     &self.ks_local_book_latest,
-                    book_id.as_uuid().as_bytes().as_slice(),
+                    book_id.into_inner().as_bytes().as_slice(),
                     serde_json::to_vec(&pos)?,
                 );
             }

@@ -1,7 +1,5 @@
-//! Cross-crate Tier P-2 protocol and namespace reserved constant re-exports.
+//! Cross-crate Tier P-2 namespace reserved constant re-export.
 //!
-//! Single-source literals live in `domain::constants` and
-//! `crypto::timeline`; this module only re-exports them.
+//! The single-source literal lives in `domain::library`.
 
-pub use crypto::timeline::TIMELINE_CHAIN_DOMAIN_TAG;
-pub use domain::constants::RESERVED_TEMP_NAME_PREFIX;
+pub use domain::RESERVED_TEMP_NAME_PREFIX;

@@ -6,10 +6,10 @@ mod tests {
     };
     use domain::{
         ArchiveState, BookId, BookSnapshot, BookSubtitle, BookTitle, BookType, BookmarkId,
-        BookmarkLocator, ChainHash, CommandId, ContentHash, DeviceId, FileSize, GroupId, GroupName,
-        GroupSnapshot, PageCount, PdfDestination, TagColor, TagId, TagName, TagSnapshot,
-        TagValueRule, Timestamp,
+        BookmarkLocator, ContentHash, FileSize, GroupId, GroupName, GroupSnapshot, PageCount,
+        PdfDestination, TagColor, TagId, TagName, TagSnapshot, TagValueRule, Timestamp,
     };
+    use protocol::{ChainHash, CommandId, DeviceId};
     use error_catalog::ErrorCode;
     use protocol::{
         AppliedCommandReceipt, BookMetadataFieldPatch, CommandEnvelope, DepKind,
@@ -39,12 +39,12 @@ mod tests {
     };
 
     fn uid(n: u128) -> Uuid { Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000u128 | n) }
-    fn book_id(n: u128) -> BookId { BookId::from_uuid(uid(0x100 + n)) }
-    fn group_id(n: u128) -> GroupId { GroupId::from_uuid(uid(0x200 + n)) }
-    fn tag_id(n: u128) -> TagId { TagId::from_uuid(uid(0x280 + n)) }
-    fn bookmark_id(n: u128) -> BookmarkId { BookmarkId::from_uuid(uid(0x2C0 + n)) }
-    fn cmd_id(n: u128) -> CommandId { CommandId::from_uuid(uid(0x300 + n)) }
-    fn dev_id(n: u128) -> DeviceId { DeviceId::from_uuid(uid(0x400 + n)) }
+    fn book_id(n: u128) -> BookId { BookId::from(uid(0x100 + n)) }
+    fn group_id(n: u128) -> GroupId { GroupId::from(uid(0x200 + n)) }
+    fn tag_id(n: u128) -> TagId { TagId::from(uid(0x280 + n)) }
+    fn bookmark_id(n: u128) -> BookmarkId { BookmarkId::from(uid(0x2C0 + n)) }
+    fn cmd_id(n: u128) -> CommandId { CommandId::from(uid(0x300 + n)) }
+    fn dev_id(n: u128) -> DeviceId { DeviceId::from(uid(0x400 + n)) }
     fn hash_b(b: u8) -> ContentHash { ContentHash::from_bytes([b; 32]) }
     fn chain_b(b: u8) -> ChainHash { ChainHash::from_bytes([b; 32]) }
     fn hlc(w: u64, l: u16, n: u128) -> Hlc { Hlc::new(w, l, dev_id(n)) }

@@ -4,10 +4,8 @@ mod tests {
     use book_container::{
         BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, parse_container_header,
     };
-    use domain::{
-        BookId, BookTitle, BookType, CommandId, ContentHash, DeviceId, FileSize,
-        NonEmptyVec, PageCount, Timestamp,
-    };
+    use domain::{BookId, BookTitle, BookType, ContentHash, FileSize, PageCount, Timestamp};
+    use protocol::{CommandId, DeviceId, NonEmptyVec};
     use protocol::{
         ClientWsFrame, CommandEnvelope, DepKind, Hlc, LibraryCommand, LocalSeq, NonZeroDuration,
         OutboxStatus, PauseEpoch, PushBatchId, TimelineCursor,
@@ -25,9 +23,9 @@ mod tests {
     };
 
     fn uid(n: u128) -> Uuid { Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000u128 | n) }
-    fn book_id(n: u128) -> BookId { BookId::from_uuid(uid(0x100 + n)) }
-    fn cmd_id(n: u128) -> CommandId { CommandId::from_uuid(uid(0x200 + n)) }
-    fn dev_id(n: u128) -> DeviceId { DeviceId::from_uuid(uid(0x300 + n)) }
+    fn book_id(n: u128) -> BookId { BookId::from(uid(0x100 + n)) }
+    fn cmd_id(n: u128) -> CommandId { CommandId::from(uid(0x200 + n)) }
+    fn dev_id(n: u128) -> DeviceId { DeviceId::from(uid(0x300 + n)) }
     fn batch_id(n: u128) -> PushBatchId { PushBatchId::from_uuid(uid(0x400 + n)) }
     fn hash_b(b: u8) -> ContentHash { ContentHash::from_bytes([b; 32]) }
     fn hlc(w: u64, l: u16, n: u128) -> Hlc { Hlc::new(w, l, dev_id(n)) }

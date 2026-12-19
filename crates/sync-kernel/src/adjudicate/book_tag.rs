@@ -1,9 +1,9 @@
-use domain::{BookId, BookTagSnapshot, EntityRef, TagId, TagValue};
+use domain::{BookId, BookTagSnapshot, TagId, TagValue};
 use protocol::{AttrKey, CommandEnvelope};
 
 use super::name_split::bump_updated_at;
 use crate::{
-    AdjudicationOutcome, AttrHlcMap, DomainSliceSnapshot, HlcDelta, ReconciliationKind,
+    AdjudicationOutcome, AttrHlcMap, DomainSliceSnapshot, EntityRef, HlcDelta, ReconciliationKind,
     RejectionReason, SliceMutation, StateTransitionEffect, TombstoneDelta, TombstoneSet,
 };
 

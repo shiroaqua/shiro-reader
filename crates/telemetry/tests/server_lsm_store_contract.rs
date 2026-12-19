@@ -3,9 +3,11 @@
 use std::{collections::BTreeSet, num::NonZeroUsize};
 use crypto::{compute_chain_step_bytes, compute_genesis_chain_hash};
 use domain::{
-    BookAuthor, BookId, BookLanguage, BookProgression, BookTitle, BookType, CommandId,
-    ContentHash, DeviceAlias, DeviceId, DeviceModel, FileSize, NavigationLocator, PageCount,
-    PdfDestination, RecordId, ServerId, SessionId, Timestamp, UserId,
+    BookAuthor, BookId, BookLanguage, BookProgression, BookTitle, BookType, ContentHash, FileSize,
+    NavigationLocator, PageCount, PdfDestination, Timestamp,
+};
+use protocol::{
+    CommandId, DeviceAlias, DeviceId, DeviceModel, RecordId, ServerId, SessionId, UserId,
 };
 use error_catalog::ErrorCode;
 use protocol::{
@@ -30,13 +32,13 @@ fn assert_static<T: 'static>(_: &T) {}
 
 fn make_event(
     seq: u64,
-    prev_hash: domain::ChainHash,
+    prev_hash: protocol::ChainHash,
     cmd_num: u128,
     dev: DeviceId,
     occ_ms: i64,
     cmd: LibraryCommand,
 ) -> ServerEventRecord {
-    let cid = CommandId::from_uuid(u(0x600 + cmd_num));
+    let cid = CommandId::from(u(0x600 + cmd_num));
     let nz = NonZeroServerSeq::try_new(seq).unwrap();
     let env = CommandEnvelope {
         command_id: cid,
@@ -72,12 +74,12 @@ fn server_lsm_ten_keyspaces_snapshot_isolation_bystander_catalog_and_reconciled_
     assert_eq!(distinct_ks.len(), 10);
 
     let tmp = TempDir::new().unwrap();
-    let sid = ServerId::from_uuid(u(1));
-    let uid = UserId::from_uuid(u(2));
-    let dev = DeviceId::from_uuid(u(3));
-    let b1 = BookId::from_uuid(u(10));
-    let b2 = BookId::from_uuid(u(11));
-    let b_missing = BookId::from_uuid(u(99));
+    let sid = ServerId::from(u(1));
+    let uid = UserId::from(u(2));
+    let dev = DeviceId::from(u(3));
+    let b1 = BookId::from(u(10));
+    let b2 = BookId::from(u(11));
+    let b_missing = BookId::from(u(99));
     let h1 = ContentHash::from_bytes([0x11; 32]);
     let h2 = ContentHash::from_bytes([0x22; 32]);
 
@@ -108,7 +110,7 @@ fn server_lsm_ten_keyspaces_snapshot_isolation_bystander_catalog_and_reconciled_
         file_size: FileSize::try_new(2048).unwrap(), page_count: PageCount::new(80),
         title: BookTitle::parse("Initial B2".into()).unwrap(), group_id: None,
     });
-    let cmd_rej = CommandId::from_uuid(u(0x699));
+    let cmd_rej = CommandId::from(u(0x699));
     store.commit_authoritative_batch(&AuthoritativeEventBatch {
         appended_events: vec![ev1.clone(), ev2.clone()],
         applied_receipts: vec![
@@ -188,7 +190,7 @@ fn server_lsm_ten_keyspaces_snapshot_isolation_bystander_catalog_and_reconciled_
         snap2.get_applied_command(cmd_rej).unwrap(),
         Some(AppliedCommandReceipt::Rejected { command_id: cmd_rej, code: ErrorCode::EntityNotFound })
     );
-    assert_eq!(snap2.get_applied_command(CommandId::from_uuid(u(0x9999))).unwrap(), None);
+    assert_eq!(snap2.get_applied_command(CommandId::from(u(0x9999))).unwrap(), None);
 
     // Exact dom(ks_book_catalog_snapshots) batch intersection ignores unknown BookId.
     let batch_cats = snap2.get_book_catalog_snapshots_batch(&[b1, b2, b_missing]).unwrap();
@@ -209,7 +211,7 @@ fn server_lsm_ten_keyspaces_snapshot_isolation_bystander_catalog_and_reconciled_
             head_cursor: TimelineCursor::At { server_seq: ev3.server_seq, event_id: ev3.event_id, chain_hash: ev3.chain_hash }
         }
     );
-    let bad_hash = domain::ChainHash::from_bytes([0xFE; 32]);
+    let bad_hash = protocol::ChainHash::from_bytes([0xFE; 32]);
     assert_eq!(
         snap2.plan_projection_wake_reconcile(ProjectedWatermark::At { projected_seq: ev2.server_seq, projected_chain_hash: bad_hash }).unwrap(),
         ProjectionWakeReconcilePlan::FullRebuildRequired { target_head_seq: ServerSeq::new(3) }
@@ -232,11 +234,11 @@ fn server_lsm_ten_keyspaces_snapshot_isolation_bystander_catalog_and_reconciled_
     }
     let ks_applied = raw_db.keyspace(KS_APPLIED_COMMANDS, fjall::KeyspaceCreateOptions::default).unwrap();
     for cid in [ev1.event_id, ev2.event_id, ev3.event_id, cmd_rej] {
-        assert!(ks_applied.contains_key(cid.as_uuid().as_bytes()).unwrap());
+        assert!(ks_applied.contains_key(cid.into_inner().as_bytes()).unwrap());
     }
     let ks_catalog = raw_db.keyspace(KS_BOOK_CATALOG_SNAPSHOTS, fjall::KeyspaceCreateOptions::default).unwrap();
     for bid in [b1, b2] {
-        assert!(ks_catalog.contains_key(bid.as_uuid().as_bytes()).unwrap());
+        assert!(ks_catalog.contains_key(bid.into_inner().as_bytes()).unwrap());
     }
     let ks_meta = raw_db.keyspace(KS_ACTOR_META, fjall::KeyspaceCreateOptions::default).unwrap();
     assert!(ks_meta.contains_key(KEY_SERVER_CLOCK_FLOOR_MS).unwrap());
@@ -245,10 +247,10 @@ fn server_lsm_ten_keyspaces_snapshot_isolation_bystander_catalog_and_reconciled_
 #[test]
 fn server_lsm_ingests_four_lz4_telemetry_streams_joins_device_alias_and_survives_reopen() {
     let tmp = TempDir::new().unwrap();
-    let uid = UserId::from_uuid(u(20));
-    let dev = DeviceId::from_uuid(u(21));
-    let sess = SessionId::from_uuid(u(22));
-    let book = BookId::from_uuid(u(23));
+    let uid = UserId::from(u(20));
+    let dev = DeviceId::from(u(21));
+    let sess = SessionId::from(u(22));
+    let book = BookId::from(u(23));
 
     let mut store = ServerLsmStore::open(tmp.path(), uid).unwrap();
     store.upsert_device_profile(&DeviceRegistration {
@@ -262,7 +264,7 @@ fn server_lsm_ingests_four_lz4_telemetry_streams_joins_device_alias_and_survives
     assert_eq!(prof.device_alias, Some(alias.clone()));
 
     let mk_hdr = |n: u128, wall: i64, mono: u64| TelemetryCommonHeader {
-        record_id: RecordId::from_uuid(u(500 + n)),
+        record_id: RecordId::from(u(500 + n)),
         user_id: uid, device_id: dev, session_id: sess, book_id: book,
         wall_time_ms: Timestamp::from_millis(wall),
         tz_offset_min: TzOffsetMinutes::try_new(480).unwrap(),
@@ -338,9 +340,9 @@ fn server_lsm_ingests_four_lz4_telemetry_streams_joins_device_alias_and_survives
         assert!(raw_db.keyspace_exists(ks_name), "missing physical keyspace {ks_name}");
     }
     let ks_devs = raw_db.keyspace(KS_DEVICES, fjall::KeyspaceCreateOptions::default).unwrap();
-    assert!(ks_devs.get(dev.as_uuid().as_bytes()).unwrap().is_some_and(|v| !v.is_empty()));
+    assert!(ks_devs.get(dev.into_inner().as_bytes()).unwrap().is_some_and(|v| !v.is_empty()));
     let ks_latest = raw_db.keyspace(KS_BOOK_DEVICE_LATEST, fjall::KeyspaceCreateOptions::default).unwrap();
-    let composite_key = [book.as_uuid().as_bytes().as_slice(), dev.as_uuid().as_bytes().as_slice()].concat();
+    let composite_key = [book.into_inner().as_bytes().as_slice(), dev.into_inner().as_bytes().as_slice()].concat();
     assert_eq!(composite_key.len(), 32);
     assert!(ks_latest.get(&composite_key).unwrap().is_some_and(|v| !v.is_empty()));
 

@@ -15,11 +15,12 @@ use client_engine::{
 };
 use domain::{
     BookAuthor, BookId, BookLanguage, BookProgression, BookSubtitle, BookTitle, BookType,
-    BookmarkId, BookmarkLabel, BookmarkLocator, CommandId, DeviceId, EpubPointCfi,
-    EpubPointTarget, EpubRangeCfi, EpubResourcePath, FileSize, GroupId, GroupName,
-    HighlightAppearance, HighlightColor, HighlightLocator, PageCount, SpanId, SpanQuote, TagColor,
-    TagId, TagName, TagValueRule, Timestamp,
+    BookmarkId, BookmarkLabel, BookmarkLocator, EpubPointCfi, EpubPointTarget, EpubRangeCfi,
+    EpubResourcePath, FileSize, GroupId, GroupName, HighlightAppearance, HighlightColor,
+    HighlightLocator, PageCount, SpanId, SpanQuote, TagColor, TagId, TagName, TagValueRule,
+    Timestamp,
 };
+use protocol::{CommandId, DeviceId};
 use protocol::{BookMetadataFieldPatch, LibraryCommand, NonZeroDuration};
 use shiro_reader_client_lib::{
     dto::{ArchivedItemDto, HighlightStyleDto},
@@ -30,7 +31,6 @@ use shiro_reader_client_lib::{
 };
 use support::{recv_frame_timeout, smoke_cover_epub, smoke_pattern_pdf};
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
 fn test_driver_config() -> SqliteDriverConfig {
     SqliteDriverConfig {
@@ -76,7 +76,7 @@ impl EngineSchedulerCtx {
             workspace,
             cas,
             cfg,
-            device_id: DeviceId::from_uuid(Uuid::now_v7()),
+            device_id: DeviceId::new(),
             now_ms: 1_700_000_000_000,
             dirty_tx,
             _eviction_rx: eviction_rx,
@@ -120,7 +120,7 @@ impl EngineSchedulerCtx {
         command: LibraryCommand,
     ) -> LocalWriteOutcome {
         let clock = self.next_clock();
-        let command_id = CommandId::from_uuid(Uuid::now_v7());
+        let command_id = CommandId::new();
         let mut tx = self
             .workspace
             .write_db_mut()
@@ -149,7 +149,7 @@ impl EngineSchedulerCtx {
         let clock = self.next_clock();
         let batch = commands
             .into_iter()
-            .map(|cmd| (CommandId::from_uuid(Uuid::now_v7()), cmd))
+            .map(|cmd| (CommandId::new(), cmd))
             .collect();
         let mut tx = self
             .workspace
@@ -177,7 +177,7 @@ impl EngineSchedulerCtx {
         token: CommittedCasToken,
         page_count: u32,
     ) -> BookId {
-        let book_id = BookId::from_uuid(Uuid::now_v7());
+        let book_id = BookId::new();
         self.execute(
             scheduler,
             LibraryCommand::AddBook {
@@ -201,7 +201,7 @@ impl EngineSchedulerCtx {
         parent_id: Option<TagId>,
         color: impl Into<String>,
     ) -> TagId {
-        let tag_id = TagId::from_uuid(Uuid::now_v7());
+        let tag_id = TagId::new();
         self.execute(
             scheduler,
             LibraryCommand::CreateTag {
@@ -247,7 +247,7 @@ async fn all_eight_regions_emit_initial_snapshots_and_coalesced_updates() {
     assert_eq!(stats_before_sub.projection_queries, 0);
 
     let book_id = ctx.add_book(&scheduler, "Initial EPUB", epub_token, 12).await;
-    let book_id_str = book_id.as_uuid().to_string();
+    let book_id_str = book_id.into_inner().to_string();
 
     let stats_still_unsubscribed = scheduler.diagnostics().await.unwrap();
     assert_eq!(stats_still_unsubscribed.projection_queries, 0);
@@ -355,7 +355,7 @@ async fn all_eight_regions_emit_initial_snapshots_and_coalesced_updates() {
 
     // 2. TagTree + BookshelfTagIndex + BookDetail updates.
     let tag_id = ctx.create_tag(&scheduler, "SciFi", None, "#123456").await;
-    let tag_id_str = tag_id.as_uuid().to_string();
+    let tag_id_str = tag_id.into_inner().to_string();
     match &*recv_frame_timeout(&mut rx_tags).await.0 {
         WireLibraryRegionFrame::Snapshot {
             rev: 2,
@@ -495,8 +495,8 @@ async fn all_eight_regions_emit_initial_snapshots_and_coalesced_updates() {
     assert_no_frame(&mut rx_shelf, Duration::from_millis(30)).await;
 
     // 4. Bookmarks & Highlights diffs (add -> modify -> remove).
-    let bm_id = BookmarkId::from_uuid(Uuid::now_v7());
-    let bm_id_str = bm_id.as_uuid().to_string();
+    let bm_id = BookmarkId::new();
+    let bm_id_str = bm_id.into_inner().to_string();
     ctx.execute(
         &scheduler,
         LibraryCommand::AddBookmark {
@@ -575,8 +575,8 @@ async fn all_eight_regions_emit_initial_snapshots_and_coalesced_updates() {
         other => panic!("unexpected bookmark remove diff: {other:?}"),
     }
 
-    let span_id = SpanId::from_uuid(Uuid::now_v7());
-    let span_id_str = span_id.as_uuid().to_string();
+    let span_id = SpanId::new();
+    let span_id_str = span_id.into_inner().to_string();
     ctx.execute(
         &scheduler,
         LibraryCommand::AddBookSpan {
@@ -653,7 +653,7 @@ async fn all_eight_regions_emit_initial_snapshots_and_coalesced_updates() {
 
     // 5. Add a second book, archive it, then delete it to verify Bookshelf & ArchivedItems diffs.
     let pdf_book_id = ctx.add_book(&scheduler, "Temp PDF", pdf_token, 4).await;
-    let pdf_book_id_str = pdf_book_id.as_uuid().to_string();
+    let pdf_book_id_str = pdf_book_id.into_inner().to_string();
     match &*recv_frame_timeout(&mut rx_shelf).await.0 {
         WireLibraryRegionFrame::KeyedDiff {
             base_rev: 2,
@@ -765,8 +765,8 @@ async fn rapid_writes_within_coalesce_window_coalesce_into_single_diff_and_monot
     )
     .await;
 
-    let id_a_str = id_a.as_uuid().to_string();
-    let id_b_str = id_b.as_uuid().to_string();
+    let id_a_str = id_a.into_inner().to_string();
+    let id_b_str = id_b.into_inner().to_string();
     let coalesced = recv_frame_timeout(&mut rx).await;
     match &*coalesced.0 {
         WireLibraryRegionFrame::KeyedDiff {
@@ -896,7 +896,7 @@ async fn subscribe_during_dirty_window_early_flushes_without_base_rev_gap() {
     let book1_id = ctx
         .add_book(&scheduler, "Dirty Window Book 1", epub_token, 12)
         .await;
-    let book1_id_str = book1_id.as_uuid().to_string();
+    let book1_id_str = book1_id.into_inner().to_string();
     scheduler
         .subscribe("session-b", LibraryRegion::Bookshelf)
         .await;
@@ -942,7 +942,7 @@ async fn subscribe_during_dirty_window_early_flushes_without_base_rev_gap() {
     let book2_id = ctx
         .add_book(&scheduler, "Dirty Window Book 2", pdf_token, 6)
         .await;
-    let book2_id_str = book2_id.as_uuid().to_string();
+    let book2_id_str = book2_id.into_inner().to_string();
     let next_a = recv_frame_timeout(&mut rx_a).await;
     let next_b = recv_frame_timeout(&mut rx_b).await;
     assert!(Arc::ptr_eq(&next_a.0, &next_b.0));
@@ -974,7 +974,7 @@ async fn undefine_tag_cascade_refreshes_tag_tree_tag_index_and_active_book_detai
     let (mut ctx, scheduler) = EngineSchedulerCtx::open(dir.path()).await;
     let epub_token = ctx.import_bytes(BookType::Epub, &epub_bytes);
     let book_id = ctx.add_book(&scheduler, "Tagged Book", epub_token, 10).await;
-    let book_id_str = book_id.as_uuid().to_string();
+    let book_id_str = book_id.into_inner().to_string();
     let tag_id = ctx
         .create_tag(&scheduler, "CascadeTag", None, "#abcdef")
         .await;
@@ -1155,7 +1155,7 @@ async fn group_tree_and_archived_items_derive_effective_archived_across_ancestor
     let (mut ctx, scheduler) = EngineSchedulerCtx::open(dir.path()).await;
     let epub_token = ctx.import_bytes(BookType::Epub, &epub_bytes);
     let book_id = ctx.add_book(&scheduler, "Grouped EPUB", epub_token, 12).await;
-    let book_id_str = book_id.as_uuid().to_string();
+    let book_id_str = book_id.into_inner().to_string();
 
     let mut rx_groups = scheduler.connect_memory_channel("groups").await;
     let mut rx_shelf = scheduler.connect_memory_channel("shelf").await;
@@ -1179,8 +1179,8 @@ async fn group_tree_and_archived_items_derive_effective_archived_across_ancestor
     let _ = recv_frame_timeout(&mut rx_detail).await;
 
     // 1. Create + Rename group -> GroupTree emits snapshot updates.
-    let g1_id = GroupId::from_uuid(Uuid::now_v7());
-    let g1_id_str = g1_id.as_uuid().to_string();
+    let g1_id = GroupId::new();
+    let g1_id_str = g1_id.into_inner().to_string();
     ctx.execute(
         &scheduler,
         LibraryCommand::CreateGroup {
@@ -1202,8 +1202,8 @@ async fn group_tree_and_archived_items_derive_effective_archived_across_ancestor
         other => panic!("unexpected GroupTree after create: {other:?}"),
     }
 
-    let g2_id = GroupId::from_uuid(Uuid::now_v7());
-    let g2_id_str = g2_id.as_uuid().to_string();
+    let g2_id = GroupId::new();
+    let g2_id_str = g2_id.into_inner().to_string();
     ctx.execute(
         &scheduler,
         LibraryCommand::CreateGroup {
@@ -1355,8 +1355,8 @@ async fn group_tree_and_archived_items_derive_effective_archived_across_ancestor
 
     // 6. Multi-level ancestor chain (g_outer -> g1 -> book): archiving g_outer derives
     //    effective_archived for book, then deleting g_outer subtree purges it cleanly.
-    let g_outer_id = GroupId::from_uuid(Uuid::now_v7());
-    let g_outer_id_str = g_outer_id.as_uuid().to_string();
+    let g_outer_id = GroupId::new();
+    let g_outer_id_str = g_outer_id.into_inner().to_string();
     ctx.execute(
         &scheduler,
         LibraryCommand::CreateGroup {
@@ -1438,7 +1438,7 @@ async fn scheduler_book_eviction_notice_fires_only_on_archive_and_delete() {
     let pdf_token = ctx.import_bytes(BookType::Pdf, &pdf_bytes);
     let book_a = ctx.add_book(&scheduler, "Book A", epub_token, 10).await;
     let book_b = ctx.add_book(&scheduler, "Book B", pdf_token, 6).await;
-    let group_id = GroupId::from_uuid(Uuid::now_v7());
+    let group_id = GroupId::new();
     ctx.execute(
         &scheduler,
         LibraryCommand::CreateGroup {

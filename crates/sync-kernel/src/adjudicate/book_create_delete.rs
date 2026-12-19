@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use domain::{
-    ArchiveState, BookId, BookSnapshot, BookTitle, BookType, BookmarkId, ContentHash, EntityRef,
-    FileSize, GroupId, PageCount, SpanId, TagId,
+    ArchiveState, BookId, BookSnapshot, BookTitle, BookType, BookmarkId, ContentHash, FileSize,
+    GroupId, PageCount, SpanId, TagId,
 };
 use error_catalog::CatalogMappedError;
 use protocol::{AttrKey, CommandEnvelope, Hlc, Tombstone};
@@ -10,9 +10,9 @@ use protocol::{AttrKey, CommandEnvelope, Hlc, Tombstone};
 use super::group_resurrect::resurrect_group_chain;
 use super::name_split::{bump_updated_at, has_reserved_prefix, resolve_name_collision};
 use crate::{
-    AdjudicationOutcome, AttrClearScope, AttrHlcMap, CasLookup, DomainSliceSnapshot, HlcDelta,
-    ReconciliationKind, RejectionReason, SliceMutation, StateTransitionEffect, TombstoneDelta,
-    TombstoneSet,
+    AdjudicationOutcome, AttrClearScope, AttrHlcMap, CasLookup, DomainSliceSnapshot, EntityRef,
+    HlcDelta, ReconciliationKind, RejectionReason, SliceMutation, StateTransitionEffect,
+    TombstoneDelta, TombstoneSet,
 };
 
 #[derive(Clone, Copy)]

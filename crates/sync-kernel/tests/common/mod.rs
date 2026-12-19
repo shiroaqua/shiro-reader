@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 use domain::{
-    BookId, BookTitle, BookType, BookmarkId, BookmarkLocator, CommandId, ContentHash, DeviceId,
-    EpubRangeCfi, EpubResourcePath, FileSize, GroupId, GroupName, HighlightAppearance,
-    HighlightColor, HighlightLocator, PdfDestination, SpanId, TagColor, TagId, TagName,
-    TagValue, Timestamp,
+    BookId, BookTitle, BookType, BookmarkId, BookmarkLocator, ContentHash, EpubRangeCfi,
+    EpubResourcePath, FileSize, GroupId, GroupName, HighlightAppearance, HighlightColor,
+    HighlightLocator, PdfDestination, SpanId, TagColor, TagId, TagName, TagValue, Timestamp,
 };
+use protocol::{CommandId, DeviceId};
 use protocol::{CommandEnvelope, Hlc, LibraryCommand};
 use sync_kernel::{
     AdjudicationOutcome, AttrHlcMap, CasLookup, DomainSliceSnapshot, TombstoneSet, apply_command,
@@ -65,12 +65,12 @@ impl KernelWorld {
     }
 }
 
-pub fn cmd_id(n: u128) -> CommandId { CommandId::from_uuid(Uuid::from_u128(n)) }
-pub fn book_id(n: u128) -> BookId { BookId::from_uuid(Uuid::from_u128(n)) }
-pub fn group_id(n: u128) -> GroupId { GroupId::from_uuid(Uuid::from_u128(n)) }
-pub fn tag_id(n: u128) -> TagId { TagId::from_uuid(Uuid::from_u128(n)) }
-pub fn bookmark_id(n: u128) -> BookmarkId { BookmarkId::from_uuid(Uuid::from_u128(n)) }
-pub fn span_id(n: u128) -> SpanId { SpanId::from_uuid(Uuid::from_u128(n)) }
+pub fn cmd_id(n: u128) -> CommandId { CommandId::from(Uuid::from_u128(n)) }
+pub fn book_id(n: u128) -> BookId { BookId::from(Uuid::from_u128(n)) }
+pub fn group_id(n: u128) -> GroupId { GroupId::from(Uuid::from_u128(n)) }
+pub fn tag_id(n: u128) -> TagId { TagId::from(Uuid::from_u128(n)) }
+pub fn bookmark_id(n: u128) -> BookmarkId { BookmarkId::from(Uuid::from_u128(n)) }
+pub fn span_id(n: u128) -> SpanId { SpanId::from(Uuid::from_u128(n)) }
 pub fn dev(n: u128) -> DeviceId { DeviceId::from_u128(n) }
 pub fn hlc(wall: u64, logical: u16, node: u128) -> Hlc { Hlc::new(wall, logical, dev(node)) }
 pub fn ts(ms: i64) -> Timestamp { Timestamp::from_millis(ms) }

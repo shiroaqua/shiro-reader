@@ -3,10 +3,11 @@
 
 use std::{num::NonZeroUsize, path::Path, sync::Arc, time::Duration};
 use domain::{
-    BookId, BookType, BookmarkId, BookmarkLocator, ChainHash, CommandId, ContentHash, DeviceId,
-    EpubPointCfi, EpubPointTarget, EpubResourcePath, FileSize, GroupId, HighlightAppearance,
-    HighlightColor, HighlightLocator, PageCount, PdfDestination, SpanId, TagId, Timestamp,
+    BookId, BookType, BookmarkId, BookmarkLocator, ContentHash, EpubPointCfi, EpubPointTarget,
+    EpubResourcePath, FileSize, GroupId, HighlightAppearance, HighlightColor, HighlightLocator,
+    PageCount, PdfDestination, SpanId, TagId, Timestamp,
 };
+use protocol::{ChainHash, CommandId, DeviceId};
 use protocol::{Hlc, NonZeroDuration};
 use sqlite_models::{
     ConnectionDrainBarrier, SchemaKind, ShiroSqliteDriver, SqliteDriverConfig,
@@ -24,13 +25,13 @@ pub fn driver_cfg() -> SqliteDriverConfig {
 }
 
 pub fn uuid_n(n: u128) -> Uuid { Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000u128 | n) }
-pub fn book_id(n: u128) -> BookId { BookId::from_uuid(uuid_n(n)) }
-pub fn group_id(n: u128) -> GroupId { GroupId::from_uuid(uuid_n(0x1000 + n)) }
-pub fn tag_id(n: u128) -> TagId { TagId::from_uuid(uuid_n(0x2000 + n)) }
-pub fn bookmark_id(n: u128) -> BookmarkId { BookmarkId::from_uuid(uuid_n(0x3000 + n)) }
-pub fn span_id(n: u128) -> SpanId { SpanId::from_uuid(uuid_n(0x4000 + n)) }
-pub fn cmd_id(n: u128) -> CommandId { CommandId::from_uuid(uuid_n(0x5000 + n)) }
-pub fn device_id(n: u128) -> DeviceId { DeviceId::from_uuid(uuid_n(0x6000 + n)) }
+pub fn book_id(n: u128) -> BookId { BookId::from(uuid_n(n)) }
+pub fn group_id(n: u128) -> GroupId { GroupId::from(uuid_n(0x1000 + n)) }
+pub fn tag_id(n: u128) -> TagId { TagId::from(uuid_n(0x2000 + n)) }
+pub fn bookmark_id(n: u128) -> BookmarkId { BookmarkId::from(uuid_n(0x3000 + n)) }
+pub fn span_id(n: u128) -> SpanId { SpanId::from(uuid_n(0x4000 + n)) }
+pub fn cmd_id(n: u128) -> CommandId { CommandId::from(uuid_n(0x5000 + n)) }
+pub fn device_id(n: u128) -> DeviceId { DeviceId::from(uuid_n(0x6000 + n)) }
 pub fn hash_b(b: u8) -> ContentHash { ContentHash::from_bytes([b; 32]) }
 pub fn chain_b(b: u8) -> ChainHash { ChainHash::from_bytes([b; 32]) }
 pub fn hlc(wall_ms: u64, logical: u16, node: u128) -> Hlc { Hlc::new(wall_ms, logical, device_id(node)) }

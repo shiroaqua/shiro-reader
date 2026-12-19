@@ -167,13 +167,13 @@ pub struct BookSummaryDto {
 impl From<&BookshelfCardView> for BookSummaryDto {
     fn from(view: &BookshelfCardView) -> Self {
         Self {
-            id: view.id.as_uuid().to_string(),
+            id: view.id.into_inner().to_string(),
             title: view.title.clone(),
             file_hash: view.file_hash.to_hex(),
             book_type: view.book_type.as_str().to_owned(),
             file_size: view.file_size.as_u64(),
             page_count: view.page_count.as_u32(),
-            group_id: view.group_id.map(|id| id.as_uuid().to_string()),
+            group_id: view.group_id.map(|id| id.into_inner().to_string()),
             created_at: format_timestamp(view.created_at),
             updated_at: format_timestamp(view.updated_at),
         }
@@ -238,9 +238,9 @@ impl From<&BookDetailView> for BookDetailDto {
         Self {
             title: view.card.title.clone(),
             file_hash: view.card.file_hash.to_hex(),
-            group_id: view.card.group_id.map(|id| id.as_uuid().to_string()),
+            group_id: view.card.group_id.map(|id| id.into_inner().to_string()),
             metadata: BookMetadataOutput {
-                book_id: view.card.id.as_uuid().to_string(),
+                book_id: view.card.id.into_inner().to_string(),
                 subtitle: view.card.subtitle.clone(),
                 authors: view.card.authors.as_slice().to_vec(),
                 publisher: view.publisher.clone(),
@@ -547,8 +547,8 @@ pub struct BookmarkItemDto {
 impl From<&BookmarkItemView> for BookmarkItemDto {
     fn from(view: &BookmarkItemView) -> Self {
         Self {
-            id: view.id.as_uuid().to_string(),
-            book_id: view.book_id.as_uuid().to_string(),
+            id: view.id.into_inner().to_string(),
+            book_id: view.book_id.into_inner().to_string(),
             locator: BookmarkLocatorDto::from(&view.locator),
             progression: view.progression.map(|p| p.get()),
             label: view.label.clone(),
@@ -625,8 +625,8 @@ pub struct BookSpanItemDto {
 impl From<&BookSpanItemView> for BookSpanItemDto {
     fn from(view: &BookSpanItemView) -> Self {
         Self {
-            id: view.id.as_uuid().to_string(),
-            book_id: view.book_id.as_uuid().to_string(),
+            id: view.id.into_inner().to_string(),
+            book_id: view.book_id.into_inner().to_string(),
             locator: HighlightLocatorDto::from(&view.locator),
             progression: view.progression.map(|p| p.get()),
             quote: view.quote.clone(),
@@ -649,9 +649,9 @@ pub struct GroupOutput {
 impl From<&GroupTreeNodeView> for GroupOutput {
     fn from(view: &GroupTreeNodeView) -> Self {
         Self {
-            id: view.id.as_uuid().to_string(),
+            id: view.id.into_inner().to_string(),
             name: view.name.clone(),
-            parent_id: view.parent_id.map(|id| id.as_uuid().to_string()),
+            parent_id: view.parent_id.map(|id| id.into_inner().to_string()),
             created_at: format_timestamp(view.created_at),
             updated_at: format_timestamp(view.updated_at),
         }
@@ -683,7 +683,7 @@ pub struct BookTagOutput {
 impl From<&BookTagBindingView> for BookTagOutput {
     fn from(view: &BookTagBindingView) -> Self {
         Self {
-            tag_id: view.tag_id.as_uuid().to_string(),
+            tag_id: view.tag_id.into_inner().to_string(),
             value: view.value.clone(),
         }
     }
@@ -718,7 +718,7 @@ impl From<&BookEvictionNotice> for BookEvictionNoticeDto {
     fn from(notice: &BookEvictionNotice) -> Self {
         let book_ids = std::iter::once(notice.book_ids.head())
             .chain(notice.book_ids.tail().iter())
-            .map(|id| id.as_uuid().to_string())
+            .map(|id| id.into_inner().to_string())
             .collect();
         let reason = match notice.reason {
             BookEvictionReason::EffectivelyArchived => BookEvictionReasonDto::EffectivelyArchived,
@@ -781,9 +781,9 @@ pub struct TagDefinitionDto {
 impl From<&TagTreeNodeView> for TagDefinitionDto {
     fn from(view: &TagTreeNodeView) -> Self {
         Self {
-            id: view.id.as_uuid().to_string(),
+            id: view.id.into_inner().to_string(),
             name: view.name.clone(),
-            parent_id: view.parent_id.map(|id| id.as_uuid().to_string()),
+            parent_id: view.parent_id.map(|id| id.into_inner().to_string()),
             color: view.color.clone(),
             value_rule: TagValueRuleDto::from(&view.value_rule),
             created_at: format_timestamp(view.created_at),
@@ -935,8 +935,8 @@ impl WorkspaceBindingDto {
                 user_id,
                 ..
             } => Self::BoundRemote {
-                server_id: server_id.as_uuid().to_string(),
-                user_id: user_id.as_uuid().to_string(),
+                server_id: server_id.into_inner().to_string(),
+                user_id: user_id.into_inner().to_string(),
                 server_url: server_url.unwrap_or_default(),
             },
         }
@@ -980,7 +980,7 @@ pub struct ConflictInboxItemDto {
 impl From<&ConflictInboxItemView> for ConflictInboxItemDto {
     fn from(view: &ConflictInboxItemView) -> Self {
         Self {
-            command_id: view.command_id.as_uuid().to_string(),
+            command_id: view.command_id.into_inner().to_string(),
             error_code: view.error_code.code(),
             error_key: view.error_code.key().to_owned(),
             detected_at: format_timestamp(view.detected_at),
@@ -1019,7 +1019,7 @@ pub struct DeviceProgressSummaryDto {
 impl From<&DeviceBookProgressDto> for DeviceProgressSummaryDto {
     fn from(progress: &DeviceBookProgressDto) -> Self {
         Self {
-            device_id: progress.device_id.as_uuid().to_string(),
+            device_id: progress.device_id.into_inner().to_string(),
             device_model: progress.device_model.as_str().to_owned(),
             device_alias: progress.device_alias.as_ref().map(|a| a.as_str().to_owned()),
             platform: progress.platform,
@@ -1044,7 +1044,7 @@ impl From<&CrossDeviceProgressPrompt> for CrossDeviceProgressPromptDto {
             .map(DeviceProgressSummaryDto::from)
             .collect();
         Self {
-            book_id: prompt.book_id.as_uuid().to_string(),
+            book_id: prompt.book_id.into_inner().to_string(),
             newer_remote_devices,
         }
     }
@@ -1062,7 +1062,7 @@ pub struct BookLatestPositionDto {
 impl From<&BookLatestPosition> for BookLatestPositionDto {
     fn from(pos: &BookLatestPosition) -> Self {
         Self {
-            book_id: pos.book_id.as_uuid().to_string(),
+            book_id: pos.book_id.into_inner().to_string(),
             updated_at: format_timestamp(pos.updated_at),
             locator: NavigationLocatorDto::from(&pos.locator),
             progression: pos.progression.get(),
@@ -1353,9 +1353,9 @@ mod tests {
         let id1 = uuid::Uuid::now_v7();
         let id2 = uuid::Uuid::now_v7();
         let notice = BookEvictionNotice {
-            book_ids: domain::NonEmptyVec::new(
-                domain::BookId::from_uuid(id1),
-                vec![domain::BookId::from_uuid(id2)],
+            book_ids: protocol::NonEmptyVec::new(
+                domain::BookId::from(id1),
+                vec![domain::BookId::from(id2)],
             ),
             reason: BookEvictionReason::EffectivelyArchived,
         };
@@ -1511,8 +1511,9 @@ mod tests {
     fn mirror_dtos_roundtrip_exact_wire_shapes_for_cross_crate_types() {
         use domain::{
             BookType, EpubFragment, EpubPointCfi, EpubPointTarget, EpubResourcePath,
-            NavigationLocator, PdfDestination, ReadingUnitOffset, ServerId,
+            NavigationLocator, PdfDestination, ReadingUnitOffset,
         };
+        use protocol::ServerId;
         use protocol::{
             AnnotationActionKind, InteractionEventKind, LocationFixTrigger, PageTurnDirection,
             ProtocolVersion, ReaderRenderMode, ServerSeq,
@@ -1554,7 +1555,7 @@ mod tests {
         }
 
         let sys_info = SystemInfoDto {
-            server_id: ServerId::from_uuid(uuid::Uuid::now_v7()),
+            server_id: ServerId::new(),
             protocol_version: ProtocolVersion::CURRENT,
         };
         let sys_wire = serde_json::to_value(sys_info).unwrap();

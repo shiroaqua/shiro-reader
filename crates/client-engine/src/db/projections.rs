@@ -2,10 +2,12 @@ use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Serialize};
 use domain::{
-    ArchiveState, BookAuthorsView, BookId, BookProgression, BookType, BookmarkId, BookmarkLocator,
-    CommandId, ContentHash, FileSize, GroupId, HighlightAppearance, HighlightLocator, PageCount,
-    SectionKey, SpanId, TagId, TagValueRule, Timestamp,
+    ArchiveState, BookId, BookProgression, BookType, BookmarkId, BookmarkLocator, ContentHash,
+    FileSize, GroupId, HighlightAppearance, HighlightLocator, PageCount, SectionKey, SpanId, TagId,
+    TagValueRule, Timestamp,
 };
+use protocol::CommandId;
+use sqlite_models::BookAuthorsView;
 use error_catalog::ErrorCode;
 use sqlite_models::DbError;
 
@@ -217,7 +219,7 @@ mod tests {
         let mut write_db = ClientWriteDb::open(&db_path, &cfg).await?;
         let read_drain = ConnectionDrainBarrier::new();
         let pool = ClientReadPool::open(&db_path, &cfg, Arc::clone(&read_drain)).await?;
-        let book_id = BookId::from_uuid(uuid::Uuid::from_u128(42));
+        let book_id = BookId::from(uuid::Uuid::from_u128(42));
         let limit = NonZeroUsize::new(10).ok_or("non-zero limit")?;
 
         let mut h1 = pool.checkout();

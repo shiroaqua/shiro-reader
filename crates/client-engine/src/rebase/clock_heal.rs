@@ -18,7 +18,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use domain::{CommandId, DeviceId, Timestamp};
+use domain::Timestamp;
+use protocol::{CommandId, DeviceId};
 use protocol::{
     CommandEnvelope, DepKind, Hlc, OutboxStatus, PauseEpoch, PushBatchId,
 };

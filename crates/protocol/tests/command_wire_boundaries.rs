@@ -1,16 +1,16 @@
 use serde_json::json;
 use domain::{
     BookAuthor, BookDescription, BookId, BookIdentifier, BookLanguage, BookPublishedDate,
-    BookPublisher, BookSubtitle, BookTitle, BookType, CommandId, ContentHash, DeviceId, FileSize,
-    GroupId, GroupName, PageCount, RecordId, SessionId, TagId, TagName, Timestamp, UserId,
+    BookPublisher, BookSubtitle, BookTitle, BookType, ContentHash, FileSize, GroupId, GroupName,
+    PageCount, TagId, TagName, Timestamp,
 };
 use error_catalog::{CatalogMappedError, ErrorCode};
 use protocol::{
-    BookMetadataFieldPatch, CasHeadMetadata, CommandEnvelope, HEADER_SHIRO_BOOK_TYPE,
-    HEADER_SHIRO_PAYLOAD_SIZE, Hlc, InteractionEventKind, LibraryCommand, LocalSeq,
-    LocalTelemetryEvent, LocalTelemetryHeader, LocalTelemetryRecord, MonotonicMillis,
-    ProtocolError, ProtocolVersion, TelemetryPayload, TelemetryRecord, TelemetryStreamKind,
-    TzOffsetMinutes, constants::RESERVED_TEMP_NAME_PREFIX,
+    BookMetadataFieldPatch, CasHeadMetadata, CommandEnvelope, CommandId, DeviceId,
+    HEADER_SHIRO_BOOK_TYPE, HEADER_SHIRO_PAYLOAD_SIZE, Hlc, InteractionEventKind, LibraryCommand,
+    LocalSeq, LocalTelemetryEvent, LocalTelemetryHeader, LocalTelemetryRecord, MonotonicMillis,
+    ProtocolError, ProtocolVersion, RecordId, SessionId, TelemetryPayload, TelemetryRecord,
+    TelemetryStreamKind, TzOffsetMinutes, UserId, constants::RESERVED_TEMP_NAME_PREFIX,
 };
 use uuid::Uuid;
 
@@ -99,7 +99,7 @@ fn command_wire_boundary_rejects_reserved_prefix_and_whitespace_bypass() {
     assert!(matches!(
         add_book.command,
         LibraryCommand::AddBook { book_id, page_count, title, .. }
-            if book_id == BookId::from_uuid(id_uuid)
+            if book_id == BookId::from(id_uuid)
                 && page_count == PageCount::new(10)
                 && title == expected_title
     ));
@@ -110,7 +110,7 @@ fn command_wire_boundary_rejects_reserved_prefix_and_whitespace_bypass() {
     assert!(matches!(
         create_group.command,
         LibraryCommand::CreateGroup { group_id, name, .. }
-            if group_id == GroupId::from_uuid(id_uuid) && name == expected_group
+            if group_id == GroupId::from(id_uuid) && name == expected_group
     ));
     assert!(matches!(
         rename_group.command,
@@ -119,7 +119,7 @@ fn command_wire_boundary_rejects_reserved_prefix_and_whitespace_bypass() {
     assert!(matches!(
         create_tag.command,
         LibraryCommand::CreateTag { tag_id, name, .. }
-            if tag_id == TagId::from_uuid(id_uuid) && name == expected_tag
+            if tag_id == TagId::from(id_uuid) && name == expected_tag
     ));
     assert!(matches!(
         rename_tag.command,
@@ -158,12 +158,12 @@ fn command_wire_boundary_rejects_reserved_prefix_and_whitespace_bypass() {
 fn metadata_7_patches_wire_json_roundtrip() {
     for (idx, patch) in all_metadata_patches().into_iter().enumerate() {
         let env = CommandEnvelope {
-            command_id: CommandId::from_uuid(Uuid::from_u128(idx as u128 + 1)),
+            command_id: CommandId::from(Uuid::from_u128(idx as u128 + 1)),
             precondition_cmd_ids: Vec::new(),
             occurred_at: Timestamp::from_millis(100),
             hlc: Hlc::new(100, 0, DeviceId::from_u128(1)),
             command: LibraryCommand::SetBookMetadata {
-                book_id: BookId::from_uuid(Uuid::from_u128(2)),
+                book_id: BookId::from(Uuid::from_u128(2)),
                 patch,
             },
         };
@@ -178,12 +178,12 @@ fn command_envelope_canonical_bytes_are_deterministic() {
     let mut seen_bytes = Vec::new();
     for patch in all_metadata_patches() {
         let env = CommandEnvelope {
-            command_id: CommandId::from_uuid(Uuid::from_u128(1)),
+            command_id: CommandId::from(Uuid::from_u128(1)),
             precondition_cmd_ids: Vec::new(),
             occurred_at: Timestamp::from_millis(100),
             hlc: Hlc::new(100, 0, DeviceId::from_u128(1)),
             command: LibraryCommand::SetBookMetadata {
-                book_id: BookId::from_uuid(Uuid::from_u128(2)),
+                book_id: BookId::from(Uuid::from_u128(2)),
                 patch,
             },
         };
@@ -199,15 +199,15 @@ fn command_envelope_canonical_bytes_are_deterministic() {
     }
 
     // Rule G-5(1): canonical_bytes MUST commit all 4 envelope header fields + command.
-    let p1 = CommandId::from_uuid(Uuid::from_u128(1001));
-    let p2 = CommandId::from_uuid(Uuid::from_u128(1002));
+    let p1 = CommandId::from(Uuid::from_u128(1001));
+    let p2 = CommandId::from(Uuid::from_u128(1002));
     let base_env = CommandEnvelope {
-        command_id: CommandId::from_uuid(Uuid::from_u128(100)),
+        command_id: CommandId::from(Uuid::from_u128(100)),
         precondition_cmd_ids: vec![p1, p2],
         occurred_at: Timestamp::from_millis(5_000),
         hlc: Hlc::new(5_000, 3, DeviceId::from_u128(7)),
         command: LibraryCommand::ArchiveBook {
-            book_id: BookId::from_uuid(Uuid::from_u128(200)),
+            book_id: BookId::from(Uuid::from_u128(200)),
             archived: true,
         },
     };
@@ -215,7 +215,7 @@ fn command_envelope_canonical_bytes_are_deterministic() {
     assert_eq!(serde_json::from_slice::<CommandEnvelope>(&base_bytes).unwrap(), base_env);
 
     let mutated_envelopes = [
-        CommandEnvelope { command_id: CommandId::from_uuid(Uuid::from_u128(101)), ..base_env.clone() },
+        CommandEnvelope { command_id: CommandId::from(Uuid::from_u128(101)), ..base_env.clone() },
         CommandEnvelope { precondition_cmd_ids: Vec::new(), ..base_env.clone() },
         CommandEnvelope { precondition_cmd_ids: vec![p1], ..base_env.clone() },
         CommandEnvelope { precondition_cmd_ids: vec![p2, p1], ..base_env.clone() },
@@ -225,7 +225,7 @@ fn command_envelope_canonical_bytes_are_deterministic() {
         CommandEnvelope { hlc: Hlc::new(5_000, 3, DeviceId::from_u128(8)), ..base_env.clone() },
         CommandEnvelope {
             command: LibraryCommand::ArchiveBook {
-                book_id: BookId::from_uuid(Uuid::from_u128(200)),
+                book_id: BookId::from(Uuid::from_u128(200)),
                 archived: false,
             },
             ..base_env.clone()
@@ -316,13 +316,13 @@ fn telemetry_cross_user_guard_and_tz_bounds() {
     assert!(serde_json::from_str::<TzOffsetMinutes>("-841").is_err());
     assert!(serde_json::from_str::<TzOffsetMinutes>("841").is_err());
 
-    let u1 = UserId::from_uuid(Uuid::from_u128(101));
-    let u2 = UserId::from_uuid(Uuid::from_u128(202));
+    let u1 = UserId::from(Uuid::from_u128(101));
+    let u2 = UserId::from(Uuid::from_u128(202));
     let header = LocalTelemetryHeader {
-        record_id: RecordId::from_uuid(Uuid::from_u128(1)),
+        record_id: RecordId::from(Uuid::from_u128(1)),
         device_id: DeviceId::from_u128(2),
-        session_id: SessionId::from_uuid(Uuid::from_u128(3)),
-        book_id: BookId::from_uuid(Uuid::from_u128(4)),
+        session_id: SessionId::from(Uuid::from_u128(3)),
+        book_id: BookId::from(Uuid::from_u128(4)),
         wall_time_ms: Timestamp::from_millis(5_000),
         tz_offset_min: TzOffsetMinutes::try_new(480).unwrap(),
         monotonic_ms: MonotonicMillis::new(10),
@@ -358,8 +358,8 @@ fn telemetry_cross_user_guard_and_tz_bounds() {
 
 #[test]
 fn protocol_error_all_6_variants_map_to_registered_non_unknown_catalog_codes() {
-    let u1 = UserId::from_uuid(Uuid::from_u128(101));
-    let u2 = UserId::from_uuid(Uuid::from_u128(202));
+    let u1 = UserId::from(Uuid::from_u128(101));
+    let u2 = UserId::from(Uuid::from_u128(202));
     let json_err = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
     let variants = [
         ProtocolError::HlcOverflow,

@@ -3,7 +3,8 @@
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use domain::{BookId, CommandId, ServerId, Timestamp, UserId};
+use domain::{BookId, Timestamp};
+use protocol::{CommandId, ServerId, UserId};
 use protocol::{
     ChunkIndex, ClientPlatform, ClientWsFrame, LibraryCommand, OutboxStatus,
     ROUTE_SYNC_WS, ServerSeq, ServerWsFrame, SnapshotChunkPayload, TimelineCursor,

@@ -111,7 +111,7 @@ pub async fn run_server(config: ServerRuntimeConfig) -> Result<(), ServerError> 
         });
         match tokio::net::TcpListener::bind(cfg.bind).await {
             Ok(listener) => {
-                if let Ok(addr) = listener.local_addr() { tracing::info!(%addr, server_id = %server_id.as_uuid(), "shiro-server listening"); }
+                if let Ok(addr) = listener.local_addr() { tracing::info!(%addr, server_id = %server_id.into_inner(), "shiro-server listening"); }
                 axum::serve(listener, router).with_graceful_shutdown(shutdown_signal()).await.map_err(io_err("axum_serve"))
             }
             Err(source) => Err(ServerError::Io { stage: "tcp_listener_bind", source }),

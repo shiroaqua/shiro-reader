@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use std::{collections::BTreeSet, io};
-use domain::{DeviceId, UserId};
+use protocol::{DeviceId, UserId};
 use error_catalog::{CatalogMappedError, ErrorCode};
 use protocol::ProtocolError;
 use telemetry::{KS_RAW_STREAMS, TelemetryStoreError};
@@ -26,10 +26,10 @@ fn variant_tag(err: &TelemetryStoreError) -> &'static str {
 
 #[test]
 fn telemetry_store_error_all_eight_variants_map_to_expected_non_unknown_catalog_codes() {
-    let u1 = UserId::from_uuid(uuid_n(1));
-    let u2 = UserId::from_uuid(uuid_n(2));
-    let d1 = DeviceId::from_uuid(uuid_n(11));
-    let d2 = DeviceId::from_uuid(uuid_n(12));
+    let u1 = UserId::from(uuid_n(1));
+    let u2 = UserId::from(uuid_n(2));
+    let d1 = DeviceId::from(uuid_n(11));
+    let d2 = DeviceId::from(uuid_n(12));
     let json_err = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
 
     let samples = vec![

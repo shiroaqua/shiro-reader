@@ -1892,7 +1892,7 @@ fn project_archived_items(
             *count = count.saturating_add(1);
             let previews = group_preview_ids.entry(root_archived).or_default();
             if previews.len() < MAX_PREVIEW_BOOK_IDS {
-                previews.push(card.id.as_uuid().to_string());
+                previews.push(card.id.into_inner().to_string());
             }
         } else {
             standalone_books.push(ArchivedItemDto::Book(ArchivedBookDto::from(card)));
@@ -1906,9 +1906,9 @@ fn project_archived_items(
             .archived_at()
             .unwrap_or(group.updated_at);
         items.push(ArchivedItemDto::Group(ArchivedGroupDto {
-            id: group.id.as_uuid().to_string(),
+            id: group.id.into_inner().to_string(),
             name: group.name.clone(),
-            parent_id: group.parent_id.map(|id| id.as_uuid().to_string()),
+            parent_id: group.parent_id.map(|id| id.into_inner().to_string()),
             created_at: group.created_at.as_millis().to_string(),
             updated_at: group.updated_at.as_millis().to_string(),
             archived_at: archived_ts.as_millis().to_string(),
@@ -2000,7 +2000,7 @@ fn build_book_tag_index_dtos(bindings: &[BookTagBindingView]) -> Vec<BookTagInde
     let mut by_book: BTreeMap<String, Vec<BookTagOutput>> = BTreeMap::new();
     for binding in bindings {
         by_book
-            .entry(binding.book_id.as_uuid().to_string())
+            .entry(binding.book_id.into_inner().to_string())
             .or_default()
             .push(BookTagOutput::from(binding));
     }
@@ -2029,7 +2029,7 @@ async fn recv_dirty_regions(attached_engine: &mut Option<EnginePoolState>) -> Ve
 #[cfg(test)]
 mod tests {
     use client_engine::BookEvictionReason;
-    use domain::NonEmptyVec;
+    use protocol::NonEmptyVec;
 
     use super::*;
 
@@ -2111,7 +2111,7 @@ mod tests {
         let rx_b = handle.subscribe_book_evictions().await;
         drop(rx_b);
 
-        let book_id = BookId::from_uuid(uuid::Uuid::new_v4());
+        let book_id = BookId::from(uuid::Uuid::new_v4());
         let notice = BookEvictionNotice {
             book_ids: NonEmptyVec::new(book_id, Vec::new()),
             reason: BookEvictionReason::EffectivelyArchived,
@@ -2135,9 +2135,8 @@ mod tests {
             SqliteDriverConfig, WorkspaceHandle,
             dag::{LocalWriteClockInput, submit_local_command},
         };
-        use domain::{
-            BookTitle, BookType, CommandId, DeviceId, FileSize, GroupName, PageCount, Timestamp,
-        };
+        use domain::{BookTitle, BookType, FileSize, GroupName, PageCount, Timestamp};
+        use protocol::{CommandId, DeviceId};
         use protocol::{LibraryCommand, NonZeroDuration};
 
         let tmp = tempfile::tempdir()?;
@@ -2179,7 +2178,7 @@ mod tests {
             .bind_engine_scheduler(engine_scheduler.clone(), dirty_regions_tx)
             .await;
 
-        let device_id = DeviceId::from_uuid(uuid::Uuid::now_v7());
+        let device_id = DeviceId::new();
         let mut now_ms = 1_700_000_000_000i64;
         let mut next_clock = || {
             now_ms += 1_000;
@@ -2226,14 +2225,14 @@ mod tests {
             .unsubscribe("archived-only", LibraryRegion::GroupTree)
             .await;
 
-        let g_empty = GroupId::from_uuid(uuid::Uuid::now_v7());
+        let g_empty = GroupId::new();
         let create_outcome = {
             let mut tx = workspace.write_db_mut().begin_local_write_tx().await?;
             let out = submit_local_command(
                 &mut tx,
                 cas_store.registry(),
                 next_clock(),
-                CommandId::from_uuid(uuid::Uuid::now_v7()),
+                CommandId::new(),
                 LibraryCommand::CreateGroup {
                     group_id: g_empty,
                     name: GroupName::parse("Empty Remote Group".to_owned())?,
@@ -2254,7 +2253,7 @@ mod tests {
                 &mut tx,
                 cas_store.registry(),
                 next_clock(),
-                CommandId::from_uuid(uuid::Uuid::now_v7()),
+                CommandId::new(),
                 LibraryCommand::ArchiveGroup {
                     group_id: g_empty,
                     archived: true,
@@ -2268,7 +2267,7 @@ mod tests {
             .invalidate_footprint(archive_empty_outcome.affected_footprint)
             .await?;
 
-        let expected_group_key = format!("group:{}", g_empty.as_uuid());
+        let expected_group_key = format!("group:{}", g_empty.into_inner());
         let archived_diff = tokio::time::timeout(Duration::from_secs(3), archived_rx.recv())
             .await?
             .ok_or_else(|| "missing ArchivedItems KeyedDiff after empty-group archive".to_owned())?;
@@ -2296,8 +2295,8 @@ mod tests {
         // Scenario B: Only BookDetail { book_id } is subscribed for a book inside group G.
         // Archiving group G and notifying engine_scheduler.invalidate_footprint must update
         // BookDetail to None (effective_archived == true).
-        let g_parent = GroupId::from_uuid(uuid::Uuid::now_v7());
-        let book_id = BookId::from_uuid(uuid::Uuid::now_v7());
+        let g_parent = GroupId::new();
+        let book_id = BookId::new();
         let payload = b"synthetic epub payload for engine bridge test";
         let payload_size = FileSize::try_new(payload.len() as u64)?;
         let token = cas_store.import_payload_fsync(
@@ -2311,7 +2310,7 @@ mod tests {
                 &mut tx,
                 cas_store.registry(),
                 next_clock(),
-                CommandId::from_uuid(uuid::Uuid::now_v7()),
+                CommandId::new(),
                 LibraryCommand::CreateGroup {
                     group_id: g_parent,
                     name: GroupName::parse("Parent Group".to_owned())?,
@@ -2323,7 +2322,7 @@ mod tests {
                 &mut tx,
                 cas_store.registry(),
                 next_clock(),
-                CommandId::from_uuid(uuid::Uuid::now_v7()),
+                CommandId::new(),
                 LibraryCommand::AddBook {
                     book_id,
                     file_hash: token.content_hash(),
@@ -2351,7 +2350,7 @@ mod tests {
                 data: WireSnapshotData::BookDetail(Some(detail)),
                 ..
             } => {
-                assert_eq!(wire_id, &book_id.as_uuid().to_string());
+                assert_eq!(wire_id, &book_id.into_inner().to_string());
                 assert_eq!(detail.title, "Bridge Test Book");
             }
             other => return Err(format!("unexpected initial BookDetail frame: {other:?}").into()),
@@ -2363,7 +2362,7 @@ mod tests {
                 &mut tx,
                 cas_store.registry(),
                 next_clock(),
-                CommandId::from_uuid(uuid::Uuid::now_v7()),
+                CommandId::new(),
                 LibraryCommand::ArchiveGroup {
                     group_id: g_parent,
                     archived: true,
@@ -2386,7 +2385,7 @@ mod tests {
                 data: WireSnapshotData::BookDetail(None),
                 ..
             } => {
-                assert_eq!(wire_id, &book_id.as_uuid().to_string());
+                assert_eq!(wire_id, &book_id.into_inner().to_string());
             }
             other => {
                 return Err(format!(

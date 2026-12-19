@@ -32,9 +32,9 @@ impl LibraryRegion {
             Self::Bookshelf => (2, Uuid::nil()),
             Self::ArchivedItems => (3, Uuid::nil()),
             Self::BookshelfTagIndex => (4, Uuid::nil()),
-            Self::BookDetail { book_id } => (5, book_id.as_uuid()),
-            Self::BookBookmarks { book_id } => (6, book_id.as_uuid()),
-            Self::BookHighlights { book_id } => (7, book_id.as_uuid()),
+            Self::BookDetail { book_id } => (5, book_id.into_inner()),
+            Self::BookBookmarks { book_id } => (6, book_id.into_inner()),
+            Self::BookHighlights { book_id } => (7, book_id.into_inner()),
         }
     }
 }
@@ -68,7 +68,7 @@ impl TryFrom<WireLibraryRegion> for LibraryRegion {
     fn try_from(value: WireLibraryRegion) -> Result<Self, Self::Error> {
         let parse_id = |raw: &str| {
             Uuid::parse_str(raw)
-                .map(BookId::from_uuid)
+                .map(BookId::from)
                 .map_err(|_| ErrorCode::BookInvalidId)
         };
         match value {
@@ -99,13 +99,13 @@ impl From<&LibraryRegion> for WireLibraryRegion {
             LibraryRegion::TagTree => Self::TagTree,
             LibraryRegion::BookshelfTagIndex => Self::BookshelfTagIndex,
             LibraryRegion::BookDetail { book_id } => Self::BookDetail {
-                book_id: book_id.as_uuid().to_string(),
+                book_id: book_id.into_inner().to_string(),
             },
             LibraryRegion::BookBookmarks { book_id } => Self::BookBookmarks {
-                book_id: book_id.as_uuid().to_string(),
+                book_id: book_id.into_inner().to_string(),
             },
             LibraryRegion::BookHighlights { book_id } => Self::BookHighlights {
-                book_id: book_id.as_uuid().to_string(),
+                book_id: book_id.into_inner().to_string(),
             },
         }
     }
@@ -283,7 +283,7 @@ mod tests {
                 },
                 serde_json::json!({ "kind": "book_detail", "bookId": bid_str }),
                 LibraryRegion::BookDetail {
-                    book_id: BookId::from_uuid(bid),
+                    book_id: BookId::from(bid),
                 },
             ),
             (
@@ -292,7 +292,7 @@ mod tests {
                 },
                 serde_json::json!({ "kind": "book_bookmarks", "bookId": bid_str }),
                 LibraryRegion::BookBookmarks {
-                    book_id: BookId::from_uuid(bid),
+                    book_id: BookId::from(bid),
                 },
             ),
             (
@@ -301,7 +301,7 @@ mod tests {
                 },
                 serde_json::json!({ "kind": "book_highlights", "bookId": bid_str }),
                 LibraryRegion::BookHighlights {
-                    book_id: BookId::from_uuid(bid),
+                    book_id: BookId::from(bid),
                 },
             ),
         ];

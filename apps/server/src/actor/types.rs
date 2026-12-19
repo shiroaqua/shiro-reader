@@ -3,7 +3,8 @@
 
 use std::collections::VecDeque;
 
-use domain::{BookId, ChainHash, CommandId, DeviceId, DeviceModel, SessionId, Timestamp};
+use domain::{BookId, Timestamp};
+use protocol::{ChainHash, CommandId, DeviceId, DeviceModel, SessionId};
 use protocol::{
     BookLatestPosition, ClientPlatform, CommandEnvelope, DeviceBookProgressDto, PauseEpoch,
     PushCommandAck, ServerSeq, ServerWsFrame, TelemetryRecord,

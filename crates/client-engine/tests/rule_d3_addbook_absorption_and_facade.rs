@@ -15,9 +15,9 @@ use client_engine::{
     },
 };
 use domain::{
-    BookTitle, BookType, DomainError, GroupName, NonEmptyVec, RESERVED_TEMP_NAME_PREFIX, TagName,
-    TagValueRule,
+    BookTitle, BookType, DomainError, GroupName, RESERVED_TEMP_NAME_PREFIX, TagName, TagValueRule,
 };
+use protocol::NonEmptyVec;
 use error_catalog::{CatalogMappedError, ErrorCode};
 use protocol::{BookMetadataFieldPatch, DepKind, LibraryCommand, OutboxStatus};
 use sync_kernel::{

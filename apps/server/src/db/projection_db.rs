@@ -14,8 +14,8 @@ use std::{
     sync::Arc,
 };
 
-use domain::{self as dom, BookId, ChainHash};
-use protocol::{AttrKey, Hlc, NonZeroServerSeq, ServerSeq, SnapshotChunkPayload, Tombstone};
+use domain::{self as dom, BookId};
+use protocol::{AttrKey, ChainHash, Hlc, NonZeroServerSeq, ServerSeq, SnapshotChunkPayload, Tombstone};
 use sqlite_models::{
     ConnectionDrainBarrier, DbError, PersistedScalarError, RELATIONAL_BATCH_CHUNK_SIZE, SchemaKind,
     ShiroSqliteDriver, SqliteDriverConfig, apply_tier2_migrations, proj_models as pm,
@@ -741,7 +741,7 @@ mod tests {
         command: LibraryCommand,
     ) -> StateTransitionEffect {
         let env = CommandEnvelope {
-            command_id: dom::CommandId::from_uuid(uid(0x900 + n)),
+            command_id: protocol::CommandId::from(uid(0x900 + n)),
             precondition_cmd_ids: vec![],
             occurred_at: ts,
             hlc,
@@ -810,26 +810,26 @@ mod tests {
         // 2. Commit S_1 populating all 9 tables, with child UUIDs < parent UUIDs to test depth sort.
         let cas = CasRegistry::new();
         let ts = dom::Timestamp::from_millis(1_700_000_001_000);
-        let dev = dom::DeviceId::from_uuid(uid(1));
+        let dev = protocol::DeviceId::from(uid(1));
         let hlc1 = Hlc::new(1_700_000_001_000, 1, dev);
         let hlc2 = Hlc::new(1_700_000_002_000, 1, dev);
 
-        let g_root = dom::GroupId::from_uuid(uid(0x203));
-        let g_mid = dom::GroupId::from_uuid(uid(0x202));
-        let g_leaf = dom::GroupId::from_uuid(uid(0x201));
+        let g_root = dom::GroupId::from(uid(0x203));
+        let g_mid = dom::GroupId::from(uid(0x202));
+        let g_leaf = dom::GroupId::from(uid(0x201));
 
-        let t_root = dom::TagId::from_uuid(uid(0x302));
-        let t_leaf = dom::TagId::from_uuid(uid(0x301));
+        let t_root = dom::TagId::from(uid(0x302));
+        let t_leaf = dom::TagId::from(uid(0x301));
 
-        let b1 = dom::BookId::from_uuid(uid(0x101));
-        let b2 = dom::BookId::from_uuid(uid(0x102));
-        let b_tomb1 = dom::BookId::from_uuid(uid(0x191));
-        let b_tomb2 = dom::BookId::from_uuid(uid(0x190));
-        let g_tomb = dom::GroupId::from_uuid(uid(0x299));
-        let t_tomb = dom::TagId::from_uuid(uid(0x399));
-        let bm1 = dom::BookmarkId::from_uuid(uid(0x401));
-        let sp1 = dom::SpanId::from_uuid(uid(0x501));
-        let sp_tomb = dom::SpanId::from_uuid(uid(0x599));
+        let b1 = dom::BookId::from(uid(0x101));
+        let b2 = dom::BookId::from(uid(0x102));
+        let b_tomb1 = dom::BookId::from(uid(0x191));
+        let b_tomb2 = dom::BookId::from(uid(0x190));
+        let g_tomb = dom::GroupId::from(uid(0x299));
+        let t_tomb = dom::TagId::from(uid(0x399));
+        let bm1 = dom::BookmarkId::from(uid(0x401));
+        let sp1 = dom::SpanId::from(uid(0x501));
+        let sp_tomb = dom::SpanId::from(uid(0x599));
 
         let mut before1 = DomainSliceSnapshot::default();
 
@@ -1016,8 +1016,8 @@ mod tests {
             .collect::<BTreeSet<_>>()
             .len();
 
-        let hash1 = dom::ChainHash::from_bytes([0xAA; 32]);
-        let hash2 = dom::ChainHash::from_bytes([0xBB; 32]);
+        let hash1 = protocol::ChainHash::from_bytes([0xAA; 32]);
+        let hash2 = protocol::ChainHash::from_bytes([0xBB; 32]);
         {
             let mut wtx = pw.begin_projection_tx().await.expect("begin wtx 1");
             wtx.apply_transition_four_phase_with_chunk_size(&before1, &eff1, chunk_sz)
@@ -1052,7 +1052,7 @@ mod tests {
         assert_eq!(anc1.max_hlc, hlc1);
 
         // 4. WHILE ptx1 is still open and pinned at S_1, commit S_2 concurrently (lock-free!).
-        let b_tomb3 = dom::BookId::from_uuid(uid(0x192));
+        let b_tomb3 = dom::BookId::from(uid(0x192));
         let mut eff2 = run_cmd(
             &before1,
             &cas,
@@ -1060,7 +1060,7 @@ mod tests {
             hlc2,
             ts,
             LibraryCommand::CreateGroup {
-                group_id: dom::GroupId::from_uuid(uid(0x204)),
+                group_id: dom::GroupId::from(uid(0x204)),
                 name: dom::GroupName::parse("S2Grp".into()).expect("name"),
                 parent_id: None,
             },

@@ -3,7 +3,8 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use domain::{BookId, DeviceId, DeviceModel, Timestamp};
+use domain::{BookId, Timestamp};
+use protocol::{DeviceId, DeviceModel};
 use error_catalog::ErrorCode;
 use protocol::{
     BookLatestPosition, ClientPlatform, DeviceBookProgressDto, Hlc, ServerSeq, ServerWsFrame,

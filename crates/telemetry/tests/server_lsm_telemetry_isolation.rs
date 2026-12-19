@@ -1,9 +1,7 @@
 #![cfg(test)]
 
-use domain::{
-    BookId, BookProgression, DeviceAlias, DeviceId, DeviceModel, NavigationLocator, PdfDestination,
-    RecordId, SessionId, Timestamp, UserId,
-};
+use domain::{BookId, BookProgression, NavigationLocator, PdfDestination, Timestamp};
+use protocol::{DeviceAlias, DeviceId, DeviceModel, RecordId, SessionId, UserId};
 use protocol::{
     BookLatestPosition, ClientPlatform, InteractionEventKind, LocalSeq, LocationFixTrigger,
     MonotonicMillis, PageTurnDirection, ReaderRenderMode, TelemetryCommonHeader, TelemetryPayload,
@@ -36,7 +34,7 @@ fn four_stream_records(
     let mut rec_idx = rec_base;
     for seq in seq_range {
         let mk_hdr = |idx: u128, wall: i64| TelemetryCommonHeader {
-            record_id: RecordId::from_uuid(u(idx)),
+            record_id: RecordId::from(u(idx)),
             user_id: uid, device_id: dev, session_id: sess, book_id: book,
             wall_time_ms: Timestamp::from_millis(wall),
             tz_offset_min: TzOffsetMinutes::try_new(480).unwrap(),
@@ -85,14 +83,14 @@ fn four_stream_records(
 #[test]
 fn server_lsm_telemetry_prefix_isolation_monotonic_latest_alias_preservation_and_ownership() {
     let tmp = TempDir::new().unwrap();
-    let uid = UserId::from_uuid(u(100));
-    let other_uid = UserId::from_uuid(u(101));
-    let dev_1 = DeviceId::from_uuid(u(110));
-    let dev_2 = DeviceId::from_uuid(u(111));
-    let unknown_dev = DeviceId::from_uuid(u(119));
-    let sess = SessionId::from_uuid(u(120));
-    let book_a = BookId::from_uuid(u(130));
-    let book_b = BookId::from_uuid(u(131));
+    let uid = UserId::from(u(100));
+    let other_uid = UserId::from(u(101));
+    let dev_1 = DeviceId::from(u(110));
+    let dev_2 = DeviceId::from(u(111));
+    let unknown_dev = DeviceId::from(u(119));
+    let sess = SessionId::from(u(120));
+    let book_a = BookId::from(u(130));
+    let book_b = BookId::from(u(131));
 
     let mut store = ServerLsmStore::open(tmp.path(), uid).unwrap();
 
@@ -219,13 +217,13 @@ fn server_lsm_telemetry_prefix_isolation_monotonic_latest_alias_preservation_and
     assert!(raw_db.keyspace_exists(KS_BOOK_DEVICE_LATEST));
     let ks_latest = raw_db.keyspace(KS_BOOK_DEVICE_LATEST, fjall::KeyspaceCreateOptions::default).unwrap();
     let mut book_a_keys: Vec<Vec<u8>> = ks_latest
-        .prefix(book_a.as_uuid().as_bytes())
+        .prefix(book_a.into_inner().as_bytes())
         .map(|g| g.into_inner().unwrap().0.to_vec())
         .collect();
     book_a_keys.sort();
     let mut expected_a_keys = vec![
-        [book_a.as_uuid().as_bytes().as_slice(), dev_1.as_uuid().as_bytes().as_slice()].concat(),
-        [book_a.as_uuid().as_bytes().as_slice(), dev_2.as_uuid().as_bytes().as_slice()].concat(),
+        [book_a.into_inner().as_bytes().as_slice(), dev_1.into_inner().as_bytes().as_slice()].concat(),
+        [book_a.into_inner().as_bytes().as_slice(), dev_2.into_inner().as_bytes().as_slice()].concat(),
     ];
     expected_a_keys.sort();
     assert_eq!(book_a_keys.len(), 2);

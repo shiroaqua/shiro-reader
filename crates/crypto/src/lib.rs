@@ -15,4 +15,5 @@ pub use jwt::{
 pub use password::{Argon2Params, PasswordHash, hash_password, verify_password};
 pub use timeline::{
     TIMELINE_CHAIN_DOMAIN_TAG, compute_chain_step_bytes, compute_genesis_chain_hash,
+    compute_next_chain_hash,
 };

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use domain::{BookId, BookMetadataSnapshot, DomainError, EntityRef, GroupId, MAX_BOOK_AUTHORS};
+use domain::{BookId, BookMetadataSnapshot, DomainError, GroupId, MAX_BOOK_AUTHORS};
 use error_catalog::CatalogMappedError;
 use protocol::{AttrKey, BookMetadataFieldPatch, Hlc};
 
@@ -8,7 +8,7 @@ use super::book_create_delete::{BookCtx, resolve_book_title_in_group};
 use super::group_resurrect::resurrect_group_chain;
 use super::name_split::bump_updated_at;
 use crate::{
-    AdjudicationOutcome, HlcDelta, ReconciliationKind, RejectionReason, SliceMutation,
+    AdjudicationOutcome, EntityRef, HlcDelta, ReconciliationKind, RejectionReason, SliceMutation,
     StateTransitionEffect, TombstoneDelta,
 };
 

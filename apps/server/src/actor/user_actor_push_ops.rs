@@ -7,14 +7,14 @@ use std::{
 };
 
 use crypto::{compute_chain_step_bytes, compute_genesis_chain_hash};
-use domain::{BookId, ChainHash, CommandId, DeviceId, ServerId, SessionId, Timestamp, UserId};
+use domain::{BookId, Timestamp};
+use protocol::{ChainHash, CommandId, DeviceId, ServerId, SessionId, UserId};
 use error_catalog::ErrorCode;
 use protocol as proto;
 use sqlite_models::{ConnectionDrainBarrier, RELATIONAL_BATCH_CHUNK_SIZE};
 use sync_kernel as sk;
 use telemetry as tel;
 use tokio::sync::{mpsc, oneshot};
-use uuid::Uuid;
 
 use crate::{
     ServerError, ServerRuntimeConfig,
@@ -1012,7 +1012,7 @@ async fn resolve_persisted_server_id(
     let mut id_db = IdentityWriteDb::open(&id_path, &config.sqlite_driver).await?;
     let sid = {
         let mut tx = id_db.begin_identity_tx().await?;
-        let v = tx.ensure_server_id(ServerId::from_uuid(Uuid::now_v7()), now).await?;
+        let v = tx.ensure_server_id(ServerId::new(), now).await?;
         tx.commit().await?;
         v.server_id
     };

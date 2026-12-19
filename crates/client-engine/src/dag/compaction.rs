@@ -16,7 +16,8 @@
 use std::collections::{BTreeSet, HashSet};
 use std::mem::{Discriminant, discriminant};
 
-use domain::{BookId, BookmarkId, CommandId, GroupId, SpanId, TagId, Timestamp};
+use domain::{BookId, BookmarkId, GroupId, SpanId, TagId, Timestamp};
+use protocol::CommandId;
 use protocol::{BookMetadataFieldPatch, CommandEnvelope, LibraryCommand, OutboxStatus};
 use sync_kernel::{Footprint, FootprintTopologyLookup, compute_footprint};
 

@@ -85,7 +85,7 @@ macro_rules! clear_tree_table {
             }
         }
         for &id in &cycles {
-            let sentinel = dom::temp_sentinel_name($entity_ref(id));
+            let sentinel = sqlite_models::temp_sentinel_name($entity_ref(id));
             <$rec>::filter_by_id(<$db_id>::from(id))
                 .update().name(sentinel.as_str()).parent_id(None::<$db_id>).exec(&mut *$tx).await?;
         }
@@ -110,8 +110,8 @@ pub(crate) async fn clear_all_proj_tables_leaf_to_root_impl(
     pm::BookRecord::all().delete().exec(&mut *tx).await?;
     pm::AttrHlcRecord::all().delete().exec(&mut *tx).await?;
     pm::TombstoneRecord::all().delete().exec(&mut *tx).await?;
-    clear_tree_table!(tx, pm::BookGroupRecord, dom::GroupId, sc::DbGroupId, dom::EntityRef::Group, chunk_sz);
-    clear_tree_table!(tx, pm::TagDefinitionRecord, dom::TagId, sc::DbTagId, dom::EntityRef::Tag, chunk_sz);
+    clear_tree_table!(tx, pm::BookGroupRecord, dom::GroupId, sc::DbGroupId, sync_kernel::EntityRef::Group, chunk_sz);
+    clear_tree_table!(tx, pm::TagDefinitionRecord, dom::TagId, sc::DbTagId, sync_kernel::EntityRef::Tag, chunk_sz);
     let has_meta = !ProjectionMetaRecord::filter_by_singleton_id(PROJECTION_META_SINGLETON_ID)
         .select(ProjectionMetaRecord::fields().singleton_id()).exec(&mut *tx).await?.is_empty();
     let (zero_seq, zero_hlc) = (sc::DbServerSeq::from(ServerSeq::ZERO), sc::DbHlc::from(Hlc::ZERO));

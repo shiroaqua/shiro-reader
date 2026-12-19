@@ -1,8 +1,20 @@
-//! Constrained user and device identity value objects (`Parse, Don't Validate`).
+//! Constrained user, device, server, and session identity types (`Parse, Don't Validate`).
 
+use domain::DomainError;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
-use crate::DomainError;
+use crate::macros::define_uuid_id;
+
+define_uuid_id!(ServerId);
+define_uuid_id!(UserId);
+define_uuid_id!(DeviceId);
+define_uuid_id!(SessionId);
+
+impl DeviceId {
+    pub const fn as_u128(self) -> u128 { self.0.as_u128() }
+    pub const fn from_u128(raw: u128) -> Self { Self(Uuid::from_u128(raw)) }
+}
 
 const MAX_IDENTITY_CHARS: usize = 128;
 
@@ -78,4 +90,39 @@ impl TryFrom<String> for DeviceAlias {
 }
 impl From<DeviceAlias> for String {
     fn from(value: DeviceAlias) -> Self { value.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::DomainError;
+    use uuid::Uuid;
+
+    use super::{DeviceId, ServerId, SessionId, UserId};
+    use crate::{CommandId, RecordId};
+
+    #[test]
+    fn protocol_and_identity_ids_parse_and_reject_invalid() -> Result<(), DomainError> {
+        let sample = Uuid::from_u128(0x0195_0000_0000_7000_8000_0000_0000_0042);
+        let raw = sample.to_string();
+        for id in [
+            CommandId::parse(&raw)?.into_inner(),
+            ServerId::parse(&raw)?.into_inner(),
+            UserId::parse(&raw)?.into_inner(),
+            DeviceId::parse(&raw)?.into_inner(),
+            SessionId::parse(&raw)?.into_inner(),
+            RecordId::parse(&raw)?.into_inner(),
+        ] {
+            assert_eq!(id, sample);
+        }
+        assert_eq!(Uuid::from(CommandId::from(sample)), sample);
+        assert_eq!(CommandId::new().into_inner().get_version_num(), 7);
+        assert_eq!(CommandId::parse("bad"), Err(DomainError::InvalidId("bad".to_owned())));
+        assert_eq!(ServerId::parse("bad"), Err(DomainError::InvalidId("bad".to_owned())));
+        assert_eq!(UserId::parse("bad"), Err(DomainError::InvalidId("bad".to_owned())));
+        assert_eq!(DeviceId::parse("bad"), Err(DomainError::InvalidId("bad".to_owned())));
+        assert_eq!(SessionId::parse("bad"), Err(DomainError::InvalidId("bad".to_owned())));
+        assert_eq!(RecordId::parse("bad"), Err(DomainError::InvalidId("bad".to_owned())));
+        assert_eq!(DeviceId::from_u128(sample.as_u128()).as_u128(), sample.as_u128());
+        Ok(())
+    }
 }

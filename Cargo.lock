@@ -812,6 +812,7 @@ dependencies = [
  "domain",
  "error-catalog",
  "jsonwebtoken",
+ "protocol",
  "serde",
  "thiserror 2.0.21",
  "uuid",
@@ -3676,7 +3677,6 @@ dependencies = [
 name = "protocol"
 version = "0.0.1"
 dependencies = [
- "crypto",
  "domain",
  "error-catalog",
  "proptest",
@@ -4996,6 +4996,7 @@ dependencies = [
  "error-catalog",
  "proptest",
  "protocol",
+ "serde",
  "uuid",
 ]
 

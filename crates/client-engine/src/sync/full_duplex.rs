@@ -8,7 +8,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use domain::{BookId, BookType, CommandId, ContentHash, DeviceId, FileSize, NonEmptyVec, Timestamp, UserId};
+use domain::{BookId, BookType, ContentHash, FileSize, Timestamp};
+use protocol::{CommandId, DeviceId, NonEmptyVec, UserId};
 use error_catalog::ErrorCode;
 use protocol::{
     BookLatestPosition, ClientWsFrame, DeviceBookProgressDto, HistoricalCasManifestEntry,

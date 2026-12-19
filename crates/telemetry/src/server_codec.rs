@@ -2,7 +2,8 @@
 
 use fjall::{Database, Keyspace, KeyspaceCreateOptions};
 use serde::{Serialize, de::DeserializeOwned};
-use domain::{BookId, DeviceId, RecordId, Timestamp};
+use domain::{BookId, Timestamp};
+use protocol::{DeviceId, RecordId};
 use protocol::NonZeroServerSeq;
 use uuid::Uuid;
 
@@ -49,8 +50,8 @@ pub(crate) fn decode_timestamp_be(bytes: &[u8]) -> Result<Timestamp, TelemetrySt
 pub(crate) fn encode_book_device_key(book_id: BookId, device_id: DeviceId) -> [u8; 32] {
     let mut key = [0u8; 32];
     let (book_slot, device_slot) = key.split_at_mut(16);
-    book_slot.copy_from_slice(book_id.as_uuid().as_bytes());
-    device_slot.copy_from_slice(device_id.as_uuid().as_bytes());
+    book_slot.copy_from_slice(book_id.into_inner().as_bytes());
+    device_slot.copy_from_slice(device_id.into_inner().as_bytes());
     key
 }
 
@@ -62,7 +63,7 @@ pub(crate) fn decode_book_device_key(
     };
     let (book_bytes, rest) = bytes.split_first_chunk::<16>().ok_or_else(err)?;
     let device_bytes: [u8; 16] = rest.try_into().map_err(|_| err())?;
-    Ok((BookId::from_uuid(Uuid::from_bytes(*book_bytes)), DeviceId::from_uuid(Uuid::from_bytes(device_bytes))))
+    Ok((BookId::from(Uuid::from_bytes(*book_bytes)), DeviceId::from(Uuid::from_bytes(device_bytes))))
 }
 
 fn encode_order_preserving_i64_be(value: i64) -> [u8; 8] {
@@ -78,8 +79,8 @@ pub(crate) fn encode_telemetry_stream_key(
     let (ts_slot, rest) = key.split_at_mut(8);
     let (device_slot, record_slot) = rest.split_at_mut(16);
     ts_slot.copy_from_slice(&encode_order_preserving_i64_be(wall_time_ms.as_millis()));
-    device_slot.copy_from_slice(device_id.as_uuid().as_bytes());
-    record_slot.copy_from_slice(record_id.as_uuid().as_bytes());
+    device_slot.copy_from_slice(device_id.into_inner().as_bytes());
+    record_slot.copy_from_slice(record_id.into_inner().as_bytes());
     key
 }
 
@@ -101,7 +102,7 @@ fn corrupted(keyspace: &'static str, reason: String) -> TelemetryStoreError {
 #[cfg(test)]
 mod tests {
     use fjall::Readable;
-    use domain::{CommandId, UserId};
+    use protocol::{CommandId, UserId};
     use tempfile::TempDir;
 
     use super::*;
@@ -127,9 +128,9 @@ mod tests {
         assert!(decode_timestamp_be(&[0u8; 7]).is_err());
 
         let (book, dev, rec) =
-            (BookId::from_uuid(uid(1)), DeviceId::from_uuid(uid(2)), RecordId::from_uuid(uid(3)));
+            (BookId::from(uid(1)), DeviceId::from(uid(2)), RecordId::from(uid(3)));
         let bd_key = encode_book_device_key(book, dev);
-        assert!(bd_key.starts_with(book.as_uuid().as_bytes()));
+        assert!(bd_key.starts_with(book.into_inner().as_bytes()));
         assert_eq!(decode_book_device_key(&bd_key)?, (book, dev));
         assert!(decode_book_device_key(&[0u8; 31]).is_err());
 
@@ -150,15 +151,15 @@ mod tests {
     fn server_store_opens_ten_lz4_keyspaces_and_isolates_snapshots()
     -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TempDir::new()?;
-        let store = ServerLsmStore::open(tmp.path(), UserId::from_uuid(uid(10)))?;
+        let store = ServerLsmStore::open(tmp.path(), UserId::from(uid(10)))?;
         let snap = store.snapshot();
         assert_eq!(snap.server_clock_floor()?, None);
         if let Some(seq1) = NonZeroServerSeq::try_new(1) {
             assert_eq!(snap.get_event(seq1)?, None);
         }
-        assert_eq!(snap.get_applied_command(CommandId::from_uuid(uid(11)))?, None);
-        assert_eq!(snap.get_book_catalog_snapshot(BookId::from_uuid(uid(12)))?, None);
-        assert_eq!(snap.get_device_profile(DeviceId::from_uuid(uid(13)))?, None);
+        assert_eq!(snap.get_applied_command(CommandId::from(uid(11)))?, None);
+        assert_eq!(snap.get_book_catalog_snapshot(BookId::from(uid(12)))?, None);
+        assert_eq!(snap.get_device_profile(DeviceId::from(uid(13)))?, None);
         drop(snap);
         store.flush_sync()?;
         store.close_and_drain()?;
@@ -181,7 +182,7 @@ mod tests {
         let val = after.get(&ks_meta, KEY_SERVER_CLOCK_FLOOR_MS)?;
         assert_eq!(val.as_deref().map(decode_timestamp_be).transpose()?, Some(ts));
         drop((before, after, ks_meta, raw_db));
-        let reopened = ServerLsmStore::open(tmp.path(), UserId::from_uuid(uid(10)))?;
+        let reopened = ServerLsmStore::open(tmp.path(), UserId::from(uid(10)))?;
         assert_eq!(reopened.snapshot().server_clock_floor()?, Some(ts));
         reopened.close_and_drain()?;
         Ok(())

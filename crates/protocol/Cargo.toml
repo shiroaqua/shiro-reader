@@ -8,7 +8,6 @@ description = "Wire protocol contracts, HLC, 14 command families, WS/HTTP DTOs, 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-crypto.workspace = true
 domain.workspace = true
 error-catalog.workspace = true
 thiserror.workspace = true

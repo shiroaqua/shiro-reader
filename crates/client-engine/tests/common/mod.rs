@@ -11,11 +11,11 @@ use client_engine::{
 };
 use domain::{
     BookAuthor, BookId, BookSubtitle, BookTitle, BookType, BookmarkId, BookmarkLabel,
-    BookmarkLocator, ChainHash, CommandId, ContentHash, DeviceId, DeviceModel, EpubPointCfi,
-    EpubPointTarget, EpubRangeCfi, EpubResourcePath, FileSize, GroupId, GroupName,
-    HighlightAppearance, HighlightColor, HighlightLocator, PageCount, PdfDestination, RecordId,
-    ServerId, SessionId, SpanId, SpanQuote, TagColor, TagId, TagName, TagValue, Timestamp, UserId,
+    BookmarkLocator, ContentHash, EpubPointCfi, EpubPointTarget, EpubRangeCfi, EpubResourcePath,
+    FileSize, GroupId, GroupName, HighlightAppearance, HighlightColor, HighlightLocator, PageCount,
+    PdfDestination, SpanId, SpanQuote, TagColor, TagId, TagName, TagValue, Timestamp,
 };
+use protocol::{ChainHash, CommandId, DeviceId, DeviceModel, RecordId, ServerId, SessionId, UserId};
 use protocol::{
     CommandEnvelope, Hlc, LibraryCommand, LocalSeq, LocalTelemetryHeader, MonotonicMillis,
     NonZeroDuration, OutboxStatus, PushBatchId, TzOffsetMinutes,
@@ -23,17 +23,17 @@ use protocol::{
 use uuid::Uuid;
 
 pub fn uuid_n(n: u128) -> Uuid { Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000u128 | n) }
-pub fn book_id(n: u128) -> BookId { BookId::from_uuid(uuid_n(0x0100 + n)) }
-pub fn group_id(n: u128) -> GroupId { GroupId::from_uuid(uuid_n(0x0200 + n)) }
-pub fn tag_id(n: u128) -> TagId { TagId::from_uuid(uuid_n(0x0300 + n)) }
-pub fn bookmark_id(n: u128) -> BookmarkId { BookmarkId::from_uuid(uuid_n(0x0400 + n)) }
-pub fn span_id(n: u128) -> SpanId { SpanId::from_uuid(uuid_n(0x0500 + n)) }
-pub fn cmd_id(n: u128) -> CommandId { CommandId::from_uuid(uuid_n(0x0600 + n)) }
-pub fn server_id(n: u128) -> ServerId { ServerId::from_uuid(uuid_n(0x0700 + n)) }
-pub fn user_id(n: u128) -> UserId { UserId::from_uuid(uuid_n(0x0800 + n)) }
-pub fn device_id(n: u128) -> DeviceId { DeviceId::from_uuid(uuid_n(0x0900 + n)) }
-pub fn session_id(n: u128) -> SessionId { SessionId::from_uuid(uuid_n(0x0A00 + n)) }
-pub fn record_id(n: u128) -> RecordId { RecordId::from_uuid(uuid_n(0x0B00 + n)) }
+pub fn book_id(n: u128) -> BookId { BookId::from(uuid_n(0x0100 + n)) }
+pub fn group_id(n: u128) -> GroupId { GroupId::from(uuid_n(0x0200 + n)) }
+pub fn tag_id(n: u128) -> TagId { TagId::from(uuid_n(0x0300 + n)) }
+pub fn bookmark_id(n: u128) -> BookmarkId { BookmarkId::from(uuid_n(0x0400 + n)) }
+pub fn span_id(n: u128) -> SpanId { SpanId::from(uuid_n(0x0500 + n)) }
+pub fn cmd_id(n: u128) -> CommandId { CommandId::from(uuid_n(0x0600 + n)) }
+pub fn server_id(n: u128) -> ServerId { ServerId::from(uuid_n(0x0700 + n)) }
+pub fn user_id(n: u128) -> UserId { UserId::from(uuid_n(0x0800 + n)) }
+pub fn device_id(n: u128) -> DeviceId { DeviceId::from(uuid_n(0x0900 + n)) }
+pub fn session_id(n: u128) -> SessionId { SessionId::from(uuid_n(0x0A00 + n)) }
+pub fn record_id(n: u128) -> RecordId { RecordId::from(uuid_n(0x0B00 + n)) }
 pub fn batch_id(n: u128) -> PushBatchId { PushBatchId::from_uuid(uuid_n(0x0C00 + n)) }
 
 pub fn hash_b(b: u8) -> ContentHash { ContentHash::from_bytes([b; 32]) }

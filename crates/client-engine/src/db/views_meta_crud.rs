@@ -1,6 +1,7 @@
 use std::num::NonZeroUsize;
 
-use domain::{BookId, ChainHash, CommandId, ContentHash, NonEmptyVec, ServerId, Timestamp};
+use domain::{BookId, ContentHash, Timestamp};
+use protocol::{ChainHash, CommandId, NonEmptyVec, ServerId};
 use protocol::{
     CommandEnvelope, DepKind, HistoricalCasManifestEntry, Hlc, LocalSeq, OutboxStatus, PauseEpoch,
     PushBatchId, ServerSeq, TimelineCursor,

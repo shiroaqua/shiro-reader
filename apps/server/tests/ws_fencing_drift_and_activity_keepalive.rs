@@ -66,7 +66,7 @@ fn group_envelope(n: u128, dev_n: u128, wall_ms: u64, name: &str) -> CommandEnve
 async fn auth_and_subscribe_genesis(
     ws: &mut WsStream,
     jwt: String,
-    srv_id: domain::ServerId,
+    srv_id: protocol::ServerId,
     dev_n: u128,
     model: &str,
     platform: ClientPlatform,

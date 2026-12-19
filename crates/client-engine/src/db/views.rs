@@ -1,8 +1,7 @@
 use std::{collections::BTreeMap, num::NonZeroUsize};
 
-use domain::{
-    BookId, BookTitle, CommandId, GroupId, GroupSnapshot, ServerId, TagId, TagSnapshot, Timestamp,
-};
+use domain::{BookId, BookTitle, GroupId, GroupSnapshot, TagId, TagSnapshot, Timestamp};
+use protocol::{CommandId, ServerId};
 use error_catalog::ErrorCode;
 use protocol::{
     CommandEnvelope, DepKind, HistoricalCasManifestEntry, Hlc, LocalSeq, OutboxStatus,

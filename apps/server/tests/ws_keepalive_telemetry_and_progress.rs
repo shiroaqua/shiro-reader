@@ -13,7 +13,8 @@ use common::{
 };
 use futures_util::{SinkExt, StreamExt};
 use crypto::{AccessTokenClaims, sign_access_jwt};
-use domain::{BookProgression, ChainHash, NavigationLocator, PdfDestination};
+use domain::{BookProgression, NavigationLocator, PdfDestination};
+use protocol::ChainHash;
 use error_catalog::ErrorCode;
 use protocol::{
     BookLatestPosition, ClientPlatform, ClientWsFrame, CommandEnvelope, InteractionEventKind,
@@ -49,7 +50,7 @@ async fn recv_frame(ws: &mut WsStream) -> Option<ServerWsFrame> {
 async fn auth_and_subscribe(
     ws: &mut WsStream,
     jwt: String,
-    srv_id: domain::ServerId,
+    srv_id: protocol::ServerId,
     dev_n: u128,
     model: &str,
     platform: ClientPlatform,

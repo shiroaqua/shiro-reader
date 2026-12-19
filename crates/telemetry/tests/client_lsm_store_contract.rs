@@ -1,9 +1,7 @@
 #![cfg(test)]
 use std::num::NonZeroUsize;
-use domain::{
-    BookId, BookProgression, DeviceId, NavigationLocator, PdfDestination, RecordId, SessionId,
-    Timestamp, UserId,
-};
+use domain::{BookId, BookProgression, NavigationLocator, PdfDestination, Timestamp};
+use protocol::{DeviceId, RecordId, SessionId, UserId};
 use protocol::{
     BookLatestPosition, InteractionEventKind, LocalSeq, LocalTelemetryEvent, LocalTelemetryHeader,
     LocationFixTrigger, MonotonicMillis, PageTurnDirection, ProtocolError, ReaderRenderMode,
@@ -16,11 +14,11 @@ use uuid::Uuid;
 fn uuid_n(n: u128) -> Uuid {
     Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0000u128 | n)
 }
-fn book_id(n: u128) -> BookId { BookId::from_uuid(uuid_n(n)) }
-fn user_id(n: u128) -> UserId { UserId::from_uuid(uuid_n(0x100 + n)) }
-fn device_id(n: u128) -> DeviceId { DeviceId::from_uuid(uuid_n(0x200 + n)) }
-fn session_id(n: u128) -> SessionId { SessionId::from_uuid(uuid_n(0x300 + n)) }
-fn record_id(n: u128) -> RecordId { RecordId::from_uuid(uuid_n(0x400 + n)) }
+fn book_id(n: u128) -> BookId { BookId::from(uuid_n(n)) }
+fn user_id(n: u128) -> UserId { UserId::from(uuid_n(0x100 + n)) }
+fn device_id(n: u128) -> DeviceId { DeviceId::from(uuid_n(0x200 + n)) }
+fn session_id(n: u128) -> SessionId { SessionId::from(uuid_n(0x300 + n)) }
+fn record_id(n: u128) -> RecordId { RecordId::from(uuid_n(0x400 + n)) }
 
 fn pdf_nav(page: u32) -> NavigationLocator {
     NavigationLocator::Pdf { destination: PdfDestination::PageOnly { page_index: page } }

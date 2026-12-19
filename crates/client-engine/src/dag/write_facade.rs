@@ -16,7 +16,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
-use domain::{AnnotationId, ArchiveState, BookId, BookSnapshot, BookTitle, CommandId, DeviceId, GroupId, GroupSnapshot, NonEmptyVec, RESERVED_TEMP_NAME_PREFIX, TagId, Timestamp};
+use domain::{
+    AnnotationId, ArchiveState, BookId, BookSnapshot, BookTitle, GroupId, GroupSnapshot,
+    RESERVED_TEMP_NAME_PREFIX, TagId, Timestamp,
+};
+use protocol::{CommandId, DeviceId, NonEmptyVec};
 use error_catalog::ErrorCode;
 use protocol::{CommandEnvelope, Hlc, LibraryCommand, LocalSeq, OutboxStatus};
 use sync_kernel::{AdjudicationOutcome, AttrHlcMap, DomainSliceSnapshot, Footprint, FootprintTopologyLookup, StateSliceId, TombstoneSet, apply_command, compute_footprint};

@@ -1,7 +1,7 @@
 //! Four-phase sentinel primary-key writeback planning for `Server Projection DB`.
 //!
 //! Translates an authoritative [`SliceMutation`] into chunked, FK-safe write phases using
-//! [`domain::temp_sentinel_name`] without duplicating reserved prefix literals.
+//! [`sqlite_models::temp_sentinel_name`] without duplicating reserved prefix literals.
 
 use std::{
     cmp::Reverse,
@@ -9,9 +9,9 @@ use std::{
     num::NonZeroUsize,
 };
 
-use domain::{BookId, EntityRef, GroupId, TagId, temp_sentinel_name};
-use sqlite_models::RELATIONAL_BATCH_CHUNK_SIZE;
-use sync_kernel::{DomainSliceSnapshot, SliceMutation};
+use domain::{BookId, GroupId, TagId};
+use sqlite_models::{RELATIONAL_BATCH_CHUNK_SIZE, temp_sentinel_name};
+use sync_kernel::{DomainSliceSnapshot, EntityRef, SliceMutation};
 
 /// Deterministic four-phase writeback plan for applying a [`SliceMutation`] to `proj_models::*`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -238,15 +238,15 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     fn gid(n: u128) -> GroupId {
-        GroupId::from_uuid(uuid::Uuid::from_u128(n))
+        GroupId::from(uuid::Uuid::from_u128(n))
     }
 
     fn tid(n: u128) -> TagId {
-        TagId::from_uuid(uuid::Uuid::from_u128(n))
+        TagId::from(uuid::Uuid::from_u128(n))
     }
 
     fn bid(n: u128) -> BookId {
-        BookId::from_uuid(uuid::Uuid::from_u128(n))
+        BookId::from(uuid::Uuid::from_u128(n))
     }
 
     fn group(id: GroupId, name: &str, parent_id: Option<GroupId>) -> Result<GroupSnapshot, Box<dyn std::error::Error>> {

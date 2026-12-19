@@ -5,7 +5,8 @@ mod support;
 use std::{collections::BTreeMap, fs, io::Cursor, sync::Arc};
 
 use futures_util::future::join_all;
-use domain::{BookId, BookType, CommandId, ContentHash, FileSize};
+use domain::{BookId, BookType, ContentHash, FileSize};
+use protocol::CommandId;
 use error_catalog::{AppLocale, ErrorCode};
 use shiro_reader_client_lib::{
     dto::StartupPhase,
@@ -199,9 +200,9 @@ async fn local_epub_reader_reads_entries_blocks_pdf_evicts_deleted_and_enforces_
     //    session and hides it from the default bookshelf, while underlying metadata writes
     //    and file-backed open remain allowed until hard deletion (purge).
     let epub_book_id =
-        BookId::from_uuid(Uuid::parse_str(&epub_book.id).expect("epub_book uuid"));
+        BookId::from(Uuid::parse_str(&epub_book.id).expect("epub_book uuid"));
     rt.archive_books_with_cmd(
-        CommandId::from_uuid(Uuid::now_v7()),
+        CommandId::new(),
         vec![epub_book_id],
         true,
     )
@@ -225,14 +226,14 @@ async fn local_epub_reader_reads_entries_blocks_pdf_evicts_deleted_and_enforces_
             .is_archived
     );
     rt.rename_book_with_cmd(
-        CommandId::from_uuid(Uuid::now_v7()),
+        CommandId::new(),
         epub_book_id,
         "Archived Smoke".to_owned(),
     )
     .await
     .unwrap();
     let reopened_archived = rt.open_epub(epub_book.id.clone()).await.unwrap();
-    rt.purge_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub_book_id])
+    rt.purge_books_with_cmd(CommandId::new(), vec![epub_book_id])
         .await
         .unwrap();
     assert_eq!(
@@ -251,16 +252,16 @@ async fn local_epub_reader_reads_entries_blocks_pdf_evicts_deleted_and_enforces_
         .await
         .unwrap();
     let epub_again_id =
-        BookId::from_uuid(Uuid::parse_str(&epub_again.id).expect("epub_again uuid"));
+        BookId::from(Uuid::parse_str(&epub_again.id).expect("epub_again uuid"));
     let perm_opened = rt.open_epub(epub_again.id.clone()).await.unwrap();
     rt.archive_books_with_cmd(
-        CommandId::from_uuid(Uuid::now_v7()),
+        CommandId::new(),
         vec![epub_again_id],
         true,
     )
     .await
     .unwrap();
-    rt.purge_books_with_cmd(CommandId::from_uuid(Uuid::now_v7()), vec![epub_again_id])
+    rt.purge_books_with_cmd(CommandId::new(), vec![epub_again_id])
         .await
         .unwrap();
     assert_eq!(
@@ -514,16 +515,16 @@ async fn missing_local_book_file_returns_2105_not_found() {
         assert_eq!(err.code, 2105);
         assert_eq!(err.code, ErrorCode::BookFileNotFound.code());
     }
-    let parsed_book_id = BookId::from_uuid(Uuid::parse_str(&book_id).expect("book uuid"));
+    let parsed_book_id = BookId::from(Uuid::parse_str(&book_id).expect("book uuid"));
     rt.archive_books_with_cmd(
-        CommandId::from_uuid(Uuid::now_v7()),
+        CommandId::new(),
         vec![parsed_book_id],
         true,
     )
     .await
     .unwrap();
     rt.archive_books_with_cmd(
-        CommandId::from_uuid(Uuid::now_v7()),
+        CommandId::new(),
         vec![parsed_book_id],
         false,
     )
