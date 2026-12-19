@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react"
 import {
-  Info,
   LoaderCircle,
   RotateCcw,
   Trash,
@@ -384,14 +383,6 @@ export function ArchivedBookList({
           </>
         }
       />
-
-      <div
-        role="note"
-        className="flex items-start gap-2 rounded-xl border border-border/60 bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
-      >
-        <Info aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
-        <p>{t("local.archive.visibility_only_hint")}</p>
-      </div>
 
       {isPending ? (
         <div

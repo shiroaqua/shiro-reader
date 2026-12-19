@@ -452,7 +452,6 @@ export const zhLocal = {
   "local.reader.highlight.remove": "取消高亮",
   "local.reader.highlight.delete": "删除划线",
   "local.common.validation.reserved_prefix": "名称不能以系统保留前缀“{prefix}”开头",
-  "local.archive.visibility_only_hint": "归档仅控制书目在主书架中的可见性，不会迁移所属分组或删除阅读数据。",
   "local.sync.server.title": "自托管同步服务端",
   "local.sync.server.url_label": "服务端地址",
   "local.sync.server.url_placeholder": "https://sync.example.com",

@@ -475,7 +475,6 @@ export const enLocal: Record<keyof typeof zhLocal, string> = {
   "local.reader.highlight.remove": "Remove highlight",
   "local.reader.highlight.delete": "Delete highlight",
   "local.common.validation.reserved_prefix": "Name cannot start with reserved prefix “{prefix}”",
-  "local.archive.visibility_only_hint": "Archiving only hides books from the main shelf without moving groups or deleting reading data.",
   "local.sync.server.title": "Self-hosted sync server",
   "local.sync.server.url_label": "Server URL",
   "local.sync.server.url_placeholder": "https://sync.example.com",

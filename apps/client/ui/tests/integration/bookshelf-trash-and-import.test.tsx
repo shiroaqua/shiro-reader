@@ -596,12 +596,6 @@ describe("Bookshelf, Trash, and Import integration", () => {
       const { user } = renderWithProviders(<ArchivedBookList />)
 
       expect(await screen.findByText("Restorable Book")).toBeInTheDocument()
-      // local.archive.visibility_only_hint explains archiving only hides items from the main shelf
-      expect(
-        within(screen.getByRole("note")).getByText(
-          "Archiving only hides books from the main shelf without moving groups or deleting reading data."
-        )
-      ).toBeInTheDocument()
       expect(screen.getByText("Doomed Book")).toBeInTheDocument()
       expect(screen.getByText("Archived Group")).toBeInTheDocument()
       expect(screen.getByText(/Contains 3 books/)).toBeInTheDocument()
