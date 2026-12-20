@@ -11,8 +11,8 @@ use common::{book_id, dev_model, device_id, driver_cfg, server_id, tel_header, t
 use futures_util::{SinkExt, StreamExt};
 use client_engine::{
     BookEvictionHandler, ClientRuntimeConfig, ContentPlaneClient, ContentPlaneLimits,
-    LibrarySchedulerActor, LocalCasStore, SyncConnectionSnapshot, SyncEngineActor,
-    SyncEngineBootstrap, WorkspaceHandle,
+    EngineEffectSink, LocalCasStore, SyncConnectionSnapshot, SyncEngineActor, SyncEngineBootstrap,
+    WorkspaceHandle,
     workspace::{flush_book_close_or_eviction_tail, open_book_instant_resume, record_local_telemetry_event},
 };
 use domain::{BookProgression, NavigationLocator, PdfDestination};
@@ -201,13 +201,12 @@ async fn dual_mode_keepalive_and_cross_device_progress_prompt_with_timeout_silen
         progression: BookProgression::try_new(0.20).unwrap(),
     }).unwrap();
     let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-    let (sched, sched_h, _notif_rx) = LibrarySchedulerActor::spawn_channel(ws.read_pool().clone(), cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
-    let sched_task = tokio::spawn(sched.run());
+    let (effects, _effect_rx) = EngineEffectSink::bounded_channels(ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
     let content = ContentPlaneClient::new(format!("http://{addr}"), Arc::clone(&cas), ContentPlaneLimits {
         max_concurrent_transfers: NonZeroUsize::new(2).unwrap(),
         request_timeout: NonZeroDuration::try_new(Duration::from_secs(2)).unwrap(),
     }).unwrap();
-    let (engine, handle) = SyncEngineActor::new(ws, cas, Some(content), sched_h.clone(), SyncEngineBootstrap {
+    let (engine, handle) = SyncEngineActor::new(ws, cas, Some(content), effects, SyncEngineBootstrap {
         device_id: device_id(1), device_model: dev_model("Desktop"), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
     let engine_task = tokio::spawn(engine.run());
@@ -261,9 +260,7 @@ async fn dual_mode_keepalive_and_cross_device_progress_prompt_with_timeout_silen
     assert!(matches!(*handle.status_receiver().borrow(), SyncConnectionSnapshot::OnlineFullDuplex { active_reading: false, .. }));
 
     handle.shutdown().await.unwrap();
-    let _ = sched_h.shutdown().await;
     let _ = engine_task.await;
-    sched_task.abort();
     ws_task.abort();
 
     let acked_prog_max = acked_log.lock().unwrap().iter().filter(|(k, _)| *k == TelemetryStreamKind::Progress).map(|(_, s)| *s).max().unwrap();
@@ -405,13 +402,12 @@ async fn assert_sync_engine_reconnect_resume(
     {
         let ws1 = WorkspaceHandle::open_bound(&ws_root, sid, uid, &driver_cfg()).await.unwrap();
         let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-        let (sched, sched_h, _nrx) = LibrarySchedulerActor::spawn_channel(ws1.read_pool().clone(), cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
-        let sched_task = tokio::spawn(sched.run());
+        let (effects, _effect_rx) = EngineEffectSink::bounded_channels(ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
         let content = ContentPlaneClient::new(format!("http://{addr}"), Arc::clone(&cas), ContentPlaneLimits {
             max_concurrent_transfers: NonZeroUsize::new(2).unwrap(),
             request_timeout: NonZeroDuration::try_new(Duration::from_secs(2)).unwrap(),
         }).unwrap();
-        let (engine, handle) = SyncEngineActor::new(ws1, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
+        let (engine, handle) = SyncEngineActor::new(ws1, Arc::clone(&cas), Some(content), effects, SyncEngineBootstrap {
             device_id: device_id(1), device_model: dev_model(device_label), runtime_cfg: cfg.clone(), mailbox_capacity: NonZeroUsize::new(32).unwrap(),
         });
         let engine_task = tokio::spawn(engine.run());
@@ -435,9 +431,7 @@ async fn assert_sync_engine_reconnect_resume(
             while !p1_drained.load(Ordering::Acquire) { tokio::time::sleep(Duration::from_millis(15)).await; }
         }).await.unwrap();
         handle.shutdown().await.unwrap();
-        let _ = sched_h.shutdown().await;
         let _ = engine_task.await;
-        sched_task.abort();
     }
 
     // Offline gap: verify Phase 1 cursors persisted at LocalSeq(1), then append LocalSeq(2) offline per stream.
@@ -462,13 +456,12 @@ async fn assert_sync_engine_reconnect_resume(
     {
         let ws2 = WorkspaceHandle::open_bound(&ws_root, sid, uid, &driver_cfg()).await.unwrap();
         let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-        let (sched, sched_h, _nrx) = LibrarySchedulerActor::spawn_channel(ws2.read_pool().clone(), cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
-        let sched_task = tokio::spawn(sched.run());
+        let (effects, _effect_rx) = EngineEffectSink::bounded_channels(ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
         let content = ContentPlaneClient::new(format!("http://{addr}"), Arc::clone(&cas), ContentPlaneLimits {
             max_concurrent_transfers: NonZeroUsize::new(2).unwrap(),
             request_timeout: NonZeroDuration::try_new(Duration::from_secs(2)).unwrap(),
         }).unwrap();
-        let (engine, handle) = SyncEngineActor::new(ws2, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
+        let (engine, handle) = SyncEngineActor::new(ws2, Arc::clone(&cas), Some(content), effects, SyncEngineBootstrap {
             device_id: device_id(1), device_model: dev_model(device_label), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
         });
         let engine_task = tokio::spawn(engine.run());
@@ -486,9 +479,7 @@ async fn assert_sync_engine_reconnect_resume(
             while !p2_drained.load(Ordering::Acquire) { tokio::time::sleep(Duration::from_millis(15)).await; }
         }).await.unwrap();
         handle.shutdown().await.unwrap();
-        let _ = sched_h.shutdown().await;
         let _ = engine_task.await;
-        sched_task.abort();
     }
     ws_task.abort();
 

@@ -28,7 +28,7 @@ use crate::{
         clock_heal::apply_caught_up_fence,
         scoped_rebase::{execute_remote_delta_rebase, land_prefix_checkpoint_atomic},
     },
-    scheduler::{ClientNotificationEvent, LibrarySchedulerHandle},
+    scheduler::{ClientNotificationEvent, EngineEffectSink},
     sync::{
         ContentPlaneClient, LiveBookAssetRequirement, SyncConnectionSnapshot, SyncEngineBootstrap,
     },
@@ -544,7 +544,7 @@ pub(crate) async fn run_connect_and_catchup_network(
 pub(crate) async fn commit_prepared_catchup(
     workspace: &mut WorkspaceHandle,
     cas_store: &LocalCasStore,
-    scheduler: &LibrarySchedulerHandle,
+    effects: &EngineEffectSink,
     bootstrap: &SyncEngineBootstrap,
     clock_anchor: &mut Option<MonotonicServerClockAnchor>,
     prepared: &PreparedCatchupSession,
@@ -577,20 +577,32 @@ pub(crate) async fn commit_prepared_catchup(
                 .await?;
         tx.commit().await?;
     }
-    if !merged_fp.slices.is_empty() {
-        scheduler.invalidate_footprint(merged_fp).await?;
+    if !merged_fp.slices.is_empty()
+        && let Err(err) = effects.invalidate_footprint(&merged_fp).await
+    {
+        tracing::debug!(%err, "dirty regions sink closed after committed catchup");
     }
     let mut evicted_book_ids = Vec::new();
     for notice in evictions {
         evicted_book_ids.extend(notice.book_ids.iter().copied());
-        scheduler.trigger_eviction(notice).await?;
+        if let Err(err) = effects.trigger_eviction(notice).await {
+            tracing::debug!(%err, "book eviction sink closed after committed catchup");
+        }
     }
     if !evicted_inbox.is_empty() {
-        scheduler
-            .publish_notification(ClientNotificationEvent::ConflictInboxUpdated(
-                query_conflict_inbox(workspace.read_pool()).await?,
-            ))
-            .await?;
+        match query_conflict_inbox(workspace.read_pool()).await {
+            Ok(items) => {
+                if let Err(err) = effects
+                    .publish_notification(ClientNotificationEvent::ConflictInboxUpdated(items))
+                    .await
+                {
+                    tracing::debug!(%err, "notification sink closed after committed catchup");
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "conflict inbox query failed after committed catchup");
+            }
+        }
     }
     Ok(evicted_book_ids)
 }

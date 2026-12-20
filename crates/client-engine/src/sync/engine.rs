@@ -26,7 +26,7 @@ use crate::{
     dag::{LocalWriteClockInput, LocalWriteOutcome, submit_local_command, submit_single_tx_fanout},
     db::query_pending_historical_cas,
     rebase::MonotonicServerClockAnchor,
-    scheduler::{CrossDeviceProgressPrompt, LibrarySchedulerHandle},
+    scheduler::{CrossDeviceProgressPrompt, EngineEffectSink},
     sync::{
         ContentPlaneClient, KeepaliveMode, LiveBookAssetRequirement, SyncConnectionSnapshot,
         WsSyncPhase,
@@ -136,7 +136,7 @@ pub struct SyncEngineActor {
     workspace: WorkspaceHandle,
     cas_store: Arc<LocalCasStore>,
     content_client: Option<ContentPlaneClient>,
-    scheduler: LibrarySchedulerHandle,
+    effects: EngineEffectSink,
     bootstrap: SyncEngineBootstrap,
     phase: Option<WsSyncPhase>,
     clock_anchor: Option<MonotonicServerClockAnchor>,
@@ -148,7 +148,7 @@ impl SyncEngineActor {
         workspace: WorkspaceHandle,
         cas_store: Arc<LocalCasStore>,
         content_client: Option<ContentPlaneClient>,
-        scheduler: LibrarySchedulerHandle,
+        effects: EngineEffectSink,
         bootstrap: SyncEngineBootstrap,
     ) -> (Self, SyncEngineHandle) {
         let (tx, rx) = mpsc::channel(bootstrap.mailbox_capacity.get());
@@ -159,7 +159,7 @@ impl SyncEngineActor {
             workspace,
             cas_store,
             content_client,
-            scheduler,
+            effects,
             bootstrap,
             phase: None,
             clock_anchor: None,
@@ -174,6 +174,7 @@ impl SyncEngineActor {
         let (ws_in_tx, mut ws_in_rx) =
             mpsc::channel::<WsIoInboundEvent>(INTERNAL_EVENT_CHANNEL_CAPACITY);
         let mut rt = ActorRuntime::new(internal_tx, ws_in_tx);
+        let mut shutdown_reply: Option<oneshot::Sender<Result<(), ClientEngineError>>> = None;
 
         loop {
             let next_keepalive = match (&rt.session, &self.phase) {
@@ -270,14 +271,30 @@ impl SyncEngineActor {
                         }
                         SyncEngineMsg::Shutdown { reply } => {
                             self.graceful_shutdown(&mut rt, &mut ws_in_rx).await;
-                            send_reply(reply, Ok(()));
+                            shutdown_reply = Some(reply);
                             break;
                         }
                     }
                 }
             }
         }
-        Ok(())
+        drop(rt);
+        drop(ws_in_rx);
+        drop(internal_rx);
+        let Self {
+            workspace,
+            effects,
+            status_tx,
+            ..
+        } = self;
+        drop(effects);
+        drop(status_tx);
+        let close_res = workspace.close_and_checkpoint().await.map(|_| ());
+        if let Some(reply) = shutdown_reply {
+            send_reply(reply, close_res);
+            return Ok(());
+        }
+        close_res
     }
 
     async fn handle_ws_io_event(&mut self, rt: &mut ActorRuntime, event: WsIoInboundEvent) {
@@ -330,7 +347,7 @@ impl SyncEngineActor {
                             let mut fctx = FullDuplexContext {
                                 workspace: &mut self.workspace,
                                 cas_store: &self.cas_store,
-                                scheduler: &self.scheduler,
+                                effects: &self.effects,
                                 bootstrap: &self.bootstrap,
                                 status_tx: &self.status_tx,
                                 phase: &mut self.phase,
@@ -475,7 +492,7 @@ impl SyncEngineActor {
                 let mut fctx = FullDuplexContext {
                     workspace: &mut self.workspace,
                     cas_store: &self.cas_store,
-                    scheduler: &self.scheduler,
+                    effects: &self.effects,
                     bootstrap: &self.bootstrap,
                     status_tx: &self.status_tx,
                     phase: &mut self.phase,
@@ -602,35 +619,44 @@ impl SyncEngineActor {
             local_device_id: self.bootstrap.device_id,
             local_now_ms: current_wall_ts(),
         };
+        let cmds_for_regions: Vec<LibraryCommand> = match &batch {
+            LocalWriteBatch::Single(_, cmd) => vec![cmd.clone()],
+            LocalWriteBatch::Fanout(cmds) => cmds.iter().map(|(_, cmd)| cmd.clone()).collect(),
+        };
         let res: Result<LocalWriteOutcome, ClientEngineError> = async {
-            let out = {
-                let mut tx = self.workspace.write_db_mut().begin_local_write_tx().await?;
-                let out = match batch {
-                    LocalWriteBatch::Single(id, cmd) => {
-                        submit_local_command(
-                            &mut tx,
-                            self.cas_store.registry(),
-                            clock,
-                            id,
-                            cmd,
-                        )
-                        .await?
-                    }
-                    LocalWriteBatch::Fanout(cmds) => {
-                        submit_single_tx_fanout(
-                            &mut tx,
-                            self.cas_store.registry(),
-                            clock,
-                            cmds,
-                        )
-                        .await?
-                    }
-                };
-                tx.commit().await?;
-                out
+            let mut tx = self.workspace.write_db_mut().begin_local_write_tx().await?;
+            let out = match batch {
+                LocalWriteBatch::Single(id, cmd) => {
+                    submit_local_command(
+                        &mut tx,
+                        self.cas_store.registry(),
+                        clock,
+                        id,
+                        cmd,
+                    )
+                    .await?
+                }
+                LocalWriteBatch::Fanout(cmds) => {
+                    submit_single_tx_fanout(
+                        &mut tx,
+                        self.cas_store.registry(),
+                        clock,
+                        cmds,
+                    )
+                    .await?
+                }
             };
-            if !out.affected_footprint.slices.is_empty() {
-                self.scheduler.invalidate_footprint(out.affected_footprint.clone()).await?;
+            tx.commit().await?;
+            Ok(out)
+        }
+        .await;
+        if let Ok(ref out) = res {
+            if let Err(err) = self
+                .effects
+                .invalidate_local_commands(&cmds_for_regions, &out.affected_footprint)
+                .await
+            {
+                tracing::debug!(%err, "dirty regions sink closed after committed local write");
             }
             if let Some(notice) = out.eviction_notice.clone() {
                 let mut evicted_open = false;
@@ -648,11 +674,11 @@ impl SyncEngineActor {
                         &self.bootstrap.runtime_cfg,
                     );
                 }
-                self.scheduler.trigger_eviction(notice).await?;
+                if let Err(err) = self.effects.trigger_eviction(notice).await {
+                    tracing::debug!(%err, "book eviction sink closed after committed local write");
+                }
             }
-            Ok(out)
         }
-        .await;
         let ok = res.is_ok();
         send_reply(reply, res);
         if ok {
@@ -829,7 +855,7 @@ impl SyncEngineActor {
         match commit_prepared_catchup(
             &mut self.workspace,
             &self.cas_store,
-            &self.scheduler,
+            &self.effects,
             &self.bootstrap,
             &mut self.clock_anchor,
             &prepared,
@@ -933,7 +959,7 @@ impl SyncEngineActor {
             let mut fctx = FullDuplexContext {
                 workspace: &mut self.workspace,
                 cas_store: &self.cas_store,
-                scheduler: &self.scheduler,
+                effects: &self.effects,
                 bootstrap: &self.bootstrap,
                 status_tx: &self.status_tx,
                 phase: &mut self.phase,

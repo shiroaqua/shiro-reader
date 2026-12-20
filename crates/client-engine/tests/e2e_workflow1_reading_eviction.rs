@@ -16,7 +16,7 @@ use futures_util::{SinkExt, StreamExt};
 use book_container::BOOK_CONTAINER_HEADER_LEN;
 use client_engine::{
     BookEvictionHandler, BookEvictionReason, ContentPlaneClient, ContentPlaneLimits,
-    LibrarySchedulerActor, LocalCasStore, RegionFrame, RegionKind, SyncConnectionSnapshot,
+    EngineEffectReceivers, EngineEffectSink, LocalCasStore, RegionKind, SyncConnectionSnapshot,
     SyncEngineActor, SyncEngineBootstrap, WorkspaceHandle,
     dag::submit_local_command,
     db::{query_archived_books, query_bookshelf_cards},
@@ -44,13 +44,11 @@ async fn e2e_workflow1_reading_time_archive_and_delete_eviction_flushes_tail_and
     let tmp = TempDir::new().unwrap();
     let cas = LocalCasStore::open_or_create(tmp.path()).unwrap();
     let mut ws = WorkspaceHandle::open_local(&tmp.path().join("workspaces"), &driver_cfg()).await.unwrap();
-    let cfg = default_cfg();
 
     let (ev_tx, mut ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-    let (sched, sched_h, _notif_rx) = LibrarySchedulerActor::spawn_channel(
-        ws.read_pool().clone(), cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap(),
+    let (effect_sink, _effect_rx) = EngineEffectSink::bounded_channels(
+        ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap(),
     );
-    let sched_task = tokio::spawn(sched.run());
 
     let raw = b"PK\x03\x04e2e-reading-eviction-immutable-book-payload";
     let sz = FileSize::try_new(raw.len() as u64).unwrap();
@@ -89,7 +87,7 @@ async fn e2e_workflow1_reading_time_archive_and_delete_eviction_flushes_tail_and
         tx.commit().await.unwrap();
         out.eviction_notice.expect("ArchiveBook must emit eviction notice")
     };
-    sched_h.trigger_eviction(arch_notice).await.unwrap();
+    effect_sink.trigger_eviction(arch_notice).await.unwrap();
     let got_arch = timeout(Duration::from_secs(2), ev_rx.recv()).await.unwrap().unwrap();
     assert_eq!(got_arch.reason, BookEvictionReason::EffectivelyArchived);
     assert!(got_arch.book_ids.iter().any(|&b| b == book_id(1)));
@@ -121,7 +119,7 @@ async fn e2e_workflow1_reading_time_archive_and_delete_eviction_flushes_tail_and
         tx.commit().await.unwrap();
         out.eviction_notice.expect("DeleteBook must emit eviction notice")
     };
-    sched_h.trigger_eviction(del_notice).await.unwrap();
+    effect_sink.trigger_eviction(del_notice).await.unwrap();
     let got_del = timeout(Duration::from_secs(2), ev_rx.recv()).await.unwrap().unwrap();
     assert_eq!(got_del.reason, BookEvictionReason::Deleted);
     assert!(got_del.book_ids.iter().any(|&b| b == book_id(1)));
@@ -129,8 +127,7 @@ async fn e2e_workflow1_reading_time_archive_and_delete_eviction_flushes_tail_and
     assert!(query_archived_books(ws.read_pool()).await.unwrap().is_empty());
     assert!(cas.container_path(tok.content_hash()).exists(), "Rule G-4(3): .book must survive archive + delete");
 
-    sched_h.shutdown().await.unwrap();
-    sched_task.abort();
+    drop(effect_sink);
     assert_eq!(ws.close_and_checkpoint().await.unwrap().busy, 0);
 }
 
@@ -267,18 +264,16 @@ async fn sync_engine_online_facade_submit_fanout_and_remote_server_delta_reading
     });
 
     let (ev_tx, mut ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-    let (sched, sched_h, _nrx) = LibrarySchedulerActor::spawn_channel(
-        read_pool.clone(), cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap(),
-    );
-    let sched_task = tokio::spawn(sched.run());
-    let mut sub_books = sched_h.subscribe(RegionKind::Bookshelf).await.unwrap();
-    let mut sub_groups = sched_h.subscribe(RegionKind::GroupTree).await.unwrap();
+    let (effect_sink, EngineEffectReceivers { mut dirty_regions_rx, notifications_rx: _nrx }) =
+        EngineEffectSink::bounded_channels(
+            ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap(),
+        );
 
     let content = ContentPlaneClient::new(format!("http://{addr}"), Arc::clone(&cas), ContentPlaneLimits {
         max_concurrent_transfers: NonZeroUsize::new(2).unwrap(),
         request_timeout: NonZeroDuration::try_new(Duration::from_secs(5)).unwrap(),
     }).unwrap();
-    let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
+    let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), effect_sink, SyncEngineBootstrap {
         device_id: device_id(1), device_model: dev_model("OnlineFacadeClient"),
         runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
@@ -293,7 +288,7 @@ async fn sync_engine_online_facade_submit_fanout_and_remote_server_delta_reading
         }
     }).await.unwrap();
 
-    // 1) Online facade SyncEngineHandle::submit_local_command (CreateGroup + AddBook) -> CoalescedBatchDiff + auto Push!
+    // 1) Online facade SyncEngineHandle::submit_local_command (CreateGroup + AddBook) -> dirty regions + auto Push!
     let (g1, b_read) = (group_id(91), book_id(91));
     let out_grp = sync_h.submit_local_command(
         cmd_id(301),
@@ -301,10 +296,8 @@ async fn sync_engine_online_facade_submit_fanout_and_remote_server_delta_reading
     ).await.unwrap();
     assert_eq!(out_grp.committed_envelopes.len(), 1);
     assert_eq!(out_grp.committed_envelopes[0].command_id, cmd_id(301));
-    assert!(matches!(
-        timeout(Duration::from_secs(2), sub_groups.updates.recv()).await.unwrap().unwrap(),
-        RegionFrame::CoalescedBatchDiff(_)
-    ));
+    let grp_dirty = dirty_regions_rx.try_recv().expect("CreateGroup dirty regions enqueued before reply");
+    assert!(grp_dirty.contains(&RegionKind::GroupTree));
 
     let out_book = sync_h.submit_local_command(
         cmd_id(302),
@@ -315,10 +308,9 @@ async fn sync_engine_online_facade_submit_fanout_and_remote_server_delta_reading
     ).await.unwrap();
     assert_eq!(out_book.committed_envelopes.len(), 1);
     let add_hlc = out_book.committed_envelopes[0].hlc;
-    assert!(matches!(
-        timeout(Duration::from_secs(2), sub_books.updates.recv()).await.unwrap().unwrap(),
-        RegionFrame::CoalescedBatchDiff(_)
-    ));
+    let book_dirty = dirty_regions_rx.try_recv().expect("AddBook dirty regions enqueued before reply");
+    assert!(book_dirty.contains(&RegionKind::Bookshelf));
+    assert!(book_dirty.contains(&RegionKind::GroupTree));
 
     timeout(Duration::from_secs(3), async {
         loop {
@@ -332,7 +324,7 @@ async fn sync_engine_online_facade_submit_fanout_and_remote_server_delta_reading
     }).await.unwrap();
 
     // 2) Online facade SyncEngineHandle::submit_fanout_commands (Rule G-8(1) dissolve-group pre-evacuation fanout)
-    //    -> CoalescedBatchDiff + automatic online Push of both commands!
+    //    -> precise dirty regions + automatic online Push of both commands!
     let out_fanout = sync_h.submit_fanout_commands(vec![
         (cmd_id(303), LibraryCommand::MoveBook { book_id: b_read, group_id: None }),
         (cmd_id(304), LibraryCommand::DeleteGroup { group_id: g1 }),
@@ -342,10 +334,9 @@ async fn sync_engine_online_facade_submit_fanout_and_remote_server_delta_reading
         out_fanout.committed_envelopes[1].precondition_cmd_ids.contains(&cmd_id(303)),
         "dissolve-group DeleteGroup must mount same-tx fanout MoveBook as HardPrecondition"
     );
-    assert!(matches!(
-        timeout(Duration::from_secs(2), sub_groups.updates.recv()).await.unwrap().unwrap(),
-        RegionFrame::CoalescedBatchDiff(_)
-    ));
+    let fanout_dirty = dirty_regions_rx.try_recv().expect("fanout dirty regions enqueued before reply");
+    assert!(fanout_dirty.contains(&RegionKind::GroupTree));
+    assert!(fanout_dirty.contains(&RegionKind::Bookshelf));
     timeout(Duration::from_secs(3), async {
         loop {
             let done = {
@@ -446,10 +437,9 @@ async fn sync_engine_online_facade_submit_fanout_and_remote_server_delta_reading
     assert!(query_archived_books(&read_pool).await.unwrap().is_empty());
     assert!(cas.container_path(hash).exists(), "Rule G-4(3): local .book container must survive remote DeleteBook");
 
+    drop(read_pool);
     sync_h.shutdown().await.unwrap();
-    let _ = sched_h.shutdown().await;
     let _ = engine_task.await;
-    sched_task.abort();
     srv.abort();
 
     let reopened = WorkspaceHandle::open_bound(&ws_root, sid, uid, &driver_cfg()).await.unwrap();

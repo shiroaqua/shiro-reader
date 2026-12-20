@@ -5,8 +5,7 @@ mod support;
 use std::{fs, io::Cursor, num::NonZeroUsize, path::Path, sync::Arc, time::Duration};
 
 use client_engine::{
-    BookEvictionHandler, BookEvictionReceiver, ClientRuntimeConfig, LocalCasStore, RegionKind,
-    SqliteDriverConfig, WorkspaceHandle,
+    ClientRuntimeConfig, LocalCasStore, RegionKind, SqliteDriverConfig, WorkspaceHandle,
     dag::{LocalWriteClockInput, submit_local_command},
 };
 use domain::{
@@ -93,7 +92,6 @@ async fn open_local_workspace_pool(
     WorkspaceHandle,
     LocalCasStore,
     mpsc::Sender<Vec<RegionKind>>,
-    BookEvictionReceiver,
     AttachedEnginePool,
 ) {
     let workspace = WorkspaceHandle::open_local(&root.join("workspaces"), &test_driver_config())
@@ -102,16 +100,12 @@ async fn open_local_workspace_pool(
     let cas = LocalCasStore::open_or_create(root).expect("open local cas");
     let cfg = ClientRuntimeConfig::default();
     let (dirty_tx, dirty_regions_rx) = mpsc::channel(64);
-    let (eviction, eviction_rx) = BookEvictionHandler::bounded_channel(
-        NonZeroUsize::new(64).expect("non-zero eviction capacity"),
-    );
     let pool = AttachedEnginePool {
         read_pool: workspace.read_pool().clone(),
         cfg,
         dirty_regions_rx,
-        eviction,
     };
-    (workspace, cas, dirty_tx, eviction_rx, pool)
+    (workspace, cas, dirty_tx, pool)
 }
 
 #[tokio::test]
@@ -368,7 +362,23 @@ async fn all_seven_regions_multi_window_zero_copy_fanout_and_gap_resubscribe() {
         )
         .await
         .unwrap();
-    let detail_meta = recv_frame_timeout(&mut reader_rx).await;
+    let main_meta_diff = recv_frame_timeout(&mut main_rx).await;
+    assert_eq!(main_meta_diff.0.region(), &WireLibraryRegion::Bookshelf);
+    let mut reader_meta_shelf_diff = None;
+    let mut detail_meta = None;
+    for _ in 0..2 {
+        let frame = recv_frame_timeout(&mut reader_rx).await;
+        match frame.0.region() {
+            WireLibraryRegion::Bookshelf => reader_meta_shelf_diff = Some(frame),
+            WireLibraryRegion::BookDetail { .. } => detail_meta = Some(frame),
+            other => panic!("unexpected reader region after metadata patch: {other:?}"),
+        }
+    }
+    assert!(Arc::ptr_eq(
+        &main_meta_diff.0,
+        &reader_meta_shelf_diff.expect("reader bookshelf metadata diff").0
+    ));
+    let detail_meta = detail_meta.expect("reader detail metadata snapshot");
     assert_eq!(
         serde_json::to_value(&detail_meta).unwrap()["data"]["metadata"]["subtitle"],
         "Sub"
@@ -735,9 +745,9 @@ async fn pending_subscriptions_flush_on_recovery_and_library_switch_drains_wal_b
 
     // 4. Directly verify live LibraryScheduler detach_engine_pool -> close_and_checkpoint
     //    -> attach_engine_pool seamless rebinding onto a second workspace without reconnecting windows.
-    let (ws_a, _cas_a, _dirty_tx_a, _evict_rx_a, attached_a) =
+    let (ws_a, _cas_a, _dirty_tx_a, attached_a) =
         open_local_workspace_pool(&repaired_root).await;
-    let (mut ws_b, cas_b, _dirty_tx_b, _evict_rx_b, attached_b) =
+    let (mut ws_b, cas_b, _dirty_tx_b, attached_b) =
         open_local_workspace_pool(&next_root).await;
     let book_b_id = seed_book_in_workspace(
         &mut ws_b,

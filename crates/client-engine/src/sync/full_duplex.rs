@@ -40,7 +40,7 @@ use crate::{
         scoped_paths::{build_topology_from_base, build_topology_from_work, replay_outbox_onto_work_sync},
         scoped_rebase::execute_remote_delta_rebase,
     },
-    scheduler::{ClientNotificationEvent, CrossDeviceProgressPrompt, LibrarySchedulerHandle},
+    scheduler::{ClientNotificationEvent, CrossDeviceProgressPrompt, EngineEffectSink},
     sync::{
         CasHeadProbeOutcome, CasUploadOutcome, ContentPlaneClient, KeepaliveMode,
         SyncConnectionSnapshot, SyncEngineBootstrap, WsSyncPhase,
@@ -93,7 +93,7 @@ pub(crate) enum HistoricalBackfillSelection {
 pub(crate) struct FullDuplexContext<'a> {
     pub(crate) workspace: &'a mut WorkspaceHandle,
     pub(crate) cas_store: &'a LocalCasStore,
-    pub(crate) scheduler: &'a LibrarySchedulerHandle,
+    pub(crate) effects: &'a EngineEffectSink,
     pub(crate) bootstrap: &'a SyncEngineBootstrap,
     pub(crate) status_tx: &'a watch::Sender<SyncConnectionSnapshot>,
     pub(crate) phase: &'a mut Option<WsSyncPhase>,
@@ -190,24 +190,36 @@ async fn dispatch_effects(
     fp: Footprint,
     evs: Vec<BookEvictionNotice>,
     inbox: bool,
-) -> Result<(), ClientEngineError> {
-    if !fp.slices.is_empty() {
-        ctx.scheduler.invalidate_footprint(fp).await?;
+) {
+    if !fp.slices.is_empty()
+        && let Err(err) = ctx.effects.invalidate_footprint(&fp).await
+    {
+        tracing::debug!(%err, "dirty regions sink closed after committed sync tx");
     }
     for n in evs {
         for &bid in n.book_ids.iter() {
             ctx.open_books.remove(&bid);
         }
-        ctx.scheduler.trigger_eviction(n).await?;
+        if let Err(err) = ctx.effects.trigger_eviction(n).await {
+            tracing::debug!(%err, "book eviction sink closed after committed sync tx");
+        }
     }
     if inbox {
-        ctx.scheduler
-            .publish_notification(ClientNotificationEvent::ConflictInboxUpdated(
-                query_conflict_inbox(ctx.workspace.read_pool()).await?,
-            ))
-            .await?;
+        match query_conflict_inbox(ctx.workspace.read_pool()).await {
+            Ok(items) => {
+                if let Err(err) = ctx
+                    .effects
+                    .publish_notification(ClientNotificationEvent::ConflictInboxUpdated(items))
+                    .await
+                {
+                    tracing::debug!(%err, "notification sink closed after committed sync tx");
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "conflict inbox query failed after committed sync tx");
+            }
+        }
     }
-    Ok(())
 }
 
 async fn run_heal_and_resume(
@@ -251,7 +263,7 @@ async fn run_heal_and_resume(
                     o.eviction_notice.into_iter().collect(),
                     !o.evicted_to_inbox.is_empty(),
                 )
-                .await?;
+                .await;
             }
             if let Some(pause_epoch) = resume_push_epoch {
                 send_ws_frame_queued(ws_tx, ClientWsFrame::ResumePush { pause_epoch }).await?;
@@ -377,7 +389,7 @@ async fn evict_cas_rejected(
     {
         evs.push(BookEvictionNotice { book_ids, reason: n.reason });
     }
-    dispatch_effects(ctx, replay.affected_footprint, evs, true).await?;
+    dispatch_effects(ctx, replay.affected_footprint, evs, true).await;
     Ok(evicted_ids)
 }
 
@@ -689,7 +701,7 @@ pub(crate) async fn handle_inbound_server_frame(
                 delete_and_refresh_dag(&mut tx.work_write(), rows, &deps, &extra, None).await?;
             }
             tx.commit().await?;
-            dispatch_effects(ctx, fp, evs, inbox).await?;
+            dispatch_effects(ctx, fp, evs, inbox).await;
             Ok(InboundFrameAction::Continue)
         }
         ServerWsFrame::ServerDelta { server_seq, event_id, chain_hash, envelope, server_now_ms } => {
@@ -710,7 +722,7 @@ pub(crate) async fn handle_inbound_server_frame(
                 out.eviction_notice.into_iter().collect(),
                 !out.evicted_to_inbox.is_empty(),
             )
-            .await?;
+            .await;
             Ok(InboundFrameAction::Continue)
         }
         ServerWsFrame::ClockDriftPaused { pause_epoch, server_now_ms } => {
@@ -739,9 +751,13 @@ pub(crate) async fn handle_inbound_server_frame(
                         if p.reply.send(Ok(Some(prompt.clone()))).is_err() {
                             tracing::debug!(?query_id, "query dropped");
                         }
-                        ctx.scheduler
+                        if let Err(err) = ctx
+                            .effects
                             .publish_notification(ClientNotificationEvent::CrossDeviceProgress(prompt))
-                            .await?;
+                            .await
+                        {
+                            tracing::debug!(%err, "notification sink closed before cross-device progress notification");
+                        }
                     }
                     Err(_) => {
                         if p.reply.send(Ok(None)).is_err() {

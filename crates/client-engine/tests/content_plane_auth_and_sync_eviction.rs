@@ -18,9 +18,9 @@ use common::{
 use futures_util::{SinkExt, StreamExt};
 use book_container::BOOK_CONTAINER_HEADER_LEN;
 use client_engine::{
-    BookEvictionHandler, BookEvictionReason, ContentPlaneClient, ContentPlaneLimits,
-    LibrarySchedulerActor, LocalCasStore, SyncConnectionSnapshot, SyncEngineActor,
-    SyncEngineBootstrap, WorkspaceHandle,
+    BookEvictionHandler, BookEvictionReason, ClientNotificationEvent, ContentPlaneClient,
+    ContentPlaneLimits, EngineEffectReceivers, EngineEffectSink, LocalCasStore, RegionKind,
+    SyncConnectionSnapshot, SyncEngineActor, SyncEngineBootstrap, WorkspaceHandle,
     dag::submit_local_command,
     db::{query_bookshelf_cards, query_conflict_inbox},
 };
@@ -175,13 +175,13 @@ async fn run_sync_engine_cas_reject_closed_loop(reject_status: &'static str, exp
     });
 
     let (ev_tx, mut ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-    let (sched, sched_h, _notif_rx) = LibrarySchedulerActor::spawn_channel(read_pool.clone(), cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
-    let sched_task = tokio::spawn(sched.run());
+    let (effect_sink, EngineEffectReceivers { mut dirty_regions_rx, mut notifications_rx }) =
+        EngineEffectSink::bounded_channels(ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
     let content = ContentPlaneClient::new(format!("http://{addr}"), Arc::clone(&cas), ContentPlaneLimits {
         max_concurrent_transfers: NonZeroUsize::new(2).unwrap(),
         request_timeout: NonZeroDuration::try_new(Duration::from_secs(5)).unwrap(),
     }).unwrap();
-    let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
+    let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), effect_sink, SyncEngineBootstrap {
         device_id: device_id(1), device_model: dev_model("Desktop"), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
     let engine_task = tokio::spawn(engine.run());
@@ -224,10 +224,21 @@ async fn run_sync_engine_cas_reject_closed_loop(reject_status: &'static str, exp
     assert_eq!((cards.len(), cards[0].id), (1, b_good));
     assert!(cas.container_path(bad_hash).exists(), "Rule G-4(3): local .book container must remain intact on disk");
 
+    let dirty_regions = timeout(Duration::from_secs(2), dirty_regions_rx.recv()).await.unwrap().unwrap();
+    assert!(dirty_regions.contains(&RegionKind::Bookshelf));
+    let notif = timeout(Duration::from_secs(2), notifications_rx.recv()).await.unwrap().unwrap();
+    match notif {
+        ClientNotificationEvent::ConflictInboxUpdated(items) => {
+            assert_eq!(items.len(), 2);
+            assert!(items.iter().any(|e| e.command_id == cmd_id(1) && e.error_code == expected_code));
+            assert!(items.iter().any(|e| e.command_id == cmd_id(2) && e.error_code == expected_code));
+        }
+        other => panic!("expected ConflictInboxUpdated notification, got {other:?}"),
+    }
+
+    drop(read_pool);
     sync_h.shutdown().await.unwrap();
-    let _ = sched_h.shutdown().await;
     let _ = engine_task.await;
-    sched_task.abort();
     srv.abort();
 }
 
@@ -337,13 +348,13 @@ async fn sync_engine_head_instant_hit_unlocks_with_zero_put_and_triple_mismatch_
         });
 
         let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-        let (sched, sched_h, _nrx) = LibrarySchedulerActor::spawn_channel(read_pool, cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
-        let sched_task = tokio::spawn(sched.run());
+        let (effect_sink, _effect_rx) = EngineEffectSink::bounded_channels(ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
+        drop(read_pool);
         let content = ContentPlaneClient::new(format!("http://{addr}"), Arc::clone(&cas), ContentPlaneLimits {
             max_concurrent_transfers: NonZeroUsize::new(2).unwrap(),
             request_timeout: NonZeroDuration::try_new(Duration::from_secs(5)).unwrap(),
         }).unwrap();
-        let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
+        let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), effect_sink, SyncEngineBootstrap {
             device_id: device_id(1), device_model: dev_model("DedupClient"),
             runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
         });
@@ -373,9 +384,7 @@ async fn sync_engine_head_instant_hit_unlocks_with_zero_put_and_triple_mismatch_
         assert!(pos_101 < pos_102, "AddBook must push before dependent SetBookTitle");
 
         sync_h.shutdown().await.unwrap();
-        let _ = sched_h.shutdown().await;
         let _ = engine_task.await;
-        sched_task.abort();
         srv.abort();
     }
 
@@ -468,13 +477,13 @@ async fn sync_engine_head_instant_hit_unlocks_with_zero_put_and_triple_mismatch_
         });
 
         let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-        let (sched, sched_h, _nrx) = LibrarySchedulerActor::spawn_channel(read_pool, cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
-        let sched_task = tokio::spawn(sched.run());
+        let (effect_sink, _effect_rx) = EngineEffectSink::bounded_channels(ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
+        drop(read_pool);
         let content = ContentPlaneClient::new(format!("http://{addr}"), Arc::clone(&cas), ContentPlaneLimits {
             max_concurrent_transfers: NonZeroUsize::new(2).unwrap(),
             request_timeout: NonZeroDuration::try_new(Duration::from_secs(5)).unwrap(),
         }).unwrap();
-        let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
+        let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), effect_sink, SyncEngineBootstrap {
             device_id: device_id(1), device_model: dev_model("MismatchClient"),
             runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
         });
@@ -501,9 +510,7 @@ async fn sync_engine_head_instant_hit_unlocks_with_zero_put_and_triple_mismatch_
         );
 
         sync_h.shutdown().await.unwrap();
-        let _ = sched_h.shutdown().await;
         let _ = engine_task.await;
-        sched_task.abort();
         srv.abort();
     }
 }

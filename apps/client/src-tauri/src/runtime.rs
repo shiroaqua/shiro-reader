@@ -19,11 +19,9 @@ use client_engine::db::{
 use client_engine::{
     BookEvictionHandler, BookEvictionNotice, BookEvictionReason, ClientEngineError,
     ClientNotificationEvent, ClientRuntimeConfig, ContentPlaneClient, ContentPlaneLimits,
-    LibrarySchedulerActor as EngineLibrarySchedulerActor,
-    LibrarySchedulerHandle as EngineLibrarySchedulerHandle, LocalCasStore, RegionKind,
-    SqliteDriverConfig, SyncConnectionSnapshot, SyncEngineActor, SyncEngineBootstrap,
-    SyncEngineHandle, WorkspaceHandle, WorkspaceState, dag::LocalWriteOutcome,
-    map_footprint_to_regions,
+    EngineEffectReceivers, EngineEffectSink, LocalCasStore, SqliteDriverConfig,
+    SyncConnectionSnapshot, SyncEngineActor, SyncEngineBootstrap, SyncEngineHandle,
+    WorkspaceHandle, WorkspaceState, dag::LocalWriteOutcome,
 };
 use domain::{
     BookId, BookProgression, BookTitle, BookType, BookmarkId, BookmarkLabel, BookmarkLocator,
@@ -44,7 +42,7 @@ use protocol::{
 };
 use tokio::{
     io::AsyncRead,
-    sync::{Mutex as AsyncMutex, Notify, mpsc, watch},
+    sync::{Mutex as AsyncMutex, Notify, watch},
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
@@ -113,15 +111,14 @@ const SYNC_ENGINE_MAILBOX_CAPACITY: NonZeroUsize = match NonZeroUsize::new(256) 
     Some(value) => value,
     None => NonZeroUsize::MIN,
 };
-const ENGINE_SCHEDULER_MAILBOX_CAPACITY: NonZeroUsize = match NonZeroUsize::new(256) {
-    Some(value) => value,
-    None => NonZeroUsize::MIN,
-};
 const ENGINE_NOTIFICATION_CAPACITY: NonZeroUsize = match NonZeroUsize::new(64) {
     Some(value) => value,
     None => NonZeroUsize::MIN,
 };
-const DIRTY_REGIONS_CHANNEL_CAPACITY: usize = 64;
+const DIRTY_REGIONS_CHANNEL_CAPACITY: NonZeroUsize = match NonZeroUsize::new(64) {
+    Some(value) => value,
+    None => NonZeroUsize::MIN,
+};
 const DEFAULT_SQLITE_BUSY_TIMEOUT_SECS: u64 = 5;
 const DEFAULT_CONTENT_PLANE_TIMEOUT_SECS: u64 = 30;
 const PDF_COVER_MAX_WIDTH: u32 = 480;
@@ -162,15 +159,12 @@ struct ReadyEngineState {
     cas_store: Arc<LocalCasStore>,
     content_client: Option<ContentPlaneClient>,
     runtime_cfg: ClientRuntimeConfig,
-    engine_scheduler: EngineLibrarySchedulerHandle,
-    dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
     active_server_url: Option<String>,
     active_session_id: Option<SessionId>,
     dismissed_conflicts_tx: watch::Sender<BTreeSet<CommandId>>,
     access_expires_at_ms: Option<i64>,
     conflict_inbox_count: Arc<AtomicUsize>,
     sync_task: Option<JoinHandle<()>>,
-    scheduler_task: Option<JoinHandle<()>>,
     notification_task: Option<JoinHandle<()>>,
     status_refresh_task: Option<JoinHandle<()>>,
 }
@@ -321,23 +315,8 @@ impl ClientRuntime {
                 }
             };
 
-        let initial_bridge = match &inner.state {
-            ActiveRuntimeState::Ready(ready)
-                if ready.workspace_state.bound_identity().is_some() =>
-            {
-                Some((ready.engine_scheduler.clone(), ready.dirty_regions_tx.clone()))
-            }
-            ActiveRuntimeState::Ready(_)
-            | ActiveRuntimeState::StartupFailed { .. }
-            | ActiveRuntimeState::ShutDown => None,
-        };
         if let Some(pool) = initial_pool {
             library_scheduler.attach_engine_pool(pool).await;
-        }
-        if let Some((engine_scheduler, dirty_regions_tx)) = initial_bridge {
-            library_scheduler
-                .bind_engine_scheduler(engine_scheduler, dirty_regions_tx)
-                .await;
         }
 
         let initial_concurrency = inner.config.import_concurrency;
@@ -1147,7 +1126,7 @@ impl ClientRuntime {
 
         if let Err(err) = self.config_store.save(&next_config) {
             error!(error = %err, "failed to persist switched workspace selection");
-            self.drain_and_shutdown_ready_state(opened.ready).await;
+            Self::shutdown_uninstalled_opened_workspace(opened).await;
             return Err(self
                 .error_dispatcher
                 .dispatch_operation(ErrorCode::ConfigSaveFailed));
@@ -1309,7 +1288,7 @@ impl ClientRuntime {
 
         if let Err(err) = self.config_store.save(&next_config) {
             error!(error = %err, "failed to save repaired library root");
-            self.drain_and_shutdown_ready_state(opened.ready).await;
+            Self::shutdown_uninstalled_opened_workspace(opened).await;
             return Err(self
                 .error_dispatcher
                 .dispatch_operation(ErrorCode::ConfigSaveFailed));
@@ -1417,17 +1396,6 @@ impl ClientRuntime {
         next_config: ClientConfig,
         opened: OpenedEngineWorkspace,
     ) {
-        let remote_bridge = opened
-            .ready
-            .workspace_state
-            .bound_identity()
-            .is_some()
-            .then(|| {
-                (
-                    opened.ready.engine_scheduler.clone(),
-                    opened.ready.dirty_regions_tx.clone(),
-                )
-            });
         self.set_remote_bearer_token(opened.bearer_token);
         {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
@@ -1440,32 +1408,18 @@ impl ClientRuntime {
         self.library_scheduler
             .attach_engine_pool(opened.attached_pool)
             .await;
-        if let Some((engine_scheduler, dirty_regions_tx)) = remote_bridge {
-            self.library_scheduler
-                .bind_engine_scheduler(engine_scheduler, dirty_regions_tx)
-                .await;
-        }
         self.start_status_and_auth_task_for_ready();
     }
 
-    async fn drain_and_shutdown_ready_state(&self, mut old_ready: ReadyEngineState) {
-        self.import_target_tx.send_replace(None);
-        self.library_scheduler.detach_engine_pool().await;
+    async fn shutdown_ready_engine_state(mut old_ready: ReadyEngineState) {
         if let Some(task) = old_ready.status_refresh_task.take() {
             task.abort();
-        }
-        if let Err(err) = old_ready.engine_scheduler.shutdown().await {
-            warn!(error = %err, "engine scheduler shutdown failed");
+            let _ = task.await;
         }
         if let Some(task) = old_ready.notification_task.take() {
             task.abort();
+            let _ = task.await;
         }
-        if let Some(task) = old_ready.scheduler_task.take()
-            && let Err(err) = task.await
-        {
-            warn!(error = %err, "engine scheduler task join failed");
-        }
-        drop(old_ready.dirty_regions_tx);
         drop(old_ready.read_pool);
         drop(old_ready.content_client);
         drop(old_ready.sync_status_rx);
@@ -1479,6 +1433,24 @@ impl ClientRuntime {
         {
             warn!(error = %err, "sync engine task join failed");
         }
+    }
+
+    async fn shutdown_uninstalled_opened_workspace(opened: OpenedEngineWorkspace) {
+        let OpenedEngineWorkspace {
+            ready,
+            attached_pool,
+            import_target,
+            ..
+        } = opened;
+        drop(attached_pool);
+        drop(import_target);
+        Self::shutdown_ready_engine_state(ready).await;
+    }
+
+    async fn drain_and_shutdown_ready_state(&self, old_ready: ReadyEngineState) {
+        self.import_target_tx.send_replace(None);
+        self.library_scheduler.detach_engine_pool().await;
+        Self::shutdown_ready_engine_state(old_ready).await;
     }
 
     fn cache_book_locator(&self, book_id: BookId, locator: NavigationLocator) {
@@ -1672,28 +1644,9 @@ impl ClientRuntime {
         self.error_dispatcher.dispatch_operation(err.error_code())
     }
 
-    fn ready_dirty_regions_tx(&self) -> Option<mpsc::Sender<Vec<RegionKind>>> {
-        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        match &guard.state {
-            ActiveRuntimeState::Ready(ready) => Some(ready.dirty_regions_tx.clone()),
-            ActiveRuntimeState::StartupFailed { .. } | ActiveRuntimeState::ShutDown => None,
-        }
-    }
-
-    async fn apply_local_write_side_effects(
-        &self,
-        commands: &[LibraryCommand],
-        outcome: &LocalWriteOutcome,
-    ) {
+    fn apply_local_write_side_effects(&self, outcome: &LocalWriteOutcome) {
         if let Some(notice) = outcome.eviction_notice.as_ref() {
             self.epub_sessions.evict_notice(notice);
-        }
-        let regions = dirty_regions_for_commands(commands, outcome);
-        if !regions.is_empty()
-            && let Some(tx) = self.ready_dirty_regions_tx()
-            && let Err(err) = tx.send(regions).await
-        {
-            warn!(error = %err, "failed to enqueue dirty regions after local write");
         }
     }
 
@@ -1703,13 +1656,11 @@ impl ClientRuntime {
         command: LibraryCommand,
     ) -> Result<(), CommandErrorPayload> {
         let sync_engine = self.require_sync_engine()?;
-        let cmd_for_regions = command.clone();
         let outcome = sync_engine
             .submit_local_command(command_id, command)
             .await
             .map_err(|err| self.dispatch_engine_error(err))?;
-        self.apply_local_write_side_effects(&[cmd_for_regions], &outcome)
-            .await;
+        self.apply_local_write_side_effects(&outcome);
         Ok(())
     }
 
@@ -1727,11 +1678,8 @@ impl ClientRuntime {
             return self.submit_single_command(command_id, first).await;
         }
         let mut batch = Vec::with_capacity(rest.len().saturating_add(1));
-        let mut cmds_for_regions = Vec::with_capacity(rest.len().saturating_add(1));
-        cmds_for_regions.push(first.clone());
         batch.push((command_id, first));
         for cmd in rest {
-            cmds_for_regions.push(cmd.clone());
             batch.push((CommandId::new(), cmd));
         }
         let sync_engine = self.require_sync_engine()?;
@@ -1739,8 +1687,7 @@ impl ClientRuntime {
             .submit_fanout_commands(batch)
             .await
             .map_err(|err| self.dispatch_engine_error(err))?;
-        self.apply_local_write_side_effects(&cmds_for_regions, &outcome)
-            .await;
+        self.apply_local_write_side_effects(&outcome);
         Ok(())
     }
 
@@ -3425,15 +3372,17 @@ async fn assemble_engine_workspace(
         None => None,
     };
 
-    let (engine_scheduler_actor, engine_scheduler, mut notifications_rx) =
-        EngineLibrarySchedulerActor::spawn_channel(
-            read_pool.clone(),
-            runtime_cfg.clone(),
-            eviction_handler.clone(),
-            ENGINE_SCHEDULER_MAILBOX_CAPACITY,
-            ENGINE_NOTIFICATION_CAPACITY,
-        );
-    let scheduler_task = tokio::spawn(engine_scheduler_actor.run());
+    let (
+        effect_sink,
+        EngineEffectReceivers {
+            dirty_regions_rx,
+            mut notifications_rx,
+        },
+    ) = EngineEffectSink::bounded_channels(
+        eviction_handler,
+        DIRTY_REGIONS_CHANNEL_CAPACITY,
+        ENGINE_NOTIFICATION_CAPACITY,
+    );
 
     let (dismissed_conflicts_tx, mut dismissed_for_task) =
         watch::channel(local_meta.dismissed_conflicts.clone());
@@ -3512,7 +3461,7 @@ async fn assemble_engine_workspace(
         workspace,
         Arc::clone(&cas_store),
         content_client.clone(),
-        engine_scheduler.clone(),
+        effect_sink,
         bootstrap,
     );
     let sync_status_rx = sync_engine.status_receiver();
@@ -3527,18 +3476,15 @@ async fn assemble_engine_workspace(
         warn!(error = %err, "failed to seed initial bearer token into sync engine");
     }
 
-    let (dirty_regions_tx, dirty_regions_rx) = mpsc::channel(DIRTY_REGIONS_CHANNEL_CAPACITY);
     let attached_pool = AttachedEnginePool {
         read_pool: read_pool.clone(),
         cfg: runtime_cfg.clone(),
         dirty_regions_rx,
-        eviction: eviction_handler,
     };
     let import_target = ImportTarget {
         cas_store: Arc::clone(&cas_store),
         sync_engine: sync_engine.clone(),
         pdfium,
-        dirty_regions_tx: dirty_regions_tx.clone(),
     };
 
     Ok(OpenedEngineWorkspace {
@@ -3552,15 +3498,12 @@ async fn assemble_engine_workspace(
             cas_store,
             content_client,
             runtime_cfg,
-            engine_scheduler,
-            dirty_regions_tx,
             active_server_url,
             active_session_id,
             dismissed_conflicts_tx,
             access_expires_at_ms: resolved_expires_at_ms,
             conflict_inbox_count,
             sync_task: Some(sync_task),
-            scheduler_task: Some(scheduler_task),
             notification_task: Some(notification_task),
             status_refresh_task: None,
         },
@@ -3978,111 +3921,6 @@ fn update_workspace_local_meta(
     let mut meta = load_workspace_local_meta(path);
     mutate(&mut meta);
     save_workspace_local_meta_atomic(path, &meta)
-}
-
-fn push_unique_region(out: &mut Vec<RegionKind>, kind: RegionKind) {
-    if !out.contains(&kind) {
-        out.push(kind);
-    }
-}
-
-fn push_footprint_book_details(out: &mut Vec<RegionKind>, footprint_regions: &[RegionKind]) {
-    for &kind in footprint_regions {
-        if matches!(kind, RegionKind::BookDetail(_)) {
-            push_unique_region(out, kind);
-        }
-    }
-}
-
-fn dirty_regions_for_commands(
-    commands: &[LibraryCommand],
-    outcome: &LocalWriteOutcome,
-) -> Vec<RegionKind> {
-    let mut regions = Vec::new();
-    let footprint_regions = map_footprint_to_regions(&outcome.affected_footprint);
-    for cmd in commands {
-        match cmd {
-            LibraryCommand::AddBook { book_id, group_id, .. } => {
-                push_unique_region(&mut regions, RegionKind::Bookshelf);
-                push_unique_region(&mut regions, RegionKind::ArchivedBooks);
-                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
-                if group_id.is_some() {
-                    push_unique_region(&mut regions, RegionKind::GroupTree);
-                }
-                push_footprint_book_details(&mut regions, &footprint_regions);
-            }
-            LibraryCommand::SetBookTitle { book_id, .. } => {
-                push_unique_region(&mut regions, RegionKind::Bookshelf);
-                push_unique_region(&mut regions, RegionKind::ArchivedBooks);
-                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
-                push_footprint_book_details(&mut regions, &footprint_regions);
-            }
-            LibraryCommand::SetBookMetadata { book_id, .. } => {
-                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
-            }
-            LibraryCommand::MoveBook { book_id, .. } => {
-                push_unique_region(&mut regions, RegionKind::Bookshelf);
-                push_unique_region(&mut regions, RegionKind::ArchivedBooks);
-                push_unique_region(&mut regions, RegionKind::GroupTree);
-                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
-                push_footprint_book_details(&mut regions, &footprint_regions);
-            }
-            LibraryCommand::ArchiveBook { book_id, .. } => {
-                push_unique_region(&mut regions, RegionKind::Bookshelf);
-                push_unique_region(&mut regions, RegionKind::ArchivedBooks);
-                push_unique_region(&mut regions, RegionKind::GroupTree);
-                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
-            }
-            LibraryCommand::DeleteBook { book_id } => {
-                push_unique_region(&mut regions, RegionKind::Bookshelf);
-                push_unique_region(&mut regions, RegionKind::ArchivedBooks);
-                push_unique_region(&mut regions, RegionKind::GroupTree);
-                push_unique_region(&mut regions, RegionKind::BookTagIndex);
-                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
-                push_unique_region(&mut regions, RegionKind::Bookmarks(*book_id));
-                push_unique_region(&mut regions, RegionKind::BookSpans(*book_id));
-            }
-            LibraryCommand::CreateGroup { .. }
-            | LibraryCommand::RenameGroup { .. }
-            | LibraryCommand::ArchiveGroup { .. }
-            | LibraryCommand::MoveGroup { .. }
-            | LibraryCommand::DeleteGroup { .. } => {
-                push_unique_region(&mut regions, RegionKind::GroupTree);
-                push_unique_region(&mut regions, RegionKind::Bookshelf);
-                push_unique_region(&mut regions, RegionKind::ArchivedBooks);
-                push_footprint_book_details(&mut regions, &footprint_regions);
-            }
-            LibraryCommand::CreateTag { .. } | LibraryCommand::MoveTag { .. } => {
-                push_unique_region(&mut regions, RegionKind::TagTree);
-            }
-            LibraryCommand::RenameTag { .. } | LibraryCommand::RecolorTag { .. } => {
-                push_unique_region(&mut regions, RegionKind::TagTree);
-                push_unique_region(&mut regions, RegionKind::BookTagIndex);
-                push_footprint_book_details(&mut regions, &footprint_regions);
-            }
-            LibraryCommand::DeleteTag { .. } => {
-                push_unique_region(&mut regions, RegionKind::TagTree);
-                push_unique_region(&mut regions, RegionKind::BookTagIndex);
-                push_footprint_book_details(&mut regions, &footprint_regions);
-            }
-            LibraryCommand::AttachBookTag { book_id, .. }
-            | LibraryCommand::DetachBookTag { book_id, .. } => {
-                push_unique_region(&mut regions, RegionKind::BookTagIndex);
-                push_unique_region(&mut regions, RegionKind::BookDetail(*book_id));
-            }
-            LibraryCommand::AddBookmark { book_id, .. }
-            | LibraryCommand::UpdateBookmarkLabel { book_id, .. }
-            | LibraryCommand::DeleteBookmark { book_id, .. } => {
-                push_unique_region(&mut regions, RegionKind::Bookmarks(*book_id));
-            }
-            LibraryCommand::AddBookSpan { book_id, .. }
-            | LibraryCommand::RestyleBookSpan { book_id, .. }
-            | LibraryCommand::DeleteBookSpan { book_id, .. } => {
-                push_unique_region(&mut regions, RegionKind::BookSpans(*book_id));
-            }
-        }
-    }
-    regions
 }
 
 fn workspace_binding_from_config(config: &ClientConfig) -> WorkspaceBindingDto {

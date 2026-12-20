@@ -16,8 +16,8 @@ use common::{
 use futures_util::{SinkExt, StreamExt};
 use book_container::BOOK_CONTAINER_HEADER_LEN;
 use client_engine::{
-    BookEvictionHandler, ContentPlaneClient, ContentPlaneLimits, LibrarySchedulerActor, LocalCasStore,
-    LocalWriteTx, RegionFrame, RegionKind, RegionSnapshotPayload, SyncConnectionSnapshot,
+    BookEvictionHandler, ContentPlaneClient, ContentPlaneLimits, EngineEffectReceivers,
+    EngineEffectSink, LocalCasStore, LocalWriteTx, RegionKind, SyncConnectionSnapshot,
     SyncEngineActor, SyncEngineBootstrap, WorkspaceHandle, WorkspaceState,
     dag::{submit_local_command, submit_single_tx_fanout},
     db::{query_bookshelf_cards, query_group_tree},
@@ -144,10 +144,9 @@ async fn e2e_workflow1_inner_loop_g7_merge_g8_dissolve_and_g2_zero_network() {
     let read_pool = ws.read_pool().clone();
     let cfg = default_cfg();
     let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-    let (sched, sched_h, _notif_rx) = LibrarySchedulerActor::spawn_channel(read_pool.clone(), cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
-    let sched_task = tokio::spawn(sched.run());
-    let mut sub_books = sched_h.subscribe(RegionKind::Bookshelf).await.unwrap();
-    assert!(matches!(sub_books.initial_snapshot, RegionFrame::InitialSnapshot(RegionSnapshotPayload::Bookshelf(ref v)) if v.is_empty()));
+    let (effect_sink, EngineEffectReceivers { mut dirty_regions_rx, notifications_rx: _notif_rx }) =
+        EngineEffectSink::bounded_channels(ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
+    assert!(query_bookshelf_cards(&read_pool).await.unwrap().is_empty());
     let raw = b"PK\x03\x04e2e-inner-loop-epub-payload-bytes";
     let sz = FileSize::try_new(raw.len() as u64).unwrap();
     let tok = cas.import_payload_fsync(BookType::Epub, sz, &mut Cursor::new(raw)).unwrap();
@@ -172,8 +171,9 @@ async fn e2e_workflow1_inner_loop_g7_merge_g8_dissolve_and_g2_zero_network() {
         tx.commit().await.unwrap();
         o4.affected_footprint
     };
-    sched_h.invalidate_footprint(fp1).await.unwrap();
-    assert!(matches!(timeout(Duration::from_secs(2), sub_books.updates.recv()).await.unwrap().unwrap(), RegionFrame::CoalescedBatchDiff(_)));
+    effect_sink.invalidate_footprint(&fp1).await.unwrap();
+    let fp1_regions = timeout(Duration::from_secs(2), dirty_regions_rx.recv()).await.unwrap().unwrap();
+    assert!(fp1_regions.contains(&RegionKind::Bookshelf));
 
     // Rule G-7(3) Merge: MoveBook(B1: G1 -> G2) + DeleteGroup(G1).
     {
@@ -209,13 +209,13 @@ async fn e2e_workflow1_inner_loop_g7_merge_g8_dissolve_and_g2_zero_network() {
     assert_eq!((groups.len(), groups[0].id, groups[0].parent_id), (1, group_id(3), None));
 
     // Rule G-2 offline facade: launch SyncEngineActor with `content_client: None` (`OfflineLocalOnly`) and verify
-    // Inner Loop single + fanout writes persist locally and emit RegionFrame::CoalescedBatchDiff via LibrarySchedulerActor.
-    while sub_books.updates.try_recv().is_ok() {}
+    // Inner Loop single + fanout writes persist locally and emit precise dirty regions via EngineEffectSink.
+    while dirty_regions_rx.try_recv().is_ok() {}
     let (engine, sync_h) = SyncEngineActor::new(
         ws,
         Arc::clone(&cas),
         None,
-        sched_h.clone(),
+        effect_sink,
         SyncEngineBootstrap {
             device_id: device_id(1),
             device_model: dev_model("Offline Local Desktop"),
@@ -234,6 +234,8 @@ async fn e2e_workflow1_inner_loop_g7_merge_g8_dissolve_and_g2_zero_network() {
         .await
         .unwrap();
     assert_eq!(local_o.committed_envelopes.len(), 1);
+    let create_regions = dirty_regions_rx.try_recv().expect("CreateGroup dirty regions enqueued before reply");
+    assert!(create_regions.contains(&RegionKind::GroupTree));
     let fanout_o = sync_h
         .submit_fanout_commands(vec![
             (cmd_id(21), LibraryCommand::MoveBook { book_id: book_id(1), group_id: Some(group_id(4)) }),
@@ -242,10 +244,10 @@ async fn e2e_workflow1_inner_loop_g7_merge_g8_dissolve_and_g2_zero_network() {
         .await
         .unwrap();
     assert_eq!(fanout_o.committed_envelopes.len(), 2);
-    assert!(matches!(
-        timeout(Duration::from_secs(2), sub_books.updates.recv()).await.unwrap().unwrap(),
-        RegionFrame::CoalescedBatchDiff(_)
-    ));
+    let fanout_regions = dirty_regions_rx.try_recv().expect("fanout dirty regions enqueued before reply");
+    assert!(fanout_regions.contains(&RegionKind::Bookshelf));
+    assert!(fanout_regions.contains(&RegionKind::GroupTree));
+    assert!(fanout_regions.contains(&RegionKind::BookDetail(book_id(1))));
     assert_eq!(*sync_h.status_receiver().borrow(), SyncConnectionSnapshot::OfflineLocalOnly);
 
     let cards_offline = query_bookshelf_cards(&read_pool).await.unwrap();
@@ -257,10 +259,9 @@ async fn e2e_workflow1_inner_loop_g7_merge_g8_dissolve_and_g2_zero_network() {
     let groups_offline = query_group_tree(&read_pool).await.unwrap();
     assert_eq!(groups_offline.len(), 2);
 
+    drop(read_pool);
     sync_h.shutdown().await.unwrap();
     let _ = engine_task.await;
-    sched_h.shutdown().await.unwrap();
-    sched_task.abort();
 
     let reopened = WorkspaceHandle::open_local(&ws_root, &driver_cfg()).await.unwrap();
     let cards_reopen = query_bookshelf_cards(reopened.read_pool()).await.unwrap();
@@ -401,12 +402,11 @@ async fn e2e_workflows_2_3_4_workspace_upgrade_cas_push_and_telemetry_cycle() {
     });
 
     let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-    let (sched, sched_h, _notif_rx) = LibrarySchedulerActor::spawn_channel(read_pool.clone(), cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
-    let sched_task = tokio::spawn(sched.run());
+    let (effect_sink, _effect_rx) = EngineEffectSink::bounded_channels(ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
     let content = ContentPlaneClient::new(format!("http://{addr}"), Arc::clone(&cas), ContentPlaneLimits {
         max_concurrent_transfers: NonZeroUsize::new(2).unwrap(), request_timeout: NonZeroDuration::try_new(Duration::from_secs(3)).unwrap(),
     }).unwrap();
-    let (engine, sync_h) = SyncEngineActor::new(bound_ws, cas, Some(content), sched_h.clone(), SyncEngineBootstrap {
+    let (engine, sync_h) = SyncEngineActor::new(bound_ws, cas, Some(content), effect_sink, SyncEngineBootstrap {
         device_id: device_id(1), device_model: dev_model("Linux Laptop"), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
     let engine_task = tokio::spawn(engine.run());
@@ -463,10 +463,9 @@ async fn e2e_workflows_2_3_4_workspace_upgrade_cas_push_and_telemetry_cycle() {
     let max_prog_seq = recs.iter().filter(|(k, ..)| *k == TelemetryStreamKind::Progress).map(|(_, s, ..)| *s).max().unwrap();
     let max_int_seq = recs.iter().filter(|(k, ..)| *k == TelemetryStreamKind::Interaction).map(|(_, s, ..)| *s).max().unwrap();
     assert!(max_prog_seq > off_prog.local_seq && max_int_seq > off_int.local_seq);
+    drop(read_pool);
     sync_h.shutdown().await.unwrap();
-    let _ = sched_h.shutdown().await;
     let _ = engine_task.await;
-    sched_task.abort();
     ws_srv.abort();
     let mut reopened = WorkspaceHandle::open_bound(&ws_root, sid, uid, &driver_cfg()).await.unwrap();
     assert_eq!(reopened.lsm_store().get_upload_cursor(TelemetryStreamKind::Progress).unwrap(), max_prog_seq);

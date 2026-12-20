@@ -42,9 +42,8 @@ pub use rebase::{
     execute_local_work_replay,
 };
 pub use scheduler::{
-    ClientNotificationEvent, CrossDeviceProgressPrompt, LibrarySchedulerActor,
-    LibrarySchedulerHandle, RegionBatchDiffPayload, RegionFrame, RegionKind,
-    RegionSnapshotPayload, RegionSubscription, RegionSubscriptionId, map_footprint_to_regions,
+    ClientNotificationEvent, CrossDeviceProgressPrompt, EngineEffectReceivers, EngineEffectSink,
+    RegionKind, map_footprint_to_regions, map_local_commands_to_regions,
 };
 pub use sync::{
     CasHeadProbeOutcome, CasUploadOutcome, CatchUpPath, ContentPlaneClient, ContentPlaneLimits,

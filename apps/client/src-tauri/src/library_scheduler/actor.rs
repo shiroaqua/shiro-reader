@@ -13,8 +13,7 @@ use client_engine::db::{
 };
 use client_engine::{
     BookEvictionHandler as EngineBookEvictionHandler, BookEvictionNotice, BookEvictionReceiver,
-    ClientRuntimeConfig, LibrarySchedulerHandle as EngineLibrarySchedulerHandle, RegionFrame,
-    RegionKind, RegionSubscriptionId,
+    ClientRuntimeConfig, RegionKind,
 };
 use domain::{BookId, GroupId};
 use tokio::{
@@ -50,20 +49,18 @@ const BOOK_EVICTION_CHANNEL_CAPACITY_NZ: NonZeroUsize =
         None => NonZeroUsize::MIN,
     };
 
-/// Zero-hydration `L5: client-engine` read pool and bounded invalidation/eviction handles
+/// Zero-hydration `L5: client-engine` read pool and bounded invalidation stream
 /// attached to [`LibrarySchedulerActor`].
 pub struct AttachedEnginePool {
     pub read_pool: ClientReadPool,
     pub cfg: ClientRuntimeConfig,
     pub dirty_regions_rx: mpsc::Receiver<Vec<RegionKind>>,
-    pub eviction: EngineBookEvictionHandler,
 }
 
 struct EnginePoolState {
     read_pool: ClientReadPool,
     cfg: ClientRuntimeConfig,
     dirty_regions_rx: Option<mpsc::Receiver<Vec<RegionKind>>>,
-    eviction: EngineBookEvictionHandler,
 }
 
 impl From<AttachedEnginePool> for EnginePoolState {
@@ -72,7 +69,6 @@ impl From<AttachedEnginePool> for EnginePoolState {
             read_pool: pool.read_pool,
             cfg: pool.cfg,
             dirty_regions_rx: Some(pool.dirty_regions_rx),
-            eviction: pool.eviction,
         }
     }
 }
@@ -121,12 +117,6 @@ struct WindowSession {
     lagged_regions: HashSet<LibraryRegion>,
 }
 
-struct EngineSchedulerBridge {
-    engine_scheduler: EngineLibrarySchedulerHandle,
-    dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
-    active: HashMap<RegionKind, (RegionSubscriptionId, tokio::task::JoinHandle<()>)>,
-}
-
 enum SchedulerCommand {
     Connect {
         window_label: String,
@@ -152,11 +142,6 @@ enum SchedulerCommand {
     },
     AttachEnginePool {
         pool: AttachedEnginePool,
-        ack: oneshot::Sender<()>,
-    },
-    BindEngineScheduler {
-        engine_scheduler: EngineLibrarySchedulerHandle,
-        dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
         ack: oneshot::Sender<()>,
     },
     DetachEnginePool {
@@ -325,9 +310,9 @@ impl LibrarySchedulerHandle {
         }
     }
 
-    /// Attaches an `L5: client-engine` [`ClientReadPool`] with its validated runtime config,
-    /// bounded dirty-region stream, and eviction channel, immediately replaying initial snapshots
-    /// for all active subscriptions.
+    /// Attaches an `L5: client-engine` [`ClientReadPool`] with its validated runtime config and
+    /// bounded dirty-region stream, immediately replaying initial snapshots for all active
+    /// subscriptions.
     pub async fn attach_engine_pool(&self, pool: AttachedEnginePool) {
         let (ack_tx, ack_rx) = oneshot::channel();
         if self
@@ -371,8 +356,7 @@ impl LibrarySchedulerHandle {
         }
     }
 
-    /// Forwards an engine [`BookEvictionNotice`] to the attached engine eviction channel and any
-    /// active bounded eviction subscribers.
+    /// Broadcasts an engine [`BookEvictionNotice`] to all active bounded eviction subscribers.
     pub async fn notify_book_eviction(&self, notice: BookEvictionNotice) {
         let (ack_tx, ack_rx) = oneshot::channel();
         if self
@@ -467,30 +451,6 @@ impl LibrarySchedulerHandle {
         }
     }
 
-    /// Bridges an `L5: client-engine` reactive scheduler so remote sync invalidations
-    /// (`ServerDelta`, `PrefixCheckpoint`, `ScopedRebase`, `Clock-Heal`, `CAS` eviction)
-    /// automatically mark matching subscribed UI regions dirty.
-    pub(crate) async fn bind_engine_scheduler(
-        &self,
-        engine_scheduler: EngineLibrarySchedulerHandle,
-        dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
-    ) {
-        let (ack_tx, ack_rx) = oneshot::channel();
-        if self
-            .cmd_tx
-            .send(SchedulerCommand::BindEngineScheduler {
-                engine_scheduler,
-                dirty_regions_tx,
-                ack: ack_tx,
-            })
-            .await
-            .is_ok()
-            && ack_rx.await.is_err()
-        {
-            tracing::debug!("library scheduler closed before BindEngineScheduler ack");
-        }
-    }
-
     /// Drains and terminates [`LibrarySchedulerActor`], releasing all database handles.
     pub async fn shutdown(&self) {
         let (ack_tx, ack_rx) = oneshot::channel();
@@ -514,7 +474,6 @@ struct LibrarySchedulerActor {
     eviction_rx: BookEvictionReceiver,
     eviction_rx_closed: bool,
     attached_engine: Option<EnginePoolState>,
-    engine_bridge: Option<EngineSchedulerBridge>,
     sessions: HashMap<String, WindowSession>,
     region_subscribers: HashMap<LibraryRegion, HashSet<String>>,
     caches: RegionCacheStore,
@@ -538,7 +497,6 @@ impl LibrarySchedulerActor {
             eviction_rx,
             eviction_rx_closed: false,
             attached_engine: initial_engine.map(EnginePoolState::from),
-            engine_bridge: None,
             sessions: HashMap::new(),
             region_subscribers: HashMap::new(),
             caches: RegionCacheStore::default(),
@@ -658,19 +616,7 @@ impl LibrarySchedulerActor {
                 self.handle_attach_engine_pool(pool).await;
                 let _ = ack.send(());
             }
-            SchedulerCommand::BindEngineScheduler {
-                engine_scheduler,
-                dirty_regions_tx,
-                ack,
-            } => {
-                self.handle_bind_engine_scheduler(engine_scheduler, dirty_regions_tx)
-                    .await;
-                if ack.send(()).is_err() {
-                    tracing::debug!("BindEngineScheduler caller dropped before ack");
-                }
-            }
             SchedulerCommand::DetachEnginePool { ack } => {
-                self.clear_engine_bridges();
                 self.attached_engine = None;
                 self.caches.clear();
                 self.dirty_regions.clear();
@@ -717,7 +663,6 @@ impl LibrarySchedulerActor {
                 });
             }
             SchedulerCommand::Shutdown { ack } => {
-                self.clear_engine_bridges();
                 self.attached_engine = None;
                 self.caches.clear();
                 self.dirty_regions.clear();
@@ -757,7 +702,6 @@ impl LibrarySchedulerActor {
 
     async fn handle_attach_engine_pool(&mut self, pool: AttachedEnginePool) {
         self.prune_closed_sessions();
-        self.clear_engine_bridges();
         self.attached_engine = None;
         self.caches.clear();
         self.dirty_regions.clear();
@@ -767,162 +711,6 @@ impl LibrarySchedulerActor {
         }
         self.attached_engine = Some(EnginePoolState::from(pool));
         self.replay_subscribed_regions().await;
-    }
-
-    async fn handle_bind_engine_scheduler(
-        &mut self,
-        engine_scheduler: EngineLibrarySchedulerHandle,
-        dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
-    ) {
-        self.clear_engine_bridges();
-        self.engine_bridge = Some(EngineSchedulerBridge {
-            engine_scheduler,
-            dirty_regions_tx,
-            active: HashMap::new(),
-        });
-        self.ensure_required_engine_bridges().await;
-    }
-
-    fn desired_engine_region_kinds(&self) -> Vec<RegionKind> {
-        let mut regions: Vec<&LibraryRegion> = self
-            .region_subscribers
-            .iter()
-            .filter(|(_, subs)| !subs.is_empty())
-            .map(|(region, _)| region)
-            .collect();
-        regions.sort_by_key(|region| region.sort_key());
-        let mut seen = HashSet::new();
-        let mut kinds = Vec::new();
-        for region in regions {
-            for kind in required_engine_region_kinds(region) {
-                if seen.insert(kind) {
-                    kinds.push(kind);
-                }
-            }
-        }
-        kinds
-    }
-
-    async fn ensure_required_engine_bridges(&mut self) {
-        let desired = self.desired_engine_region_kinds();
-        for kind in desired {
-            self.ensure_engine_bridge_kind(kind).await;
-        }
-    }
-
-    async fn ensure_engine_bridge_kind(&mut self, kind: RegionKind) {
-        let Some((engine_scheduler, dirty_regions_tx)) = self.engine_bridge.as_ref().and_then(|b| {
-            if b.active.contains_key(&kind) {
-                None
-            } else {
-                Some((b.engine_scheduler.clone(), b.dirty_regions_tx.clone()))
-            }
-        }) else {
-            return;
-        };
-        match engine_scheduler.subscribe(kind).await {
-            Ok(mut sub) => {
-                let sub_id = sub.id;
-                let bridge_task = tokio::spawn(async move {
-                    while let Some(frame) = sub.updates.recv().await {
-                        match frame {
-                            RegionFrame::CoalescedBatchDiff(_)
-                            | RegionFrame::InitialSnapshot(_) => {
-                                let dirty = if kind == RegionKind::GroupTree {
-                                    vec![RegionKind::GroupTree, RegionKind::ArchivedBooks]
-                                } else {
-                                    vec![kind]
-                                };
-                                if dirty_regions_tx.send(dirty).await.is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                });
-                if let Some(bridge) = self.engine_bridge.as_mut() {
-                    if let Some((old_id, old_task)) =
-                        bridge.active.insert(kind, (sub_id, bridge_task))
-                    {
-                        old_task.abort();
-                        let es = bridge.engine_scheduler.clone();
-                        tokio::spawn(async move {
-                            if let Err(err) = es.unsubscribe(old_id).await {
-                                tracing::debug!(error = %err, "engine bridge unsubscribe failed");
-                            }
-                        });
-                    }
-                } else {
-                    bridge_task.abort();
-                    tokio::spawn(async move {
-                        if let Err(err) = engine_scheduler.unsubscribe(sub_id).await {
-                            tracing::debug!(error = %err, "engine bridge unsubscribe failed");
-                        }
-                    });
-                }
-            }
-            Err(err) => {
-                tracing::warn!(?kind, error = %err, "failed to subscribe engine scheduler bridge");
-            }
-        }
-    }
-
-    fn prune_unused_engine_bridges(&mut self) {
-        if self.engine_bridge.is_none() {
-            return;
-        }
-        let desired: HashSet<RegionKind> = self.desired_engine_region_kinds().into_iter().collect();
-        if let Some(bridge) = self.engine_bridge.as_mut() {
-            let stale_kinds: Vec<RegionKind> = bridge
-                .active
-                .keys()
-                .copied()
-                .filter(|kind| !desired.contains(kind))
-                .collect();
-            if stale_kinds.is_empty() {
-                return;
-            }
-            let es = bridge.engine_scheduler.clone();
-            let mut sub_ids = Vec::with_capacity(stale_kinds.len());
-            for kind in stale_kinds {
-                if let Some((sub_id, task)) = bridge.active.remove(&kind) {
-                    task.abort();
-                    sub_ids.push(sub_id);
-                }
-            }
-            if !sub_ids.is_empty() {
-                tokio::spawn(async move {
-                    for sub_id in sub_ids {
-                        if let Err(err) = es.unsubscribe(sub_id).await {
-                            tracing::debug!(error = %err, "engine bridge unsubscribe failed");
-                        }
-                    }
-                });
-            }
-        }
-    }
-
-    fn clear_engine_bridges(&mut self) {
-        if let Some(mut bridge) = self.engine_bridge.take() {
-            let es = bridge.engine_scheduler.clone();
-            let sub_ids: Vec<RegionSubscriptionId> = bridge
-                .active
-                .drain()
-                .map(|(_, (sub_id, task))| {
-                    task.abort();
-                    sub_id
-                })
-                .collect();
-            if !sub_ids.is_empty() {
-                tokio::spawn(async move {
-                    for sub_id in sub_ids {
-                        if let Err(err) = es.unsubscribe(sub_id).await {
-                            tracing::debug!(error = %err, "engine bridge unsubscribe failed");
-                        }
-                    }
-                });
-            }
-        }
     }
 
     async fn replay_subscribed_regions(&mut self) {
@@ -943,14 +731,20 @@ impl LibrarySchedulerActor {
 
     fn handle_engine_dirty_regions(&mut self, regions: Vec<RegionKind>) {
         let mut group_tree_dirty = false;
+        let mut tag_dirty = false;
         for kind in regions {
             if kind == RegionKind::GroupTree {
                 group_tree_dirty = true;
+            }
+            if matches!(kind, RegionKind::TagTree | RegionKind::BookTagIndex) {
+                tag_dirty = true;
             }
             self.mark_region_dirty(map_region_kind(kind));
         }
         if group_tree_dirty {
             self.mark_region_dirty(LibraryRegion::ArchivedItems);
+        }
+        if group_tree_dirty || tag_dirty {
             let subscribed_details: Vec<LibraryRegion> = self
                 .region_subscribers
                 .iter()
@@ -970,20 +764,6 @@ impl LibrarySchedulerActor {
 
     fn handle_book_eviction(&mut self, notice: BookEvictionNotice) {
         self.broadcast_book_eviction(&notice);
-        if let Some(engine) = self.attached_engine.as_ref()
-            && let Err(err) = engine.eviction.try_notify(notice.clone())
-        {
-            let handler = engine.eviction.clone();
-            tracing::warn!(error = %err, "engine book eviction channel full; scheduling bounded async delivery");
-            tokio::spawn(async move {
-                if tokio::time::timeout(Duration::from_secs(5), handler.notify(notice))
-                    .await
-                    .is_err()
-                {
-                    tracing::warn!("timed out delivering engine book eviction notice");
-                }
-            });
-        }
     }
 
     fn broadcast_book_eviction(&mut self, notice: &BookEvictionNotice) {
@@ -1045,8 +825,6 @@ impl LibrarySchedulerActor {
             .entry(region.clone())
             .or_default()
             .insert(window_label.to_owned());
-
-        self.ensure_required_engine_bridges().await;
 
         if !self.has_attached_source() {
             return;
@@ -1687,7 +1465,6 @@ impl LibrarySchedulerActor {
             self.region_subscribers.remove(region);
             self.caches.evict(region);
             self.dirty_regions.remove(region);
-            self.prune_unused_engine_bridges();
             if self.dirty_regions.is_empty() {
                 self.flush_deadline = None;
             }
@@ -1698,7 +1475,6 @@ impl LibrarySchedulerActor {
         let Some(session) = self.sessions.remove(window_label) else {
             return;
         };
-        let mut any_became_empty = false;
         for region in session.subscriptions {
             let became_empty = match self.region_subscribers.get_mut(&region) {
                 Some(subs) => {
@@ -1711,11 +1487,7 @@ impl LibrarySchedulerActor {
                 self.region_subscribers.remove(&region);
                 self.caches.evict(&region);
                 self.dirty_regions.remove(&region);
-                any_became_empty = true;
             }
-        }
-        if any_became_empty {
-            self.prune_unused_engine_bridges();
         }
         if self.dirty_regions.is_empty() {
             self.flush_deadline = None;
@@ -1794,29 +1566,6 @@ fn map_region_kind(kind: RegionKind) -> LibraryRegion {
         RegionKind::GroupTree => LibraryRegion::GroupTree,
         RegionKind::TagTree => LibraryRegion::TagTree,
         RegionKind::BookDetail(book_id) => LibraryRegion::BookDetail { book_id },
-    }
-}
-
-fn map_library_region_to_kind(region: &LibraryRegion) -> RegionKind {
-    match region {
-        LibraryRegion::Bookshelf => RegionKind::Bookshelf,
-        LibraryRegion::ArchivedItems => RegionKind::ArchivedBooks,
-        LibraryRegion::BookshelfTagIndex => RegionKind::BookTagIndex,
-        LibraryRegion::BookBookmarks { book_id } => RegionKind::Bookmarks(*book_id),
-        LibraryRegion::BookHighlights { book_id } => RegionKind::BookSpans(*book_id),
-        LibraryRegion::GroupTree => RegionKind::GroupTree,
-        LibraryRegion::TagTree => RegionKind::TagTree,
-        LibraryRegion::BookDetail { book_id } => RegionKind::BookDetail(*book_id),
-    }
-}
-
-fn required_engine_region_kinds(region: &LibraryRegion) -> Vec<RegionKind> {
-    match region {
-        LibraryRegion::ArchivedItems => vec![RegionKind::ArchivedBooks, RegionKind::GroupTree],
-        LibraryRegion::BookDetail { book_id } => {
-            vec![RegionKind::BookDetail(*book_id), RegionKind::GroupTree]
-        }
-        other => vec![map_library_region_to_kind(other)],
     }
 }
 
@@ -2126,18 +1875,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn engine_bridge_propagates_group_mutations_to_archived_items_and_book_detail()
+    async fn dirty_region_channel_propagates_group_and_tag_mutations_to_archived_items_and_book_detail()
     -> Result<(), Box<dyn std::error::Error>> {
         use std::io::Cursor;
 
         use client_engine::{
-            ClientRuntimeConfig, LibrarySchedulerActor as EngineSchedulerActor, LocalCasStore,
+            ClientRuntimeConfig, EngineEffectReceivers, EngineEffectSink, LocalCasStore,
             SqliteDriverConfig, WorkspaceHandle,
             dag::{LocalWriteClockInput, submit_local_command},
         };
-        use domain::{BookTitle, BookType, FileSize, GroupName, PageCount, Timestamp};
-        use protocol::{CommandId, DeviceId};
-        use protocol::{LibraryCommand, NonZeroDuration};
+        use domain::{
+            BookTitle, BookType, FileSize, GroupName, PageCount, TagColor, TagId, TagName,
+            TagValueRule, Timestamp,
+        };
+        use protocol::{CommandId, DeviceId, LibraryCommand, NonZeroDuration};
 
         let tmp = tempfile::tempdir()?;
         let driver_cfg = SqliteDriverConfig {
@@ -2151,32 +1902,56 @@ mod tests {
         let runtime_cfg = ClientRuntimeConfig::default();
 
         let scheduler = LibrarySchedulerHandle::new(None);
-        let mailbox_cap = NonZeroUsize::new(64)
-            .ok_or_else(|| "mailbox cap must be non-zero".to_owned())?;
+        let dirty_cap = NonZeroUsize::new(64)
+            .ok_or_else(|| "dirty cap must be non-zero".to_owned())?;
         let notify_cap = NonZeroUsize::new(16)
             .ok_or_else(|| "notify cap must be non-zero".to_owned())?;
-        let (engine_actor, engine_scheduler, _notifications_rx) =
-            EngineSchedulerActor::spawn_channel(
-                workspace.read_pool().clone(),
-                runtime_cfg.clone(),
-                scheduler.eviction_handler(),
-                mailbox_cap,
-                notify_cap,
-            );
-        let engine_task = tokio::spawn(engine_actor.run());
+        let (
+            effect_sink,
+            EngineEffectReceivers {
+                dirty_regions_rx,
+                notifications_rx: _notifications_rx,
+            },
+        ) = EngineEffectSink::bounded_channels(
+            scheduler.eviction_handler(),
+            dirty_cap,
+            notify_cap,
+        );
 
-        let (dirty_regions_tx, dirty_regions_rx) = mpsc::channel(64);
         scheduler
             .attach_engine_pool(AttachedEnginePool {
                 read_pool: workspace.read_pool().clone(),
                 cfg: runtime_cfg.clone(),
                 dirty_regions_rx,
-                eviction: scheduler.eviction_handler(),
             })
             .await;
+
+        // Attached engine pool must not cause self-loop double delivery via either
+        // `notify_book_eviction` or `effect_sink.trigger_eviction`.
+        let mut attached_evict_rx = scheduler.subscribe_book_evictions().await;
+        let single_evict_notice = BookEvictionNotice {
+            book_ids: NonEmptyVec::singleton(BookId::new()),
+            reason: BookEvictionReason::EffectivelyArchived,
+        };
         scheduler
-            .bind_engine_scheduler(engine_scheduler.clone(), dirty_regions_tx)
+            .notify_book_eviction(single_evict_notice.clone())
             .await;
+        scheduler.sync_pending_invalidations().await;
+        assert_eq!(attached_evict_rx.recv().await, Some(single_evict_notice.clone()));
+        assert!(
+            attached_evict_rx.try_recv().is_err(),
+            "notify_book_eviction with attached engine pool must deliver exactly once"
+        );
+        effect_sink
+            .trigger_eviction(single_evict_notice.clone())
+            .await?;
+        scheduler.sync_pending_invalidations().await;
+        assert_eq!(attached_evict_rx.recv().await, Some(single_evict_notice));
+        assert!(
+            attached_evict_rx.try_recv().is_err(),
+            "EngineEffectSink::trigger_eviction must deliver exactly once"
+        );
+        drop(attached_evict_rx);
 
         let device_id = DeviceId::new();
         let mut now_ms = 1_700_000_000_000i64;
@@ -2189,9 +1964,8 @@ mod tests {
         };
 
         // Scenario A: Only ArchivedItems is subscribed (after subscribing & unsubscribing
-        // GroupTree to verify shared RegionKind::GroupTree is NOT pruned while ArchivedItems
-        // still requires it). Creating and archiving an empty group notified purely via
-        // engine_scheduler.invalidate_footprint must deliver a KeyedDiff containing group:<gid>.
+        // GroupTree). Archiving an empty group notified via effect_sink.invalidate_footprint
+        // must deliver a KeyedDiff containing group:<gid>.
         let mut archived_rx = scheduler.connect_memory_channel("archived-only").await;
         scheduler
             .subscribe("archived-only", LibraryRegion::ArchivedItems)
@@ -2243,8 +2017,8 @@ mod tests {
             tx.commit().await?;
             out
         };
-        engine_scheduler
-            .invalidate_footprint(create_outcome.affected_footprint)
+        effect_sink
+            .invalidate_footprint(&create_outcome.affected_footprint)
             .await?;
 
         let archive_empty_outcome = {
@@ -2263,8 +2037,8 @@ mod tests {
             tx.commit().await?;
             out
         };
-        engine_scheduler
-            .invalidate_footprint(archive_empty_outcome.affected_footprint)
+        effect_sink
+            .invalidate_footprint(&archive_empty_outcome.affected_footprint)
             .await?;
 
         let expected_group_key = format!("group:{}", g_empty.into_inner());
@@ -2293,11 +2067,12 @@ mod tests {
         drop(archived_rx);
 
         // Scenario B: Only BookDetail { book_id } is subscribed for a book inside group G.
-        // Archiving group G and notifying engine_scheduler.invalidate_footprint must update
+        // Archiving group G and notifying via effect_sink.invalidate_footprint must update
         // BookDetail to None (effective_archived == true).
         let g_parent = GroupId::new();
         let book_id = BookId::new();
-        let payload = b"synthetic epub payload for engine bridge test";
+        let tag_id = TagId::new();
+        let payload = b"synthetic epub payload for engine effect sink test";
         let payload_size = FileSize::try_new(payload.len() as u64)?;
         let token = cas_store.import_payload_fsync(
             BookType::Epub,
@@ -2334,6 +2109,32 @@ mod tests {
                 },
             )
             .await?;
+            submit_local_command(
+                &mut tx,
+                cas_store.registry(),
+                next_clock(),
+                CommandId::new(),
+                LibraryCommand::CreateTag {
+                    tag_id,
+                    name: TagName::parse("Linked Tag".to_owned())?,
+                    parent_id: None,
+                    color: TagColor::parse("#336699".to_owned())?,
+                    value_rule: TagValueRule::FlagOnly,
+                },
+            )
+            .await?;
+            submit_local_command(
+                &mut tx,
+                cas_store.registry(),
+                next_clock(),
+                CommandId::new(),
+                LibraryCommand::AttachBookTag {
+                    book_id,
+                    tag_id,
+                    value: None,
+                },
+            )
+            .await?;
             tx.commit().await?;
         }
 
@@ -2352,8 +2153,48 @@ mod tests {
             } => {
                 assert_eq!(wire_id, &book_id.into_inner().to_string());
                 assert_eq!(detail.title, "Bridge Test Book");
+                assert_eq!(detail.tags.len(), 1);
             }
             other => return Err(format!("unexpected initial BookDetail frame: {other:?}").into()),
+        }
+
+        // Scenario C: Sending only RegionKind::TagTree (without explicit BookDetail(book_id))
+        // after DeleteTag must still refresh active BookDetail subscriptions so BookDetailDto.tags
+        // drops the deleted tag binding.
+        {
+            let mut tx = workspace.write_db_mut().begin_local_write_tx().await?;
+            submit_local_command(
+                &mut tx,
+                cas_store.registry(),
+                next_clock(),
+                CommandId::new(),
+                LibraryCommand::DeleteTag { tag_id },
+            )
+            .await?;
+            tx.commit().await?;
+        }
+        effect_sink
+            .invalidate_regions(vec![RegionKind::TagTree])
+            .await?;
+
+        let detail_after_tag_delete = tokio::time::timeout(Duration::from_secs(3), detail_rx.recv())
+            .await?
+            .ok_or_else(|| "missing BookDetail refresh after TagTree invalidation".to_owned())?;
+        match detail_after_tag_delete.0.as_ref() {
+            WireLibraryRegionFrame::Snapshot {
+                region: WireLibraryRegion::BookDetail { book_id: wire_id },
+                data: WireSnapshotData::BookDetail(Some(detail)),
+                ..
+            } => {
+                assert_eq!(wire_id, &book_id.into_inner().to_string());
+                assert!(detail.tags.is_empty(), "deleted tag binding must vanish from BookDetail");
+            }
+            other => {
+                return Err(format!(
+                    "expected BookDetail Snapshot with empty tags after DeleteTag, got: {other:?}"
+                )
+                .into());
+            }
         }
 
         let archive_parent_outcome = {
@@ -2372,8 +2213,8 @@ mod tests {
             tx.commit().await?;
             out
         };
-        engine_scheduler
-            .invalidate_footprint(archive_parent_outcome.affected_footprint)
+        effect_sink
+            .invalidate_footprint(&archive_parent_outcome.affected_footprint)
             .await?;
 
         let updated_detail = tokio::time::timeout(Duration::from_secs(3), detail_rx.recv())
@@ -2398,8 +2239,7 @@ mod tests {
         scheduler.remove_window_and_wait("detail-only").await;
         scheduler.detach_engine_pool().await;
         scheduler.shutdown().await;
-        engine_scheduler.shutdown().await?;
-        engine_task.await?;
+        drop(effect_sink);
         workspace.close_and_checkpoint().await?;
         Ok(())
     }

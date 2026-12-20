@@ -20,9 +20,9 @@ use book_container::{
     BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, compute_header_bound_hash,
 };
 use client_engine::{
-    BookEvictionHandler, ContentPlaneClient, ContentPlaneLimits, LibrarySchedulerActor,
-    LocalCasStore, RegionFrame, RegionKind, RegionSnapshotPayload, SyncConnectionSnapshot,
-    SyncEngineActor, SyncEngineBootstrap, WorkspaceHandle,
+    BookEvictionHandler, ContentPlaneClient, ContentPlaneLimits, EngineEffectReceivers,
+    EngineEffectSink, LocalCasStore, RegionKind, SyncConnectionSnapshot, SyncEngineActor,
+    SyncEngineBootstrap, WorkspaceHandle,
     db::{query_bookshelf_cards, query_pending_historical_cas},
 };
 use domain::{ArchiveState, BookSnapshot, BookType, ContentHash, FileSize, PageCount};
@@ -243,22 +243,16 @@ async fn e2e_path_b_snapshot_strong_gates_live_book_and_nonblocking_backfills_hi
     let ws = WorkspaceHandle::open_bound(&ws_root, sid, uid, &driver_cfg()).await.unwrap();
     let read_pool = ws.read_pool().clone();
     let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-    let (sched, sched_h, _nrx) = LibrarySchedulerActor::spawn_channel(
-        read_pool.clone(),
-        cfg.clone(),
-        ev_tx,
-        NonZeroUsize::new(16).unwrap(),
-        NonZeroUsize::new(16).unwrap(),
-    );
-    let sched_task = tokio::spawn(sched.run());
-    let mut sub_books = sched_h.subscribe(RegionKind::Bookshelf).await.unwrap();
-    assert!(matches!(
-        sub_books.initial_snapshot,
-        RegionFrame::InitialSnapshot(RegionSnapshotPayload::Bookshelf(ref v)) if v.is_empty()
-    ));
+    let (effect_sink, EngineEffectReceivers { mut dirty_regions_rx, notifications_rx: _nrx }) =
+        EngineEffectSink::bounded_channels(
+            ev_tx,
+            NonZeroUsize::new(16).unwrap(),
+            NonZeroUsize::new(16).unwrap(),
+        );
+    assert!(query_bookshelf_cards(&read_pool).await.unwrap().is_empty());
 
     let content = ContentPlaneClient::new(format!("http://{addr}"), Arc::clone(&cas), limits()).unwrap();
-    let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
+    let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), effect_sink, SyncEngineBootstrap {
         device_id: device_id(1),
         device_model: dev_model("PathBClient"),
         runtime_cfg: cfg,
@@ -302,10 +296,9 @@ async fn e2e_path_b_snapshot_strong_gates_live_book_and_nonblocking_backfills_hi
     assert_eq!(cards[0].title, "Path B Live Book");
     assert!(cas.container_path(live_hash).exists());
     assert_eq!(cas.registry().lookup(live_hash), Some((BookType::Epub, live_sz)));
-    assert!(matches!(
-        timeout(Duration::from_secs(2), sub_books.updates.recv()).await.unwrap().unwrap(),
-        RegionFrame::CoalescedBatchDiff(_)
-    ));
+    let dirty_regions = timeout(Duration::from_secs(2), dirty_regions_rx.recv()).await.unwrap().unwrap();
+    assert!(dirty_regions.contains(&RegionKind::Bookshelf));
+    assert!(dirty_regions.contains(&RegionKind::BookDetail(live_bid)));
 
     // Historical deleted book is persisted in pending_historical_cas and NOT yet downloaded locally.
     let pending_hist = query_pending_historical_cas(&read_pool, NonZeroUsize::new(16).unwrap()).await.unwrap();
@@ -338,10 +331,9 @@ async fn e2e_path_b_snapshot_strong_gates_live_book_and_nonblocking_backfills_hi
     hist_reader.read_to_end(&mut hist_read_back).unwrap();
     assert_eq!(hist_read_back, hist_payload);
 
+    drop(read_pool);
     sync_h.shutdown().await.unwrap();
-    let _ = sched_h.shutdown().await;
     let _ = engine_task.await;
-    sched_task.abort();
     srv.abort();
 
     let mut reopened = WorkspaceHandle::open_bound(&ws_root, sid, uid, &driver_cfg()).await.unwrap();

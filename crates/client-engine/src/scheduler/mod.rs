@@ -1,11 +1,11 @@
-//! Single-owner reactive library scheduler actor and 8 `RegionStore` models (`§1.4.4` / `Rule G-9(2)-(3)` / `Rule D-9(4)`).
+//! Reactive region discriminants, pure dirty-region mappers, and bounded engine side-effect sink
+//! (`§1.4.4` / `Rule G-9(2)-(3)` / `Rule D-9(4)`).
 
-pub mod actor;
-pub(crate) mod diff;
 pub mod regions;
+pub mod sink;
 
-pub use actor::{LibrarySchedulerActor, LibrarySchedulerHandle, RegionSubscription};
 pub use regions::{
-    ClientNotificationEvent, CrossDeviceProgressPrompt, RegionBatchDiffPayload, RegionFrame,
-    RegionKind, RegionSnapshotPayload, RegionSubscriptionId, map_footprint_to_regions,
+    ClientNotificationEvent, CrossDeviceProgressPrompt, RegionKind, map_footprint_to_regions,
+    map_local_commands_to_regions,
 };
+pub use sink::{EngineEffectReceivers, EngineEffectSink};

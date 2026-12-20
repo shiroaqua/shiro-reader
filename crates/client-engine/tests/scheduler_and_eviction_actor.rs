@@ -1,27 +1,27 @@
 #![cfg(test)]
 mod common;
 
-use std::{collections::BTreeSet, num::NonZeroUsize, time::Duration};
-use common::{
-    add_book_cmd, book_id, clock_in, cmd_id, custom_cfg, dev_model, device_id, driver_cfg, gname,
-    group_id, hash_b, register_in_memory_cas, tel_header, title, ts,
-};
+use std::{io::Cursor, num::NonZeroUsize, sync::Arc};
+
 use client_engine::{
     BookEvictionHandler, BookEvictionNotice, BookEvictionReason, ClientEngineError,
-    ClientNotificationEvent, CrossDeviceProgressPrompt, LibrarySchedulerActor, LocalCasRegistry,
-    LocalCasStore, RegionBatchDiffPayload, RegionFrame, RegionKind, RegionSnapshotPayload,
-    SyncConnectionSnapshot, SyncEngineActor, SyncEngineBootstrap, WorkspaceHandle,
+    ClientNotificationEvent, CrossDeviceProgressPrompt, EngineEffectReceivers, EngineEffectSink,
+    LocalCasStore, RegionKind, SyncConnectionSnapshot, SyncEngineActor, SyncEngineBootstrap,
+    WorkspaceHandle,
     dag::submit_local_command,
-    db::ConflictInboxItemView,
-    scheduler::map_footprint_to_regions,
+    db::{ConflictInboxItemView, query_archived_books, query_bookshelf_cards},
 };
-use domain::{BookProgression, BookType, NavigationLocator, PdfDestination};
-use protocol::NonEmptyVec;
+use common::{
+    add_book_cmd, bm_label, book_id, bookmark_id, clock_in, cmd_id, custom_cfg, dev_model,
+    device_id, driver_cfg, epub_bm_loc, epub_hl_loc, gname, group_id, hash_b, quote,
+    register_in_memory_cas, span_id, subtitle, tel_header, title, ts, yellow_appearance,
+};
+use domain::{BookProgression, BookType, FileSize, NavigationLocator, PageCount, PdfDestination};
 use error_catalog::ErrorCode;
 use protocol::{
-    ClientPlatform, DeviceBookProgressDto, LibraryCommand, ReaderRenderMode, TelemetryPayload,
+    BookMetadataFieldPatch, ClientPlatform, DeviceBookProgressDto, LibraryCommand, NonEmptyVec,
+    ReaderRenderMode, TelemetryPayload,
 };
-use sync_kernel::{Footprint, StateSliceId};
 use tempfile::tempdir;
 
 fn progress_sample(page: u32, prog: f64, is_closing_flush: bool) -> TelemetryPayload {
@@ -37,148 +37,206 @@ fn progress_sample(page: u32, prog: f64, is_closing_flush: bool) -> TelemetryPay
 }
 
 #[tokio::test]
-async fn scheduler_emits_atomic_first_frame_snapshot_then_coalesces_burst_diffs() {
+async fn engine_effect_sink_enqueues_before_write_reply_delivers_all_notifications_and_tolerates_closed_receivers() {
     let dir = tempdir().unwrap();
-    let mut ws = WorkspaceHandle::open_local(dir.path(), &driver_cfg()).await.unwrap();
-    // 200ms coalesce window so two independent commits inside the window MUST fold into one BatchDiff.
-    let cfg = custom_cfg(200, 30_000, 512);
-    let cas = LocalCasRegistry::new();
-    for s in 1u8..=3 {
-        register_in_memory_cas(&cas, BookType::Epub, hash_b(s), 1024);
-    }
+    let cas = Arc::new(LocalCasStore::open_or_create(dir.path()).unwrap());
+    let ws = WorkspaceHandle::open_local(&dir.path().join("workspaces"), &driver_cfg())
+        .await
+        .unwrap();
+    let read_pool = ws.read_pool().clone();
+    let cfg = custom_cfg(15, 30_000, 512);
 
-    // 1) Seed B1 before subscribing.
-    {
-        let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, &cas, clock_in(1, 1_000), cmd_id(1), add_book_cmd(1, 1, "Initial", None))
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
+    let raw1 = b"PK\x03\x04effect-sink-book-1";
+    let raw2 = b"PK\x03\x04effect-sink-book-2";
+    let sz1 = FileSize::try_new(raw1.len() as u64).unwrap();
+    let sz2 = FileSize::try_new(raw2.len() as u64).unwrap();
+    let tok1 = cas.import_payload_fsync(BookType::Epub, sz1, &mut Cursor::new(raw1)).unwrap();
+    let tok2 = cas.import_payload_fsync(BookType::Epub, sz2, &mut Cursor::new(raw2)).unwrap();
 
-    let (eviction_tx, _eviction_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(16).unwrap());
-    let (actor, handle, mut notif_rx) = LibrarySchedulerActor::spawn_channel(
-        ws.read_pool().clone(),
-        cfg.clone(),
-        eviction_tx,
+    let (ev_tx, ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(16).unwrap());
+    let (
+        effect_sink,
+        EngineEffectReceivers {
+            mut dirty_regions_rx,
+            mut notifications_rx,
+        },
+    ) = EngineEffectSink::bounded_channels(
+        ev_tx,
         NonZeroUsize::new(64).unwrap(),
         NonZeroUsize::new(32).unwrap(),
     );
-    let actor_task = tokio::spawn(actor.run());
 
-    // 2) First-frame subscription MUST atomically return InitialSnapshot immediately (bypassing 200ms coalesce window).
-    let t_sub = tokio::time::Instant::now();
-    let mut sub = handle.subscribe(RegionKind::Bookshelf).await.unwrap();
-    assert!(t_sub.elapsed() < Duration::from_millis(120), "InitialSnapshot must bypass 200ms coalesce delay");
-    match &sub.initial_snapshot {
-        RegionFrame::InitialSnapshot(RegionSnapshotPayload::Bookshelf(cards)) => {
-            assert_eq!(cards.len(), 1);
-            assert_eq!(cards[0].title, "Initial");
-        }
-        other => panic!("first frame MUST be InitialSnapshot(Bookshelf), got {other:?}"),
-    }
-
-    // 3) Verify footprint-to-region mapping & that unsubscribed TagTree invalidation emits zero frames on Bookshelf.
-    let tag_fp = Footprint { slices: BTreeSet::from([StateSliceId::TagTree]) };
-    assert!(map_footprint_to_regions(&tag_fp).contains(&RegionKind::TagTree));
-    handle.invalidate_footprint(tag_fp).await.unwrap();
-    assert!(
-        tokio::time::timeout(Duration::from_millis(260), sub.updates.recv()).await.is_err(),
-        "unsubscribed TagTree invalidation must emit zero frames to Bookshelf subscriber"
-    );
-
-    // 4) Two INDEPENDENT write transactions committed & invalidated inside the same 200ms coalesce window:
-    //    A buggy non-coalescing scheduler emits an intermediate "DraftB2" frame and fails!
-    //    A compliant coalescing scheduler folds both commits into ONE CoalescedBatchDiff with "FinalB2" + "BookB3".
-    {
-        let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, &cas, clock_in(1, 2_000), cmd_id(2), add_book_cmd(2, 2, "DraftB2", None))
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
-    handle
-        .invalidate_footprint(Footprint { slices: BTreeSet::from([StateSliceId::BookSlice(book_id(2))]) })
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(10)).await;
-    {
-        let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, &cas, clock_in(1, 2_010), cmd_id(3), LibraryCommand::SetBookTitle {
-            book_id: book_id(2), title: title("FinalB2"),
-        }).await.unwrap();
-        submit_local_command(&mut tx, &cas, clock_in(1, 2_020), cmd_id(4), add_book_cmd(3, 3, "BookB3", None))
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
-    handle
-        .invalidate_footprint(Footprint {
-            slices: BTreeSet::from([StateSliceId::BookSlice(book_id(2)), StateSliceId::BookSlice(book_id(3))]),
-        })
-        .await
-        .unwrap();
-
-    let frame = tokio::time::timeout(Duration::from_millis(600), sub.updates.recv())
-        .await
-        .expect("coalesced batch diff must arrive")
-        .unwrap();
-    match frame {
-        RegionFrame::CoalescedBatchDiff(RegionBatchDiffPayload::Bookshelf { upserted, removed }) => {
-            assert!(removed.is_empty());
-            let b2_card = upserted.iter().find(|c| c.id == book_id(2)).expect("FinalB2 in folded diff");
-            assert_eq!(b2_card.title, "FinalB2", "intermediate DraftB2 frame must NEVER leak");
-            assert!(upserted.iter().any(|c| c.id == book_id(3) && c.title == "BookB3"));
-        }
-        other => panic!("expected single CoalescedBatchDiff(Bookshelf), got {other:?}"),
-    }
-    assert!(
-        tokio::time::timeout(Duration::from_millis(260), sub.updates.recv()).await.is_err(),
-        "cross-tx burst invalidations within window must NOT emit uncoalesced extra frames"
-    );
-
-    // 5) Unsubscribe silences all subsequent invalidations on that subscription.
-    handle.unsubscribe(sub.id).await.unwrap();
-    {
-        let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, &cas, clock_in(1, 3_000), cmd_id(5), LibraryCommand::SetBookTitle {
-            book_id: book_id(3), title: title("SilentAfterUnsub"),
-        }).await.unwrap();
-        tx.commit().await.unwrap();
-    }
-    handle
-        .invalidate_footprint(Footprint { slices: BTreeSet::from([StateSliceId::BookSlice(book_id(3))]) })
-        .await
-        .unwrap();
-    let after_unsub = tokio::time::timeout(Duration::from_millis(260), sub.updates.recv()).await;
-    assert!(
-        matches!(after_unsub, Err(_) | Ok(None)),
-        "unsubscribed region must receive zero subsequent frames, got {after_unsub:?}"
-    );
-
-    // 6) publish_notification delivers ALL 3 ClientNotificationEvent variants on notif_rx.
+    // 1) All 3 ClientNotificationEvent variants deliver in order through EngineEffectSink.
     let notif_conflict = ClientNotificationEvent::ConflictInboxUpdated(vec![ConflictInboxItemView {
-        command_id: cmd_id(99), error_code: ErrorCode::BookPurged, detected_at: ts(4_000),
+        command_id: cmd_id(99),
+        error_code: ErrorCode::BookPurged,
+        detected_at: ts(4_000),
     }]);
     let notif_progress = ClientNotificationEvent::CrossDeviceProgress(CrossDeviceProgressPrompt {
         book_id: book_id(1),
         newer_remote_devices: NonEmptyVec::singleton(DeviceBookProgressDto {
-            device_id: device_id(2), device_model: dev_model("Phone"), device_alias: None,
-            platform: ClientPlatform::Android, updated_at: ts(4_100),
+            device_id: device_id(2),
+            device_model: dev_model("Phone"),
+            device_alias: None,
+            platform: ClientPlatform::Android,
+            updated_at: ts(4_100),
             locator: NavigationLocator::Pdf { destination: PdfDestination::PageOnly { page_index: 9 } },
             progression: BookProgression::try_new(0.55).unwrap(),
         }),
     });
     let notif_cas = ClientNotificationEvent::CasTransferProgress { total_pending: 3, completed: 1 };
     for ev in [&notif_conflict, &notif_progress, &notif_cas] {
-        handle.publish_notification(ev.clone()).await.unwrap();
+        effect_sink.publish_notification(ev.clone()).await.unwrap();
     }
-    assert_eq!(notif_rx.recv().await, Some(notif_conflict));
-    assert_eq!(notif_rx.recv().await, Some(notif_progress));
-    assert_eq!(notif_rx.recv().await, Some(notif_cas));
+    assert_eq!(notifications_rx.recv().await, Some(notif_conflict));
+    assert_eq!(notifications_rx.recv().await, Some(notif_progress));
+    assert_eq!(notifications_rx.recv().await, Some(notif_cas.clone()));
 
-    handle.shutdown().await.unwrap();
-    actor_task.await.unwrap();
+    // 2) Mount real SyncEngineActor and verify commit -> enqueue -> reply ordering (try_recv succeeds immediately).
+    let (sync_actor, sync_handle) = SyncEngineActor::new(
+        ws,
+        Arc::clone(&cas),
+        None,
+        effect_sink.clone(),
+        SyncEngineBootstrap {
+            device_id: device_id(1),
+            device_model: dev_model("SinkTest"),
+            runtime_cfg: cfg,
+            mailbox_capacity: NonZeroUsize::new(32).unwrap(),
+        },
+    );
+    let sync_task = tokio::spawn(sync_actor.run());
+
+    let (b1, b2, bm1, sp1) = (book_id(1), book_id(2), bookmark_id(1), span_id(1));
+
+    sync_handle
+        .submit_local_command(
+            cmd_id(1),
+            LibraryCommand::AddBook {
+                book_id: b1,
+                file_hash: tok1.content_hash(),
+                book_type: BookType::Epub,
+                file_size: sz1,
+                page_count: PageCount::new(10),
+                title: title("Same Title"),
+                group_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    let add_b1_regions = dirty_regions_rx
+        .try_recv()
+        .expect("dirty regions MUST be enqueued before submit_local_command returns");
+    assert_eq!(
+        add_b1_regions,
+        vec![RegionKind::Bookshelf, RegionKind::ArchivedBooks, RegionKind::BookDetail(b1)]
+    );
+
+    // Adding a second root book in the same canonical stem family (`"Same Title (1)"`)
+    // expands the Rule G-7(2) bystander stem chain in affected_footprint -> BookDetail(b1) included!
+    sync_handle
+        .submit_local_command(
+            cmd_id(2),
+            LibraryCommand::AddBook {
+                book_id: b2,
+                file_hash: tok2.content_hash(),
+                book_type: BookType::Epub,
+                file_size: sz2,
+                page_count: PageCount::new(10),
+                title: title("Same Title (1)"),
+                group_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    let add_b2_regions = dirty_regions_rx
+        .try_recv()
+        .expect("dirty regions for colliding AddBook must be immediately present");
+    assert!(add_b2_regions.contains(&RegionKind::BookDetail(b2)));
+    assert!(
+        add_b2_regions.contains(&RegionKind::BookDetail(b1)),
+        "Rule G-7(2) bystander book split must invalidate BookDetail(b1), got {add_b2_regions:?}"
+    );
+
+    // SetBookMetadata must dirty Bookshelf, ArchivedBooks, and BookDetail(b1).
+    sync_handle
+        .submit_local_command(
+            cmd_id(3),
+            LibraryCommand::SetBookMetadata {
+                book_id: b1,
+                patch: BookMetadataFieldPatch::Subtitle(Some(subtitle("MetaSub"))),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        dirty_regions_rx.try_recv().unwrap(),
+        vec![RegionKind::Bookshelf, RegionKind::ArchivedBooks, RegionKind::BookDetail(b1)]
+    );
+
+    // AddBookmark must ONLY dirty Bookmarks(b1).
+    sync_handle
+        .submit_local_command(
+            cmd_id(4),
+            LibraryCommand::AddBookmark {
+                bookmark_id: bm1,
+                book_id: b1,
+                locator: epub_bm_loc("ch1.xhtml", "/6/2"),
+                progression: None,
+                label: Some(bm_label("BM1")),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(dirty_regions_rx.try_recv().unwrap(), vec![RegionKind::Bookmarks(b1)]);
+
+    // AddBookSpan must ONLY dirty BookSpans(b1).
+    sync_handle
+        .submit_local_command(
+            cmd_id(5),
+            LibraryCommand::AddBookSpan {
+                span_id: sp1,
+                book_id: b1,
+                locator: epub_hl_loc("ch1.xhtml", "/6/2,/1:0,/1:4"),
+                progression: None,
+                quote: quote("SpanQuote"),
+                appearance: yellow_appearance(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(dirty_regions_rx.try_recv().unwrap(), vec![RegionKind::BookSpans(b1)]);
+
+    // 3) Dropping all downstream receivers while SyncEngineActor is running MUST NOT turn
+    //    committed writes or archive evictions into Err, while direct sink methods report ActorChannelClosed.
+    drop(dirty_regions_rx);
+    drop(notifications_rx);
+    drop(ev_rx);
+
+    assert!(matches!(
+        effect_sink.invalidate_regions(vec![RegionKind::Bookshelf]).await,
+        Err(ClientEngineError::ActorChannelClosed { .. })
+    ));
+    assert!(matches!(
+        effect_sink.publish_notification(notif_cas).await,
+        Err(ClientEngineError::ActorChannelClosed { .. })
+    ));
+
+    let archived_out = sync_handle
+        .submit_local_command(
+            cmd_id(6),
+            LibraryCommand::ArchiveBook { book_id: b1, archived: true },
+        )
+        .await
+        .expect("committed local write MUST stay Ok even when downstream observer channels are closed");
+    assert!(archived_out.eviction_notice.is_some());
+    assert!(query_bookshelf_cards(&read_pool).await.unwrap().iter().all(|c| c.id != b1));
+    assert!(query_archived_books(&read_pool).await.unwrap().iter().any(|c| c.id == b1));
+
+    drop(read_pool);
+    drop(effect_sink);
+    sync_handle.shutdown().await.unwrap();
+    sync_task.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -187,17 +245,17 @@ async fn book_eviction_flushes_tail_progress_bypassing_debounce_before_emitting_
     let mut ws = WorkspaceHandle::open_local(&dir.path().join("workspaces"), &driver_cfg()).await.unwrap();
     // PROGRESS_SAMPLE_DEBOUNCE = 1_500..2_000ms (custom_cfg default)
     let cfg = custom_cfg(15, 30_000, 512);
-    let cas_store = std::sync::Arc::new(LocalCasStore::open_or_create(dir.path()).unwrap());
+    let cas_store = Arc::new(LocalCasStore::open_or_create(dir.path()).unwrap());
     register_in_memory_cas(cas_store.registry(), BookType::Epub, hash_b(7), 1024);
     register_in_memory_cas(cas_store.registry(), BookType::Epub, hash_b(8), 1024);
-    let (g1, b1, b_direct) = (group_id(7), book_id(7), book_id(8));
 
-    // 1) Seed book in group G1 and archive G1 -> EffectivelyArchived; also directly ArchiveBook(b_direct, true) -> EffectivelyArchived.
+    // 1) Seed group G1 and books B1 (inside G1) + b_direct (root), then test BOTH ancestor ArchiveGroup
+    //    AND direct ArchiveBook(true) -> Rule G-9(3) emits BookEvictionNotice for both!
+    let (g1, b1, b_direct) = (group_id(7), book_id(7), book_id(8));
     let (eviction_notice, direct_notice) = {
         let mut tx = ws.write_db_mut().begin_local_write_tx().await.unwrap();
-        submit_local_command(&mut tx, cas_store.registry(), clock_in(1, 10_000), cmd_id(10), LibraryCommand::CreateGroup {
-            group_id: g1, name: gname("Reading"), parent_id: None,
-        }).await.unwrap();
+        submit_local_command(&mut tx, cas_store.registry(), clock_in(1, 10_000), cmd_id(10),
+            LibraryCommand::CreateGroup { group_id: g1, name: gname("Reading"), parent_id: None }).await.unwrap();
         submit_local_command(&mut tx, cas_store.registry(), clock_in(1, 10_000), cmd_id(11), add_book_cmd(7, 7, "ActiveRead", Some(g1)))
             .await
             .unwrap();
@@ -238,32 +296,43 @@ async fn book_eviction_flushes_tail_progress_bypassing_debounce_before_emitting_
         ));
     }
 
-    // 2) Drive eviction delivery through real LibrarySchedulerActor (`sched_handle.trigger_eviction`)
+    // 2) Drive eviction delivery through EngineEffectSink (`effect_sink.trigger_eviction`)
     //    and drive debounce-bypassing tail flush through real SyncEngineActor (`record_telemetry` + `on_book_closed`).
     let (eviction_tx, mut eviction_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-    let (sched_actor, sched_handle, mut notif_rx) = LibrarySchedulerActor::spawn_channel(
-        ws.read_pool().clone(), cfg.clone(), eviction_tx,
-        NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap(),
+    let (
+        effect_sink,
+        EngineEffectReceivers {
+            dirty_regions_rx: _dirty_rx,
+            mut notifications_rx,
+        },
+    ) = EngineEffectSink::bounded_channels(
+        eviction_tx,
+        NonZeroUsize::new(16).unwrap(),
+        NonZeroUsize::new(16).unwrap(),
     );
-    let sched_task = tokio::spawn(sched_actor.run());
     let cas_notif = ClientNotificationEvent::CasTransferProgress { total_pending: 1, completed: 1 };
-    sched_handle.publish_notification(cas_notif.clone()).await.unwrap();
-    assert_eq!(notif_rx.recv().await, Some(cas_notif));
+    effect_sink.publish_notification(cas_notif.clone()).await.unwrap();
+    assert_eq!(notifications_rx.recv().await, Some(cas_notif));
 
     let remote_notice = BookEvictionNotice {
         book_ids: NonEmptyVec::singleton(b1),
         reason: BookEvictionReason::Deleted,
     };
-    sched_handle.trigger_eviction(eviction_notice.clone()).await.unwrap();
-    sched_handle.trigger_eviction(remote_notice.clone()).await.unwrap();
+    effect_sink.trigger_eviction(eviction_notice.clone()).await.unwrap();
+    effect_sink.trigger_eviction(remote_notice.clone()).await.unwrap();
     assert_eq!(eviction_rx.recv().await, Some(eviction_notice));
     assert_eq!(eviction_rx.recv().await, Some(remote_notice));
 
     let (sync_actor, sync_handle) = SyncEngineActor::new(
-        ws, cas_store, None, sched_handle.clone(),
+        ws,
+        cas_store,
+        None,
+        effect_sink,
         SyncEngineBootstrap {
-            device_id: device_id(1), device_model: dev_model("DesktopTest"),
-            runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
+            device_id: device_id(1),
+            device_model: dev_model("DesktopTest"),
+            runtime_cfg: cfg,
+            mailbox_capacity: NonZeroUsize::new(32).unwrap(),
         },
     );
     assert_eq!(*sync_handle.status_receiver().borrow(), SyncConnectionSnapshot::OfflineLocalOnly);
@@ -289,6 +358,4 @@ async fn book_eviction_flushes_tail_progress_bypassing_debounce_before_emitting_
 
     sync_handle.shutdown().await.unwrap();
     sync_task.await.unwrap().unwrap();
-    sched_handle.shutdown().await.unwrap();
-    sched_task.await.unwrap();
 }

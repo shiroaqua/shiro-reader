@@ -8,10 +8,10 @@ use std::{
 
 use book_container::CommittedCasToken;
 use client_engine::{
-    BookEvictionHandler, BookEvictionNotice, BookEvictionReason, ClientRuntimeConfig,
-    LocalCasStore, RegionKind, SqliteDriverConfig, WalCheckpointReport, WorkspaceHandle,
+    BookEvictionNotice, BookEvictionReason, ClientRuntimeConfig, EngineEffectReceivers,
+    EngineEffectSink, LocalCasStore, SqliteDriverConfig, SyncEngineActor, SyncEngineBootstrap,
+    WalCheckpointReport, WorkspaceHandle,
     dag::{LocalWriteClockInput, LocalWriteOutcome, submit_single_tx_fanout},
-    map_footprint_to_regions,
 };
 use domain::{
     BookAuthor, BookId, BookLanguage, BookProgression, BookSubtitle, BookTitle, BookType,
@@ -20,7 +20,7 @@ use domain::{
     HighlightLocator, PageCount, SpanId, SpanQuote, TagColor, TagId, TagName, TagValueRule,
     Timestamp,
 };
-use protocol::{CommandId, DeviceId};
+use protocol::{CommandId, DeviceId, DeviceModel, ServerId, UserId};
 use protocol::{BookMetadataFieldPatch, LibraryCommand, NonZeroDuration};
 use shiro_reader_client_lib::{
     dto::{ArchivedItemDto, HighlightStyleDto},
@@ -46,30 +46,47 @@ struct EngineSchedulerCtx {
     cfg: ClientRuntimeConfig,
     device_id: DeviceId,
     now_ms: i64,
-    dirty_tx: mpsc::Sender<Vec<RegionKind>>,
-    _eviction_rx: client_engine::BookEvictionReceiver,
+    effect_sink: EngineEffectSink,
+    _notifications_rx: mpsc::Receiver<client_engine::ClientNotificationEvent>,
 }
 
 impl EngineSchedulerCtx {
     async fn open(root: &Path) -> (Self, LibrarySchedulerHandle) {
+        Self::open_with_coalesce_window(root, ClientRuntimeConfig::default().ui_diff_coalesce_window)
+            .await
+    }
+
+    async fn open_with_coalesce_window(
+        root: &Path,
+        coalesce_window: Duration,
+    ) -> (Self, LibrarySchedulerHandle) {
         let workspace = WorkspaceHandle::open_local(&root.join("workspaces"), &test_driver_config())
             .await
             .expect("open local workspace");
         let cas = LocalCasStore::open_or_create(root).expect("open local cas store");
-        let cfg = ClientRuntimeConfig::default();
-        let (dirty_tx, dirty_regions_rx) = mpsc::channel(64);
-        let (eviction, eviction_rx) = BookEvictionHandler::bounded_channel(
-            NonZeroUsize::new(64).expect("non-zero eviction capacity"),
-        );
+        let cfg = ClientRuntimeConfig {
+            ui_diff_coalesce_window: coalesce_window,
+            ..ClientRuntimeConfig::default()
+        };
         let scheduler = LibrarySchedulerHandle::with_coalesce_window(
             None,
             cfg.ui_diff_coalesce_window,
+        );
+        let (
+            effect_sink,
+            EngineEffectReceivers {
+                dirty_regions_rx,
+                notifications_rx,
+            },
+        ) = EngineEffectSink::bounded_channels(
+            scheduler.eviction_handler(),
+            NonZeroUsize::new(64).expect("non-zero dirty regions capacity"),
+            NonZeroUsize::new(16).expect("non-zero notification capacity"),
         );
         let attached = AttachedEnginePool {
             read_pool: workspace.read_pool().clone(),
             cfg: cfg.clone(),
             dirty_regions_rx,
-            eviction,
         };
         scheduler.attach_engine_pool(attached).await;
         let ctx = Self {
@@ -78,8 +95,8 @@ impl EngineSchedulerCtx {
             cfg,
             device_id: DeviceId::new(),
             now_ms: 1_700_000_000_000,
-            dirty_tx,
-            _eviction_rx: eviction_rx,
+            effect_sink,
+            _notifications_rx: notifications_rx,
         };
         (ctx, scheduler)
     }
@@ -102,25 +119,26 @@ impl EngineSchedulerCtx {
 
     async fn dispatch_outcome(
         &self,
-        scheduler: &LibrarySchedulerHandle,
+        commands: &[LibraryCommand],
         outcome: &LocalWriteOutcome,
     ) {
-        let regions = map_footprint_to_regions(&outcome.affected_footprint);
-        if !regions.is_empty() {
-            let _ = self.dirty_tx.send(regions).await;
-        }
+        let _ = self
+            .effect_sink
+            .invalidate_local_commands(commands, &outcome.affected_footprint)
+            .await;
         if let Some(notice) = outcome.eviction_notice.clone() {
-            scheduler.notify_book_eviction(notice).await;
+            let _ = self.effect_sink.trigger_eviction(notice).await;
         }
     }
 
     async fn execute(
         &mut self,
-        scheduler: &LibrarySchedulerHandle,
+        _scheduler: &LibrarySchedulerHandle,
         command: LibraryCommand,
     ) -> LocalWriteOutcome {
         let clock = self.next_clock();
         let command_id = CommandId::new();
+        let cmd_for_regions = command.clone();
         let mut tx = self
             .workspace
             .write_db_mut()
@@ -137,16 +155,18 @@ impl EngineSchedulerCtx {
         .await
         .expect("submit local command");
         tx.commit().await.expect("commit local write tx");
-        self.dispatch_outcome(scheduler, &outcome).await;
+        self.dispatch_outcome(&[cmd_for_regions], &outcome)
+            .await;
         outcome
     }
 
     async fn execute_fanout(
         &mut self,
-        scheduler: &LibrarySchedulerHandle,
+        _scheduler: &LibrarySchedulerHandle,
         commands: Vec<LibraryCommand>,
     ) -> LocalWriteOutcome {
         let clock = self.next_clock();
+        let cmds_for_regions = commands.clone();
         let batch = commands
             .into_iter()
             .map(|cmd| (CommandId::new(), cmd))
@@ -166,7 +186,8 @@ impl EngineSchedulerCtx {
         .await
         .expect("submit single-tx fanout");
         tx.commit().await.expect("commit local write tx");
-        self.dispatch_outcome(scheduler, &outcome).await;
+        self.dispatch_outcome(&cmds_for_regions, &outcome)
+            .await;
         outcome
     }
 
@@ -1478,6 +1499,12 @@ async fn scheduler_book_eviction_notice_fires_only_on_archive_and_delete() {
     assert_eq!(notice.reason, BookEvictionReason::EffectivelyArchived);
     assert_eq!(notice.book_ids.iter().copied().collect::<Vec<_>>(), vec![book_a]);
     assert_eq!(secondary_notice, notice);
+    scheduler.sync_pending_invalidations().await;
+    assert!(
+        eviction_rx.try_recv().is_err(),
+        "single ArchiveBook must not broadcast duplicate eviction notices"
+    );
+    assert!(secondary_eviction_rx.try_recv().is_err());
 
     ctx.execute(
         &scheduler,
@@ -1623,8 +1650,480 @@ async fn scheduler_book_eviction_notice_fires_only_on_archive_and_delete() {
             .expect("secondary group delete notice"),
         group_delete_notice
     );
+    scheduler.sync_pending_invalidations().await;
+    assert!(
+        eviction_rx.try_recv().is_err(),
+        "group archive/delete must not broadcast duplicate eviction notices"
+    );
+    assert!(secondary_eviction_rx.try_recv().is_err());
 
     scheduler.detach_engine_pool().await;
     scheduler.shutdown().await;
     let _ = ctx.close_and_checkpoint().await;
+}
+
+#[tokio::test]
+async fn first_frame_snapshot_bypasses_200ms_coalesce_window_and_cross_tx_writes_fold_with_zero_unsubscribed_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    let epub_bytes = smoke_cover_epub();
+    let pdf_bytes = smoke_pattern_pdf();
+
+    let (mut ctx, scheduler) =
+        EngineSchedulerCtx::open_with_coalesce_window(dir.path(), Duration::from_millis(200)).await;
+    let epub_token = ctx.import_bytes(BookType::Epub, &epub_bytes);
+    let pdf_token = ctx.import_bytes(BookType::Pdf, &pdf_bytes);
+
+    let b1 = ctx.add_book(&scheduler, "Initial", epub_token, 12).await;
+    let b1_str = b1.into_inner().to_string();
+
+    let mut rx = scheduler.connect_memory_channel("main").await;
+
+    // 1) First-frame Snapshot MUST bypass the 200ms coalesce window and arrive atomically right away.
+    let t_sub = tokio::time::Instant::now();
+    scheduler.subscribe("main", LibraryRegion::Bookshelf).await;
+    let initial = recv_frame_timeout(&mut rx).await;
+    assert!(
+        t_sub.elapsed() < Duration::from_millis(120),
+        "first-frame Snapshot must bypass 200ms coalesce delay, took {:?}",
+        t_sub.elapsed()
+    );
+    match &*initial.0 {
+        WireLibraryRegionFrame::Snapshot {
+            rev: 1,
+            data: WireSnapshotData::Bookshelf(cards),
+            ..
+        } => {
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].id, b1_str);
+            assert_eq!(cards[0].title, "Initial");
+        }
+        other => panic!("expected initial Bookshelf snapshot, got {other:?}"),
+    }
+
+    let q_after_sub = scheduler.diagnostics().await.unwrap().projection_queries;
+
+    // 2) Unsubscribed TagTree invalidation MUST emit zero frames and perform zero SQLite queries.
+    let _tag = ctx.create_tag(&scheduler, "UnsubTag", None, "#224466").await;
+    assert_no_frame(&mut rx, Duration::from_millis(260)).await;
+    assert_eq!(
+        scheduler.diagnostics().await.unwrap().projection_queries,
+        q_after_sub,
+        "unsubscribed region invalidation must perform zero projection queries"
+    );
+
+    // 3) Two INDEPENDENT write transactions committed 10ms apart inside the 200ms coalesce window
+    //    MUST fold into ONE KeyedDiff containing FinalB2 + BookB3, never leaking DraftB2.
+    let b2 = ctx.add_book(&scheduler, "DraftB2", epub_token, 10).await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let b3 = BookId::new();
+    ctx.execute_fanout(
+        &scheduler,
+        vec![
+            LibraryCommand::SetBookTitle {
+                book_id: b2,
+                title: BookTitle::parse("FinalB2".into()).unwrap(),
+            },
+            LibraryCommand::AddBook {
+                book_id: b3,
+                file_hash: pdf_token.content_hash(),
+                book_type: pdf_token.book_type(),
+                file_size: pdf_token.payload_size(),
+                page_count: PageCount::new(5),
+                title: BookTitle::parse("BookB3".into()).unwrap(),
+                group_id: None,
+            },
+        ],
+    )
+    .await;
+
+    let b2_str = b2.into_inner().to_string();
+    let b3_str = b3.into_inner().to_string();
+    let folded = tokio::time::timeout(Duration::from_millis(600), rx.recv())
+        .await
+        .expect("coalesced diff must arrive")
+        .expect("channel open");
+    match &*folded.0 {
+        WireLibraryRegionFrame::KeyedDiff {
+            base_rev: 1,
+            rev: 2,
+            upserts: WireDiffUpserts::Bookshelf(upserts),
+            removed,
+            ..
+        } => {
+            assert!(removed.is_empty());
+            let titles: HashMap<_, _> = upserts
+                .iter()
+                .map(|c| (c.id.as_str(), c.title.as_str()))
+                .collect();
+            assert_eq!(
+                titles.get(b2_str.as_str()),
+                Some(&"FinalB2"),
+                "intermediate DraftB2 frame must never leak"
+            );
+            assert_eq!(titles.get(b3_str.as_str()), Some(&"BookB3"));
+        }
+        other => panic!("expected single folded Bookshelf KeyedDiff, got {other:?}"),
+    }
+    assert_no_frame(&mut rx, Duration::from_millis(260)).await;
+    assert_eq!(
+        scheduler.diagnostics().await.unwrap().projection_queries - q_after_sub,
+        1,
+        "two cross-tx writes inside 200ms coalesce window must trigger exactly 1 projection query"
+    );
+
+    // 4) Archive + Unarchive transition verifies Bookshelf <-> ArchivedItems KeyedDiff symmetry.
+    scheduler
+        .subscribe("main", LibraryRegion::ArchivedItems)
+        .await;
+    let arch_init = recv_frame_timeout(&mut rx).await;
+    assert!(arch_init.0.is_snapshot());
+
+    ctx.execute(
+        &scheduler,
+        LibraryCommand::ArchiveBook {
+            book_id: b2,
+            archived: true,
+        },
+    )
+    .await;
+    let mut saw_shelf_rm = false;
+    let mut saw_arch_up = false;
+    for _ in 0..2 {
+        match &*recv_frame_timeout(&mut rx).await.0 {
+            WireLibraryRegionFrame::KeyedDiff {
+                upserts: WireDiffUpserts::Bookshelf(_),
+                removed,
+                ..
+            } if removed.contains(&b2_str) => saw_shelf_rm = true,
+            WireLibraryRegionFrame::KeyedDiff {
+                upserts: WireDiffUpserts::ArchivedItems(items),
+                ..
+            } if items.iter().any(|it| matches!(it, ArchivedItemDto::Book(b) if b.book.id == b2_str)) => {
+                saw_arch_up = true;
+            }
+            other => panic!("unexpected frame during archive: {other:?}"),
+        }
+    }
+    assert!(saw_shelf_rm && saw_arch_up);
+
+    ctx.execute(
+        &scheduler,
+        LibraryCommand::ArchiveBook {
+            book_id: b2,
+            archived: false,
+        },
+    )
+    .await;
+    let expected_arch_key = format!("book:{b2_str}");
+    let mut saw_arch_rm = false;
+    let mut saw_shelf_back = false;
+    for _ in 0..2 {
+        match &*recv_frame_timeout(&mut rx).await.0 {
+            WireLibraryRegionFrame::KeyedDiff {
+                upserts: WireDiffUpserts::ArchivedItems(_),
+                removed,
+                ..
+            } if removed.contains(&expected_arch_key) => saw_arch_rm = true,
+            WireLibraryRegionFrame::KeyedDiff {
+                upserts: WireDiffUpserts::Bookshelf(upserts),
+                ..
+            } if upserts.iter().any(|c| c.id == b2_str) => saw_shelf_back = true,
+            other => panic!("unexpected frame during unarchive: {other:?}"),
+        }
+    }
+    assert!(saw_arch_rm && saw_shelf_back);
+
+    // 5) Unsubscribing silences all subsequent invalidations with zero queries and zero frames.
+    scheduler
+        .unsubscribe("main", LibraryRegion::Bookshelf)
+        .await;
+    scheduler
+        .unsubscribe("main", LibraryRegion::ArchivedItems)
+        .await;
+    let q_after_unsub = scheduler.diagnostics().await.unwrap().projection_queries;
+    ctx.execute(
+        &scheduler,
+        LibraryCommand::SetBookTitle {
+            book_id: b3,
+            title: BookTitle::parse("SilentAfterUnsub".into()).unwrap(),
+        },
+    )
+    .await;
+    assert_no_frame(&mut rx, Duration::from_millis(260)).await;
+    assert_eq!(
+        scheduler.diagnostics().await.unwrap().projection_queries,
+        q_after_unsub,
+        "unsubscribed region must incur zero projection queries"
+    );
+
+    scheduler.detach_engine_pool().await;
+    scheduler.shutdown().await;
+    let _ = ctx.close_and_checkpoint().await;
+}
+
+#[tokio::test]
+async fn bound_workspace_sync_engine_single_write_runs_one_projection_query_and_delete_tag_refreshes_book_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspaces_root = dir.path().join("workspaces");
+    let server_id = ServerId::new();
+    let user_id = UserId::new();
+    let workspace = WorkspaceHandle::open_bound(
+        &workspaces_root,
+        server_id,
+        user_id,
+        &test_driver_config(),
+    )
+    .await
+    .expect("open bound workspace");
+    let wal_path = workspace
+        .state()
+        .relational_db_path()
+        .with_extension("db-wal");
+
+    let cas_store = Arc::new(LocalCasStore::open_or_create(dir.path()).expect("open cas store"));
+    let epub_bytes = smoke_cover_epub();
+    let epub_size = FileSize::try_new(epub_bytes.len() as u64).unwrap();
+    let token = cas_store
+        .import_payload_fsync(BookType::Epub, epub_size, &mut Cursor::new(&epub_bytes))
+        .expect("import epub");
+
+    let coalesce_window = Duration::from_millis(80);
+    let runtime_cfg = ClientRuntimeConfig {
+        ui_diff_coalesce_window: coalesce_window,
+        ..ClientRuntimeConfig::default()
+    };
+
+    let scheduler = LibrarySchedulerHandle::with_coalesce_window(None, coalesce_window);
+    let (
+        effect_sink,
+        EngineEffectReceivers {
+            dirty_regions_rx,
+            notifications_rx: _notifications_rx,
+        },
+    ) = EngineEffectSink::bounded_channels(
+        scheduler.eviction_handler(),
+        NonZeroUsize::new(64).unwrap(),
+        NonZeroUsize::new(16).unwrap(),
+    );
+
+    let attached_pool = AttachedEnginePool {
+        read_pool: workspace.read_pool().clone(),
+        cfg: runtime_cfg.clone(),
+        dirty_regions_rx,
+    };
+    scheduler.attach_engine_pool(attached_pool).await;
+
+    let (sync_actor, sync_engine) = SyncEngineActor::new(
+        workspace,
+        Arc::clone(&cas_store),
+        None,
+        effect_sink,
+        SyncEngineBootstrap {
+            device_id: DeviceId::new(),
+            device_model: DeviceModel::parse("BoundRegressionTest".into()).unwrap(),
+            runtime_cfg,
+            mailbox_capacity: NonZeroUsize::new(64).unwrap(),
+        },
+    );
+    let sync_task = tokio::spawn(sync_actor.run());
+
+    // Seed book + tag + binding via real SyncEngineHandle in Bound Workspace mode.
+    let book_id = BookId::new();
+    let book_id_str = book_id.into_inner().to_string();
+    let tag_id = TagId::new();
+    let tag_id_str = tag_id.into_inner().to_string();
+
+    sync_engine
+        .submit_fanout_commands(vec![
+            (
+                CommandId::new(),
+                LibraryCommand::AddBook {
+                    book_id,
+                    file_hash: token.content_hash(),
+                    book_type: token.book_type(),
+                    file_size: token.payload_size(),
+                    page_count: PageCount::new(12),
+                    title: BookTitle::parse("Bound Original Title".into()).unwrap(),
+                    group_id: None,
+                },
+            ),
+            (
+                CommandId::new(),
+                LibraryCommand::CreateTag {
+                    tag_id,
+                    name: TagName::parse("BoundTag".into()).unwrap(),
+                    parent_id: None,
+                    color: TagColor::parse("#336699".into()).unwrap(),
+                    value_rule: TagValueRule::FlagOnly,
+                },
+            ),
+            (
+                CommandId::new(),
+                LibraryCommand::AttachBookTag {
+                    book_id,
+                    tag_id,
+                    value: None,
+                },
+            ),
+        ])
+        .await
+        .expect("seed bound workspace");
+
+    // 1) Subscribe ONLY to Bookshelf and verify a single SetBookTitle runs EXACTLY 1 projection query
+    //    within a single UI_DIFF_COALESCE_WINDOW (never 2x window or 2~3 duplicate queries).
+    let mut rx_shelf = scheduler.connect_memory_channel("shelf").await;
+    scheduler.subscribe("shelf", LibraryRegion::Bookshelf).await;
+    let init_shelf = recv_frame_timeout(&mut rx_shelf).await;
+    assert_eq!(init_shelf.0.rev(), 1);
+    assert!(init_shelf.0.is_snapshot());
+
+    let q0 = scheduler.diagnostics().await.unwrap().projection_queries;
+    let title_started = tokio::time::Instant::now();
+    sync_engine
+        .submit_local_command(
+            CommandId::new(),
+            LibraryCommand::SetBookTitle {
+                book_id,
+                title: BookTitle::parse("Bound Renamed Title".into()).unwrap(),
+            },
+        )
+        .await
+        .expect("SetBookTitle");
+
+    // Zero-race invariant: dirty_regions_rx already contains the invalidation before submit returns.
+    let diag_immediately_after = scheduler.diagnostics().await.unwrap();
+    assert_eq!(diag_immediately_after.dirty_regions, 1);
+    assert!(
+        rx_shelf.try_recv().is_err(),
+        "coalesce window must still be armed immediately after write"
+    );
+
+    // Must arrive within 1x coalesce window + scheduling slack (strictly < 2x coalesce_window = 160ms).
+    let single_window_budget = coalesce_window + Duration::from_millis(60);
+    let title_diff = tokio::time::timeout(single_window_budget, rx_shelf.recv())
+        .await
+        .expect("SetBookTitle KeyedDiff must arrive within 1x UI_DIFF_COALESCE_WINDOW")
+        .expect("shelf channel open");
+    assert!(
+        title_started.elapsed() < coalesce_window * 2,
+        "refresh must complete within 1x coalesce window (not 2x), took {:?}",
+        title_started.elapsed()
+    );
+    let updated_at_after_title = match &*title_diff.0 {
+        WireLibraryRegionFrame::KeyedDiff {
+            base_rev: 1,
+            rev: 2,
+            upserts: WireDiffUpserts::Bookshelf(upserts),
+            removed,
+            ..
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].id, book_id_str);
+            assert_eq!(upserts[0].title, "Bound Renamed Title");
+            upserts[0].updated_at.clone()
+        }
+        other => panic!("expected Bookshelf KeyedDiff(1 -> 2), got {other:?}"),
+    };
+
+    assert_no_frame(&mut rx_shelf, coalesce_window + Duration::from_millis(30)).await;
+    let q1 = scheduler.diagnostics().await.unwrap().projection_queries;
+    assert_eq!(
+        q1 - q0,
+        1,
+        "Bound Workspace local SetBookTitle MUST execute exactly 1 SQLite projection query"
+    );
+
+    // 2) SetBookMetadata advances Book.updated_at -> must also refresh Bookshelf in 1x window with 1 query.
+    let meta_started = tokio::time::Instant::now();
+    sync_engine
+        .submit_local_command(
+            CommandId::new(),
+            LibraryCommand::SetBookMetadata {
+                book_id,
+                patch: BookMetadataFieldPatch::Authors(vec![
+                    BookAuthor::parse("Updated Author".into()).unwrap(),
+                ]),
+            },
+        )
+        .await
+        .expect("SetBookMetadata");
+    let meta_diff = tokio::time::timeout(single_window_budget, rx_shelf.recv())
+        .await
+        .expect("SetBookMetadata KeyedDiff must arrive within 1x UI_DIFF_COALESCE_WINDOW")
+        .expect("shelf channel open");
+    assert!(meta_started.elapsed() < coalesce_window * 2);
+    match &*meta_diff.0 {
+        WireLibraryRegionFrame::KeyedDiff {
+            base_rev: 2,
+            rev: 3,
+            upserts: WireDiffUpserts::Bookshelf(upserts),
+            removed,
+            ..
+        } => {
+            assert!(removed.is_empty());
+            assert_eq!(upserts.len(), 1);
+            assert_eq!(upserts[0].id, book_id_str);
+            assert!(
+                upserts[0].updated_at > updated_at_after_title,
+                "SetBookMetadata must advance BookSummaryDto.updated_at on Bookshelf"
+            );
+        }
+        other => panic!("expected Bookshelf KeyedDiff(2 -> 3) for SetBookMetadata, got {other:?}"),
+    }
+    assert_no_frame(&mut rx_shelf, coalesce_window + Duration::from_millis(30)).await;
+    let q2 = scheduler.diagnostics().await.unwrap().projection_queries;
+    assert_eq!(
+        q2 - q1,
+        1,
+        "Bound Workspace local SetBookMetadata MUST execute exactly 1 SQLite projection query"
+    );
+
+    // 3) Subscribe to BookDetail and verify DeleteTag delivers a new Snapshot removing the tag binding.
+    let mut rx_detail = scheduler.connect_memory_channel("detail").await;
+    scheduler
+        .subscribe("detail", LibraryRegion::BookDetail { book_id })
+        .await;
+    match &*recv_frame_timeout(&mut rx_detail).await.0 {
+        WireLibraryRegionFrame::Snapshot {
+            rev: 1,
+            data: WireSnapshotData::BookDetail(Some(detail)),
+            ..
+        } => {
+            assert_eq!(detail.tags.len(), 1);
+            assert_eq!(detail.tags[0].tag_id, tag_id_str);
+        }
+        other => panic!("expected initial BookDetail snapshot with 1 tag, got {other:?}"),
+    }
+
+    sync_engine
+        .submit_local_command(CommandId::new(), LibraryCommand::DeleteTag { tag_id })
+        .await
+        .expect("DeleteTag");
+    match &*recv_frame_timeout(&mut rx_detail).await.0 {
+        WireLibraryRegionFrame::Snapshot {
+            rev: 2,
+            data: WireSnapshotData::BookDetail(Some(detail)),
+            ..
+        } => {
+            assert!(
+                detail.tags.is_empty(),
+                "DeleteTag must refresh subscribed BookDetail with removed tag"
+            );
+        }
+        other => panic!("expected BookDetail snapshot rev=2 with empty tags, got {other:?}"),
+    }
+
+    // 4) Rule G-10(3): detach scheduler read pool -> sync_engine.shutdown() drains and truncates WAL.
+    scheduler.detach_engine_pool().await;
+    scheduler.shutdown().await;
+    sync_engine.shutdown().await.expect("sync_engine shutdown and WAL checkpoint");
+    sync_task.await.unwrap().unwrap();
+    if wal_path.exists() {
+        assert_eq!(
+            std::fs::metadata(&wal_path).unwrap().len(),
+            0,
+            "client.db-wal must be truncated cleanly after detach_engine_pool + sync_engine.shutdown()"
+        );
+    }
 }

@@ -7,7 +7,7 @@ use std::{
 };
 
 use book_container::{CommittedCasToken, compute_header_bound_hash};
-use client_engine::{LocalCasStore, RegionKind, SyncEngineHandle, map_footprint_to_regions};
+use client_engine::{LocalCasStore, SyncEngineHandle};
 use domain::{BookId, BookMetadataSnapshot, BookTitle, BookType, ContentHash, FileSize, PageCount};
 use protocol::CommandId;
 use error_catalog::{CatalogMappedError, ErrorCode};
@@ -15,7 +15,7 @@ use protocol::{BookMetadataFieldPatch, LibraryCommand};
 use tokio::{
     fs::File,
     io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
-    sync::{mpsc, watch},
+    sync::watch,
 };
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
@@ -52,7 +52,6 @@ pub(crate) struct ImportTarget {
     pub(crate) cas_store: Arc<LocalCasStore>,
     pub(crate) sync_engine: SyncEngineHandle,
     pub(crate) pdfium: Option<PdfiumHandle>,
-    pub(crate) dirty_regions_tx: mpsc::Sender<Vec<RegionKind>>,
 }
 
 struct ExtractedContainerInfo {
@@ -262,32 +261,21 @@ impl ImportTarget {
         };
 
         let metadata_cmds = build_metadata_fanout_commands(book_id, extracted.metadata);
-        let outcome = if metadata_cmds.is_empty() {
-            self.sync_engine
+        if metadata_cmds.is_empty() {
+            let _outcome = self
+                .sync_engine
                 .submit_local_command(add_command_id, add_cmd)
                 .await
-                .map_err(|err| err.error_code())?
+                .map_err(|err| err.error_code())?;
         } else {
             let mut fanout = Vec::with_capacity(1 + metadata_cmds.len());
             fanout.push((add_command_id, add_cmd));
             fanout.extend(metadata_cmds);
-            self.sync_engine
+            let _outcome = self
+                .sync_engine
                 .submit_fanout_commands(fanout)
                 .await
-                .map_err(|err| err.error_code())?
-        };
-        let mut dirty_regions = vec![
-            RegionKind::Bookshelf,
-            RegionKind::ArchivedBooks,
-            RegionKind::BookDetail(book_id),
-        ];
-        for kind in map_footprint_to_regions(&outcome.affected_footprint) {
-            if matches!(kind, RegionKind::BookDetail(_)) && !dirty_regions.contains(&kind) {
-                dirty_regions.push(kind);
-            }
-        }
-        if let Err(err) = self.dirty_regions_tx.send(dirty_regions).await {
-            warn!(error = %err, "failed to enqueue dirty regions after book import");
+                .map_err(|err| err.error_code())?;
         }
 
         Ok(ImportedBookInfo {

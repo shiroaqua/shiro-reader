@@ -8,8 +8,8 @@ use futures_util::{SinkExt, StreamExt};
 use book_container::{BOOK_CONTAINER_HEADER_LEN, BOOK_CONTAINER_VERSION_V1, compute_header_bound_hash};
 use client_engine::{
     BookEvictionHandler, ClientEngineError, ContentPlaneClient, ContentPlaneLimits,
-    LibrarySchedulerActor, LocalCasStore, RegionFrame, RegionKind, RegionSnapshotPayload,
-    SyncConnectionSnapshot, SyncEngineActor, SyncEngineBootstrap, WorkspaceHandle,
+    EngineEffectReceivers, EngineEffectSink, LocalCasStore, RegionKind, SyncConnectionSnapshot,
+    SyncEngineActor, SyncEngineBootstrap, WorkspaceHandle,
     db::query_bookshelf_cards,
 };
 use domain::{BookType, ContentHash, FileSize, PageCount};
@@ -83,10 +83,9 @@ async fn e2e_server_id_mismatch_blocks_ws_upgrade_and_sync_connection() {
     let cas = Arc::new(LocalCasStore::open_or_create(tmp.path()).unwrap());
     let ws = WorkspaceHandle::open_bound(&tmp.path().join("workspaces"), expected_sid, uid, &driver_cfg()).await.unwrap();
     let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-    let (sched, sched_h, _nrx) = LibrarySchedulerActor::spawn_channel(ws.read_pool().clone(), cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
-    let sched_task = tokio::spawn(sched.run());
+    let (effect_sink, _effect_rx) = EngineEffectSink::bounded_channels(ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
     let content = ContentPlaneClient::new(format!("http://{addr}"), Arc::clone(&cas), limits()).unwrap();
-    let (engine, sync_h) = SyncEngineActor::new(ws, cas, Some(content), sched_h.clone(), SyncEngineBootstrap {
+    let (engine, sync_h) = SyncEngineActor::new(ws, cas, Some(content), effect_sink, SyncEngineBootstrap {
         device_id: device_id(1), device_model: dev_model("Linux"), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
     let engine_task = tokio::spawn(engine.run());
@@ -109,8 +108,6 @@ async fn e2e_server_id_mismatch_blocks_ws_upgrade_and_sync_connection() {
         Err(ClientEngineError::ServerIdMismatch { expected, actual }) => assert_eq!((expected, actual), (expected_sid, wrong_sid)),
         Err(other) => panic!("unexpected engine error on ServerIdMismatch: {other:?}"),
     }
-    let _ = sched_h.shutdown().await;
-    sched_task.abort();
     srv.abort();
 }
 
@@ -198,13 +195,12 @@ async fn e2e_inbound_server_delta_add_book_strong_gates_cas_get_before_work_comm
     let ws = WorkspaceHandle::open_bound(&ws_root, sid, uid, &driver_cfg()).await.unwrap();
     let read_pool = ws.read_pool().clone();
     let (ev_tx, _ev_rx) = BookEvictionHandler::bounded_channel(NonZeroUsize::new(8).unwrap());
-    let (sched, sched_h, _nrx) = LibrarySchedulerActor::spawn_channel(read_pool.clone(), cfg.clone(), ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
-    let sched_task = tokio::spawn(sched.run());
-    let mut sub_books = sched_h.subscribe(RegionKind::Bookshelf).await.unwrap();
-    assert!(matches!(sub_books.initial_snapshot, RegionFrame::InitialSnapshot(RegionSnapshotPayload::Bookshelf(ref v)) if v.is_empty()));
+    let (effect_sink, EngineEffectReceivers { mut dirty_regions_rx, notifications_rx: _nrx }) =
+        EngineEffectSink::bounded_channels(ev_tx, NonZeroUsize::new(16).unwrap(), NonZeroUsize::new(16).unwrap());
+    assert!(query_bookshelf_cards(&read_pool).await.unwrap().is_empty());
 
     let content = ContentPlaneClient::new(format!("http://{addr}"), Arc::clone(&cas), limits()).unwrap();
-    let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), sched_h.clone(), SyncEngineBootstrap {
+    let (engine, sync_h) = SyncEngineActor::new(ws, Arc::clone(&cas), Some(content), effect_sink, SyncEngineBootstrap {
         device_id: device_id(1), device_model: dev_model("Desktop"), runtime_cfg: cfg, mailbox_capacity: NonZeroUsize::new(32).unwrap(),
     });
     let engine_task = tokio::spawn(engine.run());
@@ -246,12 +242,13 @@ async fn e2e_inbound_server_delta_add_book_strong_gates_cas_get_before_work_comm
     let cards = query_bookshelf_cards(&read_pool).await.unwrap();
     assert_eq!((cards.len(), cards[0].id, cards[0].file_hash), (1, remote_bid, remote_hash));
     assert_eq!(cards[0].title, "Remote Inbound Book");
-    assert!(matches!(timeout(Duration::from_secs(2), sub_books.updates.recv()).await.unwrap().unwrap(), RegionFrame::CoalescedBatchDiff(_)));
+    let inbound_regions = timeout(Duration::from_secs(2), dirty_regions_rx.recv()).await.unwrap().unwrap();
+    assert!(inbound_regions.contains(&RegionKind::Bookshelf));
+    assert!(inbound_regions.contains(&RegionKind::BookDetail(remote_bid)));
 
+    drop(read_pool);
     sync_h.shutdown().await.unwrap();
-    let _ = sched_h.shutdown().await;
     let _ = engine_task.await;
-    sched_task.abort();
     srv.abort();
 
     let mut reopened = WorkspaceHandle::open_bound(&ws_root, sid, uid, &driver_cfg()).await.unwrap();

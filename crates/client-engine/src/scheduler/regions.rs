@@ -1,31 +1,12 @@
-//! 8 reactive `RegionStore` definitions (`§1.4.4`: 5 `KeyedDiff` + 3 `Snapshot`) and client notification events.
+//! 8 reactive `RegionStore` discriminants (`§1.4.4`: 5 `KeyedDiff` + 3 `Snapshot`), pure dirty-region
+//! mappers, and client notification events.
 
+use domain::BookId;
+use protocol::{DeviceBookProgressDto, LibraryCommand, NonEmptyVec};
 use serde::{Deserialize, Serialize};
-use domain::{BookId, BookmarkId, SpanId, TagId};
-use protocol::NonEmptyVec;
-use protocol::DeviceBookProgressDto;
 use sync_kernel::{Footprint, StateSliceId};
 
-use crate::db::{
-    BookDetailView, BookSpanItemView, BookTagBindingView, BookmarkItemView, BookshelfCardView,
-    ConflictInboxItemView, GroupTreeNodeView, TagTreeNodeView,
-};
-
-#[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RegionSubscriptionId(u64);
-
-impl RegionSubscriptionId {
-    #[must_use]
-    pub const fn new(raw: u64) -> Self {
-        Self(raw)
-    }
-
-    #[must_use]
-    pub const fn as_u64(self) -> u64 {
-        self.0
-    }
-}
+use crate::db::ConflictInboxItemView;
 
 /// §1.4.4: 8 `RegionStore`s (5 `KeyedDiff` + 3 `Snapshot`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -41,38 +22,6 @@ pub enum RegionKind {
     GroupTree,
     TagTree,
     BookDetail(BookId),
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
-pub enum RegionSnapshotPayload {
-    Bookshelf(Vec<BookshelfCardView>),
-    ArchivedBooks(Vec<BookshelfCardView>),
-    BookTagIndex(Vec<BookTagBindingView>),
-    Bookmarks { book_id: BookId, items: Vec<BookmarkItemView> },
-    BookSpans { book_id: BookId, items: Vec<BookSpanItemView> },
-    GroupTree(Vec<GroupTreeNodeView>),
-    TagTree(Vec<TagTreeNodeView>),
-    BookDetail { book_id: BookId, detail: Option<Box<BookDetailView>> },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "diff", rename_all = "snake_case")]
-pub enum RegionBatchDiffPayload {
-    Bookshelf { upserted: Vec<BookshelfCardView>, removed: Vec<BookId> },
-    ArchivedBooks { upserted: Vec<BookshelfCardView>, removed: Vec<BookId> },
-    BookTagIndex { upserted: Vec<BookTagBindingView>, removed: Vec<(BookId, TagId)> },
-    Bookmarks { book_id: BookId, upserted: Vec<BookmarkItemView>, removed: Vec<BookmarkId> },
-    BookSpans { book_id: BookId, upserted: Vec<BookSpanItemView>, removed: Vec<SpanId> },
-    ReplaceSnapshot(RegionSnapshotPayload),
-}
-
-/// Atomic initial snapshot (exempt from `UI_DIFF_COALESCE_WINDOW`) vs. coalesced incremental diffs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "frame", content = "payload", rename_all = "snake_case")]
-pub enum RegionFrame {
-    InitialSnapshot(RegionSnapshotPayload),
-    CoalescedBatchDiff(RegionBatchDiffPayload),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117,8 +66,112 @@ pub fn map_footprint_to_regions(footprint: &Footprint) -> Vec<RegionKind> {
     out
 }
 
+/// Pure command-level mapping for local optimistic writes, narrowing annotation mutations
+/// to their exact region while preserving bystander `BookDetail(_)` invalidations derived
+/// from `affected_footprint` (e.g., `Rule G-7(2)` sibling title-collision splits).
+#[must_use]
+pub fn map_local_commands_to_regions(
+    commands: &[LibraryCommand],
+    affected_footprint: &Footprint,
+) -> Vec<RegionKind> {
+    let mut regions = Vec::new();
+    let footprint_regions = map_footprint_to_regions(affected_footprint);
+    for cmd in commands {
+        match cmd {
+            LibraryCommand::AddBook { book_id, group_id, .. } => {
+                push_unique(&mut regions, RegionKind::Bookshelf);
+                push_unique(&mut regions, RegionKind::ArchivedBooks);
+                push_unique(&mut regions, RegionKind::BookDetail(*book_id));
+                if group_id.is_some() {
+                    push_unique(&mut regions, RegionKind::GroupTree);
+                }
+                push_footprint_book_details(&mut regions, &footprint_regions);
+            }
+            LibraryCommand::SetBookTitle { book_id, .. } => {
+                push_unique(&mut regions, RegionKind::Bookshelf);
+                push_unique(&mut regions, RegionKind::ArchivedBooks);
+                push_unique(&mut regions, RegionKind::BookDetail(*book_id));
+                push_footprint_book_details(&mut regions, &footprint_regions);
+            }
+            LibraryCommand::SetBookMetadata { book_id, .. } => {
+                // `SetBookMetadata` advances `Book.updated_at`, affecting bookshelf/archived cards.
+                push_unique(&mut regions, RegionKind::Bookshelf);
+                push_unique(&mut regions, RegionKind::ArchivedBooks);
+                push_unique(&mut regions, RegionKind::BookDetail(*book_id));
+            }
+            LibraryCommand::MoveBook { book_id, .. } => {
+                push_unique(&mut regions, RegionKind::Bookshelf);
+                push_unique(&mut regions, RegionKind::ArchivedBooks);
+                push_unique(&mut regions, RegionKind::GroupTree);
+                push_unique(&mut regions, RegionKind::BookDetail(*book_id));
+                push_footprint_book_details(&mut regions, &footprint_regions);
+            }
+            LibraryCommand::ArchiveBook { book_id, .. } => {
+                push_unique(&mut regions, RegionKind::Bookshelf);
+                push_unique(&mut regions, RegionKind::ArchivedBooks);
+                push_unique(&mut regions, RegionKind::BookDetail(*book_id));
+            }
+            LibraryCommand::DeleteBook { book_id } => {
+                push_unique(&mut regions, RegionKind::Bookshelf);
+                push_unique(&mut regions, RegionKind::ArchivedBooks);
+                push_unique(&mut regions, RegionKind::GroupTree);
+                push_unique(&mut regions, RegionKind::BookTagIndex);
+                push_unique(&mut regions, RegionKind::BookDetail(*book_id));
+                push_unique(&mut regions, RegionKind::Bookmarks(*book_id));
+                push_unique(&mut regions, RegionKind::BookSpans(*book_id));
+                push_footprint_book_details(&mut regions, &footprint_regions);
+            }
+            LibraryCommand::CreateGroup { .. }
+            | LibraryCommand::RenameGroup { .. }
+            | LibraryCommand::ArchiveGroup { .. }
+            | LibraryCommand::MoveGroup { .. }
+            | LibraryCommand::DeleteGroup { .. } => {
+                push_unique(&mut regions, RegionKind::GroupTree);
+                push_unique(&mut regions, RegionKind::Bookshelf);
+                push_unique(&mut regions, RegionKind::ArchivedBooks);
+                push_footprint_book_details(&mut regions, &footprint_regions);
+            }
+            LibraryCommand::CreateTag { .. }
+            | LibraryCommand::MoveTag { .. }
+            | LibraryCommand::RenameTag { .. }
+            | LibraryCommand::RecolorTag { .. } => {
+                push_unique(&mut regions, RegionKind::TagTree);
+            }
+            LibraryCommand::DeleteTag { .. } => {
+                push_unique(&mut regions, RegionKind::TagTree);
+                push_unique(&mut regions, RegionKind::BookTagIndex);
+                push_footprint_book_details(&mut regions, &footprint_regions);
+            }
+            LibraryCommand::AttachBookTag { book_id, .. }
+            | LibraryCommand::DetachBookTag { book_id, .. } => {
+                push_unique(&mut regions, RegionKind::BookTagIndex);
+                push_unique(&mut regions, RegionKind::BookDetail(*book_id));
+            }
+            LibraryCommand::AddBookmark { book_id, .. }
+            | LibraryCommand::UpdateBookmarkLabel { book_id, .. }
+            | LibraryCommand::DeleteBookmark { book_id, .. } => {
+                push_unique(&mut regions, RegionKind::Bookmarks(*book_id));
+            }
+            LibraryCommand::AddBookSpan { book_id, .. }
+            | LibraryCommand::RestyleBookSpan { book_id, .. }
+            | LibraryCommand::DeleteBookSpan { book_id, .. } => {
+                push_unique(&mut regions, RegionKind::BookSpans(*book_id));
+            }
+        }
+    }
+    regions
+}
+
 fn push_unique(out: &mut Vec<RegionKind>, kind: RegionKind) {
     if !out.contains(&kind) {
         out.push(kind);
+    }
+}
+
+fn push_footprint_book_details(out: &mut Vec<RegionKind>, footprint_regions: &[RegionKind]) {
+    for &kind in footprint_regions {
+        if matches!(kind, RegionKind::BookDetail(_)) {
+            push_unique(out, kind);
+        }
     }
 }
