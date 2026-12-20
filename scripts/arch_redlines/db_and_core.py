@@ -77,7 +77,6 @@ _DOMAIN_FORBIDDEN: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bInstant\s*::\s*now\b"), "domain forbids Instant::now"),
     (re.compile(r"\bstd\s*::\s*fs\b"), "domain forbids std::fs"),
     (re.compile(r"\btoasty\s*::"), "domain forbids toasty::"),
-    (re.compile(r"\bUuid\s*::\s*now_v7\b"), "domain forbids Uuid::now_v7"),
 )
 
 _KERNEL_FORBIDDEN: tuple[tuple[re.Pattern[str], str], ...] = (

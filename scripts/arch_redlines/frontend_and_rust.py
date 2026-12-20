@@ -77,7 +77,7 @@ _NON_RUST_LOGICAL_MAX_RE = re.compile(r"\b(?:hlc[_-]?)?logical[_-]?max\b", re.IG
 _RULE8_SUFFIXES: frozenset[str] = DEFAULT_CONTROLLED_SUFFIXES | frozenset({".json"})
 
 _SINGLE_DEF_LITERALS: tuple[tuple[str, str], ...] = (
-    ('"__shiro_tmp_"', "crates/domain/src/constants.rs"),
+    ('"__shiro_tmp_"', "crates/domain/src/library/mod.rs"),
     ('"shiro-timeline-chain"', "crates/crypto/src/timeline.rs"),
     ('"shiro-book-v1"', "crates/book-container/src/constants.rs"),
 )

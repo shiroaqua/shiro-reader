@@ -183,6 +183,7 @@ class RedlinesTestCase(unittest.TestCase):
             root = Path(td)
             self._seed_minimal_repo(root)
             self._write(root, "crates/domain/Cargo.toml", '[dependencies]\nthiserror = "2"\n')
+            self._write(root, "crates/domain/src/macros.rs", "pub fn new_id() -> ::uuid::Uuid { ::uuid::Uuid::now_v7() }\n")
             self._write(root, "crates/sync-kernel/Cargo.toml", '[dependencies]\ndomain = { path = "../domain" }\n')
             self._write(root, "crates/sync-kernel/src/lib.rs", "pub fn apply(cas: &impl CasLookup) { let _ = cas; }\n")
             self._write(root, "apps/client/src-tauri/Cargo.toml", '[dependencies]\nclient-engine = { path = "../../../crates/client-engine" }\n')
@@ -308,7 +309,7 @@ class RedlinesTestCase(unittest.TestCase):
 
             self._write(root, "crates/protocol/src/hlc.rs", "impl Hlc { pub const LOGICAL_MAX: u16 = 65535; }\n")
             self._write(root, "crates/protocol/src/use_hlc.rs", "pub fn max() -> u16 { Hlc::LOGICAL_MAX }\n")
-            self._write(root, "crates/domain/src/constants.rs", 'pub const RESERVED: &str = "__shiro_tmp_";\n')
+            self._write(root, "crates/domain/src/library/mod.rs", 'pub const RESERVED: &str = "__shiro_tmp_";\n')
             self._write(root, "crates/crypto/src/timeline.rs", 'pub const TAG: &[u8] = b"shiro-timeline-chain";\n')
             self._write(root, "crates/book-container/src/constants.rs", 'pub const MAGIC: &[u8] = b"shiro-book-v1";\n')
             self.assertEqual(_CLI.run_checks(root), [])
