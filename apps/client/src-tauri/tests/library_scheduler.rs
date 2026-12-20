@@ -761,7 +761,9 @@ async fn rapid_writes_within_coalesce_window_coalesce_into_single_diff_and_monot
     let epub_bytes = smoke_cover_epub();
     let pdf_bytes = smoke_pattern_pdf();
 
-    let (mut ctx, scheduler) = EngineSchedulerCtx::open(dir.path()).await;
+    let (mut ctx, scheduler) =
+        EngineSchedulerCtx::open_with_coalesce_window(dir.path(), Duration::from_millis(200))
+            .await;
     let epub_token = ctx.import_bytes(BookType::Epub, &epub_bytes);
     let pdf_token = ctx.import_bytes(BookType::Pdf, &pdf_bytes);
 
@@ -900,7 +902,9 @@ async fn subscribe_during_dirty_window_early_flushes_without_base_rev_gap() {
     let epub_bytes = smoke_cover_epub();
     let pdf_bytes = smoke_pattern_pdf();
 
-    let (mut ctx, scheduler) = EngineSchedulerCtx::open(dir.path()).await;
+    let (mut ctx, scheduler) =
+        EngineSchedulerCtx::open_with_coalesce_window(dir.path(), Duration::from_millis(200))
+            .await;
     let epub_token = ctx.import_bytes(BookType::Epub, &epub_bytes);
     let pdf_token = ctx.import_bytes(BookType::Pdf, &pdf_bytes);
 
